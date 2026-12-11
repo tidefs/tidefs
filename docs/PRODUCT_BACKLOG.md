@@ -1410,6 +1410,42 @@ median was 3.932 s. The runs do not isolate the checksum change or qualify
 the entire source tree or forwarded `syncfs`. Comparison SHA-256:
 `071cfb451966c5f0c9fe0fb63488d103fb5e61529b92cba371c4241007d9032d`.
 
+#### Mirrored archive after selected filesystem accounting
+
+On December 11, 2026 UTC, nine workload arms rotated among the
+installed default packages `tidefs/tidefs@bad2b54e` and
+`tidefs/tidefs@4f4bc3cb` and OpenZFS 2.2.2 userspace with a 2.4.1 kernel
+module. Each arm used two fresh, preallocated 1 GiB loop members on the
+same stock Linux `7.0.0-44-generic` guest. The TideFS mount used Strict
+coherency and `noatime`. OpenZFS used `ashift=12`, `atime=off`,
+`compression=off`, and `sync=standard`. Both used the same pinned tar,
+explicit file and directory `fsync`, and clean export and reopen.
+All nine matched 5,198 paths, file metadata, and all 25,128,021 bytes in
+4,835 files on two verification passes after reopening.
+
+| Phase (seconds) | `bad2b54e` | `4f4bc3cb` | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Extract and sync, individual runs | 41.104 / 122.801 / 151.742 | 32.936 / 32.810 / 166.223 | 1.211 / 1.121 / 1.938 |
+| Extract and sync, median | 122.801 | 32.936 | 1.211 |
+| Extract alone, median | 114.362 | 24.992 | 0.619 |
+| Explicit sync alone, median | 8.106 | 7.611 | 0.248 |
+| Clean export / reopen, medians | 2.308 / 3.597 | 2.290 / 3.480 | 0.102 / 0.161 |
+| First list / `lstat` / read, medians | 3.165 / 6.154 / 10.183 | 2.079 / 7.210 / 9.937 | 0.995 / 0.314 / 1.324 |
+| Repeat list / `lstat` / read, medians | 1.738 / 5.813 / 9.809 | 1.733 / 5.949 / 9.861 | 0.827 / 0.164 / 0.657 |
+
+The `bad2b54e` median was 101.40× OpenZFS. Run spread exceeded the noise
+allowance on both TideFS packages and OpenZFS, and the TideFS revisions
+include other changes. The runs do not isolate an accounting regression
+or speedup. Extraction dominates the end-to-end time; reopen and warm
+readback also remain well behind. This fixed slice is not the whole
+source tree, a timed xfstests row, an equivalent implicit-close barrier,
+or a power-loss check. No mode qualifies.
+
+Log SHA-256: `6b870687980ba6f4d8e08be0ae83de3551f04b9fb65ee7661ce344938815c7c2`.
+Pinned input SHA-256: `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b`.
+
+#### Extraction trace before selected accounting
+
 A separate kernel trace on `58c3fd46` recorded 30.51 s of
 extraction. The 4,864 `FLUSH` requests occupied 20.30 s of elapsed time
 and the 8,707 `WRITE` requests occupied 5.30 s. The longest write took
