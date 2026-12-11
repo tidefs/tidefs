@@ -31244,6 +31244,12 @@ reacquire it. The no-policy regression and cluster-delegation checks
 passed. The separate pressure test above exhausts the capture limit.
 The OpenZFS reference above does not close the performance gate.
 
+**Taken — Pool cache delivery, compact clustered FUSE directory captures.**
+Bound the retained listing to one compact allocation per distinct capture.
+Exercise distinct and shared long-name captures across rename and voter
+restart. Preserve cookies, handle limits, and fresh quorum admission. No
+change to host/cluster quota policy or the wire format.
+
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
 listing is released when the last handle using it closes. A focused test
