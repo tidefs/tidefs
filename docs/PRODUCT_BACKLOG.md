@@ -22343,6 +22343,12 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
+**Taken — session three, wide record integrity hashing.** Use the
+existing bounded Store checksum workers to test hashing the largest
+raw prepublication frames in parallel. Preserve every byte of both
+V2 digest inputs, the fallback when workers are busy, and independent
+post-barrier validation. Compare exact recovery and wall time.
+
 **Not shipped — initialized Store readback scratch.** The private
 candidate retained initialized storage but exposed only the prefix
 filled by a successful exact read. Barrier order and integrity checks
