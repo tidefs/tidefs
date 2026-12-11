@@ -11746,6 +11746,21 @@ impl Pool {
         if digest32(&reconstructed.payload) != receipt.payload_digest {
             return body_error.map_or(Ok(None), Err);
         }
+        if matches!(mode, ErasureReadMode::Repair) {
+            // The logical digest excludes parity and padding. Do not write
+            // a replacement from a reconstruction that contradicts the
+            // predecessor's digest for that shard index.
+            for shard in &reconstructed.rebuilt_shards {
+                let target = receipt.targets.iter().find(|target| {
+                    usize::from(target.shard_index) == shard.index
+                });
+                if !target.is_some_and(|target| target.stored_digest == digest32(&shard.bytes)) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "reconstructed erasure shard does not match its placement receipt",
+                    });
+                }
+            }
+        }
         let rebuilt_shard_indices = reconstructed
             .rebuilt_shards
             .iter()
@@ -25384,6 +25399,59 @@ mod tests {
             pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
             Some((payload, receipt))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_repair_refuses_divergent_rebuilt_parity() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-repair-parity".into(),
+            root_path: dir.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"raw erasure repair predecessor parity");
+        let payload = b"exact logical payload does not bind missing parity";
+        let (_, mut receipt) = pool.put_with_receipt(class, key, payload).unwrap();
+        let parity = receipt.targets.iter_mut().find(|row| row.role == PlacementTargetRole::Parity).unwrap();
+        let parity_idx = pool.resolve_receipt_target(parity).unwrap();
+        let parity_key = placement_shard_object_key(key, parity.shard_index);
+        // Publish a structurally valid but inconsistent predecessor receipt
+        // using the real receipt writer, then leave its parity absent.
+        parity.stored_digest[0] ^= 1;
+        receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+        pool.write_placement_receipt(&[0, 1, 2], &receipt).unwrap();
+        assert!(pool.devices[parity_idx].delete_pool_internal(parity_key).unwrap());
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.placement_receipt_for_key(class, key).unwrap().as_ref(), Some(&receipt));
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        let frontier = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        assert!(matches!(pool.get_erasure_with_repair_receipt(class, key),
+            Err(StoreError::InvalidOptions {
+                reason: "reconstructed erasure shard does not match its placement receipt",
+            })));
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.devices[parity_idx].get(parity_key).unwrap().is_none());
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(pool.placement_receipt_for_key(class, key).unwrap(), Some(receipt));
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        assert!(pool.get_with_current_receipt(class, key).is_err());
     }
 
     #[cfg(target_os = "linux")]
