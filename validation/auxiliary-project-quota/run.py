@@ -23,9 +23,10 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
+GROWTH_RACE = sys.argv[4:] == ['growth-refusal-new-root']
 GROWTH_STALE = sys.argv[4:] == ['growth-retry-stale']
 GROWTH_RETRY = sys.argv[4:] == ['growth-retry'] or GROWTH_STALE
-GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal'] or GROWTH_RETRY
+GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal'] or GROWTH_RETRY or GROWTH_RACE
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
@@ -307,6 +308,14 @@ def growth_refusal(left, right):
             until((gate / 'refused').exists, alog.read_text)
             assert left.packs() == {head} and quota(21) == 4 * BLOCK
             exact(a, tail_value, tail)
+            if GROWTH_RACE:
+                # The kernel has refused allocation, but the worker has
+                # not handled the error. This write supersedes its cut.
+                tail_value = 0x63
+                write(a, tail_value, tail)
+                exact(a, tail_value, tail)
+                assert head.stat().st_ino == head_inode
+                print('synced a new root while the first real EDQUOT was held', flush=True)
             if GROWTH_RETRY:
                 # The worker has verified the prefix and is stopped in the
                 # first failed allocation. Do not send reads of the head
