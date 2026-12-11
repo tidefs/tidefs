@@ -27612,6 +27612,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, locate standalone named ublk map waits.**
+Hold the exact primary volume map during populated and sparse reads, and
+check sibling progress against an allocation hold. Keep runtime unchanged.
+
 **Clean standalone named ublk ranges release the Pool before reading the receipt.**
 For a range within one published allocation, the owner pins the receipt and
 payload positions. The reader verifies both frames and the whole allocation
