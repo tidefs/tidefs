@@ -3940,7 +3940,7 @@ pub struct PreparedLocalVolumeRead<'a> {
     read: VolumeReadPlan,
 }
 
-/// A checked standalone block result, either finished or pinned for I/O.
+/// A checked local block result, either finished or pinned for I/O.
 pub enum LocalExportBlockRead<'a> {
     Detached(PreparedLocalVolumeRead<'a>),
     Complete(Vec<u8>),
@@ -3983,7 +3983,11 @@ impl<'a> PreparedLevelZeroVolumeMap<'a> {
 impl<'a> ResolvedLevelZeroVolumeMap<'a> {
     /// No pin remains. Recheck the same import and exact current frame
     /// identities before using verified spans or verified absence.
-    pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
+    pub fn finish(
+        self,
+        runtime: &PoolRuntime,
+        defer_payload_receipt: bool,
+    ) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
         if pool.mutation_requires_reopen() || !self.map.is_current(pool) {
@@ -3995,7 +3999,9 @@ impl<'a> ResolvedLevelZeroVolumeMap<'a> {
         if !leaf.is_current(pool) {
             return Ok(None);
         }
-        self.volume.select_clean_export_spans(pool, &spans, self.within, self.len, true).map(Some)
+        self.volume
+            .select_clean_export_spans(pool, &spans, self.within, self.len, defer_payload_receipt)
+            .map(Some)
     }
 }
 
@@ -4309,7 +4315,7 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Admit one small, clean, level-zero map under the standalone owner.
+    /// Admit one small, clean, level-zero map under the local Pool owner.
     /// Unsupported geometry or an unavailable shared pin stays guarded.
     pub fn prepare_level_zero_volume_map(
         &self,

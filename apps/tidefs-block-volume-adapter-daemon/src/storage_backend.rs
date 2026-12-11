@@ -825,9 +825,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         }
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
+        use tidefs_pool_runtime::LocalExportBlockRead;
         let payload = match &self.owner {
             PoolVolumeOwner::Standalone(runtime) => 'local: {
-                use tidefs_pool_runtime::LocalExportBlockRead;
                 let mut guard = lock_standalone_media(runtime)?;
                 let admission = guard.standalone_checkpoint_admission();
                 if self.clustered_authority.is_none() {
@@ -837,7 +837,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         admission.read_stage_finished();
                         guard = lock_standalone_media(runtime)?;
                         if let Some(map) = map {
-                            if let Ok(Some(read)) = map.finish(&guard) {
+                            if let Ok(Some(read)) = map.finish(&guard, true) {
                                 match read {
                                     LocalExportBlockRead::Complete(payload) => break 'local payload,
                                     LocalExportBlockRead::Detached(plan) => {
@@ -908,7 +908,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         .map_err(map_pool_runtime_error)?
                 }
             }
-            PoolVolumeOwner::Mounted(owner) => {
+            PoolVolumeOwner::Mounted(owner) => 'mounted: {
                 if let Some(payload) = self.volume.read_pending_export_blocks(start_block, block_count)
                     .map_err(map_pool_runtime_error)?
                 {
@@ -917,7 +917,29 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         payload: Some(payload),
                     });
                 }
-                let guard = owner.borrow();
+                let mut guard = owner.borrow();
+                if let Ok(Some(map)) = self.volume.prepare_level_zero_volume_map(
+                    guard.pool_runtime(), start_block, block_count,
+                ) {
+                    drop(guard);
+                    let map = map.read();
+                    guard = owner.borrow();
+                    // Keep the mounted path's guarded payload receipt check.
+                    if let Some(map) = map {
+                        if let Ok(Some(read)) = map.finish(guard.pool_runtime(), false) {
+                            match read {
+                                LocalExportBlockRead::Complete(payload) => break 'mounted payload,
+                                LocalExportBlockRead::Detached(plan) => {
+                                    drop(guard);
+                                    if let Ok(Some(payload)) = plan.read() {
+                                        break 'mounted payload;
+                                    }
+                                    guard = owner.borrow();
+                                }
+                            }
+                        }
+                    }
+                }
                 let plan = self.volume.prepare_local_export_read(
                     guard.pool_runtime(), start_block, block_count,
                 );
