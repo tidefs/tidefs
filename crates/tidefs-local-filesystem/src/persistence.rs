@@ -2410,10 +2410,11 @@ mod prior_manifest_tests {
             ));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
-        let (staged, staged_receipt) = runtime
+        let old_stage = runtime
             .stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata)
             .unwrap()
             .unwrap();
+        let staged = old_stage.reference();
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(fs.stat("/data").unwrap(), old_inode);
         drop(fs);
@@ -2479,6 +2480,12 @@ mod prior_manifest_tests {
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
                 let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
                 let frontiers = runtime.pool().raw_member_next_records();
+                assert!(!runtime.publish_filesystem_root_replacement(&current, &old_stage)?);
+                let ready = runtime
+                    .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata)?
+                    .expect("new attempt verifies existing staged records");
+                assert_eq!(ready.reference(), staged);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
                 let location = runtime
                     .pool()
                     .raw_primary_store()
@@ -2498,13 +2505,9 @@ mod prior_manifest_tests {
 
                 // A stale capture must short-circuit even when its staged
                 // payload would fail strict verification under a live capture.
-                assert!(!runtime.publish_filesystem_root_replacement(
-                    &before,
-                    staged,
-                    &staged_receipt
-                )?);
+                assert!(!runtime.publish_filesystem_root_replacement(&before, &old_stage)?);
                 assert!(matches!(
-                    runtime.publish_filesystem_root_replacement(&current, staged, &staged_receipt),
+                    runtime.publish_filesystem_root_replacement(&current, &ready),
                     Err(tidefs_pool_runtime::PoolRuntimeError::Store(_)),
                 ));
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
@@ -2513,18 +2516,7 @@ mod prior_manifest_tests {
 
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
-                assert!(!runtime.publish_filesystem_root_replacement(
-                    &current,
-                    staged,
-                    &old_receipt
-                )?);
-                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
-                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-                assert!(runtime.publish_filesystem_root_replacement(
-                    &current,
-                    staged,
-                    &staged_receipt
-                )?);
+                assert!(runtime.publish_filesystem_root_replacement(&current, &ready)?);
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
                 owner.filesystem.state.generation = next.generation;
