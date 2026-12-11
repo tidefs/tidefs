@@ -27023,11 +27023,16 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
-**Taken — Pool cache delivery, canonical ublk auxiliary range rescue.**
-Check whether a read spanning several packed frames spends its sole
-S3 range request before reaching a frame the member cannot supply.
-Keep the one-request bound and exact receipt checks. No change to pack
-publication, mounted named volumes, or cluster grants.
+**Shipped — reserve the S3 range request for a frame that needs rescue.**
+On Linux canonical ublk, a 4 KiB direct read crossed two frames whose
+local packs were missing. The old build fetched the intact first frame
+and returned `EIO` on the damaged second frame. The fix checks the member
+at local pack misses and spends its one range request on the second
+frame. The correct reply returned all 4 KiB; the wrong frame still
+returned `EIO` and fenced the owner. The path rechecks the cut before
+returning data and does not add a second request. This is a recovery
+fix tested with a signed loopback endpoint, not a latency or gateway
+qualification.
 
 HTTP 503 from an auxiliary range GET now triggers the same five-second
 preference for verified member data as a timeout. On Linux ublk with a

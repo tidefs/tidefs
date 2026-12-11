@@ -62,24 +62,32 @@ impl AttachedVolume {
             } else if endpoint_unavailable {
                 PackReadOrder::PackThenMember
             } else {
-                PackReadOrder::PackFirst
+                PackReadOrder::PackThenMemberWithOffer
             }
         };
-        let probe = match v.read_using(offset, len, order, |p, root, q, f| {
+        let mut offer = None;
+        let probe = match v.read_using(offset, len, order, |p, root, q, f, required| {
             if root == p.cut.root {
                 if let (Some(row), Some(remote)) =
                     (p.matching_frame(q, f), &p.remote)
                 {
-                    return Err(Probe {
+                    let probe = || Probe {
                         cut: p.cut.clone(),
                         row: row.clone(),
                         remote: remote.clone(),
-                    });
+                    };
+                    if required {
+                        return Err(probe());
+                    }
+                    offer.get_or_insert_with(probe);
                 }
             }
             Ok(None)
         })? {
-            ControlFlow::Continue(bytes) => return Ok(bytes),
+            ControlFlow::Continue(bytes) => match offer {
+                Some(probe) => probe,
+                None => return Ok(bytes),
+            },
             ControlFlow::Break(probe) => probe,
         };
         let permit = Arc::new(());

@@ -270,12 +270,25 @@ fn full_mirror_readback_without_a_hold() {
     read_with_s3_reply(MirrorReadTrial::Full { hold: false });
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn one_range_rescues_later_frame_of_a_direct_read() {
+    read_with_s3_reply(MirrorReadTrial::RescueLaterFrame { valid_reply: true });
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn later_frame_refuses_wrong_signed_range() {
+    read_with_s3_reply(MirrorReadTrial::RescueLaterFrame { valid_reply: false });
+}
+
 #[derive(Clone, Copy)]
 enum MirrorReadTrial {
     HoldRange,
     UnavailableRange,
     RefusedConnection,
     MissingRange { both: bool },
+    RescueLaterFrame { valid_reply: bool },
     Full { hold: bool },
 }
 
@@ -326,6 +339,9 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     let full_gets = readbacks.clone();
     let missing_range = matches!(trial, MirrorReadTrial::MissingRange { .. });
     let both_missing = matches!(trial, MirrorReadTrial::MissingRange { both: true });
+    let later_rescue = matches!(trial, MirrorReadTrial::RescueLaterFrame { .. });
+    let range_start = Arc::new(AtomicUsize::new(0));
+    let first_start = range_start.clone();
     let restored = Arc::new(AtomicBool::new(false));
     let store_has_object = restored.clone();
     let (end, stopped) = std::sync::mpsc::channel::<()>();
@@ -424,7 +440,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                             socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                             continue;
                         }
-                    } else if first_range && !matches!(trial, MirrorReadTrial::RefusedConnection) {
+                    } else if first_range && !later_rescue && !matches!(trial, MirrorReadTrial::RefusedConnection) {
                         if matches!(trial, MirrorReadTrial::UnavailableRange) {
                             socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                         } else {
@@ -439,9 +455,17 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                         .unwrap();
                     let (lo, hi) = (lo.parse::<usize>().unwrap(), hi.parse::<usize>().unwrap());
                     assert!(hi - lo + 1 == 4096);
+                    if first_range {
+                        first_start.store(lo, Ordering::SeqCst);
+                    }
                     assert!(!matches!(trial, MirrorReadTrial::HoldRange) || stalled.is_some());
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
-                    socket.write_all(&bytes[lo..=hi]).unwrap();
+                    let body_start = if matches!(trial, MirrorReadTrial::RescueLaterFrame { valid_reply: false }) {
+                        4096
+                    } else {
+                        lo
+                    };
+                    socket.write_all(&bytes[body_start..body_start + 4096]).unwrap();
                 } else {
                     if let MirrorReadTrial::Full { hold } = trial {
                         if objects.len() == 2 {
@@ -570,6 +594,36 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     let mut healthy_range_count = None;
     if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
+    } else if let MirrorReadTrial::RescueLaterFrame { valid_reply } = trial {
+        use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
+        let payload = &expected[MAX_PAYLOAD..2 * MAX_PAYLOAD];
+        let media = OpenOptions::new().read(true).write(true).open(&member).unwrap();
+        let image = fs::read(&member).unwrap();
+        let mut offsets = image.chunks_exact(FRAME_BYTES).enumerate()
+            .filter_map(|(i, f)| (f[HEADER_BYTES..] == *payload).then_some((i * FRAME_BYTES + HEADER_BYTES) as u64));
+        let at = offsets.next().unwrap();
+        assert!(offsets.next().is_none());
+        for path in packs {
+            fs::remove_file(path).unwrap();
+        }
+        media.write_all_at(&[payload[0] ^ 0xff], at).unwrap();
+        media.sync_all().unwrap();
+        #[repr(align(4096))]
+        struct Page([u8; 4096]);
+        let mut got = Page([0; 4096]);
+        let read = direct.read_at(&mut got.0, 0);
+        media.write_all_at(&payload[..1], at).unwrap();
+        media.sync_all().unwrap();
+        let start = range_start.load(Ordering::SeqCst);
+        let count = ranges.load(Ordering::SeqCst);
+        eprintln!("cross-frame direct read: {read:?}, signed requests: {count}, first range: {start}");
+        assert_eq!((count, start), (1, 8192));
+        if valid_reply {
+            assert_eq!(read.unwrap(), got.0.len());
+            assert_eq!(got.0, expected[..4096]);
+        } else {
+            assert_eq!(read.unwrap_err().raw_os_error(), Some(libc::EIO));
+        }
     } else {
         #[repr(align(4096))]
         struct Page([u8; 4096]);
@@ -695,7 +749,14 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     }
     drop(direct);
     drop(dev);
-    stop_export(server);
+    if matches!(trial, MirrorReadTrial::RescueLaterFrame { valid_reply: false }) {
+        // The rejected frame fences the owner, including its final flush.
+        assert_eq!(ublk::terminate_export(server).code(), Some(1));
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains("final flush failed (I/O error: member storage: WriterFenced)"), "{text}");
+    } else {
+        stop_export(server);
+    }
     end.send(()).unwrap();
     proxy.join().unwrap();
     let text = fs::read_to_string(log).unwrap();

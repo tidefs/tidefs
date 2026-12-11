@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool Strings.String.
+From Stdlib Require Import Arith List Bool Strings.String.
 Import ListNotations.
 (* Reply status is not authenticity. A successful frame verifier binds the
    payload to the request's captured reference, independently of the server.
@@ -111,3 +111,37 @@ Proof. destruct member; reflexivity. Qed.
 Print Assumptions member_first_skips_open.
 Print Assumptions failed_member_preserves_pack_options.
 Print Assumptions unrelated_pack_still_first.
+
+(* The locally checked prefix can offer one optional candidate. A missing
+   piece with an eligible remote frame supersedes that offer; a missing
+   piece without one refuses the read. No prefix bytes leave this scan. *)
+Inductive piece := Local | Optional | Required | Unrecoverable.
+Inductive plan := LocalReply | Fetch (ordinal : nat) | RefuseRead.
+Fixpoint select (ordinal : nat) (preferred : plan) (pieces : list piece) : plan :=
+  match pieces with
+  | [] => preferred
+  | Local :: rest => select (S ordinal) preferred rest
+  | Optional :: rest =>
+      select (S ordinal) (match preferred with LocalReply => Fetch ordinal | _ => preferred end) rest
+  | Required :: _ => Fetch ordinal
+  | Unrecoverable :: _ => RefuseRead
+  end.
+
+Theorem required_overrides_earlier_offer first preferred prefix suffix :
+  Forall (fun p => p = Local \/ p = Optional) prefix ->
+  select first preferred (prefix ++ Required :: suffix) = Fetch (first + List.length prefix).
+Proof.
+  intros H. revert first preferred. induction H as [|p prefix [Hp|Hp] _ IH];
+    intros first preferred; simpl; try subst p; simpl; rewrite ?IH, ?Nat.add_succ_r, ?Nat.add_0_r; reflexivity.
+Qed.
+
+Theorem no_offer_can_skip_unrecoverable first preferred prefix suffix :
+  Forall (fun p => p = Local \/ p = Optional) prefix ->
+  select first preferred (prefix ++ Unrecoverable :: suffix) = RefuseRead.
+Proof.
+  intros H. revert first preferred. induction H as [|p prefix [Hp|Hp] _ IH];
+    intros first preferred; simpl; try subst p; simpl; auto.
+Qed.
+
+Print Assumptions required_overrides_earlier_offer.
+Print Assumptions no_offer_can_skip_unrecoverable.

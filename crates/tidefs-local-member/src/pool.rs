@@ -2083,6 +2083,7 @@ impl ReadOnlyVolume {
 enum PackReadOrder {
     PackFirst,
     PackThenMember,
+    PackThenMemberWithOffer,
     MemberFirst,
 }
 
@@ -2255,7 +2256,7 @@ impl AttachedVolume {
         len: usize,
         mut substitute: impl FnMut(&PackedVolume, RootStamp, u64, &crate::FrameRef) -> Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Error> {
-        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
+        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef, _| {
             Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
         };
         match self.read_using(offset, len, |_, _, _| PackReadOrder::PackFirst, with)? {
@@ -2274,6 +2275,7 @@ impl AttachedVolume {
             RootStamp,
             u64,
             &crate::FrameRef,
+            bool,
         ) -> Result<Option<Vec<u8>>, B>,
     ) -> Result<std::ops::ControlFlow<B, Vec<u8>>, Error> {
         enum Stop<B> {
@@ -2328,17 +2330,22 @@ impl AttachedVolume {
                         }
                         // A failed member read is only final if neither exact
                         // pack candidate can satisfy this request.
-                        if route == PackReadOrder::PackThenMember {
+                        if matches!(route, PackReadOrder::PackThenMember | PackReadOrder::PackThenMemberWithOffer) {
                             match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
                                 Ok(appended) => {
+                                    let appended = appended?;
+                                    if route == PackReadOrder::PackThenMemberWithOffer {
+                                        // Keep looking for a frame that actually needs the one GET.
+                                        let _ = miss(copy, stamp, q, &p.frame, false).map_err(Stop::Pending)?;
+                                    }
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(appended?);
+                                    return Ok(appended);
                                 }
                                 Err(error) => member_error = Some(error),
                             }
                         }
                         if let Some(bytes) =
-                            miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
+                            miss(copy, stamp, q, &p.frame, true).map_err(Stop::Pending)?
                         {
                             return Ok(append_piece(out, &bytes, piece)?);
                         }
