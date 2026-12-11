@@ -893,10 +893,12 @@ impl PendingTakeover {
         let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
             None
         } else {
-            // No client pins can survive this exclusive open. For a pure handoff
-            // on a healthy reclaimable member, mark both retained roots before
-            // choosing one slot strictly below the old committed frontier.
-            if layout.format != crate::MemberFormat::Reclaimable
+            // No client pins survive the exclusive open. Both retained roots
+            // must verify before a pure handoff can spend a dead prefix slot.
+            if !matches!(
+                layout.format,
+                crate::MemberFormat::Reclaimable | crate::MemberFormat::Replayable
+            )
                 || mutation_frames != 0
                 || first_free >= next
                 || next != layout.backup()
@@ -928,7 +930,8 @@ impl PendingTakeover {
             filesystem_window,
         })?;
         // Neither reservation nor port refusal may repair a descriptor.
-        if intent.is_some() && !writer.can_batch(1) {
+        let seal_allocator = allocator_slot.is_some() && layout.format == crate::MemberFormat::Replayable;
+        if (intent.is_some() || seal_allocator) && !writer.can_batch(1) {
             return Err(Error::UnsupportedBacking);
         }
         let mut intent = intent;
@@ -962,20 +965,31 @@ impl PendingTakeover {
             }
             return Ok((owner, prepared));
         }
+        // The takeover generation also consumes the abandoned writer's next
+        // logical revision. Never return an owner before both slots acknowledge it.
         let mut roots = root.roots;
-        if space.abandoned_prefix_bytes != 0 {
+        let stamp = if space.abandoned_prefix_bytes == 0 {
+            publish(&mut writer, roots)?
+        } else {
             let frontier = if allocator_slot.is_some() {
                 next
             } else {
                 next + BLOCK
             };
             let free = encode_allocator(frontier, layout)?;
-            roots.allocator =
-                writer.persist_frame(PoolTree::Allocator.key(id.pool, generation), &free)?;
-        }
-        // The takeover generation also consumes the abandoned writer's next
-        // logical revision. Never return an owner before both slots acknowledge it.
-        let stamp = publish(&mut writer, roots)?;
+            let key = PoolTree::Allocator.key(id.pool, generation);
+            if seal_allocator {
+                // Include the replacement in the same authenticated redo seal
+                // as a block checkpoint. The two carried leaves remain exact.
+                writer.reader().verify_frame(&roots.catalog)?;
+                let mut batch = writer.software_batch(1);
+                roots.allocator = batch.stage(key, &free)?;
+                batch.publish(roots)?
+            } else {
+                roots.allocator = writer.persist_frame(key, &free)?;
+                publish(&mut writer, roots)?
+            }
+        };
         writer.finish_cold_reads();
         // Descriptor readback attests sectors, not the children they reference.
         // Final verification is read-only. Never roll back a visible successor.

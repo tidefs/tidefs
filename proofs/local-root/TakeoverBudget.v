@@ -131,3 +131,15 @@ Proof.
   intros N s Bounds. assert (I : List.In s (List.seq base (first-base))) by (apply List.in_seq; lia).
   pose proof (List.find_none _ _ N s I) as M. now apply Bool.negb_false_iff in M.
 Qed.
+
+(* Replayable takeover uses the same range and mark test as reclaimable
+   takeover. A complete mark is the union of both verified retained graphs
+   under exclusive custody; seal ordering remains in RedoSeal. *)
+Theorem rescue_preserves_both_graphs reusable complete frames base first next stop older tip s :
+  rescue_slot reusable complete frames base first next stop
+    (fun p => older p || tip p) = Some s ->
+  base <= s < first /\ older s = false /\ tip s = false.
+Proof.
+  intro H. apply rescue_slot_safe in H. destruct H as (_ & _ & _ & _ & _ & B & M).
+  apply Bool.orb_false_iff in M. tauto.
+Qed.

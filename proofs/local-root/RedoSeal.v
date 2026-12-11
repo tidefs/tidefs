@@ -107,3 +107,15 @@ Theorem cut_inside_backup_preserves_prior g :
   seal_receipt false false false false false = false /\
   select g false false true false = g.
 Proof. split; reflexivity. Qed.
+
+(* The same one-row package used for a recycled takeover allocator binds
+   the physical slot and its exact bytes. Staging into a slot not marked by
+   either graph leaves every previously reachable location untouched. *)
+Theorem stage_rescue_allocator_preserves_retained
+    (read : nat -> nat) (marked : nat -> bool) s replacement :
+  marked s = false ->
+  forall p, marked p = true ->
+    (if Nat.eqb p s then replacement else read p) = read p.
+Proof.
+  intros F p T. destruct (Nat.eqb_spec p s) as [->|N]; congruence.
+Qed.
