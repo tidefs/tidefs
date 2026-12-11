@@ -11,6 +11,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
     PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationParent, RawReceiptIdentity,
+    DETACHED_MEMBER_METADATA_LIMIT,
 };
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::DeviceIoClass;
@@ -1004,7 +1005,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         // A live allocation identity does not verify its bytes. When the
         // manifest fits, reread it under the same lease as the chunks.
         let manifest = || {
-            let receipt = manifest_receipt.as_ref().filter(|receipt| receipt.payload_len <= 4096)?;
+            let receipt = manifest_receipt.as_ref().filter(|receipt| receipt.payload_len <= DETACHED_MEMBER_METADATA_LIMIT)?;
             let key = self.keyspace.scope(manifest_key);
             let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
             Some((receipt, PatchManifestRead {

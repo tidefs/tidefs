@@ -86,4 +86,10 @@ Section Write.
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
   Proof. split; [destruct version; reflexivity | apply retired_write_layout_takes_guarded_read]. Qed.
+  Definition manifest_fits (body receipt limit : nat) :=
+    (body <=? limit) && (receipt <=? 4096).
+
+  Theorem bounded_manifest_selection_keeps_receipt_cap body receipt limit :
+    manifest_fits body receipt limit = true -> body <= limit /\ receipt <= 4096.
+  Proof. unfold manifest_fits. rewrite andb_true_iff, !Nat.leb_le. auto. Qed.
 End Write.

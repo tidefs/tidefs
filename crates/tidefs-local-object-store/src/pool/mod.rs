@@ -2115,6 +2115,10 @@ fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result
     Ok(())
 }
 
+/// Largest metadata payload admitted to a detached singleton write read.
+/// The receipt cap and the combined member-read budget are separate.
+pub const DETACHED_MEMBER_METADATA_LIMIT: u64 = 8 * 1024;
+
 /// A bounded singleton manifest and its sole receipt location. Neither
 /// indexed location authorizes use until the leased reads verify both.
 pub struct PreparedMemberMetadata {
@@ -10744,7 +10748,9 @@ impl Pool {
         let member = self.devices[0].store();
         let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
         let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-        if payload.stored_len() > 4096 || copy.stored_len() > 4096 || !payload.precedes(&copy) {
+        if payload.stored_len() > DETACHED_MEMBER_METADATA_LIMIT
+            || copy.stored_len() > 4096 || !payload.precedes(&copy)
+        {
             return Ok(None);
         }
         let Some(lease) = member.lease_raw_read()? else { return Ok(None); };
@@ -10855,7 +10861,7 @@ impl Pool {
         }
         if let Some(receipt) = metadata {
             let key = receipt.object_key;
-            if receipt.payload_len > 4096
+            if receipt.payload_len > DETACHED_MEMBER_METADATA_LIMIT
                 || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
                 || receipt.epoch != self.placement_epoch
                 || self.raw_receipt_identity(IoClass::Data, key).is_none()
@@ -30088,6 +30094,29 @@ mod tests {
         assert!(plan.read(None).is_none());
         let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
         assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+    }
+
+    #[test]
+    fn speculative_manifest_payload_cap_applies_to_both_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "metadata-lease-cap", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        for len in [DETACHED_MEMBER_METADATA_LIMIT, DETACHED_MEMBER_METADATA_LIMIT + 1] {
+            let key = ObjectKey::from_name(&len.to_le_bytes());
+            let bytes = vec![0x67; len as usize];
+            let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &bytes).unwrap();
+            pool.sync_all().unwrap();
+            let initial = pool.prepare_current_member_metadata(key).unwrap();
+            if len > DETACHED_MEMBER_METADATA_LIMIT {
+                assert!(initial.is_none());
+                assert!(pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().is_none());
+                continue;
+            }
+            let (_, read) = initial.unwrap();
+            assert_eq!(read.read().unwrap(), Some((bytes.clone(), receipt.clone())));
+            let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
+            assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        }
     }
 
     #[test]

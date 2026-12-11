@@ -31,6 +31,7 @@ PEER = hashlib.shake_256(b"another attached preparation credit").digest(len(CHIL
 PREVIOUS = hashlib.shake_256(b"existing file before a bounded overwrite").digest(len(CHILD))
 LARGE_OVERWRITE = hashlib.shake_256(b"a larger file image").digest(768 << 10)
 LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_OVERWRITE))
+MANIFEST_OVERWRITES = {"overwrite-manifest-5k": 128, "overwrite-manifest-over-limit": 208}
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
@@ -54,7 +55,7 @@ EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
-OVERWRITES = ("regrow-from-zero", "overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
+OVERWRITES = (*MANIFEST_OVERWRITES, "regrow-from-zero", "overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
               "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES,
               *INTERIOR_OVERWRITES, *INTERIOR_HOLES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
@@ -66,6 +67,8 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in MANIFEST_OVERWRITES:
+        return [(160 << 10, CHILD[160 << 10:224 << 10])]
     if shape == "overwrite-data-to-hole-zero":
         return [(160 << 10, CHILD[160 << 10:256 << 10] + bytes(32 << 10))]
     if shape == "overwrite-two-holes-zero-left":
@@ -303,6 +306,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         pos = image.rfind(magic, 0, pos)
                 manifest = next(pos for pos in records(b"VFSCMAN")
                                 if int.from_bytes(image[pos + 28:pos + 36], "little") == file_size)
+                if shape in MANIFEST_OVERWRITES:
+                    rows = int.from_bytes(image[manifest + 44:manifest + 52], "little")
+                    assert rows == MANIFEST_OVERWRITES[shape], (shape, rows)
                 record = manifest
                 if manifest_gate == "chunk-receipt":
                     # Match the inode and data version of the chosen row.
@@ -347,6 +353,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 fsync(child_path, os.O_RDONLY)
             elif shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in (*LARGE_OVERWRITES, *DATA_TO_HOLE, *TWO_HOLES) else PREVIOUS
+                if shape in MANIFEST_OVERWRITES:
+                    previous = hashlib.shake_256(b"dense predecessor manifest").digest(
+                        MANIFEST_OVERWRITES[shape] * (128 << 10)
+                    )
                 if shape in TAIL_OVERWRITES:
                     previous = previous[:TAIL_SIZE]
                 if shape in (*DISJOINT_OVERWRITES, *INTERIOR_HOLES, "overwrite-hole-zero"):
@@ -620,7 +630,8 @@ if __name__ == "__main__":
             ):
                 parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
-                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
+                *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
+                "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
                 *APPENDS, "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
