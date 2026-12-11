@@ -22252,6 +22252,14 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
+**Taken — session six, separately durable witness for bounded named ublk writes.**
+Check whether a disjoint receipt witness can join the existing prepare flush,
+so the two live selector writes can share the next flush. Keep the acknowledged
+predecessor when only the prepare phase ran. Fail closed if cold recovery cannot
+establish the exact new root and receipts, even with one member unavailable.
+Check the cut and damage cases before changing the layout or write path. This
+does not claim mounted refill, detached FUSE or canonical guest block replay.
+
 **Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
 receipt births rather than writing one reclaim handoff per member on each
