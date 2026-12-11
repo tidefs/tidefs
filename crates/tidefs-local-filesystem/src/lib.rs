@@ -5203,6 +5203,17 @@ impl PoolDatasetOwner {
                     return self.sync_retaining_reclaim_queue();
                 }
                 self.store.pool_mut().sync_all()?;
+                if drain_idle_reclaim
+                    && self.store.pool().has_complete_raw_protection_mirror()
+                    && self.filesystem.deferred_rewrite_trims.is_empty()
+                {
+                    self.ensure_mutation_allowed("close mounted filesystem")?;
+                    // The selected queue already describes all outstanding work.
+                    // Leave it intact for idle reclaim after the next import.
+                    if self.pending_reclaim_queue_publication()?.is_none() {
+                        return Ok(());
+                    }
+                }
             } else {
                 self.fsync_all()?;
             }
