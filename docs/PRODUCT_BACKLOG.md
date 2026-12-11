@@ -4395,6 +4395,11 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
+**Taken — bounded empty-base FUSE preparation with policy observation (snajpagent):**
+move new and truncated file encoding outside the Pool owner while retaining
+the strict empty-predecessor lookup and live allocation gate at seal. Check
+mounted encoder overlap, sparse reopen and live claim refusal.
+
 **Bounded FUSE growth with policy observation:** a nonempty predecessor
 can prepare off-owner under the existing 512 KiB limit. In the Linux
 `tidefs-local-filesystem/full` build, root `fsync` completed while a short
