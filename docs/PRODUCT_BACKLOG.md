@@ -20012,6 +20012,31 @@ cases and six byte-exact source-slice arms. Median extract and sync was
 27.032 s versus 1.185 s on OpenZFS. Integrated run SHA-256:
 `fc063e35f0f4c00d8c1126789c3a4e642754ed9983387c9b3e7c543c2ead2a0c`.
 
+The shipped `tidefs/tidefs@0b79bdad6e4c3c70ba1ccde54ffb0a9efc552c7b`
+package installed into a fresh Nix profile on Linux `7.0.0-44-generic` and
+repeated all five mirror read faults. Each returned `EIO` and recovered
+exact bytes after restoring both members, including after cold reopen.
+On that same install, the underwidth FUSE root close, local ublk clean
+flush and serving queue loss, clean mirror receipt, three-voter FUSE
+minority, and RXE ublk source return and minority all passed. These were
+single fixture runs on virtual media and software RXE, not physical-media
+or cluster performance qualification.
+
+Both 256 MiB singleton loop-member FUSE profiles still failed refill.
+Strict and Writeback each reached 257,687,552 bytes and 61 complete files
+on pass one, then only 3,145,728 bytes and no complete file after truncate.
+A separate one-pair mirror source-slice check took 29.493 s to extract and
+sync versus 1.280 s on OpenZFS. It checked the bytes but does not qualify
+sustained performance. Refill and comparable performance remain open.
+
+| Shipped evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `9e96cda122a90c5d4a91ff75800ecad07cfd137bcfc3fb5d937c354ba76dbf60` |
+| Package install log | `45d8c16bc85d49dfa774c2fd5a2083d1685a10730ef7eab4585f9b958a09bebd` |
+| Mirror read fault and timing log | `3fb1ec18cd2eccfff83331a87c8f33f18d81d9ed538170fbff1e8e2496ddc2a8` |
+| Combined carrier and refill log | `2879919ee9f1884dee180ca87adc98812a052ba11516294005cacfbf953980e2` |
+| Carrier and refill log digest set | `6ebc7cca85953ff60dafc94e8ed00b709d3070df50d5a2c9857f5189a6b827ab` |
+
 **Buffered read attribution.** On installed `tidefs/tidefs@a2e486ead003`,
 both cache arms matched the oracle on both passes and exported cleanly.
 On the second content pass, each arm sent 4,828 `FUSE_READ` requests.
