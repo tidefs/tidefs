@@ -20146,6 +20146,29 @@ Session three will combine bounded-width inventory encoding with the
 private refill planner and check real selector cuts. Session five retains
 the mounted publication closure and sustained and pinned-copy trials.
 
+**Private handoff — charge both banks using the same compact row width.**
+`a9d3bf1a3` sizes offset and length by the member bound. Birth stays eight
+bytes, so crossing a birth boundary cannot widen rows quoted for the
+second bank. Decode preserves the authenticated stored width and the
+existing range, ordering, and selector checks. A 256 MiB member now
+charges 57 bytes per row instead of 65. The append reserve is unchanged.
+
+The Linux loop tests passed both inventory-move selector cuts, exact
+one-publication, paired refill and 32 raw checkpoint tests. Release
+all-targets and the compact sizing and selector models passed. This
+private build has no superseded-format reader; use fresh test members.
+The captured layout fits in replay with the smaller charge, but the live
+layout may change. The next check is the sustained and pinned-copy runs
+combined with the mounted owner's authenticated metadata retirement.
+
+The session-five handoff is
+`~/tidefs-session-handoffs/refill-compact-bank-a9d3bf1a3.bundle`, based on
+`aa2ebee48` (SHA-256
+`f06a5656ca947cb10af737f29c96fa91faf9d57595bfb8c98443cb1b76938557`).
+The raw QA log SHA-256 is
+`0f10b349c11ffe4b782cce778b879b893775e07e92b6ecfb7f7f1146a3363b41`.
+The code is not on `master` and does not qualify near-full reuse.
+
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
 historical nominations. The private mounted variant also tries the existing
