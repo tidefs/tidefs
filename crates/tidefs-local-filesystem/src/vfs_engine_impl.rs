@@ -3291,11 +3291,19 @@ impl VfsLocalFileSystem {
 fn mounted_canonical_verifier_report(fs: &mut PoolDatasetOwner) -> OnlineVerifierReport {
     let dataset_id = DatasetId::from_bytes(fs.filesystem.mounted_dataset_id);
     let root_authentication_key = fs.filesystem.root_authentication_key;
-    match crate::recovery::verify_online_canonical_dataset(
-        &mut fs.store,
-        dataset_id,
-        root_authentication_key,
-    ) {
+    let verified = fs
+        .store
+        .pool()
+        .verify_live_canonical_receipt_selectors()
+        .map_err(FileSystemError::from)
+        .and_then(|()| {
+            crate::recovery::verify_online_canonical_dataset(
+                &mut fs.store,
+                dataset_id,
+                root_authentication_key,
+            )
+        });
+    match verified {
         Ok(report) => report,
         Err(err) => {
             let mut report = OnlineVerifierReport::empty();

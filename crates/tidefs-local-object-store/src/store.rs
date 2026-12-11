@@ -10653,18 +10653,22 @@ impl LocalObjectStore {
 
     /// Check the live receipt selector before a Pool-level retirement uses
     /// evidence from both members, including the member not being moved.
-    pub(crate) fn verify_live_checkpoint_receipt_selector(&mut self) -> Result<()> {
+    /// Read all three raw receipt choices without repairing or fencing the Store.
+    pub(crate) fn verify_raw_receipt_selector(&self) -> Result<()> {
         let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
             reason: "raw canonical member selection unavailable",
         })?;
         selection.verify_checkpoint_predecessor(&self.current_file, &self.root)
-            .inspect_err(|error| {
-                if matches!(error, StoreError::InvalidOptions {
-                    reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
-                }) {
-                    self.fence_raw_checkpoint_predecessor();
-                }
-            })
+    }
+
+    pub(crate) fn verify_live_checkpoint_receipt_selector(&mut self) -> Result<()> {
+        self.verify_raw_receipt_selector().inspect_err(|error| {
+            if matches!(error, StoreError::InvalidOptions {
+                reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+            }) {
+                self.fence_raw_checkpoint_predecessor();
+            }
+        })
     }
 
     fn fence_raw_checkpoint_predecessor(&mut self) {

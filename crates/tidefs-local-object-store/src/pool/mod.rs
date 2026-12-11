@@ -11544,6 +11544,17 @@ impl Pool {
             .map(|result| result.map(|(bytes, receipt)| ((bytes, None), receipt)))
     }
 
+    /// Verify fresh selector bytes on each attached direct raw Data member.
+    /// A live inspection must not adopt a new choice or repair any copy.
+    pub fn verify_live_canonical_receipt_selectors(&self) -> Result<()> {
+        for &idx in self.class_map.get(IoClass::Data) {
+            if let Some(store) = self.devices[idx].single_raw_receipt_store() {
+                store.verify_raw_receipt_selector()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Cold composition read. An incomplete ordinary raw roster decision is
     /// the only exception to strict current selection. Reopen never uses an
     /// arbitrary receipt from the append history or chooses by generation alone.
