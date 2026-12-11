@@ -21436,10 +21436,29 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
-**Taken — live-packs delivery agent, stop during auxiliary S3 transfer.**
-Make graceful canonical ublk shutdown drain the local owner without waiting
-for a stalled optional mirror PUT or GET. Exercise both real transport waits
-and separately check local live and snapshot recovery without the endpoint.
+**Shipped — stop the optional S3 transfer when the ublk owner drains.**
+After the local carrier drains, the auxiliary worker stops and reaps its
+own curl child instead of waiting for a stalled mirror request. Stop gives
+no upload credit, sends no follow-up GET for an abandoned PUT, and makes
+no claim about whether the server stored that PUT. The local recovery
+contract and foreground range fallback are unchanged.
+
+On Linux `7.0.0-44-generic`, a held PUT delayed the previous CLI by
+24.087 seconds and still triggered a GET. A held GET delayed it by 12.051
+seconds. The integrated build stopped in 0.169 seconds in both cases. It
+had already accepted another synced write on the original attachment
+while the transfer was held. It reaped curl and retired the local auxiliary
+pack, with no remote byte credit. With the endpoint stopped, separate
+cold attaches verified live and snapshot bytes; the sibling stayed open.
+Ten Linux carrier cases, seven focused Rust tests and the Rocq live-pack
+suite passed. These are service shutdown measurements, not write parity.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, `252e8376fb3d` | `65bd0d6fedd25f2d43959223000fc7048ba0dfbdccdf5d72686a70f739e47240` |
+| Old carrier, held PUT | `049ed0c4d799a427f0899dfbf4cea5c08daf7eeae22020c4fe39957a1a1f85e0` |
+| Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
+| Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
 **Shipped — retry every failed auxiliary S3 pack on the installed cut.**
 The worker records the starting ordinal of each failed upload, bounded by
