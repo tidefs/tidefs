@@ -471,6 +471,15 @@ impl<const CAP: usize> DirtyExtentScheduler<CAP> {
         &mut self,
         outcome: PosixFilesystemAdapterWriteStagingOutcome,
     ) -> Result<u64, DirtyExtentSchedulerError> {
+        self.submit_dirty_extent_with_fingerprint(outcome, || outcome.content_hash64)
+    }
+
+    /// Compute the staging fingerprint only if the range receives a slot.
+    pub(crate) fn submit_dirty_extent_with_fingerprint(
+        &mut self,
+        mut outcome: PosixFilesystemAdapterWriteStagingOutcome,
+        fingerprint: impl FnOnce() -> u64,
+    ) -> Result<u64, DirtyExtentSchedulerError> {
         if self.is_full() {
             return Err(DirtyExtentSchedulerError::Full);
         }
@@ -484,6 +493,7 @@ impl<const CAP: usize> DirtyExtentScheduler<CAP> {
             .checked_add(1)
             .ok_or(DirtyExtentSchedulerError::OutOfWorkItemIds)?;
 
+        outcome.content_hash64 = fingerprint();
         self.items[self.len] =
             PosixFilesystemAdapterDirtyExtentWorkItem::from_staging_outcome(work_item_id, outcome);
         self.len += 1;
@@ -1844,6 +1854,35 @@ mod writeback_tests {
             Err(DirtyExtentSchedulerError::Full)
         );
         assert_eq!(scheduler.len(), 1);
+    }
+
+    #[test]
+    fn dirty_extent_scheduler_materializes_only_the_admitted_fingerprint() {
+        let mut scheduler = DirtyExtentScheduler::<1>::new();
+        let outcome = staging_outcome(1, 0, 4096);
+        assert_eq!(
+            scheduler.submit_dirty_extent_with_fingerprint(outcome, || 0x1234),
+            Ok(1),
+        );
+        assert_eq!(scheduler.as_slice()[0].content_hash64, 0x1234);
+        assert_eq!(
+            scheduler.submit_dirty_extent_with_fingerprint(outcome, || panic!("queue is full")),
+            Err(DirtyExtentSchedulerError::Full),
+        );
+        assert_eq!(scheduler.as_slice()[0].content_hash64, 0x1234);
+
+        let mut scheduler = DirtyExtentScheduler::<1>::new();
+        let overflow = staging_outcome(1, u64::MAX, 4096);
+        assert_eq!(
+            scheduler.submit_dirty_extent_with_fingerprint(overflow, || panic!("invalid range")),
+            Err(DirtyExtentSchedulerError::InvalidRange),
+        );
+        scheduler.next_work_item_id = u64::MAX;
+        assert_eq!(
+            scheduler.submit_dirty_extent_with_fingerprint(outcome, || panic!("IDs exhausted")),
+            Err(DirtyExtentSchedulerError::OutOfWorkItemIds),
+        );
+        assert!(scheduler.is_empty());
     }
 
     #[test]
