@@ -22338,11 +22338,26 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
-**Taken — session three, initialized Store readback scratch.** Test
-retaining already initialized storage across ordinary raw publication
-batches. Decode only the exact length overwritten by a successful
-positioned read, never a previous batch or a partially read range.
-Keep verification, barrier ordering, and existing capacity policy.
+**Not shipped — initialized Store readback scratch.** The private
+candidate retained initialized storage but exposed only the prefix
+filled by a successful exact read. Barrier order and integrity checks
+were unchanged. Fifteen Store tests passed, including a real short
+positioned read followed by a successful retry. Rocq checked the
+visibility model, not the Rust or device. Strict and Writeback mounts
+recovered exact data, metadata, ACLs and a guard after owner kill.
+
+Against `3e2ef6b52` in three rotating 104 MiB two-copy runs, median first
+copy was 0.534 s for TideFS, 0.520 s for the candidate and 0.286 s for
+OpenZFS. Median two-copy throughput was 140.5, 141.9 and 109.1 MiB/s.
+Three further alternating TideFS pairs reversed both medians: first
+copy 0.517 s vs. 0.537 s and throughput 143.2 vs. 142.0 MiB/s. First-copy
+spread exceeded 36% on each arm in the repeat. This did not establish a
+repeatable gain, so the runtime stays off `master`. No power cuts.
+
+The first-copy profile still points to record hashing and copies. Do
+not remove post-barrier checks to chase this gap. Logs, patch and scripts:
+`~/tidefs-session-handoffs/store-readback-scratch-20261211/linux-store-readback-scratch.tar.gz`
+(SHA-256 `0912c8131e50ed2b826c8f2e66289b83f63f2506477098891ad9b9ce88fe9c30`).
 
 **Shipped — skip dirty staging fingerprints when the FUSE scheduler
 refuses the entry.** A full queue, out-of-range extent or exhausted
