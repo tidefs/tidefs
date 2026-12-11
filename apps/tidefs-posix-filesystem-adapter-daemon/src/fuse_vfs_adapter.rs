@@ -11961,13 +11961,33 @@ mod tests {
             .dispatch_opendir(&ctx, root.get())
             .expect("open root for readdirplus");
         let directory_fh = directory.dh_id.get();
-        let (entries, _) = fixture
+        let (pairs, _) = fixture
             .adapter
             .dispatch_readdirplus(&ctx, root.get(), directory_fh, 0)
             .expect("enumerate post-snapshot file");
-        assert!(entries
+        assert!(pairs
             .iter()
             .any(|(entry, _)| entry.inode_id.get() == enumerated_ino));
+        // Enumeration alone does not publish any kernel observations. Send
+        // the page and forget the child's lookup reference so only the
+        // delivered observation can account for it during rollback.
+        struct Sender;
+        impl fuser::ReplySender for Sender {
+            fn send(&self, _: &[std::io::IoSlice<'_>]) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut reply = ReplyDirectoryPlus::new(1, Sender, 4096);
+        let mut entries: Vec<_> = pairs.iter().map(|(entry, _)| entry.clone()).collect();
+        for entry in &mut entries[2..] {
+            entry.cookie -= DIRECTORY_DOT_COUNT;
+        }
+        let emitted = fixture.adapter.pack_readdirplus(0, &entries, 2, &mut reply, |id| {
+            Ok(pairs.iter().find(|(_, attr)| attr.inode_id == id).unwrap().1)
+        }).expect("pack full directory page");
+        assert_eq!(emitted, entries.len());
+        fixture.adapter.finish_readdirplus_reply(&ctx, root.get(), &entries, reply);
+        assert!(fixture.adapter.dispatch_forget(enumerated_ino, 1));
         fixture
             .adapter
             .dispatch_releasedir(directory_fh)
