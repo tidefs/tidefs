@@ -9539,6 +9539,14 @@ media observations, allocation identity, fallible range checks and the
 existing path for unwritten or multiple entries. This builds the same map;
 it does not change raw extent reuse or its wire representation.
 
+**Taken — session eight, reuse typed rows of the staged filesystem manifest.**
+The last 1,024-file window of the real Linux prefix spent about 4.4 s of
+owner CPU in manifest decoding, including the freshly read predecessor
+and the locally encoded successor. Keep the strict predecessor read and
+decoder, the exact signed/staged byte comparison, and the duplicate-key
+and changed-object checks. Test indexing the rows that produced those
+exact successor bytes rather than allocating and parsing them again.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
