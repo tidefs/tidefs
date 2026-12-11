@@ -21,12 +21,27 @@ pub(crate) struct Grant {
     pub final_read: ReplacementReadCredit,
 }
 
-pub(crate) struct StagedChunkMove {
-    pub inode: InodeRecord,
+pub(crate) struct StagedChunkMove<'a> {
+    captured: &'a FilesystemRootReplacement,
+    source: DatasetRootRef,
+    predecessor: PredecessorRows,
+    evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
+    inode: InodeRecord,
     pub old_key: ObjectKey,
     pub old_receipt: PlacementReceipt,
     pub new_key: ObjectKey,
     pub new_receipt: PlacementReceipt,
+}
+
+/// Bounded authenticated rows needed for one successor. Snapshot records
+/// are the only inherited bodies whose keys must change with the transaction.
+struct PredecessorRows {
+    root: RootCommitRecord,
+    superblock: SuperblockRecord,
+    auth: RootAuthenticationKey,
+    entries: Vec<TransactionManifestEntry>,
+    file_span: std::ops::Range<usize>,
+    snapshots: Vec<(usize, Vec<u8>, Vec<u8>)>,
 }
 
 /// A read-only view of the selected source. The transport takes a pin for
@@ -43,6 +58,7 @@ pub(crate) struct PreparedChunkMove<'a> {
     captured: &'a FilesystemRootReplacement,
     source: DatasetRootRef,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
+    predecessor: PredecessorRows,
     layout: ContentManifestObject,
     old_key: ObjectKey,
     old_receipt: PlacementReceipt,
@@ -68,7 +84,7 @@ impl<'a> ExactChunkSource<'a> {
         grant: &mut Grant,
         cancelled: &AtomicBool,
     ) -> Result<PreparedChunkMove<'a>> {
-        use TransactionManifestObjectRole::{TransactionInode, VersionedContent, VersionedContentChunk};
+        use TransactionManifestObjectRole::*;
 
         let Self { captured, source, transport } = self;
         let (inode, inode_key) = source_inode;
@@ -101,7 +117,7 @@ impl<'a> ExactChunkSource<'a> {
             }
             read(key, true).map(|row| Some(row.0))
         })?;
-        decode_candidate_superblock(&root, &superblock)?;
+        let superblock = decode_candidate_superblock(&root, &superblock)?;
         let signed_row = |key, role| {
             signed.entries.iter().find(|row| row.object_key == key && row.role == role)
                 .ok_or_else(|| refuse("source row missing from signed rebake predecessor"))
@@ -135,20 +151,62 @@ impl<'a> ExactChunkSource<'a> {
         }
         let (decoded, _) = try_validate_chunk_bytes_with_get(inode.inode_id, row, &raw, |_| Ok(None))?
             .ok_or_else(|| refuse("rebake source chunk is not an exact direct frame"))?;
+        // A nonempty file has a standalone inode row. The signed layout
+        // must account for its entire adjacent content span, in wire order.
+        let inode_position = signed.entries.iter().position(|row| row.object_key == inode_key)
+            .ok_or_else(|| refuse("source inode missing from signed rows"))?;
+        let chunks = layout.chunks.iter().filter(|row| !row.is_hole());
+        let start = inode_position.checked_sub(1 + chunks.clone().count())
+            .ok_or_else(|| refuse("rebake source file span is incomplete"))?;
+        let file_span = start..inode_position + 1;
+        let span = &signed.entries[file_span.clone()];
+        if span[0].role != VersionedContent || span[0].object_key != layout_key
+            || chunks.zip(&span[1..span.len() - 1]).any(|(chunk, row)| {
+                row.role != VersionedContentChunk || row.checksum != chunk.checksum
+                    || row.object_key != keyspace.content_chunk(inode.inode_id, chunk.data_version, chunk.chunk_index)
+            })
+        {
+            return Err(refuse("rebake source file span differs from the signed layout"));
+        }
+        let mut snapshots = Vec::new();
+        for (index, row) in signed.entries.iter().enumerate() {
+            match row.role {
+                TransactionSuperblock if row.object_key != keyspace.transaction_superblock(root.transaction_id)
+                    || row.checksum != root.superblock_checksum => {
+                    return Err(refuse("rebake superblock row differs from the authenticated root"));
+                }
+                TransactionSnapshotCatalogEntry => {
+                    let (bytes, _) = read(row.object_key, true)?;
+                    if checksum64(&bytes) != row.checksum {
+                        return Err(refuse("rebake snapshot checksum differs from signed rows"));
+                    }
+                    let snapshot = decode_snapshot_record(&bytes)?;
+                    if row.object_key != keyspace.transaction_snapshot(root.transaction_id, &snapshot.name) {
+                        return Err(refuse("rebake snapshot key differs from the authenticated transaction"));
+                    }
+                    snapshots.push((index, snapshot.name, bytes));
+                }
+                _ => {}
+            }
+        }
+        if !signed.entries.iter().any(|row| row.role == TransactionSuperblock) {
+            return Err(refuse("rebake superblock row missing from signed rows"));
+        }
+        let predecessor = PredecessorRows { root, superblock, auth, entries: signed.entries, file_span, snapshots };
         let mut next = inode.clone();
         next.data_version = next.data_version.checked_add(1)
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
         Ok(PreparedChunkMove {
-            captured, source, evidence, layout, old_key, old_receipt: receipt, encoded,
+            captured, source, evidence, predecessor, layout, old_key, old_receipt: receipt, encoded,
             inode: next, chunk_index,
         })
     }
 }
 
-impl PreparedChunkMove<'_> {
-    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
-        let Self { captured, source, evidence, mut layout, old_key, old_receipt, encoded,
+impl<'a> PreparedChunkMove<'a> {
+    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove<'a>> {
+        let Self { captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
         if runtime.filesystem_replacement_source(captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
@@ -161,18 +219,94 @@ impl PreparedChunkMove<'_> {
         let row_index = layout.chunks.iter().position(|row| row.chunk_index == chunk_index).expect("verified source row");
         layout.data_version = inode.data_version;
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
+        let mut layout_checksum = None;
         let receipts = runtime.stage_filesystem_replacement_with_parent(
             captured, (new_key, &encoded), layout_key, |leaf| {
                 let row = &mut layout.chunks[row_index];
                 row.data_version = inode.data_version;
                 row.checksum = leaf.checksum;
                 row.placement_receipt_generation = leaf.generation;
-                encode_content_manifest_sparse(&layout)
+                let bytes = encode_content_manifest_sparse(&layout);
+                layout_checksum = Some(checksum64(&bytes));
+                bytes
             },
         )?.ok_or_else(|| refuse("rebake dependencies could not be staged"))?;
         let mut receipts = receipts.into_iter();
         let new_receipt = receipts.next().expect("batch contains its leaf");
-        Ok(StagedChunkMove { inode, old_key, old_receipt, new_key, new_receipt })
+        // The layout ordering is unchanged. Replace the two moved keys
+        // only after the combined chunk and layout batch sealed.
+        let entries = &mut predecessor.entries[predecessor.file_span.clone()];
+        entries[0].object_key = layout_key;
+        entries[0].checksum = layout_checksum.expect("staged layout was encoded");
+        let moved = entries[1..].iter_mut().find(|row| row.object_key == old_key).expect("signed moved chunk");
+        moved.object_key = new_key;
+        moved.checksum = layout.chunks[row_index].checksum;
+        Ok(StagedChunkMove { captured, source, predecessor, evidence, inode, old_key, old_receipt, new_key, new_receipt })
+    }
+}
+
+impl StagedChunkMove<'_> {
+    pub(crate) fn inode(&self) -> &InodeRecord {
+        &self.inode
+    }
+
+    pub(crate) fn first_transaction(&self) -> Result<u64> {
+        next_mounted_commit_transaction_id(self.successor_generation()?, &self.predecessor.root.summary())
+    }
+
+    fn successor_generation(&self) -> Result<u64> {
+        self.predecessor.root.generation.checked_add(1)
+            .ok_or_else(|| refuse("rebake filesystem generation exhausted"))
+    }
+
+    pub(crate) fn encode_successor(
+        &self, runtime: &PoolRuntime, transaction_id: u64,
+    ) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
+        if runtime.filesystem_replacement_source(self.captured) != Some(self.source) {
+            return Err(refuse("rebake source capture is stale or foreign"));
+        }
+        if !exact_births_current(runtime.pool(), &self.evidence) {
+            return Err(refuse("rebake source records changed before successor encoding"));
+        }
+        let first = self.first_transaction()?;
+        if transaction_id < first || root_slot_for_transaction(transaction_id) != root_slot_for_transaction(first) {
+            return Err(refuse("rebake successor does not advance the exact transaction slot"));
+        }
+        let generation = self.successor_generation()?;
+        let keyspace = FilesystemObjectKeyspace::new(self.source.dataset_id);
+        let prior = &self.predecessor;
+        let mut entries = prior.entries.clone();
+        let mut superblock = prior.superblock.clone();
+        superblock.generation = generation;
+        let superblock_bytes = encode_superblock(&superblock);
+        let superblock_checksum = checksum64(&superblock_bytes);
+        let superblock_key = keyspace.transaction_superblock(transaction_id);
+        let superblock_row = entries.iter_mut().find(|row| row.role == TransactionManifestObjectRole::TransactionSuperblock)
+            .expect("authenticated superblock row");
+        superblock_row.object_key = superblock_key;
+        superblock_row.checksum = superblock_checksum;
+        let inode_key = keyspace.transaction_inode(transaction_id, self.inode.inode_id);
+        let inode_bytes = try_encode_inode(&self.inode)?;
+        let inode_row = &mut entries[prior.file_span.end - 1];
+        inode_row.object_key = inode_key;
+        inode_row.checksum = checksum64(&inode_bytes);
+        let mut pending = vec![(inode_key, inode_bytes)];
+        for (position, name, bytes) in &prior.snapshots {
+            let key = keyspace.transaction_snapshot(transaction_id, name);
+            entries[*position].object_key = key;
+            pending.push((key, bytes.clone()));
+        }
+        let manifest_entry_count = entries.len() as u64;
+        let manifest = encode_transaction_manifest(&TransactionManifestRecord { transaction_id, generation, entries });
+        let root = sign_root_commit(&RootCommitRecord {
+            slot: root_slot_for_transaction(transaction_id), transaction_id, generation,
+            next_inode_id: superblock.next_inode_id, inode_count: superblock.inode_count,
+            superblock_checksum, manifest_checksum: checksum64(&manifest), manifest_entry_count,
+            root_authentication: Some(root_authentication_record_for_bytes(&superblock_bytes, Some(&manifest))),
+        }, prior.auth)?;
+        pending.push((superblock_key, superblock_bytes));
+        pending.push((keyspace.transaction_manifest(transaction_id), manifest));
+        Ok((root, pending))
     }
 }
 

@@ -83,3 +83,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions layout_receipt_available_only_after_full_seal.
 Print Assumptions uncertain_batch_cannot_certify_existing_receipts.
+
+(* The ordered predecessor rows are split at the authenticated file span.
+   Once the span matches, the encoder replaces only that span. The other
+   replacements (superblock and snapshot keys) are separately derived from
+   the same authenticated envelope. This does not model the Rust decoder. *)
+Definition replace_span (current matches : bool) (prefix delta suffix : list nat) :=
+  if andb current matches then Some (prefix ++ delta ++ suffix) else None.
+
+Theorem authenticated_delta_preserves_other_rows current matches prefix delta suffix next :
+  replace_span current matches prefix delta suffix = Some next ->
+  current = true /\ matches = true /\ next = prefix ++ delta ++ suffix.
+Proof.
+  destruct current, matches; cbn [replace_span andb]; try discriminate.
+  intros [= <-]. now repeat split.
+Qed.
+
+Print Assumptions authenticated_delta_preserves_other_rows.

@@ -515,9 +515,6 @@ pub(crate) enum TransactionIdentity {
     /// A snapshot or foreground commit may skip keys left by interrupted staging.
     VacantSnapshotSource(u64),
     VacantRingSuccessor(u64),
-    /// A serial rebake attempt names one identity. Its caller owns any retry.
-    #[cfg(test)]
-    ExactRebakeSuccessor(u64),
 }
 
 /// Persist filesystem transaction objects, then publish the authenticated
@@ -886,10 +883,8 @@ fn stage_state_with_pool_at_transaction(
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride) = match identity {
-        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), Some(1)),
-        TransactionIdentity::VacantRingSuccessor(id) => (id, Some(FILESYSTEM_ROOT_SLOT_COUNT)),
-        #[cfg(test)]
-        TransactionIdentity::ExactRebakeSuccessor(id) => (id, None),
+        TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1),
+        TransactionIdentity::VacantRingSuccessor(id) => (id, FILESYSTEM_ROOT_SLOT_COUNT),
     };
     if transaction_id < minimum {
         return Err(FileSystemError::CorruptState {
@@ -923,10 +918,6 @@ fn stage_state_with_pool_at_transaction(
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
         if !batch.transaction_keys_are_vacant()? {
-            let stride = stride.ok_or(FileSystemError::Unsupported {
-                operation: "stage exact filesystem transaction",
-                reason: "transaction identity is occupied",
-            })?;
             transaction_id =
                 transaction_id
                     .checked_add(stride)
@@ -2237,13 +2228,12 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
-            select_and_install_file, ExactChunkSource, Grant, StagedChunkMove, Validated,
+            select_and_install_file, ExactChunkSource, Grant, Validated,
             ValidationSlot,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
         use crate::recovery::{
-            load_canonical_committed_state_for_dataset,
             load_state_from_transaction_pool_for_dataset,
         };
         use crate::{
@@ -2320,13 +2310,11 @@ mod prior_manifest_tests {
         fs.sync_all().unwrap();
         fs.create_snapshot("hold").unwrap();
         let keyspace = FilesystemObjectKeyspace::new(id);
-        let (mut candidate, old_root) =
-            load_canonical_committed_state_for_dataset(fs.pool_runtime(), id, auth).unwrap();
         let old_inode = fs.stat("/data").unwrap();
         let inode = old_inode.inode_id;
         let old_reference = *fs.pool_runtime().dataset_root(id).unwrap();
         let snapshot_id = crate::snapshot::snapshot_record_dataset_id_for_dataset(
-            candidate.snapshots.values().next().unwrap(),
+            fs.filesystem.state.snapshots.values().next().unwrap(),
             id,
         );
         let snapshot = fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap();
@@ -2348,14 +2336,14 @@ mod prior_manifest_tests {
         let neighbor = data.next().expect("inherited chunk");
         assert_ne!(source.chunk_index, 0, "the fixture starts with a hole");
         let inherited_chunk = keyspace.content_chunk(inode, neighbor.data_version, neighbor.chunk_index);
-        let inherited_directory = *candidate.committed_directory_keys.values().next()
+        let inherited_directory = *fs.filesystem.state.committed_directory_keys.values().next()
             .expect("an inherited directory");
-        let inode_key = candidate.committed_inode_keys[&inode];
+        let inode_key = fs.filesystem.state.committed_inode_keys[&inode];
         let source_key = keyspace.content_chunk(inode, source.data_version, source.chunk_index);
         let runtime = fs.pool_runtime_mut("stage serial rebake fixture").unwrap();
         let source_location = runtime.pool().raw_primary_store().location_of(source_key).unwrap();
         let credit = Grant {
-            metadata: ReplacementReadCredit { reads: 5, bytes: 32 << 10 },
+            metadata: ReplacementReadCredit { reads: 6, bytes: 32 << 10 },
             content: ReplacementReadCredit { reads: 1, bytes: source_location.payload_len },
             control: ReplacementReadCredit { reads: 32, bytes: 32 << 10 },
             final_read: ReplacementReadCredit::default(),
@@ -2557,8 +2545,10 @@ mod prior_manifest_tests {
             return;
         }
         eprintln!("signed-rebake-source: stage begin");
-        let StagedChunkMove { inode: new_inode, old_key, old_receipt, new_key, new_receipt } =
-            prepared.seal(runtime).unwrap();
+        let moved_chunk = prepared.seal(runtime).unwrap();
+        let new_inode = moved_chunk.inode().clone();
+        let (old_key, old_receipt) = (moved_chunk.old_key, moved_chunk.old_receipt.clone());
+        let (new_key, new_receipt) = (moved_chunk.new_key, moved_chunk.new_receipt.clone());
         eprintln!("signed-rebake-source: stage end");
         assert_eq!(grant.content, ReplacementReadCredit::default());
         assert_eq!(grant.metadata.reads, 0);
@@ -2582,57 +2572,30 @@ mod prior_manifest_tests {
         exact_inode.data_version += 1;
         assert_eq!(new_inode, exact_inode);
 
-        // Prepare the signed graph from committed state, leaving the live owner unchanged.
-        candidate.generation = old_root.generation + 1;
-        std::sync::Arc::make_mut(&mut candidate.inodes).insert(inode, new_inode.clone());
-        candidate.dirty_inodes.insert(inode);
-        candidate.dirty_content.insert(inode);
-        let (prior, _) = load_authenticated_runtime_manifest(runtime, id, auth).unwrap();
-        let tx =
-            next_mounted_commit_transaction_id(candidate.generation, &old_root.summary()).unwrap();
+        let tx = moved_chunk.first_transaction().unwrap();
         let occupied = keyspace.transaction_superblock(tx);
         let earlier = b"earlier interrupted filesystem transaction".to_vec();
-        runtime
-            .pool_mut()
-            .put_prepublication_metadata_batch(&[(occupied, earlier.clone())])
-            .unwrap();
+        runtime.pool_mut().put_prepublication_metadata_batch(&[(occupied, earlier.clone())]).unwrap();
         let before_refusal = runtime.pool().raw_member_next_records();
-        assert!(matches!(
-            stage_state_with_pool_at_transaction(
-                runtime.pool(),
-                &candidate,
-                TransactionIdentity::ExactRebakeSuccessor(tx),
-                auth,
-                Some(&prior),
-                None,
-                false,
-            ),
-            Err(FileSystemError::Unsupported {
-                operation: "stage exact filesystem transaction",
-                reason: "transaction identity is occupied",
-            })
-        ));
+        assert!(matches!(moved_chunk.encode_successor(runtime, tx + 1),
+            Err(FileSystemError::CorruptState { reason: "rebake successor does not advance the exact transaction slot" })));
+        let (_, collided) = moved_chunk.encode_successor(runtime, tx).unwrap();
+        assert!(!runtime.pool().prepublication_metadata_keys_are_vacant(collided.iter().map(|(key, _)| *key)).unwrap());
         assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-        assert_eq!(
-            get_pool_transaction_metadata(runtime.pool(), occupied).unwrap(),
-            Some(earlier)
-        );
+        assert_eq!(get_pool_transaction_metadata(runtime.pool(), occupied).unwrap(), Some(earlier));
 
-        // The owner starts a new attempt explicitly; the encoder cannot skip.
+        // The fixture explicitly supplies another identity, not an inline
+        // search in the signer. Publication still verifies exact vacancy.
         let tx = tx.checked_add(FILESYSTEM_ROOT_SLOT_COUNT).unwrap();
-        let (prepared, pending) = stage_state_with_pool_at_transaction(
-            runtime.pool(),
-            &candidate,
-            TransactionIdentity::ExactRebakeSuccessor(tx),
-            auth,
-            Some(&prior),
-            None,
-            false,
-        )
-        .unwrap();
-        let next = prepared.signed;
+        let reads_before = runtime.pool().stats().total_read_ops;
+        eprintln!("signed-rebake-source: successor encode begin");
+        let (next, pending) = moved_chunk.encode_successor(runtime, tx).unwrap();
+        eprintln!("signed-rebake-source: successor encode end");
+        assert_eq!(runtime.pool().stats().total_read_ops, reads_before);
+        assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
         assert_eq!(next.transaction_id, tx);
+        assert!(runtime.pool().prepublication_metadata_keys_are_vacant(pending.iter().map(|(key, _)| *key)).unwrap());
         let bytes = encode_root_commit(&next);
         let metadata: Vec<_> = pending
             .iter()
