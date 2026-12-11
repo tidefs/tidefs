@@ -476,3 +476,43 @@ Proof.
     destruct (IH suffix eq_refl) as [staged [Rest Content]].
     exists (edit :: staged). simpl. now rewrite Rest, Content.
 Qed.
+
+(* Standalone range dispatch uses the same bounded plan as mounted ublk.
+   A plan holds the exact leases until materialization. Failed plan/read
+   results are not data; the fallback reacquires the guarded Pool path. *)
+Section StandaloneRangeDispatch.
+Context {Plan Bytes : Type}.
+Variable materialize : Plan -> option Bytes.
+Variable guarded_read : option Bytes.
+
+Definition may_release_range_owner local multi (plan : option Plan) :=
+  match plan with Some _ => local && multi | None => false end.
+
+Definition dispatch_range local multi (plan : option Plan) :=
+  if may_release_range_owner local multi plan then
+    match plan with
+    | Some p => match materialize p with Some bytes => Some bytes | None => guarded_read end
+    | None => guarded_read
+    end
+  else guarded_read.
+
+Theorem standalone_range_release_requires_local_plan local multi plan :
+  may_release_range_owner local multi plan = true ->
+  local = true /\ multi = true /\ exists p, plan = Some p.
+Proof.
+  destruct plan; simpl; [|discriminate].
+  intros H. apply andb_true_iff in H as [L M]. repeat split; eauto.
+Qed.
+
+Theorem failed_standalone_range_plan_uses_guarded_read plan :
+  (forall p, plan = Some p -> materialize p = None) ->
+  dispatch_range true true plan = guarded_read.
+Proof.
+  intros H. unfold dispatch_range. destruct plan as [p|]; cbn.
+  - now rewrite (H p eq_refl).
+  - reflexivity.
+Qed.
+End StandaloneRangeDispatch.
+
+Print Assumptions standalone_range_release_requires_local_plan.
+Print Assumptions failed_standalone_range_plan_uses_guarded_read.
