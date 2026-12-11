@@ -19341,6 +19341,11 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
+**Taken — Pool cache delivery:** hold a real local pack allocation refusal
+across a synced ublk root change. Require that a refusal for the superseded
+cut not withdraw an unchanged installed pack. Scope: local capacity-refusal
+handling; no S3 transport, quota policy, or member recovery changes.
+
 The [replayable ublk writer comparison](../validation/auxiliary-pack-zvol/README.md#compare-the-replayable-writer-under-packed-read-load)
 kept the same packed reader and called `fdatasync` after every direct
 4 KiB write. With the reader busy, the append-only, replayable, and
