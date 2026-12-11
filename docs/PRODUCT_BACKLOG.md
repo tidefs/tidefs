@@ -22829,6 +22829,22 @@ serial retry in that run, not disjoint placement. Use this same cut to
 check the raw range transition and the mounted handoff separately. Keep
 both the predecessor and the new write's publication costs protected.
 
+**Taken — session three, ordered transition between selected raw ranges.**
+The shipped checksum-reuse build reproduced the stock 256 MiB loop failure:
+both FUSE profiles filled 257,687,552 bytes and 61 files, then reached only
+3,145,728 bytes and no complete file on pass two. Both reported 72 `ENOSPC`
+write errors and no `EIO`. The test stopped before recovery. Linux log
+archive SHA-256: `b54c78017ce52b307ad74ef614078d2d6c3c9488cfd385260a7b53806ca3b161`.
+
+Test a bounded range handoff under the existing raw checkpoint selector.
+An exact marker at the first unconsumed byte binds the next range to the
+member, selected epoch and next birth. A torn marker must not replay the
+new range, and new writes may start there only after the marker's barrier
+and exact readback. Separate ranges must fit their whole frames and the
+recovery reserve; admission must not treat pooled free bytes as one run.
+Use the saved cuts before a mounted retry, then verify the unchanged six
+copies and cold reopen. Session five retains mounted demand and retry.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
