@@ -616,6 +616,24 @@ Proof.
   nia.
 Qed.
 
+(* A patch crossing the old EOF is applied to an already zero-extended
+   tail. Any unpatched byte past that EOF still reads as zero. *)
+Theorem crossing_growth_keeps_unwritten_zero base patches eof offset :
+  eof <= offset ->
+  (forall start stop patch, In (start, stop, patch) patches -> offset < start \/ stop <= offset) ->
+  overlay_buffered_growth (fun i => if i <? eof then base i else 0) patches offset = 0.
+Proof.
+  intros Eof Miss. rewrite bounded_overlay_projection.
+  assert (filter (fun '(start, stop, _) => (start <=? offset) && (offset <? stop)) patches = nil) as Empty.
+  { induction patches as [|[[start stop] patch] rest IH]; simpl; auto.
+    destruct (Miss start stop patch (or_introl eq_refl)) as [Before | After].
+    - apply Nat.leb_gt in Before. rewrite Before. apply IH.
+      intros a b p InRest. exact (Miss a b p (or_intror InRest)).
+    - apply Nat.ltb_ge in After. rewrite After, Bool.andb_false_r.
+      apply IH. intros a b p InRest. exact (Miss a b p (or_intror InRest)). }
+  rewrite Empty. simpl. apply Nat.ltb_ge in Eof. now rewrite Eof.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

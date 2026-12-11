@@ -58,7 +58,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-far", "extend-tail-gap-skip-far-wide",
                      "extend-tail-overlap", "extend-tail-overlap-earlier",
                      "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide",
-                     "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-four", "extend-tail-four-wide")
+                     "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-four", "extend-tail-four-wide",
+                     "extend-tail-crossing-patches", "extend-tail-crossing-wide")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
@@ -143,6 +144,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape.startswith("extend-tail-crossing-"):
+        length = (240 if shape.endswith("wide") else 112) << 10
+        return [(288 << 10, CHILD[:length]), (8208 << 10, CHILD[192 << 10:224 << 10])]
     if shape in ("extend-tail-four", "extend-tail-four-wide"):
         third = (8464 if shape.endswith("wide") else 8272) << 10
         return [(272 << 10, CHILD[:16 << 10]), (8208 << 10, CHILD[16 << 10:48 << 10]),
@@ -580,10 +584,11 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     expected.extend(bytes(max(0, start + len(data) - len(expected))))
                     expected[start:start + len(data)] = data
                 assert child_path.read_bytes() == expected
-                if shape.startswith(("extend-tail-mixed", "extend-tail-four")):
+                if shape.startswith(("extend-tail-mixed", "extend-tail-four", "extend-tail-crossing-")):
                     with child_path.open("rb", buffering=0) as f:
-                        assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == 384 << 10
-                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == 8192 << 10
+                        hole = {"extend-tail-crossing-patches": 512, "extend-tail-crossing-wide": 640}.get(shape, 384) << 10
+                        assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == hole
+                        assert os.lseek(f.fileno(), hole, os.SEEK_DATA) == 8192 << 10
                         if shape == "extend-tail-four":
                             assert os.lseek(f.fileno(), 8192 << 10, os.SEEK_HOLE) == 8320 << 10
                             assert os.lseek(f.fileno(), 8320 << 10, os.SEEK_DATA) == 8704 << 10
