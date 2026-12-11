@@ -16683,6 +16683,130 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn compact_inventory_fits_the_last_two_sectors_on_a_raw_member() {
+        const MIB: usize = 1 << 20;
+        let dir = tempdir().unwrap();
+        let member = match std::env::var_os("TIDEFS_TEST_COMPACT_INVENTORY_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let member = PathBuf::from(path);
+                assert!(member.metadata().unwrap().file_type().is_block_device());
+                member
+            }
+            _ => {
+                let member = dir.path().join("member.img");
+                File::create(&member).unwrap().set_len(32 * MIB as u64).unwrap();
+                member
+            }
+        };
+        let id = block_test_identity();
+        let mut options = block_options(raw_span::TARGET);
+        options.sync_on_write = false;
+        options.verify_read_checksums = true;
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(
+            &member, options.clone(), id,
+        ).unwrap();
+        let cold = || LocalObjectStore::open_block_device_read_only_existing(
+            &member, options.clone(), id.pool_guid, id.device_guid,
+        ).unwrap();
+        let mut owner = open();
+        let make_key = |i| ObjectKey::from_name([0xbd, i]);
+        let retired = make_key(0);
+        owner.put(retired, &vec![0x42; 2 * MIB]).unwrap();
+        let retired_location = owner.location_of(retired).unwrap();
+        assert!(owner.delete_and_retire_raw_current(retired).unwrap());
+        let mut expected = Vec::new();
+        for i in 1..=64 {
+            let key = make_key(i);
+            let bytes = [i; 8];
+            owner.put(key, &bytes).unwrap();
+            expected.push((owner.location_of(key).unwrap(), bytes.len(), i));
+        }
+        let limit = owner.capacity_bytes();
+        let aligned_limit = limit / raw_span::ALIGN * raw_span::ALIGN;
+        let end = aligned_limit - 2 * raw_span::ALIGN - RECORD_HEADER_LEN_U64;
+        let mut i = 65;
+        while owner.current_offset < end {
+            let overhead = LocalObjectStore::checked_record_total_len_u64(0);
+            let len = (end - owner.current_offset - overhead).min(6 * MIB as u64) as usize;
+            let key = make_key(i);
+            owner.put(key, &vec![i; len]).unwrap();
+            expected.push((owner.location_of(key).unwrap(), len, i));
+            i += 1;
+        }
+        assert_eq!(owner.current_offset, end);
+        // Flush the actual prefix without sealing a serial successor into
+        // the only remaining staging gap.
+        owner.current_file.sync_data().unwrap();
+        let old = owner.raw_span.unwrap();
+        let held = owner.raw_checkpoint_locations(&owner.history).unwrap();
+        let gaps = old.checkpoint_staging_gaps(end, limit, held).unwrap();
+        assert_eq!(gaps, [aligned_limit - 2 * raw_span::ALIGN..aligned_limit]);
+        let plan = owner.plan_raw_checkpoint(&[], false, &[], &[], None, false)
+            .unwrap().expect("compact inventory fits the real member");
+        let rows: usize = plan.projected.values().map(Vec::len).sum();
+        assert_eq!(rows, expected.len());
+        assert!(plan.copies.is_empty());
+        assert_eq!(plan.transition.checkpoint_bytes(), (17 + rows * 57) as u64);
+        let retained = owner.raw_checkpoint_locations(&plan.projected).unwrap();
+        let former = (16 + rows * 65) as u64;
+        assert!(raw_span::Active::plan_direct_checkpoint(limit, former, &gaps, retained).is_none());
+        assert!(plan.transition.next.start <= retired_location.record_offset + raw_span::ALIGN);
+        eprintln!("{rows} rows: {} compact bytes vs {former} former bytes in {} staging bytes",
+            plan.transition.checkpoint_bytes(), 2 * raw_span::ALIGN);
+        let successor = plan.transition.next;
+        let next_birth = owner.next_sequence;
+        let check = |reopened: &LocalObjectStore| {
+            assert_eq!(reopened.next_sequence, next_birth);
+            assert!(reopened.location_of(retired).is_none());
+            for &(location, len, byte) in &expected {
+                assert_eq!(reopened.location_of(location.key), Some(location));
+                assert_eq!(reopened.get_at_location(location).unwrap(), vec![byte; len]);
+            }
+        };
+        let disk = owner.current_file.try_clone().unwrap();
+        plan.transition.stage(&disk, &member, RawPositionedIo::Recovery).unwrap();
+        disk.sync_data().unwrap();
+        drop(owner);
+        let before = cold();
+        assert_eq!(before.raw_span.unwrap().selector_bytes(), old.selector_bytes());
+        assert_eq!(before.version_locations_of(retired), [retired_location]);
+        check(&before);
+        drop(before);
+
+        // Stop exactly after the first real selector sector. No successor
+        // write occurs until a fresh writable owner repairs the other copy.
+        let selector = successor.selector_bytes();
+        let generation = u64::from_le_bytes(selector[8..16].try_into().unwrap());
+        let first = raw_span::SELECTOR + generation % 2 * raw_span::ALIGN;
+        let second = raw_span::SELECTOR + (first - raw_span::SELECTOR ^ raw_span::ALIGN);
+        disk.write_all_at(&selector, first).unwrap();
+        disk.sync_data().unwrap();
+        let after = cold();
+        assert_eq!(after.raw_span.unwrap().selector_bytes(), selector);
+        assert!(after.version_locations_of(retired).is_empty());
+        check(&after);
+        drop(after);
+        let mut remaining = old.selector_bytes();
+        disk.read_exact_at(&mut remaining, second).unwrap();
+        assert_eq!(remaining, old.selector_bytes(), "read-only open repaired a selector");
+        let mut writable = open();
+        writable.sync_data().unwrap();
+        disk.read_exact_at(&mut remaining, second).unwrap();
+        assert_eq!(remaining, selector);
+        let appended = make_key(255);
+        writable.put(appended, b"new append in retired space").unwrap();
+        let new = writable.location_of(appended).unwrap();
+        assert_eq!(new.sequence, next_birth);
+        assert!(new.record_offset < retired_location.payload_offset + retired_location.payload_len);
+        writable.sync_data().unwrap();
+        drop(writable);
+        assert_eq!(cold().get(appended).unwrap().as_deref(), Some(&b"new append in retired space"[..]));
+    }
+
+    #[test]
     fn raw_checkpoint_stages_metadata_outside_the_widest_reusable_gap() {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();
