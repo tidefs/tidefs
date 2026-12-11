@@ -11770,6 +11770,15 @@ on reopen. This is separate from unconditional fill, reclaim and statfs work. Th
 than rewriting a whole content chunk and serializing the inode allocator. See
 [the file-range design and comparison gates](design/foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator).
 
+**Taken — session two, full and incremental receive of a partially spent grant:**
+On `73b45adb8`, reserve six file records and write just the second and fifth.
+The source reads the two data ranges at their original offsets and retains
+four records of grant. Full receive rejects this file with “chunked content
+size does not match inode”: the receiver concatenates the two stored frames
+instead of honoring the gaps in the selected mapping. Fix the changed-record
+receiver without materializing holes or admitting a missing named frame.
+Reopen the target and verify its data, remaining grant and incremental base.
+
 On `4fb60c51`, the mounted regression `sibling_file_cannot_spend_a_synced_reservation`
 reopened a synced 16 MiB reservation on a 96 MiB member, synced 86 MiB to
 another file, then got `ENOSPC` on the first write into the reserved range.
