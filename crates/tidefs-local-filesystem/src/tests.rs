@@ -906,6 +906,26 @@ fn detached_three_chunk_overwrite_with_full_edge_refuses_stale_image() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn detached_short_tail_growth_with_two_old_chunks_refuses_stale_image() {
+    let g = content_chunk_size() as usize;
+    let eof = 2 * g + g / 2;
+    let far = 16 * g;
+    let left = (g + g / 4, g / 8);
+    let tail = (2 * g + g / 8, g / 8);
+    let new = (far + g / 8, g / 4);
+    let range = |extents: [(usize, usize); 3]| partial_chunk_pair(
+        g as u32, eof as u64, (extents[2].0 + extents[2].1) as u64,
+        extents.into_iter().map(|(start, len)| (start as u64, len)),
+    );
+    assert_eq!(range([left, tail, new]), Some((1, 2, (2 * g + 3 * g / 8) as u64)));
+    assert_eq!(range([left, tail, (new.0, new.1 + g)]), None);
+    assert_eq!(range([(g / 4, g / 8), left, new]), None); // An untouched short tail would add a fourth chunk.
+    assert_eq!(range([left, (2 * g, g / 2), new]), None); // The entire old tail was replaced.
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, tail, new]);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn detached_aligned_growth_with_two_old_chunks_refuses_stale_image() {
     let g = content_chunk_size() as usize;
     let eof = 3 * g;

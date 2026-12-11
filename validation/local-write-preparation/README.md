@@ -161,6 +161,10 @@ use `extend-tail-prefix-full` for a write that fully replaces one old chunk
 and ends inside the short tail, followed by a sparse extension. Use `serial`
 on the baseline and `overlap` on the candidate. `extend-tail-prefix-partial`
 leaves old bytes in the earlier chunk and still waits on the candidate.
+`extend-tail-paired` patches both an earlier chunk and the short old tail
+before extending across a sparse gap. Use `serial` on the baseline and
+`overlap` on the candidate. `extend-tail-paired-wide` touches four chunks
+and still waits. Both check exact bytes and hole placement on reopen.
 With the same gate,
 `extend-mixed-partial` holds the actual predecessor manifest read for one
 partial old chunk plus a sparse extension. Use `serial` on the baseline and
