@@ -105,6 +105,9 @@ overwrite-interior-wide` for the guarded three-chunk rewrite with two partial en
 With `--manifest-gate first`, `overwrite-three-full-left` and
 `overwrite-three-full-right` each fully supply two chunks and leave one
 partial. Use `serial` on the baseline and `overlap` on the candidate.
+`overwrite-three-separated` reaches the same bound with two patches in
+one old chunk, an untouched hole, and two full replacements after the hole.
+`overwrite-three-partials` still waits. Reopen checks the bytes and the hole.
 With `overwrite-interior-chunk` or `overwrite-interior-crossing`, add
 `--manifest-gate` to pause the second read of the predecessor manifest.
 Use `--manifest-gate first` to pause the initial manifest read instead,

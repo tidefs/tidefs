@@ -40,7 +40,7 @@ FULL_TWO_CROSSINGS = ("overwrite-three-full-left", "overwrite-three-full-right")
 MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
-                       "overwrite-three-partials", "overwrite-four-on-two",
+                       "overwrite-three-partials", "overwrite-three-separated", "overwrite-four-on-two",
                        "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
                        *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *FULL_TWO_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
@@ -110,6 +110,9 @@ def overwrite(shape):
     if shape == "overwrite-three-partials":
         return [(16 << 10, CHILD[:16 << 10]), (144 << 10, CHILD[16 << 10:32 << 10]),
                 (272 << 10, CHILD[32 << 10:48 << 10])]
+    if shape == "overwrite-three-separated":
+        return [(16 << 10, CHILD[:16 << 10]), (64 << 10, CHILD[16 << 10:32 << 10]),
+                (256 << 10, LARGE_OVERWRITE[256 << 10:512 << 10])]
     if shape in ("overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk"):
         first = (16 if shape == "overwrite-skipped-chunk" else 144) << 10
         second = (208 if shape == "overwrite-same-chunk" else 272) << 10
@@ -460,7 +463,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
             elif shape in OVERWRITES:
-                previous = LARGE_PREVIOUS if shape in (*LARGE_OVERWRITES, *DATA_TO_HOLE, *TWO_HOLES) else PREVIOUS
+                previous = LARGE_PREVIOUS if shape in (
+                    *LARGE_OVERWRITES, *DATA_TO_HOLE, *TWO_HOLES, "overwrite-three-separated",
+                ) else PREVIOUS
                 if shape in MANIFEST_OVERWRITES:
                     previous = hashlib.shake_256(b"dense predecessor manifest").digest(
                         MANIFEST_OVERWRITES[shape] * (128 << 10)
@@ -468,7 +473,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 if shape in TAIL_OVERWRITES:
                     previous = previous[:TAIL_SIZE]
                 if shape in (*DISJOINT_OVERWRITES, *INTERIOR_HOLES, "overwrite-hole-zero", "overwrite-skipped-chunk",
-                             "overwrite-four-on-two", "overwrite-mixed-full-left"):
+                             "overwrite-four-on-two", "overwrite-mixed-full-left", "overwrite-three-separated"):
                     hole_start = (256 if shape in (*DISJOINT_OVERWRITES, *DATA_TO_HOLE) else 128) << 10
                     hole_end = hole_start + ((256 if shape in TWO_HOLES else 128) << 10)
                     with child_path.open("xb", buffering=0) as f:
@@ -702,7 +707,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
                     if shape in (*DISJOINT_OVERWRITES, "overwrite-hole-zero", "overwrite-interior-hole-zero",
                                  "overwrite-data-to-hole-zero", "overwrite-skipped-chunk", "overwrite-four-on-two",
-                                 "overwrite-mixed-full-left"):
+                                 "overwrite-mixed-full-left", "overwrite-three-separated"):
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_end
                     if shape in ("overwrite-interior-hole", "overwrite-interior-hole-crossing", "overwrite-data-to-hole"):
