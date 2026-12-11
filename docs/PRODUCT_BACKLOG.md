@@ -20381,6 +20381,16 @@ The raw QA log SHA-256 is
 `0f10b349c11ffe4b782cce778b879b893775e07e92b6ecfb7f7f1146a3363b41`.
 The code is not on `master` and does not qualify near-full reuse.
 
+**Taken — session three, compact the current raw checkpoint inventory.**
+Bring the verified member-sized offset and length fields to the active
+`master` inventory codec and checkpoint quote, including the current
+mirror omission records. On a near-full Linux member demonstrate a
+checkpoint whose smaller inventory fits where the previous format does
+not, and reopen through both selector outcomes. Preserve births,
+checksums, omission authority and the control reserve. This does not
+select the private rebank planner or claim mounted retry or pinned-copy
+acceptance; session five retains those mounted changes.
+
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
 historical nominations. The private mounted variant also tries the existing
