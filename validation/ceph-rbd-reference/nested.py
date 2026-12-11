@@ -233,16 +233,17 @@ class Lab:
                             continue
                         try:
                             wire.send(frame)
-                        except ConnectionRefusedError:
-                            # Serial EOF can lag closure of the QEMU socket.
-                            # The console still has to report a clean exit.
-                            require(target in self.stopping or
-                                    f'REFERENCE-DONE {target}' in self.lines[target],
-                                    f'guest {target} disconnected before shutdown')
                         except OSError as e:
-                            if e.errno not in (errno.EAGAIN, errno.ENOBUFS):
+                            if e.errno in (errno.ECONNREFUSED, errno.ENOTCONN):
+                                # Serial EOF can lag closure of the QEMU socket.
+                                # EOF still requires a clean marker and exit status.
+                                require(target in self.stopping or
+                                        f'REFERENCE-DONE {target}' in self.lines[target],
+                                        f'guest {target} disconnected before shutdown')
+                            elif e.errno in (errno.EAGAIN, errno.ENOBUFS):
+                                self.drops[slot, target] += 1
+                            else:
                                 raise
-                            self.drops[slot, target] += 1
                         else:
                             self.bytes[slot, target] += len(frame)
                     continue
@@ -295,6 +296,7 @@ def exercise(opts, tmp):
             lab.wait(f'guest {s} stopped', lambda: s not in lab.wire, 90)
         boots = {line.split()[-1] for s in SLOTS for line in lab.lines[s] if line.startswith('REFERENCE-BOOT ')}
         require(len(boots) == 4, 'missing distinct guest kernels')
+        require(not lab.drops, f'private Ethernet switch dropped frames: {dict(lab.drops)}')
         print(f'PASS: exact direct RBD probes on four kernels; switch drops={dict(lab.drops)}', flush=True)
 
 

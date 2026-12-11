@@ -10,10 +10,15 @@ least 9 GiB available. Keep output private: the scratch disks contain
 Ceph credentials.
 
 ```sh
-git show 67a1bc158:validation/clustered-ublk-cut/consumer.c > "$scratch/consumer.c"
+consumer=validation/clustered-ublk-cut/consumer.c
+kernel="/boot/vmlinuz-$(uname -r)"
 python3 validation/ceph-rbd-reference/nested.py \
-  "/boot/vmlinuz-$(uname -r)" /usr/bin/busybox \
-  "$scratch/consumer.c" "$scratch/rbd-reference"
+  "$kernel" /usr/bin/busybox "$consumer" "$scratch/rbd-reference"
+
+python3 validation/clustered-ublk-cut/run.py \
+  "$cli" "$kernel" /usr/bin/busybox "$ublk_module" "$scratch/tidefs" \
+  --member-mib 2048 --rxe-root "$rxe_root" --blocks 3 \
+  --warm-minority-read --reader-host-ram free --reader-cache-frames 2 --read-timing
 ```
 
 Each guest has two vCPUs and 1,152 MiB RAM. Three guests each run a monitor
@@ -22,5 +27,10 @@ three-member quorum, three clean replicas, a flushed seed, an exact
 read-only reopen under a separate CephX credential, and 192 exact timed
 4 KiB probes. The client uses secure Messenger v2. The `hot` and `miss`
 labels identify the TideFS consumer's conditioning sequences; neither
-sequence forces a cold read on Ceph. Count these results as a reference
-run, not a head-to-head comparison or a physical-node durability test.
+sequence forces a cold read on Ceph. Use the same host and consumer source
+for both carriers. Alternate carrier order across pairs; each carrier needs
+a fresh output directory for every trial. Each timing line reports sample
+count, p50 and p95 in milliseconds, guest CPU steal percentage, timed reads
+per second and reads per second including the conditioning work. Equal raw
+disk sizes do not make BlueStore and TideFS persistence layouts equivalent.
+This compares the delivered read paths, not physical media or durability.
