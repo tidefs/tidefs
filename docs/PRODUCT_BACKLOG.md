@@ -25786,12 +25786,22 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — session six, standalone named ublk range reads.** Let a bounded
-multi-block read on a standalone named export release the Pool mutex only
-when the mounted path's existing exact read plan can pin every needed
-allocation. Prove sibling-device progress during a held payload read and
-verify both volumes after clean reopen. This does not change ordinary write
-flushes, clustered reads, member executors, or detached FUSE placement.
+**Standalone named ublk releases the Pool during a pinned range read.**
+`9f7cb71ab` uses the mounted carrier's verified range plan when it can pin
+all needed allocations. A plan that cannot be built or read still uses the
+ordinary guarded path. The [Linux gate](../validation/standalone-volume-read-progress/README.md)
+held the payload read for a 32 KiB direct request. The exact installed
+`f390995cf` control blocked a separate sibling's 4 KiB read; the installed
+`53b8ddf6d` let the sibling complete while the first read was held. Both
+volumes returned exact bytes, stopped cleanly, and verified their entire
+64 KiB allocations after reopen. The existing pinned 4 KiB request also
+passed on `53b8ddf6d` (Linux `7.0.0-44-generic`). The
+[model](../proofs/local-root/LeasedRawRead.v) checks the admission and
+fallback rule; this test shows forward progress, not OpenZFS parity or a
+change to write durability. Installed CLI SHA-256:
+`5d11e8c2b34068acea39c13ffb9c4cc3b94cfec168c95b8c5d3f038db3199ddf`.
+Landed gate log SHA-256:
+`3b14a4db865a298894f5ac7b4ae35ca023546eed98f3cb5745a6b96c4f3a1bb7`.
 
 **Same-edit replayable ublk payload reuse did not improve ext4.** Installed
 candidate `dd0d5aab2` used exact payload templates only after the current
