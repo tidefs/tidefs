@@ -2937,7 +2937,7 @@ impl SharedPoolDatasetOwner {
             owner.prepare_first_raw_file_write(inode)?;
         }
         let prepared = if (self.attached || self.dataset == ROOT_DATASET_ID)
-            && (!append || self.attached) && (4096..=128 * 1024).contains(&bytes.len())
+            && (4096..=128 * 1024).contains(&bytes.len())
             && !owner.inode_has_pending_sync_work(inode)
         {
             Self::member_read_record(&owner, inode).ok().flatten()
