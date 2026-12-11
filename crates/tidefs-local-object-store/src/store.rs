@@ -12161,6 +12161,16 @@ impl LocalObjectStore {
         )?.into_verified_record(path, location)
     }
 
+    /// Identify an actual positional media failure, not an authority,
+    /// framing, or missing-key error. The caller selected the exact shard.
+    #[cfg(all(target_os = "linux", any(feature = "distributed-repair", test)))]
+    pub(crate) fn is_indexed_raw_shard_read_eio(&self, key: ObjectKey, error: &StoreError) -> bool {
+        matches!(error,
+            StoreError::Io { operation: "read_exact_at header" | "read_exact_at record", path, source }
+                if path == self.root() && source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())
+        ) && self.pool_bound_block_member && self.location_of(key).is_some()
+    }
+
     fn read_raw_record_tail_with_read(
         file: &File,
         path: &Path,

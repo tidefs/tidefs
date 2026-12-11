@@ -12017,6 +12017,16 @@ impl Pool {
                         body_error.get_or_insert(error);
                         continue;
                     }
+                    #[cfg(target_os = "linux")]
+                    Err(error @ StoreError::Io { .. })
+                        if !canonical && matches!(mode, ErasureReadMode::Ordinary)
+                            && self.devices[idx].single_raw_receipt_store().is_some_and(|store| {
+                                store.is_indexed_raw_shard_read_eio(shard_key, &error)
+                            }) =>
+                    {
+                        body_error.get_or_insert(error);
+                        continue;
+                    }
                     Err(
                         error @ (StoreError::ChecksumMismatch { .. }
                         | StoreError::ProductionIntegrityMismatch { .. }

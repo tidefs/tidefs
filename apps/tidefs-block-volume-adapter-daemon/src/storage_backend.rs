@@ -1052,7 +1052,8 @@ fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> Backe
         | PoolRuntimeError::MissingRoot(_)
         | PoolRuntimeError::InvalidVolume(_)
         | PoolRuntimeError::Store(
-            StoreError::CorruptHeader { .. }
+            StoreError::Io { .. }
+            | StoreError::CorruptHeader { .. }
             | StoreError::ChecksumMismatch { .. }
             | StoreError::ProductionIntegrityMismatch { .. }
             | StoreError::UnwrittenIntegrityTrailer { .. }
