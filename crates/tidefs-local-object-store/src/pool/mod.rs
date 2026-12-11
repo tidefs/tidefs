@@ -10907,7 +10907,8 @@ impl Pool {
     /// selector and adjacent indexed pair. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
         let key = Self::canonical_root_key();
-        if !self.has_single_raw_checkpoint_inventory()
+        if !self.pending_deletions.is_empty()
+            || !self.has_single_raw_checkpoint_inventory()
             || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
             || !self.devices[0].is_online_direct_member()
             || self.mutation_requires_reopen()

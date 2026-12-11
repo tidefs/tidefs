@@ -8996,6 +8996,47 @@ mod tests {
     }
 
     #[test]
+    fn replacement_capture_refuses_a_reissued_canonical_receipt_until_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([32; 16]);
+        owner.create_dataset_with_root(
+            "filesystem", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let old = *owner.dataset_root(id).unwrap();
+        let capture_without_io = |owner: &PoolRuntime| {
+            let reads = owner.pool.stats().total_read_ops;
+            let encodes = POOL_ROOT_ENCODINGS.get();
+            let result = owner.capture_filesystem_root_replacement(id);
+            assert_eq!(owner.pool.stats().total_read_ops, reads);
+            assert_eq!(POOL_ROOT_ENCODINGS.get(), encodes);
+            result
+        };
+        let capture = capture_without_io(&owner).unwrap();
+        let key = canonical_pool_root_key();
+        let (bytes, old_receipt) = owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        let (_, new_receipt) = owner.pool.put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
+        owner.pool.sync_all().unwrap();
+        assert_ne!(new_receipt.generation, old_receipt.generation);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(capture_without_io(&owner).is_err());
+        let reads = owner.pool.stats().total_read_ops;
+        let frontier = owner.pool.raw_member_next_records();
+        let leaf = (ObjectKey::from_name(b"replacement after canonical rebirth"), b"leaf".as_slice());
+        let parent = ObjectKey::from_name(b"dependent on replacement after canonical rebirth");
+        assert!(owner.stage_filesystem_replacement_with_parent(&capture, leaf, parent, |_| {
+            panic!("a displaced capture must not encode a parent")
+        }).unwrap().is_none());
+        assert_eq!(owner.pool.stats().total_read_ops, reads);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        let owner = reopen(owner);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(owner.filesystem_replacement_source(&capture).is_none());
+        assert!(capture_without_io(&owner).is_ok());
+    }
+
+    #[test]
     fn protected_dependent_replacement_preserves_foreground_credit() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

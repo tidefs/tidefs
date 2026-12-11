@@ -2213,6 +2213,12 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_damaged_canonical_predecessor_before_staging() {
+        signed_serial_rebake_cold_open(RebakeCase::CanonicalDamage);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2221,6 +2227,7 @@ mod prior_manifest_tests {
         Cancel,
         SourceReborn,
         DependencyBarrier,
+        CanonicalDamage,
     }
 
     #[cfg(target_os = "linux")]
@@ -2326,10 +2333,11 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
-        let before = fs
-            .pool_runtime()
-            .capture_filesystem_root_replacement(id)
-            .unwrap();
+        let capture_reads = fs.pool_runtime().pool().stats().total_read_ops;
+        eprintln!("signed-rebake-source: capture begin");
+        let before = fs.pool_runtime().capture_filesystem_root_replacement(id).unwrap();
+        eprintln!("signed-rebake-source: capture end");
+        assert_eq!(fs.pool_runtime().pool().stats().total_read_ops, capture_reads);
         let reader = MountedContentReadAuthority::for_dataset(fs.pool_runtime().pool(), id);
         let ContentLayout::Chunked(layout) = reader.read_layout(inode, &old_inode).unwrap()
         else {
@@ -2476,6 +2484,39 @@ mod prior_manifest_tests {
             if hold.is_some() {
                 assert_eq!(fs.pool_runtime().pool().get(DeviceIoClass::Data, guard_key).unwrap().as_deref(), Some(&b"source copy guard"[..]));
             }
+            return;
+        }
+        if case == RebakeCase::CanonicalDamage {
+            use tidefs_local_object_store::pool::Pool;
+            let root_key = Pool::canonical_root_key();
+            let location = runtime.pool().raw_primary_store().location_of(root_key).unwrap();
+            let position = location.payload_offset;
+            let member = std::fs::OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
+            let mut saved = [0];
+            member.read_exact_at(&mut saved, position).unwrap();
+            member.write_all_at(&[saved[0] ^ 1], position).unwrap();
+            member.sync_data().unwrap();
+            let frontier = runtime.pool().raw_member_next_records();
+            let writes = runtime.pool().stats().total_write_ops;
+            // Neither the Store's local identity nor the signed source pairs
+            // have changed. The stage must still read the selected member.
+            assert_eq!(runtime.filesystem_replacement_source(&before), Some(old_reference));
+            eprintln!("signed-rebake-source: canonical refusal begin");
+            let result = prepared.seal(runtime);
+            eprintln!("signed-rebake-source: canonical refusal end");
+            member.write_all_at(&saved, position).unwrap();
+            member.sync_data().unwrap();
+            assert!(matches!(result, Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(_)))));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.pool().stats().total_write_ops, writes);
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
         }
         if case == RebakeCase::DependencyBarrier {
