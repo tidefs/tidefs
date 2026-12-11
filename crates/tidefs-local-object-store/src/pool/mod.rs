@@ -4086,13 +4086,11 @@ impl RawNamedRetirement<'_> {
         if self.pool.has_single_raw_checkpoint_inventory() {
             self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
         } else {
-            // Mirror named retirement is restricted to standalone volume
-            // owners; it is not permission to consume a mounted file queue.
-            if latest.is_some() || !files.is_empty() {
-                return Ok((0, Vec::new()));
-            }
-            self.pool.select_raw_mirror_named_retirement(self.canonical, self.older_replacements, named)
-                .map(|bytes| (bytes, Vec::new()))
+            // The mirror does not remove older births of the mutable legacy
+            // file queue. It may retire independently verified immutable keys.
+            self.pool.select_raw_mirror_named_retirement(
+                self.canonical, self.older_replacements, named, files, permits_file_payload,
+            )
         }
     }
 }
@@ -16658,6 +16656,12 @@ impl Pool {
     fn read_raw_named_mirror_pair(
         &self, idx: usize, key: ObjectKey,
     ) -> Result<Option<PlacementReceipt>> {
+        self.read_raw_mirror_pair(idx, key).map(|pair| pair.map(|(receipt, _)| receipt))
+    }
+
+    fn read_raw_mirror_pair(
+        &self, idx: usize, key: ObjectKey,
+    ) -> Result<Option<(PlacementReceipt, Vec<u8>)>> {
         let store = self.devices[idx].store();
         let receipt_key = placement_receipt_object_key(key);
         if store.version_locations(key).is_empty() && store.version_locations(receipt_key).is_empty() {
@@ -16679,7 +16683,7 @@ impl Pool {
         {
             return Err(invalid());
         }
-        Ok(Some(receipt))
+        Ok(Some((receipt, bytes)))
     }
 
     fn select_raw_mirror_named_retirement(
@@ -16687,12 +16691,17 @@ impl Pool {
         mut canonical: crate::store::RawPoolCheckpointProjection,
         older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
         named: &BTreeSet<ObjectKey>,
-    ) -> Result<u64> {
-        let candidates: Vec<_> = named.iter().copied().filter(|&key| {
-            key != canonical.root && !crate::is_pool_placement_scan_internal_key(key)
-                && !crate::store::is_pool_pending_deletion_key(key)
-        }).map(|key| (key, placement_receipt_object_key(key))).collect();
-        if candidates.len() != named.len() { return Ok(0); }
+        files: &[ObjectKey],
+        mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+    ) -> Result<(u64, Vec<ObjectKey>)> {
+        let admissible = |key| key != canonical.root && !crate::is_pool_placement_scan_internal_key(key)
+            && !crate::store::is_pool_pending_deletion_key(key);
+        if !named.iter().copied().all(admissible) {
+            return Ok((0, Vec::new()));
+        }
+        let files: BTreeSet<_> = files.iter().copied().filter(|&key| admissible(key)).collect();
+        let mut candidates = Vec::new();
+        let mut file_absence = [BTreeSet::new(), BTreeSet::new()];
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
         let mut omissions = [BTreeMap::new(), BTreeMap::new()];
@@ -16706,23 +16715,43 @@ impl Pool {
                 }
             }
         }
-        for &key in named {
-            let a = self.read_raw_named_mirror_pair(0, key)?;
-            let b = self.read_raw_named_mirror_pair(1, key)?;
-            if matches!((&a, &b), (Some(a), Some(b)) if a != b) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "named mirror checkpoint found different receipt copies",
-                });
-            }
-            // If either copy is already absent, only the previous selected
-            // inventory can explain that absence. Omitting the last copy
-            // leaves no placement for the peer to advertise.
-            if let (Some(a), Some(_)) = (a, b) {
-                let digest = digest32(&a.encode()?);
-                for inventory in &mut omissions {
-                    inventory.insert(key, digest);
+        for &key in named.union(&files) {
+            let a = self.read_raw_mirror_pair(0, key)?;
+            let b = self.read_raw_mirror_pair(1, key)?;
+            let pair = match (&a, &b) {
+                (Some((left, bytes)), Some((right, _))) if left == right => Some((left, bytes, None)),
+                (Some((receipt, bytes)), None) => Some((receipt, bytes, Some(1))),
+                (None, Some((receipt, bytes))) => Some((receipt, bytes, Some(0))),
+                (None, None) => None,
+                _ => return Err(StoreError::InvalidOptions {
+                    reason: "mirror checkpoint found different receipt copies",
+                }),
+            };
+            if let Some((receipt, bytes, absent_member)) = pair {
+                let digest = digest32(&receipt.encode()?);
+                if let Some(idx) = absent_member {
+                    if omissions[idx].get(&key) != Some(&digest) {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "mirror checkpoint cannot authenticate an absent peer pair",
+                        });
+                    }
+                }
+                if files.contains(&key) && !permits_file_payload(key, bytes) {
+                    if named.contains(&key) { return Ok((0, Vec::new())); }
+                    continue;
+                }
+                if absent_member.is_none() {
+                    for inventory in &mut omissions {
+                        inventory.insert(key, digest);
+                    }
                 }
             }
+            if files.contains(&key) {
+                for (idx, absent) in [a.is_none(), b.is_none()].into_iter().enumerate() {
+                    if absent { file_absence[idx].insert(key); }
+                }
+            }
+            candidates.push((key, placement_receipt_object_key(key)));
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
@@ -16737,14 +16766,18 @@ impl Pool {
             }
             plans.push((idx, attempt, plan));
         }
-        if plans.is_empty() { return Ok(0); }
         let mut bytes = 0u64;
         for (idx, attempt, plan) in plans {
+            let retired: Vec<_> = plan.omitted_keys().iter().copied()
+                .filter(|key| files.contains(key)).collect();
             let (installed, _) = self.devices[idx].store_mut()
                 .install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
-            bytes = bytes.saturating_add(installed);
+            if installed != 0 {
+                file_absence[idx].extend(retired);
+                bytes = bytes.saturating_add(installed);
+            }
         }
-        Ok(bytes)
+        Ok((bytes, file_absence[0].intersection(&file_absence[1]).copied().collect()))
     }
 
     /// Allow file-only progress without consuming canonical nomination history.
