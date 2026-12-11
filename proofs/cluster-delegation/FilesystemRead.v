@@ -25,6 +25,31 @@ Proof.
   apply andb_true_iff in E. tauto.
 Qed.
 
+(* Share storage only after a fresh, successful observation. *)
+Section DirectoryCapture.
+Context {Rows : Type} (eq_rows : forall a b : Rows, {a = b} + {a <> b}).
+
+Definition capture (fresh : option Rows) (previous : Rows) :=
+  match fresh with
+  | Some rows => Some (if eq_rows previous rows then previous else rows)
+  | None => None
+  end.
+
+Theorem shared_directory_preserves_fresh_rows fresh previous :
+  capture fresh previous = fresh.
+Proof. destruct fresh as [rows|]; cbn; [destruct (eq_rows previous rows); congruence|reflexivity]. Qed.
+
+Definition directory_page (quorum : bool) (captured : Rows) :=
+  if quorum then Some captured else None.
+
+Theorem shared_directory_cannot_serve_without_quorum captured :
+  directory_page false captured = None.
+Proof. reflexivity. Qed.
+End DirectoryCapture.
+
+Print Assumptions shared_directory_preserves_fresh_rows.
+Print Assumptions shared_directory_cannot_serve_without_quorum.
+
 (* Both names come from a single verified directory observation. Captured
    snapshots and separately selected observations are not inputs here. *)
 Section RenamePreflight.

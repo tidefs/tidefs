@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Narrow, uncached canonical quorum attachment. No local member is opened.
+//! Canonical quorum attachment. No local member is opened and file I/O is direct.
 use fuser::{
     FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
     ReplyEntry, ReplyOpen, ReplyWrite, Request,
@@ -11,6 +11,7 @@ use std::{
     num::NonZeroU64 as Nz,
     os::unix::{ffi::OsStrExt, fs::FileTypeExt},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 use tidefs_local_member::{DirectoryEntries, NamedFile};
@@ -26,13 +27,26 @@ struct Adapter<'q, 'h> {
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
-    directories: BTreeMap<u64, DirectoryEntries>,
+    directories: BTreeMap<u64, Arc<DirectoryEntries>>,
     last: u64,
     atomic_trunc: bool,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // Once a size change lacks its kernel reply, FSYNC can clear the quorum
     // uncertainty but cannot publish i_size. Only a new attachment may write.
     writes_need_remount: bool,
+}
+
+// Reuse storage, not authority. The caller has already checked a fresh
+// observation, including names, order and inode numbers. At most 64 handles
+// participate, and no capture outlives its last handle.
+fn share_directory(
+    directories: &BTreeMap<u64, Arc<DirectoryEntries>>,
+    rows: DirectoryEntries,
+) -> Arc<DirectoryEntries> {
+    match directories.values().rev().find(|prior| prior.as_ref() == &rows) {
+        Some(prior) => Arc::clone(prior),
+        None => Arc::new(rows),
+    }
 }
 
 impl Adapter<'_, '_> {
@@ -384,8 +398,10 @@ impl Filesystem for Adapter<'_, '_> {
         match self.confirmed(Observe::Directory) {
             Ok(FilesystemResult::Directory(rows)) => {
                 self.last = fh;
-                self.directories.insert(fh, rows);
-                reply.opened(fh, 0);
+                if reply.try_opened(fh, 0).is_ok() {
+                    let rows = share_directory(&self.directories, rows);
+                    self.directories.insert(fh, rows);
+                }
             }
             _ => reply.error(libc::EIO),
         }
@@ -475,4 +491,32 @@ pub fn run_quorum_mount(
             MountOption::FSName("tidefs-cluster".into()),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_storage_shares_exact_rows_and_drops_after_last_close() {
+        let entries = |name: u8, inode| vec![(vec![name], Nz::new(inode).unwrap())];
+        let mut handles = BTreeMap::new();
+        for id in 0..64 {
+            let rows = share_directory(&handles, entries(b'a', 2));
+            handles.insert(id, rows);
+        }
+        let first = &handles[&0];
+        assert!(handles.values().all(|other| Arc::ptr_eq(first, other)));
+        let renamed = share_directory(&handles, entries(b'b', 2));
+        let replaced = share_directory(&handles, entries(b'a', 3));
+        assert!(!Arc::ptr_eq(first, &renamed));
+        assert!(!Arc::ptr_eq(first, &replaced));
+        let old = Arc::downgrade(first);
+        handles.pop_first();
+        assert!(old.upgrade().is_some());
+        handles.clear();
+        assert!(old.upgrade().is_none());
+        assert_eq!(*renamed, entries(b'b', 2));
+        assert_eq!(*replaced, entries(b'a', 3));
+    }
 }

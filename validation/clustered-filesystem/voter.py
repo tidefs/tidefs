@@ -52,6 +52,7 @@ def main():
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
+    p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -83,6 +84,9 @@ def main():
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
         p.error('--rename-preflight requires a mounted rename workload')
+    if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
+            args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
+        p.error('--shared-directories requires an ordinary mounted rename workload')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -283,6 +287,7 @@ def main():
     mounted = []
     stack = ExitStack()
     directory = ExitStack()
+    extra_directories = []
     try:
         if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
@@ -633,6 +638,14 @@ def main():
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
             require(os.listdir(captured) == initial, 'wrong initial open capture')
+            if args.shared_directories:
+                # Leave one handle free for fresh listings after the rename.
+                for _ in range(63):
+                    extra_directories.append(os.open(mount, os.O_RDONLY | os.O_DIRECTORY))
+                def check_full():
+                    os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY))
+                fail_with(errno.EMFILE, check_full, 'directory handle limit was not enforced')
+                os.close(extra_directories.pop())
         if args.rename_preflight:
             before = {i: (boundary(i), fingerprint(seeded[i][1][0])) for i in SLOTS}
             os.rename(mount / 'source', mount / 'alias')
@@ -827,6 +840,14 @@ def main():
             os.fsync(captured)
             require(os.listdir(captured) == initial and os.listdir(mount) == renamed,
                     'directory capture and fresh listing did not resume after cold restart')
+            if args.shared_directories:
+                require(all(os.listdir(fd) == initial for fd in extra_directories),
+                        'an equal capture changed across rename and cold voter restart')
+                while extra_directories:
+                    os.close(extra_directories.pop())
+                require(os.listdir(captured) == initial and os.listdir(mount) == renamed,
+                        'closing equal captures changed the last handle or fresh listing')
+                print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
         sp.run(['umount', mount], timeout=10, check=True)
@@ -842,6 +863,8 @@ def main():
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
         print(f'cluster FUSE {"resize" if args.resize else "overwrite" if args.overwrite else "rename"}, retained FD, minority EIO, cold readback and committed handback passed', flush=True)
     finally:
+        while extra_directories:
+            os.close(extra_directories.pop())
         directory.close()
         for mount, client, _ in reversed(mounted):
             if mount.is_mount():

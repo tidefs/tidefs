@@ -28252,9 +28252,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** share identical retained directory listings
-in clustered FUSE without reusing an old quorum observation or changing
-handle limits, directory cookies, or minority refusal.
+Clustered FUSE shares retained directory listings only when all names,
+order, and inode numbers match a fresh quorum observation. The backing
+listing is released when the last handle using it closes. A focused test
+confirmed that 64 equal handles share one listing. Matched three-voter Linux
+FUSE runs refused a 65th handle, preserved old listings across rename and
+voter restart, refused directory reads in minority, and committed grant
+return. No handle limit or quorum check changed; this does not measure RSS.
 
 **Installed clustered filesystem prerequisites.** The package from
 `b9788312d5f1c6ee0d1203ece2cc0488050198d7` passed the fixtures from `4c77a238ab2514900b0d21bc3d3600196564226f`.
