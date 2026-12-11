@@ -12,6 +12,13 @@ unchanged.
 
 <a id="ordinary-local-virtiofs-handoff"></a>
 
+**Taken — session b851, M4 ordinary named virtiofs admission.**
+Recheck the installed local named FUSE-to-virtiofs handoff. If the guest
+still cannot attach, route the named attachment to the ordinary Pool
+owner, not the pinned worker. First show an actual Linux guest mount of
+the named filesystem and exact cold host FUSE handback. Scope excludes
+clustered guest exports and the existing pinned and block protocols.
+
 **M4: ordinary local filesystem handoff to virtiofs remains open.**
 The installed default Nix package from `tidefs/tidefs@267446c5740a15aa862d6ffe2497ef5660f9e886`
 created and synced an ordinary named filesystem under Linux FUSE, then cold
