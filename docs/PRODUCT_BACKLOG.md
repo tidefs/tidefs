@@ -27204,6 +27204,14 @@ member was unchanged. All seven existing replayable crash cases passed.
 `RedoSeal` checks the exact-copy requirement, not device persistence.
 This is not a throughput or physical power-loss result.
 
+**Taken — live-packs delivery agent, full-tail canonical ublk takeover.**
+Cut a replayable canonical ublk owner after arena staging but before a
+checkpoint seal, with no append room and an unreferenced prefix slot.
+Check whether the existing locked takeover allocator can recover the
+exact predecessor and permit a new allocation. This is the file-backed
+canonical `LocalPool`, not ordinary named raw Store recovery space, pack
+placement, or a change to write acknowledgement.
+
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
 pinned `generic/263` and `generic/647` directly on a 64 MiB replayable
