@@ -168,7 +168,20 @@ live and snapshot data separately with the gateway stopped.
 
 Follow retries only if it has no staged pack rows. One-shot copies, with
 or without a mirror, report the create refusal without retrying. This
-does not test a read-only fault during pack write, link, or retirement.
+does not test a read-only fault during pack write or link.
+
+## Retry unlink after the tier becomes writable
+
+Run `readonly-unlink` or `readonly-unlink-s3` with tracefs mounted. The
+S3 variant also requires `TIDEFS_TEST_VERSITYGW` as above. The test
+remounts the auxiliary tier read-only after the first pack is serving
+reads. A flushed discard queues that pack, and tracefs observes real
+`EROFS` returns from the worker's `unlinkat`. The original ublk
+descriptor stays usable. After the auxiliary tier becomes writable, a
+separate open file descriptor keeps the unlinked inode charged against
+the project limit until closed. The same ublk descriptor then reads from
+a replacement pack without another write. Separate cold attaches verify
+live and snapshot data with the gateway stopped.
 
 ## Interrupt the live ublk queue wait
 

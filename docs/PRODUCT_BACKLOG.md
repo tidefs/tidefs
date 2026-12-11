@@ -1565,13 +1565,33 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
-**Taken — live-packs delivery agent, read-only auxiliary unlink.**
-An ext4 remount read-only refused with `EBUSY` while the sealed pack
-held its writable create descriptor. Keep the same inode pinned without
-a writable open, then reproduce and retry actual read-only unlink.
-Restore tier writes without reattaching the ublk volume and check local
-quota reuse and exact cold live/snapshot bytes with and without S3. Do
-not change directory admission or remote retirement authority.
+**Live auxiliary retirement resumes after read-only unlink.**
+The old worker held a writable descriptor to each sealed pack, so Linux
+refused to remount the auxiliary ext4 tier read-only. The seal path now
+opens the same staging inode read-only before linking and drops its
+writable descriptor. Failed verification still leaves the exact inode in
+local retirement custody. If unlink returns `EROFS`, follow backs off
+with that inode queued and rechecks its identity, link count, size and
+header before another unlink attempt. Directory sync still precedes
+retirement credit. Rocq checked the custody and retry rules in `PackRetire`.
+
+On Linux `7.0.0-44-generic`, the local-only and signed VersityGW `1.12.0`
+regressions each observed three real `EROFS` refusals. The original ublk
+attachment flushed a discard and replacement write while the auxiliary
+tier was read-only. Returning only that tier to writable let the worker
+unlink the old pack. An independent descriptor kept the 16 KiB quota
+full until it closed. The original ublk attachment then read from the
+newly allocated pack without another client write. The sibling stayed
+open. Both S3 objects remained exact, and separate recovery after owner
+`SIGKILL` with the gateway stopped verified live and snapshot bytes.
+This verifies local quota reuse, not reuse at a specific sector or a
+change to S3 custody.
+
+Optimized source `1d84f5f0d492`; CLI SHA-256
+`e7257354c33dbf032ecf9107040a8ecdc69266a5c04b230be738e932f391d7e7`.
+Control and fixed log SHA-256:
+`922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
+`984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
 **Mirrored follow resumes after a read-only auxiliary tier.**
 The old ublk worker stopped after its first unnamed pack create failed
