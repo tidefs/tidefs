@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Exercise the post-commit rename barrier on an installed Linux FUSE owner."""
+"""Exercise rename and timestamp replies after a Linux FUSE owner is fenced."""
 
 import argparse
 import errno
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess as sp
 import tempfile
 import time
@@ -14,8 +15,14 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary', type=Path)
 parser.add_argument('scratch', type=Path, help='existing private scratch directory on the QA host')
+parser.add_argument('--coherency', choices=('strict', 'writeback'), default='writeback')
+parser.add_argument('--timestamp-reference', action='store_true',
+                    help='require the old false success for explicit timestamps after fencing')
+parser.add_argument('--sparse-fixtures', action='store_true',
+                    help='do not preallocate loop images on private tmpfs')
 parser.add_argument('--unfenced-reference', action='store_true', help='require the old behavior instead')
 args = parser.parse_args()
+assert not (args.timestamp_reference and args.unfenced_reference)
 ctl = args.binary.resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 
@@ -34,7 +41,8 @@ def probe_ranges(ctl):
         return row
 
     rename = symbol('VfsLocalFileSystem$u20$as$u20$tidefs_vfs_engine..VfsEngine$GT$6rename17h')
-    pool = symbol('4pool4Pool8sync_all17h')
+    pool = symbol('4pool4Pool16sync_all_members17h')
+    barrier = symbol('PoolRuntime25finish_local_carrier_sync17h')
     ack = symbol('PoolDatasetOwner37commit_mounted_rename_acknowledgement17h')
     listing = binutils('objdump', '-d', '--no-show-raw-insn', f'--disassemble={ack[3]}')
     assert 'file format elf64-x86-64' in listing, 'rename fault probe requires x86-64 ELF'
@@ -62,7 +70,7 @@ def probe_ranges(ctl):
                       if 'PoolDatasetOwner12force_commit17h' in row[3]
                       or 'PoolDatasetOwner19commit_with_cleanup17h' in row[3]}
     (commit,) = [pc for pc, _, entry in calls if entry in commit_entries]
-    (sync, returned_at), = [(pc, ret) for pc, ret, entry in calls if entry == int(pool[0], 16)]
+    (sync, returned_at), = [(pc, ret) for pc, ret, entry in calls if entry == int(barrier[0], 16)]
     assert int(ack[0], 16) <= commit < sync < returned_at < int(ack[0], 16) + int(ack[1], 16)
     print(f'final sync call {sync:x}; return PC {returned_at:x}', flush=True)
     return [':'.join(row[:2]) for row in (rename, pool)] + [f'{returned_at:x}:1']
@@ -96,7 +104,10 @@ class Mirror:
         for i in range(2):
             image = self.path / f'member{i}.img'
             with image.open('xb') as f:
-                os.posix_fallocate(f.fileno(), 0, 1 << 30)
+                if args.sparse_fixtures:
+                    f.truncate(1 << 30)
+                else:
+                    os.posix_fallocate(f.fileno(), 0, 1 << 30)
             loop = sp.check_output(['losetup', '--find', '--show', image], text=True, timeout=20).strip()
             self.members.append((image, loop))
         sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=15)
@@ -104,15 +115,17 @@ class Mirror:
                  *(loop for _, loop in self.members), '--redundancy', 'replicated=2')
 
     def mount_source(self):
-        return sp.run(['findmnt', '-rn', '-M', self.mountpoint, '-o', 'SOURCE,FSTYPE'],
+        return sp.run(['findmnt', '-C', '-rn', '-M', self.mountpoint, '-o', 'SOURCE,FSTYPE'],
                       text=True, capture_output=True, timeout=5).stdout.strip()
 
     def mount(self, stage, preload=None, readonly=False):
         assert self.owner is None and not self.mount_source()
         cmd = [ctl, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
                '--mountpoint', self.mountpoint, '--devices',
-               *(loop for _, loop in self.members), '--fs-name', self.dev, '--coherency', 'writeback',
-               '--writeback-cache', '--options', 'noatime,dev,allow_other']
+               *(loop for _, loop in self.members), '--fs-name', self.dev, '--coherency', args.coherency,
+               '--options', 'noatime,dev,allow_other']
+        if args.coherency == 'writeback':
+            cmd.append('--writeback-cache')
         if readonly:
             cmd.append('--read-only')
         log = self.path / f'{stage}.log'
@@ -121,7 +134,10 @@ class Mirror:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.owner.poll() is None:
             if self.mount_source() == f'{self.dev} fuse':
-                return
+                ready = sp.run([ctl, 'pool', 'status', self.name], env=self.env, timeout=5,
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                if ready.returncode == 0:
+                    return
             time.sleep(.025)
         raise AssertionError(log.read_text())
 
@@ -137,7 +153,6 @@ class Mirror:
         self.owner.kill()
         assert self.owner.wait(timeout=12) == -9
         self.owner = None
-        self.unmount()
 
     def close(self):
         self.cli('pool', 'export', self.name, '--devices', *(loop for _, loop in self.members))
@@ -157,13 +172,22 @@ class Mirror:
             image.unlink()
 
 
-def require_eio(op, *args):
+def require_eio(op, *args, **kwargs):
     try:
-        op(*args)
+        op(*args, **kwargs)
     except OSError as err:
         assert err.errno == errno.EIO, err
         return
     raise AssertionError(f'{op.__name__} incorrectly acknowledged')
+
+
+def times(st):
+    return st.st_atime_ns, st.st_mtime_ns
+
+
+seed_times = (1_500_000_000_123_456_789, 1_500_100_000_987_654_321)
+path_times = (1_600_000_000_123_456_789, 1_600_100_000_987_654_321)
+fd_times = (1_700_000_000_123_456_789, 1_700_100_000_987_654_321)
 
 
 def run(case, fault):
@@ -181,8 +205,18 @@ def run(case, fault):
             f.flush()
             os.fsync(f.fileno())
     inodes = [(m / name).stat().st_ino for name in ('left', 'right')]
-    dirfd = os.open(m, os.O_RDONLY | os.O_DIRECTORY)
+    target = m / 'right'
+    expected_times = seed_times
+    fd = os.open(target, os.O_RDONLY)
     try:
+        dirfd = os.open(m, os.O_RDONLY | os.O_DIRECTORY)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        os.utime(target, ns=seed_times)
+        assert times(os.fstat(fd)) == seed_times
+        os.fsync(fd)
         os.fsync(dirfd)
         if fault:
             require_eio(os.rename, m / 'left', m / 'committed')
@@ -193,26 +227,61 @@ def run(case, fault):
             else:
                 require_eio(os.fsync, dirfd)
                 require_eio(os.rename, m / 'right', m / 'advanced')
+                for name, subject, requested in [('path', target, path_times), ('fd', fd, fd_times)]:
+                    if args.timestamp_reference:
+                        os.utime(subject, ns=requested)
+                    else:
+                        require_eio(os.utime, subject, ns=requested)
+                    observed = times(os.fstat(fd))
+                    if not args.timestamp_reference:
+                        assert observed == seed_times, (requested, seed_times, observed)
+                    print(args.coherency, name, 'timestamp returned',
+                          'success' if args.timestamp_reference else 'EIO',
+                          'observed', observed, flush=True)
         else:
+            os.utime(target, ns=path_times)
+            assert times(os.fstat(fd)) == path_times
+            os.utime(fd, ns=fd_times)
+            assert times(target.stat()) == fd_times
+            expected_times = fd_times
+            os.fsync(fd)
             os.rename(m / 'left', m / 'committed')
+        case.cut()  # No later close can make the rename or attributes durable.
     finally:
-        os.close(dirfd)
-    case.cut()  # No later directory sync or graceful close can make the rename durable.
+        for opened in (fd, dirfd):
+            try:
+                os.close(opened)
+            except OSError as err:
+                if case.owner is not None or err.errno not in (errno.ENOTCONN, errno.EIO):
+                    raise
+    case.unmount()
     case.mount('reopened', readonly=True)
     second = 'advanced' if fault and args.unfenced_reference else 'right'
     assert sorted(p.name for p in m.iterdir()) == sorted(('committed', second))
     for name, body, ino in [('committed', left, inodes[0]), (second, right, inodes[1])]:
         assert (m / name).stat().st_ino == ino
         assert (m / name).read_bytes() == body
+    assert times((m / second).stat()) == expected_times
+    print(args.coherency, "cold timestamps", expected_times, flush=True)
     case.close()
     print(('unfenced control' if args.unfenced_reference else 'fenced') if fault else 'acknowledged',
           'rename and exact cold readback: PASS', flush=True)
 
 
-for label, fault in [('fault', True), ('success', False)]:
-    case = Mirror(work / label)
-    try:
-        run(case, fault)
-    finally:
-        case.cleanup()
+try:
+    for label, fault in [('fault', True), ('success', False)]:
+        case = Mirror(work / label)
+        try:
+            run(case, fault)
+        except BaseException:
+            for log in sorted(case.path.glob('*.log')):
+                print(log.name, log.read_text()[-4096:], flush=True)
+            raise
+        finally:
+            case.cleanup()
+except BaseException:
+    print('fixture retained for inspection:', work, flush=True)
+    raise
+else:
+    shutil.rmtree(work)
 print('MOUNTED-RENAME-FINAL-SYNC-PASS')

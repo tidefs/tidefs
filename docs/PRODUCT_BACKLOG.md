@@ -12101,12 +12101,27 @@ establish power-loss durability. Integrated CLI SHA-256:
 Evidence archive `linux-fuse-retained-open.tar.gz` SHA-256:
 `bdf3b977d43c029e1e49950f2c8a39a714453c8a694522b20cd52a86af1727e2`.
 
-**Taken — session three, explicit mounted timestamp mutation errors.**
-Use a one-shot final member sync fault on Linux FUSE, then check whether
-path- and descriptor-based timestamp updates report the fenced writer's
-error without changing acknowledged inode attributes. Verify the clean
-update and exact timestamps, inode and bytes after cold import. This does
-not change read-induced atime or directory rename durability.
+**Mounted timestamp updates report the writer's I/O error.** After a
+failed final member barrier, the FUSE adapter returns the engine's `EIO`
+for explicit timestamp updates. A lookup `EIO` also reaches the caller;
+it is not evidence that an inode is absent. The writeback fallback for a
+late timestamp notification on a known, absent inode is unchanged.
+
+The Linux loop-mirror control reported success for pathname and descriptor
+updates in both Strict and Writeback. Writeback even showed the rejected
+mtime in live `stat`, but a fresh read-only import recovered only the
+original timestamps. Both fixed profiles returned `EIO` for both calls
+and preserved the original timestamps live and after owner `SIGKILL` and
+read-only import. The clean arms recovered the exact synced timestamps,
+inode numbers, and bytes. The one-shot fault hits the post-commit rename
+barrier, not the preceding commit. Read-induced atime policy is unchanged.
+
+[`MountedSetattrReply.v`](../proofs/local-root/MountedSetattrReply.v) checks
+reply selection, not the Rust implementation or media ordering. The fault
+and owner kill test is not a physical power-loss test.
+The integrated release build and the adapter production binary check
+passed. Evidence: `linux-fuse-timestamp-fence.tar.gz`, SHA-256
+`287667e3f7b53150ebf93c9b89aa02357a40fcfd1630dc316ff2e45438928aae`.
 
 ### Raw mirror checkpoint preparation
 

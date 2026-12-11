@@ -1,26 +1,29 @@
-# Mounted rename after a final member sync error
+# Mounted rename and timestamp updates after a final member sync error
 
-Run this test in a disposable Linux FUSE guest with an installed `tidefsctl`
-that retains x86-64 ELF symbols. The test needs root, `/dev/fuse`, loop
-devices, Python 3, a C compiler, GNU `nm`, `objdump` and `readelf`, and at
-least 2 GiB of private scratch space. It refuses to run if it cannot identify
-the final call to `Pool::sync_all` after the rename commit.
-Use a separate mount namespace. Do not run it alongside another loop test.
+Run this test in a disposable Linux FUSE guest with a `tidefsctl` build that
+retains x86-64 ELF symbols. The test needs root, `/dev/fuse`, loop devices,
+Python 3, a C compiler, GNU `nm`, `objdump` and `readelf`, and 2 GiB of private
+scratch space. Use a separate mount namespace. Do not run it alongside another
+loop test. On private tmpfs, `--sparse-fixtures` skips preallocation.
 
 ```sh
-sudo unshare --mount --propagation private \
-  python3 validation/mounted-rename-final-sync/run.py \
-  /absolute/path/to/tidefsctl /absolute/path/to/private-scratch
+for profile in strict writeback; do
+  sudo unshare --mount --propagation private \
+    python3 validation/mounted-rename-final-sync/run.py \
+    /absolute/path/to/tidefsctl /absolute/path/to/private-scratch \
+    --coherency "$profile"
+done
 ```
 
-The fault arm injects one `EIO` into a member sync under the final Pool barrier
-of an actual Linux rename. It does not fault the preceding commit. The rename
-must return `EIO`, and the same owner must refuse directory `fsync` and another
-rename. After killing the owner, a fresh read-only mount must recover the
-selected first rename without the second one, with exact inode numbers and
-file contents.
+The fault arm injects one `EIO` into a member sync under the final carrier
+barrier of a Linux FUSE rename, not the preceding commit. The same owner must
+return `EIO` for the rename, subsequent directory `fsync`, a second rename,
+and explicit timestamp updates by pathname and by descriptor. After the
+owner is killed, a fresh read-only import must recover the first rename and
+retain the original timestamps on the other file, with exact inode numbers
+and file contents. `--timestamp-reference` expects the old adapter to report
+success for both timestamp calls without persisting the changes.
 
-A separate mount checks that an acknowledged rename survives owner loss with no
-later sync. Pass `--unfenced-reference` on an older build to confirm that the
-same single fault allowed both retry operations and the second rename to survive
-reopen. This tests sync-error handling and owner loss, not physical power loss.
+The clean arm checks both timestamp calls and explicitly syncs the file. The
+new timestamps and an acknowledged rename must survive owner loss. This
+checks sync-error handling and owner loss, not physical power loss.
