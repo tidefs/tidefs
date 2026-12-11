@@ -10763,9 +10763,15 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, detach bounded signed rebake validation from the Pool owner.**
-Reuse the raw read pin and the signed acceptance carrier. Validate off-owner
-without holding the append frontier; keep terminal publication owner-local.
+**Signed rebake validation can release the Pool owner.** In two Linux
+loop-device acceptance runs, one admitted worker issued 35 positioned
+reads (277,160 bytes) within the existing validation credit.
+Between verified pairs, the foreground owner appended and synced an
+unrelated object without waiting for the worker. After join, the owner
+rechecked the exact pairs and ran the same funded commit. Read-only
+reopen recovered the signed successor, retained snapshot and foreground
+object. The test pauses between pairs; it does not qualify a stalled
+device queue, cancellation, mounted dispatch or foreground latency.
 
 **Signed singleton rebake reserves both publication budgets before I/O.**
 The acceptance carrier checks the final typed-root budget and reserves

@@ -2461,6 +2461,23 @@ does not check an independent ordered command list at submission or
 transfer range and completion custody. The ordinary serial caller,
 mounted defaults, and performance gate remain in place.
 
+Keep this terminal commit under the owner for the first lane. Moving
+prepare to a worker could let more lookups acquire the owner, but writes
+to the same append tail would still wait for prepare and selection.
+Instead, move the signed walk off-owner first. Reuse one admitted worker
+and pin the raw generation for one receipt/body/receipt check at a time.
+The worker takes no append space and cannot select a root. The owner
+rechecks the exact births after collection. A conflicting foreground
+change makes the result stale; it does not have to wait for publication.
+
+On a small host this avoids a second write buffer and a worker handoff
+for two barriers. At checkpoint scale, spend parallelism on independent
+member reads and staging while keeping the terminal decision with its
+Pool. Consider detached prepare only if it reduces measured owner delay
+without raising same-tail foreground sync latency at the same durability
+floor. The loop fixture establishes progress between read pairs, not
+queue isolation or a matched OpenZFS or Ceph result.
+
 A scratch projection on two quiet Linux loop members derived the write
 ranges and selector reads from live state. It used the current append
 offset, the same-shape root length, the singleton receipt framing, and
