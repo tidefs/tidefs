@@ -93,14 +93,17 @@ folding it. With predecessor backup damage, shutdown must refuse without
 changing the member, and the fresh guest must replay that write. The
 healthy arm must fold the intent and close successfully before the cut.
 
-Pass `--replayable-redo-fold` to test foreground folds, using either an
-8 KiB write or a 4 KiB write after filling the intent window. With only
-the retained predecessor backup body damaged, the write must return
-`EIO` and fence the attachment without changing the member. A fresh
-guest must replay the earlier acknowledged writes, not the refused
-write. With both sources intact, the same request must seal a successor
-that includes both writes. Every arm checks the exact live volume and
-snapshot after the cut and completes another synced write.
+Pass `--replayable-redo-fold` to test foreground appends and folds. The
+append cases issue a second 4 KiB write after damaging the backup body of
+either retained redo generation, and include a healthy control. A healthy
+append writes both intent copies without advancing the checkpoint. The
+fold cases use an 8 KiB write or a 4 KiB write with a full intent window;
+their healthy controls seal a successor. Damage must return `EIO` on the
+original block descriptor and fence the attachment without changing the
+member. After a QEMU kill, a fresh guest checks that the append faults
+were repaired from the exact arena bytes, reads the acknowledged data
+and holes, syncs another write, and verifies all 64 KiB of the live volume
+and its unchanged snapshot after export.
 
 Pass `--replayable-primary-order` to cut during the checkpoint after a full
 acknowledged intent window. The fixture writes only the intercepted primary
