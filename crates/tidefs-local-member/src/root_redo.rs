@@ -593,7 +593,7 @@ mod tests {
         fs::copy(&source, &expired).unwrap();
         assert_eq!(latest.generation.get(), attempt.generation.get() + 2);
         let raw = OpenOptions::new().write(true).open(&expired).unwrap();
-        let obsolete = rows(redo).next().unwrap().0;
+        let obsolete = rows[0];
         for at in [obsolete, backup + BLOCK] {
             raw.write_all_at(&[0; FRAME_BYTES], at).unwrap();
         }

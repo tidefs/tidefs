@@ -27502,12 +27502,20 @@ admission, on-disk format, or performance change. Tested source
 console archive SHA-256
 `e7e5622e00e6536690ad5142d102a9513cc8b229f8fe6ea14fcf8b544ebb9814`.
 
-**Taken — live-packs delivery agent, cold canonical ublk redo body loss.**
-Check that a sealed root with matching headers and neither body intact
-refuses cold attachment rather than returning an older root. Exercise a
-synced acknowledged ublk write and a separate guest boot. Keep recovery
-from an incomplete backup-first publication and ordinary/native carriers
-unchanged.
+**Cold replayable ublk refuses rollback when both sealed bodies are damaged.**
+After Linux `7.0.0-44-generic` acknowledged and synced an 8 KiB overwrite,
+the test killed the guest and damaged the catalog frame in each body
+without changing either authenticated header. The old CLI selected an
+older root without a caller pin. The fixed CLI refused both writable and
+read-only attach without changing the member or exporting a device.
+Damage to an expired seal does not veto a later complete, linked pair.
+
+Seven replay cuts and all seven earlier redo fault cases passed, including
+recovery of the predecessor after an incomplete backup-only publication.
+`RedoSeal` checks the selection boundary, not media behavior. No wire
+format or live write change; losing both headers is not this case. Tested
+CLI SHA-256 `68ec44a7752d3403de7675211c0b568f7c5d127d6d6b927e09f1f760f4931222`;
+console SHA-256 `40411200b593fca73d47cf189daeae7f2ba306126241835ad5ef5f83f95a3fdc`.
 
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
