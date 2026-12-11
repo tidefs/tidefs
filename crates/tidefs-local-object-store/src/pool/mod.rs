@@ -751,6 +751,22 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+/// Positioned requests and framed bytes for the final staged-root read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplacementReadCredit {
+    pub reads: u64,
+    pub bytes: u64,
+}
+
+impl ReplacementReadCredit {
+    fn charge(&mut self, cost: Self) -> bool {
+        let Some(reads) = self.reads.checked_sub(cost.reads) else { return false; };
+        let Some(bytes) = self.bytes.checked_sub(cost.bytes) else { return false; };
+        *self = Self { reads, bytes };
+        true
+    }
+}
+
 /// Placement witness for the exact current object on a supported raw Pool.
 /// Compare only against strict evidence obtained under the same Pool owner.
 #[derive(Debug, Eq, PartialEq)]
@@ -15644,23 +15660,42 @@ impl Pool {
         })
     }
 
-    /// Strictly reread one staged replacement on the same raw Pool owner.
-    /// Check the exact indexed receipt on both sides of the payload read.
-    /// Never search history or retry an issued transfer. This does not
-    /// validate filesystem semantics.
-    pub fn reread_raw_replacement(
+    /// Quote the current exact pair without issuing member I/O.
+    pub fn raw_replacement_read_bound(
         &self,
         expected: &PlacementReceipt,
         birth: RawReceiptIdentity,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Option<ReplacementReadCredit> {
         if !self.visit_raw_replacement_records(std::iter::once(expected.object_key), |_, current| current == birth)
             || birth.payload.payload_len != expected.payload_len
             || birth.payload.payload_len > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
             || birth.receipt.payload_len > 4096
         {
+            return None;
+        }
+        let member = self.raw_primary_store();
+        let (body_reads, body_bytes) = member.raw_frame_read_bound(birth.payload);
+        let (receipt_reads, receipt_bytes) = member.raw_frame_read_bound(birth.receipt);
+        Some(ReplacementReadCredit {
+            reads: body_reads + 2 * receipt_reads,
+            bytes: body_bytes + 2 * receipt_bytes,
+        })
+    }
+
+    /// Reread the exact indexed receipt on both sides of the staged payload.
+    /// Debit the entire read before issuing. An early I/O or verification
+    /// failure does not refund unused credit. Never fall back to history.
+    pub fn reread_raw_replacement(
+        &self,
+        expected: &PlacementReceipt,
+        birth: RawReceiptIdentity,
+        credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(bound) = self.raw_replacement_read_bound(expected, birth) else { return Ok(None); };
+        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
+        if !credit.charge(bound) {
             return Ok(None);
         }
-        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
         let accounting = device.read_accounting();
         let read = |location| {
             accounting.observe(self.raw_primary_store().read_raw_plain_frame_once(location))

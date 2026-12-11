@@ -12079,13 +12079,9 @@ impl LocalObjectStore {
         data_end: u64,
         read: RawPositionedIo,
     ) -> Option<Result<(Vec<u8>, u8)>> {
-        const MAX_WINDOW: usize = 1024;
-        let len = Self::checked_record_total_len_u64(location.payload_len);
-        if len > MAX_WINDOW as u64 || location.record_offset.checked_add(len)? > data_end {
-            return None;
-        }
-        let mut bytes = [0_u8; MAX_WINDOW];
-        let bytes = &mut bytes[..len as usize];
+        let len = Self::small_raw_frame_len(location, data_end)?;
+        let mut bytes = [0_u8; Self::SMALL_RAW_FRAME_BYTES];
+        let bytes = &mut bytes[..len];
         // Recovery can retry an older, shorter frame. Once a bounded read
         // has issued, a failed transfer is terminal for that observation.
         if let Err(error) = read.read_at(file, bytes, location.record_offset) {
@@ -12117,6 +12113,21 @@ impl LocalObjectStore {
             )?;
             validate_location_record(location, decoded)
         })())
+    }
+
+    const SMALL_RAW_FRAME_BYTES: usize = 1024;
+
+    fn small_raw_frame_len(location: ObjectLocation, data_end: u64) -> Option<usize> {
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        (len <= Self::SMALL_RAW_FRAME_BYTES as u64 && location.record_offset.checked_add(len)? <= data_end)
+            .then_some(len as usize)
+    }
+
+    /// Upper bound for the positioned requests and framed bytes of one
+    /// admitted single-attempt read. A split older frame may use less.
+    pub(crate) fn raw_frame_read_bound(&self, location: ObjectLocation) -> (u64, u64) {
+        let reads = if Self::small_raw_frame_len(location, self.capacity_bytes()).is_some() { 1 } else { 2 };
+        (reads, Self::checked_record_total_len_u64(location.payload_len))
     }
 
     /// Fresh positioned reads for an already admitted raw location. Do not
