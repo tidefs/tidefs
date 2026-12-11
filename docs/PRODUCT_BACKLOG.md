@@ -5195,6 +5195,24 @@ to an earlier TideFS build. Neither these guest cuts nor the two exact read
 passes establish full-archive parity. Comparison log SHA-256:
 `54fa6d549b1c80ff2a618f7214f3ab9148931bb545a289916e9742a3bc2b8ae4`.
 
+**Matched Linux source guest cuts after receipt validation reuse.**
+Installed `tidefs/tidefs@dc6b91a2` and OpenZFS 2.2.2 used the same
+Linux 6.8.0-147 guest, fresh 12 GiB members on the same ext4 carrier,
+and QEMU `cache=none` with flushes enabled. OpenZFS used `sync=standard`,
+checksums on, compression and atime off. The writer synced each of the
+1,024 files before close, then synced 40 directories. Each cut killed
+the writing guest without export, 19–36 ms after the final acknowledgement
+marker. Every fresh guest verified all 1,064 paths and attributes,
+including a symlink target, and read all 6,195,882 bytes twice.
+
+TideFS took 98.22/49.95/50.49 s through the final sync (median 50.49 s).
+OpenZFS took 78.46/26.04/7.20 s (median 26.04 s). Retain all six arms:
+host CPU steal ranged from 0.10% to 25.00%. The low-steal arms still
+show a gap (TideFS about 50 s, OpenZFS 7.20 s). This is not a speedup
+claim against a different TideFS build or evidence of full-archive parity.
+Comparison log SHA-256:
+`7fc76e454217f203655f3aa56ab7cd0e2c3a6121718ff439ee9107d54be97061`.
+
 **Do not ship the singleton virtual-ring shortcut.** The Linux default
 candidate `9bd0335d` used the same placement eligibility, selected target,
 receipt, and member barrier as `01022d62`. In three alternating runs each
