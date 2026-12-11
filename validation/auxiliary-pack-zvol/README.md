@@ -63,6 +63,42 @@ attachment before pack I/O; a fresh attachment after restoration read
 exact bytes. These observations do not measure physical NVMe, cold
 read performance, or lifecycle payback.
 
+## Sample warm server CPU
+
+On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
+`addr2line` and a pinned, unstripped CLI. It samples the canonical ublk
+server's main thread. The pack worker and other threads are counted
+separately. Use a fresh scratch directory on ext4.
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/profile.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+The runner seeds one member and reattaches it for each arm. It alternates
+member-only and packed reads, with and without sampling. It checks every
+reply and requires the packed runs to hit on every expected frame. It keeps
+raw samples and resolves CLI addresses against the sampled process's
+executable mapping. Unresolved samples stay in the denominator.
+
+On Linux `7.0.0-44-generic`, the optimized CLI from `tidefs/tidefs@7a0f41c75`
+completed 262,144 exact timed reads in two trials. These are counts of
+main-thread userspace samples across both trials, not elapsed times:
+
+| Request | Arm | Userspace samples | BLAKE3 | Named pack functions |
+| ---: | --- | ---: | ---: | ---: |
+| 4 KiB | Member only | 1,195 | 612 (51%) | 0 |
+| 4 KiB | Packed | 1,702 | 805 (47%) | 78 (5%) |
+| 128 KiB | Member only | 6,003 | 3,484 (58%) | 0 |
+| 128 KiB | Packed | 4,459 | 2,809 (63%) | 207 (5%) |
+
+BLAKE3 was the largest named userspace cost in both arms. The profile does
+not split hash samples by caller: hashes invoked by pack code can also
+appear there. It does not measure off-CPU wait or physical I/O. CPU steal
+varied from 3% to 27%, so use the samples to choose where to investigate,
+not to compare throughput or claim OpenZFS parity.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel

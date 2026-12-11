@@ -17966,10 +17966,13 @@ repeatable gain or OpenZFS parity. Keep the existing runtime; the
 candidate and probe are on `experiment/auxiliary-opening-span` at
 `tidefs/tidefs@b0adb989d`.
 
-**Taken — Pool cache delivery:** sample on-CPU work on the canonical
-Linux ublk read path, with and without auxiliary packs. Use exact warm
-reads to distinguish pack work from the work both paths still do. This
-does not touch the ordinary named ublk or S3 paths.
+The [canonical ublk CPU profile](../validation/auxiliary-pack-zvol/README.md#sample-warm-server-cpu)
+checked 262,144 exact warm reads with and without auxiliary packs. At
+128 KiB, BLAKE3 accounted for 58% of main-thread userspace samples without
+packs and 63% with packs. Named pack functions accounted for 5% in the
+packed arm, excluding time sampled in their callees. Attribute hashing
+to the checks that require it before changing the read path. These samples
+do not measure queue wait or physical I/O. No runtime change.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
