@@ -10405,6 +10405,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, reconcile the rebake commit quote with the witness selector.**
+Verify the ordered append, witness, and selector commands on one quiet raw
+member. Keep this projection separate from execution and admission.
+
 **Serial rebake requires reopen after a possible dependency-tail write.**
 In two Linux loop-device runs, the real publisher wrote and read back the
 96-byte tail. An injected error before the first member `fsync` stopped
