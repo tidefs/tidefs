@@ -10632,9 +10632,19 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, fund one quiet singleton rebake commit under the Pool owner.**
-Reserve canonical publication I/O and protected append capacity before
-issue. Do not repair, drain dirty state, or fall back on this path.
+**A quiet Linux singleton can fund a canonical replacement under the Pool owner.**
+The opt-in Pool path preserves foreground append credit and debits the
+whole publication before its first member read. It refuses dirty state
+and does not extend the receipt reservation or fall back to serial
+publication. On a Linux loop member, five one-short grants and an
+oversized foreground claim refused without member I/O. The funded
+commit issued 21 reads (5,695 bytes), four writes (2,253 bytes), and two
+data barriers, with no geometry seeks. Interrupting either barrier
+stopped the attempt without retry or acknowledgment and fenced the
+owner. Read-only reopen found the predecessor after the prepare cut and
+the readable successor after the activation cut. This is not power-loss
+evidence. The staged filesystem reread remains separately funded; no
+mounted caller or background dispatcher uses this path yet.
 
 **The prepared-witness seal stops on a short append or tail read.**
 Before writing the witness, the Store checks that the staged prefix ends

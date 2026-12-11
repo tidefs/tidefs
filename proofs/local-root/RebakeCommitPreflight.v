@@ -233,7 +233,7 @@ Proof. reflexivity. Qed.
 Print Assumptions serial_authority_observation_is_bounded.
 Print Assumptions serial_authority_bad_marker_reads_no_predecessor.
 
-(* One quiet owner-local attempt: three selector observations (3+1+3+3),
+(* One quiet owner-local attempt: ten selector reads (3+1+3+3),
    one prefix write including its tail, tail verification across the prepare
    barrier, and one activation barrier. Authority frames are priced separately. *)
 Definition quiet_commit frames calls prefix header slot :=

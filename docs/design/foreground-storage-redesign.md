@@ -2443,7 +2443,19 @@ On a small host, one outstanding command lets the attempt reuse its
 scratch and avoids spending optional credit on repair. At checkpoint
 scale, reserve completion custody independently of the I/O allowance;
 do not make foreground queue progress depend on optional work completing.
-This changes neither the serial publisher nor the performance gate.
+The opt-in Linux singleton Pool path now binds the indexed authority
+frames and the exact append range under one owner. It charges the whole
+commit before the first member read. It does not drain an open batch,
+seek for geometry, roll a span, or renew the receipt ceiling. The
+prepared and selected receipt reads and final marker read all count
+against this grant. The typed-root reread still has its own credit.
+
+This is a fixed synchronous sequence, not a transferable ticket. It
+does not check an independent ordered command list at submission or
+transfer range and completion custody. Wire the funded path through the
+signed filesystem consumer before changing its defaults; do not enable
+background publication on the strength of the Pool-only trace. The
+ordinary serial caller and performance gate remain in place.
 
 A scratch projection on two quiet Linux loop members derived the write
 ranges and selector reads from live state. It used the current append
