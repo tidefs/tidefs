@@ -588,7 +588,8 @@ fn native_replayable_write_handoff() {
     const SEEDED: u64 = 60 * BLOCK;
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     let rotate = point == "native-replay-rotate";
-    assert!(rotate || point == "native-replay-intent");
+    let prefix = point == "native-replay-prefix";
+    assert!(rotate || prefix || point == "native-replay-intent");
     let sealed_writes = if rotate { intent_wire::LIMIT } else { 0 };
     let ops = sealed_writes + 1;
     let member = Path::new("/member/native-replayable");
@@ -747,6 +748,28 @@ fn native_replayable_write_handoff() {
         if n + 1 == intent_wire::LIMIT {
             assert_eq!(exact(base, &mut header, &mut body), initial);
         }
+    }
+    if prefix {
+        let at = intent_wire::position(expected_g.get(), 0);
+        let member_io = OpenOptions::new().write(true).open(member).unwrap();
+        let before = fs::read(member).unwrap();
+        let i = at as usize;
+        let mate = (MEMBER_BYTES - LABEL_AREA_BYTES + at) as usize;
+        assert_eq!(&before[i..i + 8], b"TIDEVINT");
+        assert_eq!(before[i..i + 8192], before[mate..mate + 8192]);
+        member_io.write_all_at(&[0; 8192], at).unwrap();
+        member_io.sync_all().unwrap();
+        let damaged = fs::read(member).unwrap();
+        for (off, fill) in [(BLOCK, 0xee), (2 * BLOCK, 0xed)] {
+            assert_eq!(
+                io.write_at(&Page([fill; 4096]).0, off)
+                    .expect_err("native writer acknowledged past a damaged intent mirror")
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+        }
+        assert_eq!(fs::read(member).unwrap(), damaged);
+        println!("\nLIVE-NATIVE-INTENT-PREFIX-FENCED");
     }
     let selected = exact(expected_g, &mut header, &mut body);
     assert_eq!(selected != initial, rotate);
