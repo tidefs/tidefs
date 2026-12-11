@@ -24200,6 +24200,19 @@ with the native checkpoint reader owner; do not extend its support as
 part of this test. Handoff: `linux-protected-maintenance-range.tar.gz`,
 SHA-256 `4c1c00fd3a1306d773379fec51e201aed05c6c2e27900cbca4c1239fa786a93a`.
 
+The next private Pool test priced ordinary Data against only the selected
+window, with the full separate range still excluded. On a 64 MiB Linux
+loop member the old inline-reserve formula reported zero; the selected
+ordinary window funded a signed publication with a 128 KiB dependency.
+One byte beyond the conservative quote refused without changing media,
+record birth, or receipt generation. Read-only and writable imports
+verified the exact selected receipt; the predecessor guard, dependency
+bytes, and reserve were unchanged as applicable. The focused case and
+40 raw checkpoint tests passed. Rocq checked the credit arithmetic, not
+Rust, media durability, or range availability on a saturated member.
+Handoff: `linux-protected-maintenance-admission.tar.gz`, SHA-256
+`1003b23b2e3d27388833f36e05b7bf328918be2ab6cedf8688b768686aa2ee67`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
