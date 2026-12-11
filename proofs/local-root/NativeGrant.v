@@ -58,3 +58,11 @@ Theorem volume_growth_leaves_conversion_workspace free pending edit frames unwri
 Proof. unfold conversion_workspace; lia. Qed.
 Theorem conversion_workspace_without_grants limit : conversion_workspace 0 limit = 0.
 Proof. reflexivity. Qed.
+
+(* A two-copy write spends its whole frame on each member. Space on one
+   cannot pay the other's debt, even when the member sizes differ. *)
+Theorem mirrored_volume_growth_leaves_workspace left right pending edit frames unwritten limit n :
+  pending + edit + frames + conversion_workspace unwritten limit <= Nat.min left right ->
+  n <= unwritten -> n <= limit ->
+  pending + edit + frames + n <= left /\ pending + edit + frames + n <= right.
+Proof. unfold conversion_workspace; lia. Qed.

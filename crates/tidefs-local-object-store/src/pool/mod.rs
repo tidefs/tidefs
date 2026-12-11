@@ -16546,25 +16546,27 @@ impl Pool {
 
     // Geometry, not transient permission to checkpoint. A pin or a pending
     // handoff cannot turn conversion workspace into a volume allocation.
-    fn has_single_raw_grant_layout(&self) -> bool {
-        matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot())
-            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
-            && self.class_map.get(IoClass::Data) == [0]
-            && self.class_map.get(IoClass::Metadata) == [0]
-            && self.expected_device_count == 1
+    fn has_raw_grant_layout(&self, members: &[usize]) -> bool {
+        let copies = members.len() as u8; // fixed local singleton or mirror roster
+        self.expected_device_count == u32::from(copies)
+            && self.devices.len() == members.len()
+            && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies })
+            && self.class_map.get(IoClass::Data) == members
+            && self.class_map.get(IoClass::Metadata) == members
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot)
     }
 
     /// Bytes a competing volume must leave for a raw file-grant conversion,
     /// in addition to the framed file records. One shared relocation, not
     /// one per writer; a small remaining grant does not withhold a full span.
     pub fn file_conversion_workspace(&self, unwritten: u64) -> u64 {
-        if unwritten == 0 || !self.has_single_raw_grant_layout() { return 0; }
+        if unwritten == 0 || !(self.has_raw_grant_layout(&[0]) || self.has_raw_grant_layout(&[0, 1])) { return 0; }
         unwritten.min(crate::store::RAW_RELOCATION_COPY_LIMIT)
     }
 
     /// Whether this Pool may combine exact object retirement with a raw checkpoint.
     pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
-        self.has_single_raw_grant_layout()
+        self.has_raw_grant_layout(&[0])
             && !self.locked
             && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
             && self.replacement.is_none()
@@ -16776,8 +16778,8 @@ impl Pool {
     /// Reopen append space for a refused claim. This nominates no semantic
     /// retirements and grants no admission: the caller must retry the claim.
     pub fn make_raw_grant_append_room(&mut self, demand: u64) -> Result<bool> {
-        if !self.has_single_raw_checkpoint_inventory() || !self.raw_checkpoint_roster_ready()
-            || self.mutation_requires_reopen() || self.properties.low_watermark_bytes != 0
+        if !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
+            || !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen() || self.properties.low_watermark_bytes != 0
             || self.pool_stats().available_bytes < demand
             || self.raw_data_append_credit()?.is_none_or(|credit| credit >= demand)
         {
@@ -16785,20 +16787,25 @@ impl Pool {
         }
         let receipt = self.placement_receipt_record_bytes()?;
         let extends = self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
-        let store = self.devices[0].store_mut();
-        let marker = if extends {
-            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
-        } else { 0 };
-        let Some(bytes) = demand.checked_add(receipt).and_then(|n| n.checked_add(marker)) else {
-            return Ok(false);
-        };
         let key = blake3::derive_key("TideFS grant append demand v1", &demand.to_le_bytes());
-        let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
-        let plan = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
-            store.raw_mirror_omissions().clone(), Some(bytes))?;
-        let Some(plan) = plan else { return Ok(false) };
-        let (installed, _) = store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
-        Ok(installed != 0)
+        for device in &mut self.devices {
+            let store = device.store_mut();
+            let marker = if extends {
+                store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
+            } else { 0 };
+            let Some(bytes) = demand.checked_add(receipt).and_then(|n| n.checked_add(marker)) else {
+                return Ok(false);
+            };
+            let Some((capacity, left)) = store.pool_member_append_capacity() else { return Ok(false) };
+            if data_append_credit(capacity, left) >= bytes { continue; }
+            // A member's physical checkpoint is independent. A stopped pair
+            // can keep the first move, but it never pays for a short peer.
+            let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
+            let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
+                store.raw_mirror_omissions().clone(), Some(bytes))? else { return Ok(false) };
+            if store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 == 0 { return Ok(false); }
+        }
+        Ok(self.raw_data_append_credit()?.is_some_and(|credit| credit >= demand))
     }
 
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {

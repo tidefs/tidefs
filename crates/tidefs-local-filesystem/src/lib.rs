@@ -2563,7 +2563,11 @@ impl SharedPoolOwnerGuard<'_> {
     /// the idle worker a turn on an unchanged root.
     fn serve_raw_file_checkpoint(&mut self) {
         let pool = self.owner.store.pool();
-        if !pool.has_single_raw_checkpoint_inventory()
+        // A mirrored file spending a selected grant needs its old frames
+        // reclaimed while the member still has space to install an inventory.
+        let mirrored_grant = self.owner.store.filesystem_reserved_bytes(self.owner.object_keyspace().dataset_id()) != 0
+            && pool.has_complete_raw_protection_mirror();
+        if !(pool.has_single_raw_checkpoint_inventory() || mirrored_grant)
             || !(pool.has_raw_online_checkpoint_work()
                 || (self.owner.reclaim_queue_depth() != 0 && pool.has_raw_checkpoint_work_for_files()))
         {
