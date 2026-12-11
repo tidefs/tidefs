@@ -430,6 +430,7 @@ mod tests {
             root: [3; 32],
             filesystem: false,
             volume_bytes: 0,
+            peer_cache_slots: None,
         };
         let sender = Sender {
             id: 2,
