@@ -99,13 +99,15 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
     return hosts
 
 
-def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False):
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, peer_cache_slots=None):
     report_path = out.with_suffix('.seed.json')
     report_path.write_text(json.dumps(report))
     args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
             '--seed-report', report_path, '--ca', certs / 'ca.der']
     if operator:
         args += ['--operator', certs / 'o1.der']
+    if peer_cache_slots is not None:
+        args += ['--peer-cache-slots', str(peer_cache_slots)]
     for i, (peer, service) in enumerate(zip(consensus, services, strict=True), 1):
         args += ['--voter', str(i), peer, f'v{i}', certs / f'v{i}.der',
                  service, f's{i}', certs / f's{i}.der']
@@ -202,7 +204,8 @@ def stage(opts, report, tmp):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
-        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator)
+        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
+        peer_cache_slots=opts.peer_cache_slots)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -271,6 +274,7 @@ def stage(opts, report, tmp):
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
+                                      f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
@@ -1965,7 +1969,13 @@ def run(opts, tmp):
                 require(lab.has(6, f'CUT-HOST-PEER-PRESSURE {opts.reader_host_ram}') and
                         lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
                         'missing kernel cell pressure or exact direct ublk reads')
-            if opts.reader_host_ram != 'none':
+            if opts.peer_cache_slots is not None:
+                expected = 'allowed' if opts.peer_cache_slots else 'bypassed'
+                require(lab.has(6, f'CUT-CLUSTER-RAM {expected}') and
+                        lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
+                        'missing exact cluster disposition or direct kernel read')
+                bypass = not opts.peer_cache_slots
+            elif opts.reader_host_ram != 'none':
                 outcome = 'bypassed' if bypass else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
@@ -2447,7 +2457,9 @@ def run(opts, tmp):
             print('PASS: same direct reader refused warm and cold reads in minority, recovered and drained before handoff',
                   flush=True)
         elif opts.warm_minority_read:
-            if opts.reader_host_ram != 'none':
+            if opts.peer_cache_slots is not None:
+                print(f'PASS: cluster RAM slots={opts.peer_cache_slots}; direct reads exact and refused in minority', flush=True)
+            elif opts.reader_host_ram != 'none':
                 print(f'PASS: host RAM {opts.reader_host_ram} routed exact reads and refused in minority', flush=True)
             elif opts.reader_cache_frames is None:
                 print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
@@ -2527,6 +2539,8 @@ def main():
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
+    parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
+                        help='compare zero and one committed slots on the same RXE reader workload')
     parser.add_argument('--reader-host-ram',
                         choices=['none', 'free', 'full', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
                                  'fuse-bound-runtime', 'fuse-reader-loss', 'bind-slot'],
@@ -2706,6 +2720,11 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
+    if opts.peer_cache_slots is not None:
+        require(opts.warm_minority_read and opts.reader_cache_frames == 2 and
+                opts.reader_host_ram == 'free' and not opts.reader_control_cut and
+                not opts.read_probe_cut and opts.blocks >= 2,
+                '--peer-cache-slots requires the direct two-frame warm/minority fixture and a free host slot')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
             '--write-cut requires --blocks 2 without a simultaneous return cut')
     if opts.write_route_cut:

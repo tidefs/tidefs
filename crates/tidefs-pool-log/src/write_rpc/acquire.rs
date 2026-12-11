@@ -28,6 +28,8 @@ const LEARNER_ADMIT: u8 = 13;
 const LEARNER_CONFIRM: u8 = 14;
 const REPLACEMENT: u8 = 15;
 const PUBLISHED_ROUTE: u8 = 16;
+const CACHED_READ: u8 = 17;
+const CACHED_OFFER: u8 = 7;
 const MAX_REPLACEMENT: usize = 4 + 1 + LearnerFrontier::LEN + 2 * (2 + MAX_DESCRIPTOR) + MAX_LEAF;
 const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
 const MAX_DESCRIPTOR: usize = 2 + 53 + 253 + 32;
@@ -95,7 +97,7 @@ pub enum QueueResult {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
-    Try(Access),
+    Try(Access, bool),
     Queue,
     Cancel,
     Withdraw,
@@ -103,15 +105,16 @@ enum Op {
 impl Op {
     fn byte(self) -> u8 {
         match self {
-            Self::Try(Access::Read) => 1,
-            Self::Try(Access::Write) => 2,
+            Self::Try(Access::Read, false) => 1,
+            Self::Try(Access::Read, true) => CACHED_READ,
+            Self::Try(Access::Write, _) => 2,
             Self::Queue => 3,
             Self::Cancel => 4,
             Self::Withdraw => 5,
         }
     }
     fn mode(self) -> Access {
-        if self == Self::Try(Access::Read) {
+        if matches!(self, Self::Try(Access::Read, _)) {
             Access::Read
         } else {
             Access::Write
@@ -369,8 +372,9 @@ impl Server {
         let e = e.ok_or_else(denied)?;
         let c = &e.holder;
         let op = match b[40] {
-            1 => Op::Try(Access::Read),
-            2 if e.maximum == Access::Write => Op::Try(Access::Write),
+            1 => Op::Try(Access::Read, false),
+            CACHED_READ if self.domain.peer_cache_slots.is_some() => Op::Try(Access::Read, true),
+            2 if e.maximum == Access::Write => Op::Try(Access::Write, false),
             3 if e.maximum == Access::Write => Op::Queue,
             4 if e.maximum == Access::Write => Op::Cancel,
             5 if e.maximum == Access::Write => Op::Withdraw,
@@ -379,10 +383,10 @@ impl Server {
         v.barrier().await?;
         let plan = |t: &tidefs_delegation_rpc::authority::Reservations| -> io::Result<QueuePlan> {
             Ok(match op {
-                Op::Try(m) => match t.prior_attempt(c, m, seq) {
+                Op::Try(m, cache) => match t.prior_attempt_with_cache(c, m, seq, cache) {
                     Some(d) => QueuePlan::Reply(d),
                     None => {
-                        QueuePlan::Propose(t.try_acquire(c.clone(), m, seq).map_err(|_| denied())?)
+                        QueuePlan::Propose(t.try_acquire_with_cache(c.clone(), m, seq, cache).map_err(|_| denied())?)
                     }
                 },
                 Op::Queue => t.queue_writer(c, seq).map_err(|_| denied())?,
@@ -405,15 +409,16 @@ impl Server {
         let mut reply = [0; RESULT];
         reply[..32].copy_from_slice(&hash);
         reply[32] = match d {
-            Decision::Offered(o)
+            Decision::Offered(o) | Decision::OfferedCached(o)
                 if o.scope == scope
                     && o.mode == op.mode()
-                    && !matches!(op, Op::Cancel | Op::Withdraw) =>
+                    && !matches!(op, Op::Cancel | Op::Withdraw)
+                    && (!matches!(d, Decision::OfferedCached(_)) || matches!(op, Op::Try(Access::Read, true))) =>
             {
                 reply[33..41].copy_from_slice(&o.serial.get().to_le_bytes());
                 reply[41..49].copy_from_slice(&o.view.applied_index.get().to_le_bytes());
                 reply[49..].copy_from_slice(&o.view.root_digest);
-                1
+                if matches!(d, Decision::OfferedCached(_)) { CACHED_OFFER } else { 1 }
             }
             Decision::Waiting(t) if op == Op::Queue => {
                 reply[33..41].copy_from_slice(&t.get().to_le_bytes());
@@ -517,10 +522,24 @@ impl Client {
         m: Access,
         seq: Nz,
     ) -> io::Result<TryGrant> {
-        match self.acquire_call(id, h, Op::Try(m), seq).await? {
-            QueueResult::Granted(o) => Ok(TryGrant::Granted(o)),
-            QueueResult::Busy => Ok(TryGrant::Busy),
-            QueueResult::Stale => Ok(TryGrant::Stale),
+        self.try_acquire_inner(id, h, m, seq, false).await.map(|(grant, _)| grant)
+    }
+
+    /// Request a retained peer RAM allowance with this exact attempt.
+    /// A full budget still allows a plain read grant.
+    pub async fn try_acquire_cached_reader(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<(TryGrant, bool)> {
+        if self.domain.peer_cache_slots.is_none() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.try_acquire_inner(id, h, Access::Read, seq, true).await
+    }
+
+    async fn try_acquire_inner(&self, id: u64, h: &Holder, mode: Access, seq: Nz, cache: bool) -> io::Result<(TryGrant, bool)> {
+        let (reply, charged) = self.acquire_result(id, h, Op::Try(mode, cache), seq).await?;
+        match reply {
+            QueueResult::Granted(o) => Ok((TryGrant::Granted(o), charged)),
+            QueueResult::Busy => Ok((TryGrant::Busy, false)),
+            QueueResult::Stale => Ok((TryGrant::Stale, false)),
             _ => Err(bad()),
         }
     }
@@ -541,12 +560,18 @@ impl Client {
         self.acquire_call(id, h, Op::Withdraw, seq).await
     }
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
+        self.acquire_result(id, h, op, seq).await.map(|(reply, _)| reply)
+    }
+
+    async fn acquire_result(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<(QueueResult, bool)> {
         let scope = self.holder_scope(h)?;
         let b = self
             .acquire_exchange(id, scope, op.byte(), seq.get(), None)
             .await?;
+        let charged = b[32] == CACHED_OFFER;
         match b[32] {
-            1 if !matches!(op, Op::Cancel | Op::Withdraw) => {
+            CACHED_OFFER if !matches!(op, Op::Try(Access::Read, true)) => Err(bad()),
+            1 | CACHED_OFFER if !matches!(op, Op::Cancel | Op::Withdraw) => {
                 let o = GrantOffer {
                     scope,
                     mode: op.mode(),
@@ -574,7 +599,7 @@ impl Client {
                 QueueResult::Stale
             }),
             _ => Err(bad()),
-        }
+        }.map(|reply| (reply, charged))
     }
     pub async fn replace_block_voter(&self, id: u64, seal: [u8; 32], plan: &Replacement) -> io::Result<Option<Nz>> {
         let reply = self.acquisition(id, operator_scope(&self.domain), REPLACEMENT, 0, Some(seal), &plan.encode()).await?;
