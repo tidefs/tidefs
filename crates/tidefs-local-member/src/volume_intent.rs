@@ -17,6 +17,7 @@ pub(super) struct Batch {
     pub base: RootStamp,
     pub dataset: DatasetId,
     pub writes: Vec<Write>,
+    repairs: Vec<(u64, Box<Image>)>,
 }
 
 fn binding(r: &MemberReader, base: RootStamp) -> Base {
@@ -59,6 +60,7 @@ impl Batch {
             base,
             dataset,
             writes: Vec::new(),
+            repairs: Vec::new(),
         }
     }
 
@@ -113,18 +115,23 @@ impl Batch {
         Ok(())
     }
 
-    pub fn read(r: &MemberReader, base: RootStamp) -> Result<Option<Self>, Error> {
+    pub fn read(r: &MemberReader, base: RootStamp, writable: bool) -> Result<Option<Self>, Error> {
         if r.layout.format != crate::MemberFormat::Replayable {
             return Ok(None);
         }
         let mut writes = Vec::new();
+        let mut repairs = Vec::new();
         let dataset = intent_wire::scan(
             binding(r, base),
             r.layout.backup(),
             &mut [[0; core::mem::size_of::<Image>()]; 2],
             |at, bytes| r.file.read_exact_at(bytes, at),
+            |error| writable && error.raw_os_error() == Some(libc::EIO),
             |b| *blake3::hash(b).as_bytes(),
-            |w| {
+            |w, repair| {
+                if let Some((at, image)) = repair {
+                    repairs.push((at, Box::new(*image)));
+                }
                 writes.push(Write {
                     offset: w.offset,
                     bytes: *w.bytes,
@@ -139,7 +146,30 @@ impl Batch {
             base,
             dataset,
             writes,
+            repairs,
         }))
+    }
+
+    // Run only under the same exclusive description that scanned the full
+    // window. No selected root or verified mate is written by this repair.
+    pub fn repair_unreadable(&mut self, r: &MemberReader) -> Result<(), Error> {
+        if self.repairs.is_empty() {
+            return Ok(());
+        }
+        let mut port = Port(&r.file);
+        for (at, image) in &self.repairs {
+            port.store(*at, image)?;
+        }
+        port.stabilize()?;
+        let mut observed = [0; core::mem::size_of::<Image>()];
+        for (at, image) in &self.repairs {
+            port.read(*at, &mut observed)?;
+            if observed != **image {
+                return Err(Error::ReadbackMismatch);
+            }
+        }
+        self.repairs.clear();
+        Ok(())
     }
 
     pub fn check_range(&self, capacity: u64) -> Result<(), Error> {

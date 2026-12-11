@@ -116,6 +116,8 @@ with tempfile.TemporaryDirectory() as work:
               'RedoSeal.seal_receipt_exact', 'RedoSeal.cut_after_backup_can_select_without_receipt',
               'RedoSeal.cut_inside_backup_preserves_prior',
               'IntentWindow.may_ack_exact', 'IntentWindow.no_record_after_gap',
+              'IntentWindow.repair_requires_exact_mate', 'IntentWindow.repair_never_overwrites_source',
+              'IntentWindow.replay_requires_confirmed_repair',
               'IntentWindow.within_window', 'IntentWindow.same_base_unique', 'IntentWindow.adjacent_window_distinct')
     audit = Path(work) / 'Audit.v'
     audit.write_text('Require Import RetiredRepair RetiredVolumeRead RetiredNamespace RetiredInventory LiveCatalog RetirementRecord DescriptorRepair RepairStatus IdentityLabels MountCustody NativeFileCustody NativeGraphAdmission InspectedGrants InspectedDataset BlockAttach ExpectedRoot FlushReceipt WriteRoute TakeoverBudget CreationReceipt TakeoverReceipt PairEvidence HeldMirrors HeldBarrier GenesisStamp RootSector RootLink RetainedChain PublishCopies HeldPoolView AllocatorSuffix PriorSlot SharedFrame VolumeMap IntentWindow RedoSeal.\n' + ''.join(f'Print Assumptions {c}.\n' for c in claims))

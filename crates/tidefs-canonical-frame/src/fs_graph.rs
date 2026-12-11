@@ -376,8 +376,9 @@ fn require_empty_intents(
             read(offset, first.try_into().unwrap())?;
             read(offset + BLOCK, second.try_into().unwrap())
         },
+        |_| false, // Native admission is observation-only, never repair.
         hash,
-        |_| {},
+        |_, _| {},
     ) {
         Ok(None) => Ok(()),
         Ok(Some(_)) | Err(intent_wire::ScanError::Invalid) => Err(GraphError::NeedsReplay),

@@ -648,7 +648,7 @@ impl MemberReader {
     ) -> Result<(crate::root::RetainedRoots, PoolView<'_>, Retirements), Error> {
         let scanned = self.retained_roots(expectation.minimum_generation)?;
         let (view, records) = self.walk_retained(&scanned, usage)?;
-        if self.replay_frames && volume_intent::Batch::read(self, view.stamp())?.is_some() {
+        if self.replay_frames && volume_intent::Batch::read(self, view.stamp(), false)?.is_some() {
             return Err(Error::VolumeIntentNeedsReplay);
         }
         expectation.confirm(view.stamp())?;
@@ -825,7 +825,7 @@ impl PendingTakeover {
         let (view, _) = member.walk_retained(&scanned, usage)?;
         let root = view.root;
         expectation.confirm(root.stamp)?;
-        let intent = volume_intent::Batch::read(&member, root.stamp)?;
+        let intent = volume_intent::Batch::read(&member, root.stamp, true)?;
         if let Some(batch) = &intent {
             batch.check_range(mount_selection::volume(&view.catalog, batch.dataset)?.capacity)?;
         }
@@ -925,6 +925,10 @@ impl PendingTakeover {
         // Neither reservation nor port refusal may repair a descriptor.
         if intent.is_some() && !writer.can_batch(1) {
             return Err(Error::UnsupportedBacking);
+        }
+        let mut intent = intent;
+        if let Some(batch) = &mut intent {
+            batch.repair_unreadable(writer.reader())?;
         }
         writer.prepare_takeover(&scanned)?;
         if let Some(batch) = intent {

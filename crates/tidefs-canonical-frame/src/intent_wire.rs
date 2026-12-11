@@ -182,6 +182,9 @@ fn current(
 /// Check both complete banks. One authentic matching copy suffices after a
 /// cut; mismatched copies and a gap in the current prefix fail closed. The
 /// observer stages an ordered prefix; it may only use the output on success.
+/// A localized read error may be staged for repair only with an exact current
+/// mate. The observer receives the unreadable offset and the mate's image;
+/// it must not repair or replay before the complete scan succeeds.
 /// The caller owns custody, supplies bounded scratch, and checks the chosen
 /// dataset and ranges against the authenticated current catalog before replay.
 pub fn scan<E>(
@@ -189,8 +192,9 @@ pub fn scan<E>(
     backup: u64,
     [a, b]: &mut [Image; 2],
     mut read: impl FnMut(u64, &mut Image) -> Result<(), E>,
+    media_error: impl Fn(&E) -> bool,
     hash: impl Fn(&[u8]) -> [u8; 32],
-    mut observe: impl FnMut(Write<'_>),
+    mut observe: impl FnMut(Write<'_>, Option<(u64, &Image)>),
 ) -> Result<Option<DatasetId>, ScanError<E>> {
     let mut dataset = None;
     for bank in 0..2 {
@@ -198,8 +202,16 @@ pub fn scan<E>(
         for n in 0..LIMIT {
             let at = position(bank, n);
             let mut selected = None;
+            let mut failed = None;
             for (off, image) in [(at, &mut *a), (backup + at, &mut *b)] {
-                read(off, image).map_err(ScanError::Io)?;
+                match read(off, image) {
+                    Ok(()) => (),
+                    Err(error) if media_error(&error) && failed.is_none() => {
+                        failed = Some((off, error));
+                        continue;
+                    }
+                    Err(error) => return Err(ScanError::Io(error)),
+                }
                 if current(base, bank, n, image, &hash).map_err(|()| ScanError::Invalid)? {
                     if selected.is_some_and(|earlier: &Image| earlier != image) {
                         return Err(ScanError::Invalid);
@@ -208,6 +220,9 @@ pub fn scan<E>(
                 }
             }
             let Some(image) = selected else {
+                if let Some((_, error)) = failed {
+                    return Err(ScanError::Io(error));
+                }
                 gap = true;
                 continue;
             };
@@ -220,11 +235,14 @@ pub fn scan<E>(
                 return Err(ScanError::Invalid);
             }
             dataset = Some(id);
-            observe(Write {
-                dataset: id,
-                offset: word(image, 104),
-                bytes: image[PAYLOAD..CHECKSUM].try_into().unwrap(),
-            });
+            observe(
+                Write {
+                    dataset: id,
+                    offset: word(image, 104),
+                    bytes: image[PAYLOAD..CHECKSUM].try_into().unwrap(),
+                },
+                failed.map(|(offset, _)| (offset, image)),
+            );
         }
     }
     Ok(dataset)

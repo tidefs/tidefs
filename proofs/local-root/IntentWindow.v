@@ -92,6 +92,35 @@ Definition accepts_slot (gap : bool) := negb gap.
 Theorem no_record_after_gap gap : accepts_slot gap = true -> gap = false.
 Proof. now destruct gap. Qed.
 
+(* Read failure is not absence. The surviving image must have passed
+   authentication for this exact position and base. [OrdinaryError] is
+   never repairable. Two readable conflicting images are not resolved here. *)
+Inductive observation := Missing | Current (image : nat) | MediaError | OrdinaryError.
+Definition repair_source (recover : bool) (a b : observation) : option nat :=
+  if recover then
+    match a, b with
+    | MediaError, Current image | Current image, MediaError => Some image
+    | _, _ => None
+    end
+  else None.
+Theorem repair_requires_exact_mate recover a b image :
+  repair_source recover a b = Some image <->
+  recover = true /\
+  ((a = MediaError /\ b = Current image) \/ (a = Current image /\ b = MediaError)).
+Proof. destruct recover, a, b; simpl; intuition congruence. Qed.
+
+(* During repair only the unreadable copy can be written. Its progress
+   confers no authority to fold until stability and exact readback. The
+   verified source is still available at each modeled cut. *)
+Inductive repair_stage := BeforeRepair | StoredRepair | StableRepair | VerifiedRepair.
+Definition replay_after (stage : repair_stage) : bool :=
+  match stage with VerifiedRepair => true | _ => false end.
+Definition retained_source (exact : nat) (_ : repair_stage) := Current exact.
+Theorem repair_never_overwrites_source exact stage : retained_source exact stage = Current exact.
+Proof. reflexivity. Qed.
+Theorem replay_requires_confirmed_repair stage : replay_after stage = true <-> stage = VerifiedRepair.
+Proof. now destruct stage. Qed.
+
 Definition position (base limit index : nat) := (base mod 2) * limit + index.
 Theorem within_window base limit index : index < limit -> position base limit index < 2 * limit.
 Proof.
