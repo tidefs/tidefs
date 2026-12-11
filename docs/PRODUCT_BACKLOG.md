@@ -17204,17 +17204,36 @@ reopen both returned exact bytes on the candidate. Six normal refreshes
 still retired twelve superseded packs. Complete files left after a link are
 not adopted on restart; this is not a retained-byte quota or a power-cut test.
 
-**Taken — session four, canonical ublk slot after owner loss.** On the
-installed `tidefs/tidefs@e8255d96` package, the S3 follow retirement test
-returned exact cold live and snapshot data with an uninterrupted sibling.
-After the writer's deliberate `SIGKILL`, `/dev/ublkc1` remained allocated
-without its block device or a serving process. Later attaches used other
-slots; the QA guest had to reload the idle driver to clear the residue.
-Check repeated owner loss and slot reuse through
-`block attach --canonical-member` without changing numeric detach, named Pool reissue,
-or delegated grant recovery. The recovery test output does not establish
-successful device cleanup. S3 test log SHA-256:
-`350f8ec9d98b0740d0c03f137d5f678a9c29bfc7a3f4acb0e1e795bd6ed77999`.
+**Canonical ublk reuses dead fresh-export slots.** The installed
+`e8255d96` control kept four ublk character slots after four owner kills,
+although the corresponding block devices and owners were gone. The
+healthy sibling kept serving the same bytes. With `f365d3bd`, canonical
+attach uses the existing FUSE fresh-export guard. Before allocating, it
+requests deletion only for a matching kernel-reported dead slot with the
+fresh-export tag and an acquirable custody guard. Linux releases the number
+when outstanding references permit it. The change does not convert legacy
+local slots or change numeric detach, named reissue, or delegated recovery.
+
+The [crash regression](../validation/auxiliary-project-quota/README.md#reuse-a-control-slot-after-the-canonical-owner-exits)
+ran on Linux `7.0.0-44-generic` with the default Nix install from integration
+candidate `f1d8278a`. Four kills reused slot 1 with disk sequences 745–748.
+The original sibling kept its descriptor and exact data. The read-only
+successor recovered the last acknowledged bytes, and clean close left no
+control slots. There was no driver reload between cuts. The same build
+passed mounted slot reaping, busy numeric-detach refusal, named reissue
+and cold reopen, three kernel-observed interrupted waits, and the signed
+S3 quota and read-only unlink recoveries. The regression also passed with
+the reconciled fixture and the same installed binary. The model checks
+retirement eligibility given kernel identity, state, and cooperating
+locks; it does not prove kernel timing or media durability.
+
+| Canonical slot evidence | SHA-256 |
+| --- | --- |
+| Baseline leaked slots | `3d1e91b62a748c7def6ecc8c1a991db5c51e9b1780e43f2c857268dc78e84334` |
+| Installed `f1d8278a` CLI | `fd1d4cb614a1fec6161172f4cde20d204a3e7f11ce3a448ab07031c9f60c8784` |
+| Installed repeated SIGKILL and separate read-only reopen | `490d72e31c2c8f262f5e090115ede6edfefe0b48d1000450c4d328012775e7ae` |
+| Reconciled fixture on the installed candidate | `04d90344c016d48f3e05bfdb9d4abf7342fd9c6890b6139fbaeacbf96f702f65` |
+| Installed candidate carrier run | `aafea4aad06966579ecb151fe61e321b66eb4d232d76efc9786e34ce6d60d1c8` |
 
 Clean canonical ublk detach now joins the auxiliary follow worker and
 retires unpinned packs from that attachment. In the Linux test, the control
