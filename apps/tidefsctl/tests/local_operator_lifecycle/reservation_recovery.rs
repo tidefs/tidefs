@@ -15,7 +15,8 @@ use tidefs_local_object_store::{CrashInjectionPoint, StoreOptions};
 const BYTES: u64 = 16 << 20;
 const CUT: &str = "TIDEFS_TEST_RESERVATION_CUT";
 
-// Run the same commit path as a writer, but exit before commit_space_delta.
+// Run the same commit path as a writer, then exit after root selection and
+// before the owner can finish the commit.
 // This child is the only owner of the exported test Pool; no open mount is
 // inherited and no destructor can flush the stale accounting pages on exit.
 fn cut_writer(name: &str, allocate: bool) -> ! {

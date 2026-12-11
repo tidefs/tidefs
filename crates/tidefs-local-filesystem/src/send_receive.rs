@@ -40,6 +40,7 @@ use crate::{
     DatasetInodeAuthority, FileSystemState, LocalFileSystem, QuotaTable, Result, ROOT_DATASET_ID,
 };
 use tidefs_space_accounting::SpaceAccounting;
+use tidefs_types_space_accounting_core::SpaceDomainId;
 
 type LoadedStateWithObjectMaps = (
     FileSystemState,
@@ -1184,7 +1185,7 @@ pub(crate) fn load_state_from_superblock_changed_records(
         committed_inode_keys: BTreeMap::new(),
         committed_directory_keys: BTreeMap::new(),
         quota_table: QuotaTable::new(),
-        space_accounting: SpaceAccounting::empty(),
+        space_accounting: SpaceAccounting::new(superblock.space_counters, SpaceDomainId::NONE),
         known_inode_ids,
         corrupted_inodes: BTreeSet::new(),
         change_streams: BTreeMap::new(),
@@ -1852,7 +1853,12 @@ fn publish_received_roots(
     let (signed, state) = selected.ok_or(FileSystemError::CorruptState {
         reason: "receive has no current filesystem root",
     })?;
-    let reserved = crate::committed_extent_usage(&state)?.unwrap_or_default().1;
+    let reserved = state.space_accounting.counters().reserved_bytes;
+    if reserved != crate::committed_extent_usage(&state)?.unwrap_or_default().1 {
+        return Err(FileSystemError::CorruptState {
+            reason: "received filesystem accounting does not match unwritten extents",
+        });
+    }
     let held = runtime.filesystem_reserved_bytes(ID);
     if reserved > held {
         runtime.check_unwritten_growth(ID, held, reserved - held, std::iter::empty())?;

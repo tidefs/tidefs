@@ -107,6 +107,35 @@ impl ExtentAllocator {
         }
     }
 
+    /// Prepare a detached edit without copying unaffected inode maps.
+    /// Both identity floors come from the complete live allocator.
+    #[must_use]
+    pub fn prepare_inode_edits(&self, inodes: impl IntoIterator<Item = u64>) -> Self {
+        let maps = inodes
+            .into_iter()
+            .filter_map(|id| self.maps.get(&id).map(|map| (id, map.clone())))
+            .collect();
+        Self {
+            maps,
+            next_extent_id: self.next_extent_id,
+            next_locator: self.next_locator,
+        }
+    }
+
+    /// Install only the edited maps from a detached edit. The caller must
+    /// still hold the exclusive allocator owner used to prepare the edit.
+    pub fn install_inode_edits(&mut self, mut edited: Self, inodes: impl IntoIterator<Item = u64>) {
+        for id in inodes {
+            if let Some(map) = edited.maps.remove(&id) {
+                self.maps.insert(id, map);
+            } else {
+                self.maps.remove(&id);
+            }
+        }
+        self.next_extent_id = self.next_extent_id.max(edited.next_extent_id);
+        self.next_locator = self.next_locator.max(edited.next_locator);
+    }
+
     /// Restore one inode's exact committed extent entries after recovery.
     ///
     /// Unlike the allocation methods, recovery must not assign replacement
@@ -173,9 +202,14 @@ impl ExtentAllocator {
         length: u64,
         recordsize: Option<RecordsizePolicy>,
     ) -> Result<Vec<(ExtentId, LocatorId)>, ExtentAllocError> {
-        if length == 0 {
+        if length == 0 || logical_offset.checked_add(length).is_none() {
             return Err(ExtentAllocError::InvalidOffset);
         }
+        // Preflight the whole range; no earlier split chunk may consume a
+        // locator or overwrite a map before a later chunk exhausts the range.
+        self.next_locator
+            .checked_add(length)
+            .ok_or(ExtentAllocError::OutOfSpace)?;
 
         let chunks = match recordsize {
             Some(ref policy) => {
@@ -189,13 +223,22 @@ impl ExtentAllocator {
             None => vec![(logical_offset, length)],
         };
 
+        let count = u64::try_from(chunks.len()).map_err(|_| ExtentAllocError::OutOfSpace)?;
+        self.next_extent_id
+            .checked_add(count)
+            .ok_or(ExtentAllocError::OutOfSpace)?;
         let mut results = Vec::with_capacity(chunks.len());
         for (chunk_offset, chunk_len) in chunks {
             let extent_id = ExtentId(self.next_extent_id);
-            self.next_extent_id = self.next_extent_id.wrapping_add(1);
-
             let locator_id = LocatorId(self.next_locator);
-            self.next_locator = self.next_locator.wrapping_add(chunk_len);
+            let next_extent_id = self
+                .next_extent_id
+                .checked_add(1)
+                .ok_or(ExtentAllocError::OutOfSpace)?;
+            let next_locator = self
+                .next_locator
+                .checked_add(chunk_len)
+                .ok_or(ExtentAllocError::OutOfSpace)?;
 
             let mut entry = ExtentMapEntryV2::new_pending_data(chunk_offset, chunk_len, locator_id);
 
@@ -203,6 +246,8 @@ impl ExtentAllocator {
 
             let map = self.maps.entry(inode).or_default();
             map.insert_extent(&[entry])?;
+            self.next_extent_id = next_extent_id;
+            self.next_locator = next_locator;
 
             results.push((extent_id, locator_id));
         }
@@ -227,9 +272,14 @@ impl ExtentAllocator {
         recordsize: Option<RecordsizePolicy>,
         birth_commit_group: u64,
     ) -> Result<Vec<(ExtentId, LocatorId)>, ExtentAllocError> {
-        if length == 0 {
+        if length == 0 || logical_offset.checked_add(length).is_none() {
             return Err(ExtentAllocError::InvalidOffset);
         }
+        // Preflight the whole range; no earlier split chunk may consume a
+        // locator or overwrite a map before a later chunk exhausts the range.
+        self.next_locator
+            .checked_add(length)
+            .ok_or(ExtentAllocError::OutOfSpace)?;
 
         let chunks = match recordsize {
             Some(ref policy) => {
@@ -243,19 +293,30 @@ impl ExtentAllocator {
             None => vec![(logical_offset, length)],
         };
 
+        let count = u64::try_from(chunks.len()).map_err(|_| ExtentAllocError::OutOfSpace)?;
+        self.next_extent_id
+            .checked_add(count)
+            .ok_or(ExtentAllocError::OutOfSpace)?;
         let mut results = Vec::with_capacity(chunks.len());
         for (chunk_offset, chunk_len) in chunks {
             let extent_id = ExtentId(self.next_extent_id);
-            self.next_extent_id = self.next_extent_id.wrapping_add(1);
-
             let locator_id = LocatorId(self.next_locator);
-            self.next_locator = self.next_locator.wrapping_add(chunk_len);
+            let next_extent_id = self
+                .next_extent_id
+                .checked_add(1)
+                .ok_or(ExtentAllocError::OutOfSpace)?;
+            let next_locator = self
+                .next_locator
+                .checked_add(chunk_len)
+                .ok_or(ExtentAllocError::OutOfSpace)?;
 
             let entry =
                 ExtentMapEntryV2::new_unwritten(chunk_offset, chunk_len, birth_commit_group);
 
             let map = self.maps.entry(inode).or_default();
             map.insert_extent(&[entry])?;
+            self.next_extent_id = next_extent_id;
+            self.next_locator = next_locator;
 
             results.push((extent_id, locator_id));
         }

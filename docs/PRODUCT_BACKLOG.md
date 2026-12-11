@@ -4545,17 +4545,16 @@ syscalls, not a count of physical flushes. Part of that work occurs while
 publishing independent dataset usage after root selection. Trace summary
 SHA-256: `825fc612efba315c0b0dbdc08f0a651286fabce2c755c7281a8b2e8893268168`.
 
-**Taken — session eight, select filesystem usage with its root.** Fix
-stale logical and accounted physical usage on local mounted recovery by
-publishing checked dataset counters with the authenticated filesystem
-transaction. Use the existing [accounting recovery constraint](../validation/performance/hosted-ec/ACCOUNTING-CUT.md)
-and [selection model](../proofs/local-root/SelectedFilesystemAccounting.v).
-Inventory every current filesystem producer and reader before choosing the
-encoding. Preserve the selected reservation index, admission, and sync error
-behavior. Test both sides of selection for growth, shrink, and an independent
-named dataset. Remove the post-selection counter write only after its consumers
-use the selected accounting. This does not claim Store reclaim or raw selector
-changes, hosted EC worker throughput, or overwrite intent admission.
+**Select filesystem usage with its root.** Growth and shrink no longer
+reopen with stale mounted usage. The filesystem selects checked counters with
+the authenticated transaction and checks the reserved count against the Pool
+index. On mounted snapshot rollback, the control reported zero accounted
+physical bytes for the restored data and admitted a new reservation above
+quota. The candidate retained the live quota, refused the new request with
+`EDQUOT`, and recovered the acknowledged write and remaining grant. See the
+[accounting cut and mounted comparison](../validation/performance/hosted-ec/ACCOUNTING-CUT.md).
+The untraced source-prefix timing was mixed. The format is prerelease and
+requires fresh disposable media; do not convert an existing operator Pool.
 
 **Do not ship the singleton virtual-ring shortcut.** The Linux default
 candidate `9bd0335d` used the same placement eligibility, selected target,

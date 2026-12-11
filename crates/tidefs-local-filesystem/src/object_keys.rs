@@ -123,11 +123,6 @@ impl FilesystemObjectKeyspace {
     }
 
     #[must_use]
-    pub(crate) fn space_counters(self) -> ObjectKey {
-        self.scope(space_counters_object_key())
-    }
-
-    #[must_use]
     pub(crate) fn orphan_index(self) -> ObjectKey {
         self.scope(orphan_index_object_key())
     }
@@ -297,11 +292,6 @@ pub fn transaction_snapshot_catalog_entry_object_key(
         write!(&mut name_hex, "{byte:02x}").unwrap();
     }
     ObjectKey::from_name(format!("{prefix}{name_hex}"))
-}
-
-/// Object key for the dataset space counters (logical used, reserved, etc.).
-pub fn space_counters_object_key() -> ObjectKey {
-    ObjectKey::from_name("tidefs:space:counters:v0")
 }
 
 /// Object key for the persisted orphan index B+tree.

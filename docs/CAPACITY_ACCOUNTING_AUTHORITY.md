@@ -75,10 +75,10 @@ mirrors.
   was removed by #2536. Mounted inode lifetime and counts remain with the
   local-filesystem dataset authority.
 - `crates/tidefs-local-filesystem/`: contains `CapacityAuthority`,
-  `LocalFileSystem::statfs()`, `statvfs()`, `commit_space_delta()`,
-  quota-table checks, allocator reports, object-store `SpaceBook` sync, and
-  physical pool counter refresh. This is the only layer currently positioned to
-  bind mounted admission, committed accounting, statfs, and adapter projection.
+  `LocalFileSystem::statfs()`, `statvfs()`, quota-table checks, and physical
+  Pool counter refresh. The checked dataset ledger is selected with the
+  authenticated filesystem root. Store `SpaceBook` is not its persistence
+  authority.
 - `apps/tidefs-posix-filesystem-adapter-daemon/`: production capacity dispatch
   points at the local-filesystem `CapacityAuthority`; the old
   `CapacityFacade`, admission lifecycle, and tracker are test-only fixtures.
@@ -154,7 +154,7 @@ The primary capacity authority crates are:
 
 - `crates/tidefs-local-filesystem`: mounted facade and integration boundary,
   including `CapacityAuthority`, `LocalFileSystem::statfs()`, `statvfs()`,
-  `commit_space_delta()`, and the projection exported to engines/adapters.
+  checked accounting at root selection, and the engine and adapter projections.
 - `crates/tidefs-space-accounting`: committed dataset counter runtime,
   statfs/admission arithmetic, pending delta lifecycle, pool counter
   integration, and quota hierarchy calculations.

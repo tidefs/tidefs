@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
+use tidefs_types_space_accounting_core::DatasetSpaceCountersV1;
 use tidefs_types_vfs_core::{Generation, InodeId, NodeKind};
 
 use crate::constants::*;
@@ -450,6 +451,19 @@ pub(crate) fn encode_superblock(superblock: &SuperblockRecord) -> Vec<u8> {
     out.extend_from_slice(&FORMAT_VERSION_EXTENSION_MAGIC_BYTES);
     push_u16(&mut out, superblock.format_version_min);
     push_u16(&mut out, superblock.format_version_max);
+    let counters = &superblock.space_counters;
+    for value in [
+        counters.logical_used_bytes,
+        counters.physical_used_bytes,
+        counters.pinned_snapshot_bytes,
+        counters.reserved_bytes,
+        counters.orphan_bytes,
+        counters.quota_bytes,
+        counters.slop_bytes,
+        counters.quota_soft_limit,
+    ] {
+        push_u64(&mut out, value);
+    }
     out
 }
 
@@ -491,12 +505,23 @@ pub(crate) fn decode_superblock(bytes: &[u8]) -> Result<SuperblockRecord> {
                 reason: "missing format-version-range extension",
             });
         };
+    let space_counters = DatasetSpaceCountersV1 {
+        logical_used_bytes: decoder.read_u64()?,
+        physical_used_bytes: decoder.read_u64()?,
+        pinned_snapshot_bytes: decoder.read_u64()?,
+        reserved_bytes: decoder.read_u64()?,
+        orphan_bytes: decoder.read_u64()?,
+        quota_bytes: decoder.read_u64()?,
+        slop_bytes: decoder.read_u64()?,
+        quota_soft_limit: decoder.read_u64()?,
+    };
     decoder.finish()?;
     Ok(SuperblockRecord {
         next_inode_id,
         generation,
         inode_count,
         inode_allocation_bitmap,
+        space_counters,
         format_version_min,
         format_version_max,
     })

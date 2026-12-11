@@ -6,7 +6,7 @@
 //! `allocator.rs`.
 
 use tidefs_extent_map::allocator::ExtentAllocError;
-use tidefs_extent_map::ExtentAllocator;
+use tidefs_extent_map::{ExtentAllocator, RecordsizePolicy};
 use tidefs_types_extent_map_core::{ExtentId, LocatorId};
 
 // =====================================================================
@@ -398,22 +398,73 @@ fn locator_advances_by_length_on_each_alloc() {
 }
 
 #[test]
-fn locator_wraps_at_u64_boundary() {
+fn locator_overflow_refuses_without_inserting() {
     let mut alloc = ExtentAllocator::with_initial_locator(u64::MAX - 100);
+    assert!(alloc.allocate_extent(1, 0, 101, None).is_err());
+    assert!(!alloc.has_extents(1));
+    let (_, locator) = alloc.allocate_extent(1, 0, 100, None).unwrap()[0];
+    assert_eq!(locator, LocatorId(u64::MAX - 100));
+    assert!(alloc.allocate_extent(2, 0, 1, None).is_err());
+    assert!(!alloc.has_extents(2));
+}
 
-    let _results = alloc.allocate_extent(1, 0, 4096, None).unwrap();
+#[test]
+fn split_locator_overflow_refuses_before_changing_an_extent() {
+    for unwritten in [false, true] {
+        let initial = LocatorId(u64::MAX - 4096);
+        let mut alloc = ExtentAllocator::with_initial_locator(initial.0);
+        let policy = Some(RecordsizePolicy::Fixed(4096));
+        let refused = if unwritten {
+            alloc.allocate_unwritten_extent(1, 0, 4097, policy, 1)
+        } else {
+            alloc.allocate_extent(1, 0, 4097, policy)
+        };
+        assert_eq!(refused, Err(ExtentAllocError::OutOfSpace));
+        assert!(!alloc.has_extents(1));
+        assert_eq!(
+            alloc.allocate_extent(1, 0, 4096, None).unwrap(),
+            vec![(ExtentId(0), initial)]
+        );
+    }
+}
 
-    let l0 = _results[0].1;
-    assert_eq!(l0, LocatorId(u64::MAX - 100));
+#[test]
+fn split_range_at_logical_address_limit_keeps_the_representable_prefix() {
+    let mut alloc = ExtentAllocator::new();
+    let offset = u64::MAX - 4096;
+    let policy = Some(RecordsizePolicy::Fixed(4096));
+    assert_eq!(
+        alloc.allocate_extent(1, offset, 4097, policy.clone()),
+        Err(ExtentAllocError::InvalidOffset)
+    );
+    assert!(!alloc.has_extents(1));
+    let assigned = alloc.allocate_extent(1, offset, 4096, policy).unwrap();
+    assert_eq!(
+        assigned,
+        vec![(ExtentId(0), LocatorId(1)), (ExtentId(1), LocatorId(2))]
+    );
+    let spans = alloc.lookup_extents(1, offset, 4096);
+    assert_eq!(spans.iter().map(|e| e.length).sum::<u64>(), 4096);
+}
 
-    let _results = alloc.allocate_extent(1, 8192, 4096, None).unwrap();
-
-    let l1 = _results[0].1;
-    // wrapping_add(4096) on (u64::MAX - 100) wraps to 3995.
-    assert!(l1.0 < 10000, "locator should wrap around u64::MAX");
-
-    let entries = alloc.lookup_extents(1, 0, 12288);
-    assert_eq!(entries.len(), 2);
+#[test]
+fn detached_inode_edits_preserve_unselected_maps_and_locator_floor() {
+    let mut alloc = ExtentAllocator::new();
+    alloc.allocate_extent(1, 0, 10, None).unwrap();
+    alloc.allocate_extent(2, 0, 32, None).unwrap();
+    let neighbor = alloc.lookup_extents(2, 0, 32);
+    let mut edit = alloc.prepare_inode_edits([1]);
+    assert!(!edit.has_extents(2));
+    let (_, appended) = edit.allocate_extent(1, 10, 7, None).unwrap()[0];
+    assert_eq!(appended, LocatorId(43));
+    assert!(alloc.lookup_extents(1, 10, 7).is_empty());
+    alloc.install_inode_edits(edit, [1]);
+    assert_eq!(alloc.lookup_extents(2, 0, 32), neighbor);
+    assert_eq!(alloc.lookup_extents(1, 10, 7)[0].locator_id, appended);
+    assert_eq!(
+        alloc.allocate_extent(2, 32, 1, None).unwrap()[0].1,
+        LocatorId(50)
+    );
 }
 
 #[test]

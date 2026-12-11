@@ -647,7 +647,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         kind: DatasetRootKind::Filesystem,
         semantic_generation: signed.generation,
         bytes: &bytes,
-        unwritten_bytes: state.space_accounting.projected_counters_after_pending().reserved_bytes,
+        unwritten_bytes: state.space_accounting.counters().reserved_bytes,
     });
     updates.extend(snapshot_roots.iter().map(
         |(dataset_id, semantic_generation, snapshot_bytes)| DatasetRootUpdate {
@@ -1721,6 +1721,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         generation: state.generation,
         inode_count,
         inode_allocation_bitmap,
+        space_counters: *state.space_accounting.counters(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -2011,6 +2012,7 @@ mod prior_manifest_tests {
             next_inode_id: 2,
             inode_count: 1,
             inode_allocation_bitmap: vec![1],
+            space_counters: Default::default(),
             format_version_min: CURRENT_FORMAT_VERSION,
             format_version_max: CURRENT_FORMAT_VERSION,
         });

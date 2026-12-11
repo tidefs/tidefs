@@ -52,6 +52,7 @@ use crate::{
 use crate::{DatasetInodeAuthority, FileSystemState, QuotaTable, Result, ROOT_DATASET_ID};
 use tidefs_recovery_loop::RecoveryPolicy;
 use tidefs_space_accounting::SpaceAccounting;
+use tidefs_types_space_accounting_core::SpaceDomainId;
 pub(crate) fn initial_state() -> FileSystemState {
     initial_state_for_dataset(tidefs_pool_runtime::ROOT_DATASET_ID)
 }
@@ -463,24 +464,23 @@ pub(crate) fn load_canonical_committed_state_for_dataset(
         root_authentication_key,
     )?;
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
+    validate_selected_reservation(runtime, dataset_id, &state)?;
     Ok((state, root))
 }
 
-// Hydrate the selected filesystem before replay can publish another root.
-// The separately flushed usage records may lag either a grant or a release;
-// neither their maximum nor their sum can reconstruct the reservation.
-fn restore_space_accounting(runtime: &PoolRuntime, id: DatasetId, state: &mut FileSystemState) {
-    let pool = runtime.pool();
-    let keyspace = FilesystemObjectKeyspace::new(id);
-    let mut counters = *state.space_accounting.counters();
-    if let Ok(Some(bytes)) = pool.primary_store().get(keyspace.space_counters()) {
-        counters = crate::decode_space_counters(&bytes).unwrap_or_default();
+// A retained snapshot uses the grant in its own historical root. Compare
+// against the Pool ledger only when opening the selected live root.
+fn validate_selected_reservation(
+    runtime: &PoolRuntime,
+    id: DatasetId,
+    state: &FileSystemState,
+) -> Result<()> {
+    if state.space_accounting.counters().reserved_bytes != runtime.filesystem_reserved_bytes(id) {
+        return Err(FileSystemError::CorruptState {
+            reason: "selected filesystem reservation disagrees with the canonical Pool ledger",
+        });
     }
-    if let Some(usage) = pool.raw_primary_store().get_dataset_usage(*id.as_bytes()) {
-        counters.logical_used_bytes = counters.logical_used_bytes.max(usage.bytes_used);
-    }
-    counters.reserved_bytes = runtime.filesystem_reserved_bytes(id);
-    state.space_accounting = SpaceAccounting::new(counters, state.space_accounting.domain_id());
+    Ok(())
 }
 
 pub(crate) fn recover_canonical_committed_state_for_dataset(
@@ -491,7 +491,6 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
 ) -> Result<(FileSystemState, RootCommitRecord)> {
     let (mut state, mut root) =
         load_canonical_committed_state_for_dataset(runtime, dataset_id, root_authentication_key)?;
-    restore_space_accounting(runtime, dataset_id, &mut state);
     if !policy.allows_replay() {
         return Ok((state, root));
     }
@@ -703,7 +702,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset_admitting_pending_re
                 &reconciliations,
             )?;
             state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
-            restore_space_accounting(runtime, dataset_id, &mut state);
+            validate_selected_reservation(runtime, dataset_id, &state)?;
             Ok((state, root, reconciliations))
         }
     }
@@ -1618,7 +1617,6 @@ pub(crate) fn canonical_filesystem_dataset_object_keys(
 
         crate::reclaim_persistence::protect_pages(runtime, keyspace, &mut keys)?;
         keys.insert(keyspace.scope(crate::quota::quota_table_object_key()));
-        keys.insert(keyspace.space_counters());
         keys.insert(keyspace.orphan_index());
 
         let feature_roots_key = keyspace.feature_flags_roots();
@@ -5521,7 +5519,7 @@ fn load_state_from_superblock_with_content_validation(
         dirty_inodes: BTreeSet::new(),
         dirty_dirs: BTreeSet::new(),
         quota_table: QuotaTable::new(),
-        space_accounting: SpaceAccounting::empty(),
+        space_accounting: SpaceAccounting::new(superblock.space_counters, SpaceDomainId::NONE),
         known_inode_ids,
         corrupted_inodes: BTreeSet::new(),
         committed_inode_keys: inode_keys,
@@ -6827,6 +6825,7 @@ mod receipt_validation_tests {
             generation: 1,
             inode_count: 1,
             inode_allocation_bitmap: vec![1],
+            space_counters: Default::default(),
             format_version_min: min,
             format_version_max: max,
         }

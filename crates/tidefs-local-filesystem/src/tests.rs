@@ -1278,11 +1278,18 @@ fn mounted_capacity_combines_dataset_accounting_with_live_pool_capacity() {
     assert_eq!(mounted_after.bfree, mounted_before.bfree);
     assert_eq!(mounted_after.bavail, mounted_before.bavail);
 
-    let store_projection = fs
-        .store
-        .pool_mut()
-        .statfs_for_dataset(ROOT_DATASET_ID)
-        .expect("committed root dataset projection");
+    assert!(
+        fs.store
+            .pool()
+            .raw_primary_store()
+            .get_dataset_usage(ROOT_DATASET_ID)
+            .is_none(),
+        "mounted accounting must not recreate its retired Store usage row"
+    );
+    let (selected, _) =
+        recovery::load_canonical_committed_state(&fs.store, fs.filesystem.root_authentication_key)
+            .unwrap();
+    assert_eq!(*selected.space_accounting.counters(), fs.space_counters());
     let physical = fs
         .pool_runtime()
         .physical_capacity()
@@ -1295,10 +1302,14 @@ fn mounted_capacity_combines_dataset_accounting_with_live_pool_capacity() {
         mounted_after.bfree <= physical.available_bytes / StatfsResult::DEFAULT_BLOCK_SIZE,
         "mounted free space must never exceed live Pool availability"
     );
-    assert!(
-        store_projection.blocks >= mounted_after.blocks,
-        "the Pool projection may exceed the more restrictive dataset ceiling"
-    );
+    drop(fs);
+    let mut reopened =
+        LocalFileSystem::open_with_capacity(&root, StoreOptions::test_fast(), capacity)
+            .expect("reopen the selected filesystem");
+    assert_eq!(reopened.read_file("/data.bin").unwrap(), payload);
+    assert_eq!(reopened.space_counters().total_consumed_bytes(), consumed);
+    assert_eq!(reopened.statfs().unwrap().blocks, mounted_before.blocks);
+    drop(reopened);
 
     cleanup(&root);
 }
@@ -1550,6 +1561,353 @@ fn mounted_space_quota_inherits_and_refuses_growth_before_mutation() {
     }
 
     cleanup(&root);
+}
+
+#[test]
+fn acknowledged_quota_exceeding_data_intent_after_owner_exit_control() {
+    const CHILD_ROOT: &str = "TIDEFS_TEST_ACKED_QUOTA_INTENT_ROOT";
+    const TEST: &str = "tests::acknowledged_quota_exceeding_data_intent_after_owner_exit_control";
+    let child_root = std::env::var_os(CHILD_ROOT).map(std::path::PathBuf::from);
+    let temporary = if child_root.is_none() { Some(tempfile::tempdir().unwrap()) } else { None };
+    let root = child_root.as_deref().unwrap_or_else(|| temporary.as_ref().unwrap().path());
+    let chunk_bytes = content_chunk_size() as u64;
+    let quota_bytes = chunk_bytes * 2;
+    let pool_capacity_bytes = quota_bytes * 8;
+    let allocator_policy = LocalStorageAllocatorPolicy {
+        content_capacity_bytes: pool_capacity_bytes,
+        ..LocalStorageAllocatorPolicy::default()
+    };
+    let parent_id = DatasetId::from_bytes([0x61; 16]);
+    let child_id = DatasetId::from_bytes([0x62; 16]);
+    let mut parent_properties = PropertySet::new();
+    parent_properties.set_local(
+        PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME),
+        PropertyValue::Size(quota_bytes),
+    );
+
+    if child_root.is_some() {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            &root,
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("open root filesystem");
+        fs.create_filesystem_dataset(
+            "parent",
+            parent_id,
+            parent_properties.to_key_value_blob(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .expect("create quota parent filesystem");
+        fs.create_filesystem_dataset(
+            "parent/child",
+            child_id,
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .expect("create child filesystem");
+    }
+
+    if child_root.is_some() {
+        let mut fs = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            "parent/child",
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("open quota child filesystem");
+        let mounted = fs.statfs().expect("quota-clamped statfs");
+        assert_eq!(
+            mounted.blocks,
+            quota_bytes / u64::from(mounted.bsize),
+            "inherited catalog quota must set the mounted capacity ceiling",
+        );
+        assert_eq!(fs.space_counters().quota_bytes, quota_bytes);
+
+        let initial = vec![0x5a; chunk_bytes as usize];
+        fs.create_file("/data.bin", DEFAULT_FILE_PERMISSIONS)
+            .expect("create quota file");
+        fs.write_file("/data.bin", 0, &initial)
+            .expect("write within quota");
+        fs.fsync_file("/data.bin").expect("commit quota file");
+        let before_record = fs.stat("/data.bin").expect("stat before refusal");
+        let before_counters = fs.space_counters();
+        let before_pool = fs
+            .pool_runtime()
+            .physical_capacity()
+            .expect("pool capacity before refusal");
+        let oversized = vec![0xa5; quota_bytes as usize];
+
+        let error = fs
+            .write_file("/data.bin", chunk_bytes, &oversized)
+            .expect_err("growth beyond inherited quota must fail");
+        eprintln!("ordinary write refusal: {error:?}");
+        assert_eq!(
+            fs.read_file("/data.bin").expect("read after refusal"),
+            initial,
+            "quota refusal must preserve committed file content",
+        );
+        assert_eq!(
+            fs.stat("/data.bin").expect("stat after refusal"),
+            before_record,
+        );
+        assert_eq!(fs.space_counters(), before_counters);
+        assert_eq!(
+            fs.pool_runtime()
+                .physical_capacity()
+                .expect("pool capacity after refusal"),
+            before_pool,
+            "quota refusal must not consume Pool capacity",
+        );
+        let admitted = fs.sync_write_intent(
+            before_record.inode_id,
+            chunk_bytes,
+            quota_bytes,
+            checksum64(&oversized),
+            &oversized,
+        );
+        assert!(matches!(error, FileSystemError::QuotaExceeded { .. }), "{error:?}");
+        assert!(matches!(admitted, Ok(IntentLogReplyState::IntentDurable)), "{admitted:?}");
+        assert_eq!(fs.filesystem.intent_log.len(), 1);
+        std::process::exit(97);
+    }
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"]).env(CHILD_ROOT, root)
+        .status().unwrap();
+    assert_eq!(child.code(), Some(97), "child must reach the durable acknowledgment and exit without commit/drop");
+    let mut expected = vec![0x5a; chunk_bytes as usize];
+    expected.extend(vec![0xa5; quota_bytes as usize]);
+    for pass in 1..=2 {
+        let mut reopened = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            "parent/child",
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("reopen quota child filesystem");
+        let mounted = reopened
+            .statfs()
+            .expect("quota-clamped statfs after reopen");
+        assert_eq!(mounted.blocks, quota_bytes / u64::from(mounted.bsize),);
+        assert_eq!(reopened.space_counters().quota_bytes, quota_bytes);
+        let actual = reopened.read_file("/data.bin").expect("read acknowledged growth");
+        let counters = reopened.space_counters();
+        eprintln!("post-acknowledgment pass {pass}: length {}, usage {}, quota {}", actual.len(), counters.logical_used_bytes, counters.quota_bytes);
+        assert!(actual == expected, "acknowledged content differs: expected {} bytes, observed {}", expected.len(), actual.len());
+    }
+
+}
+
+#[test]
+fn live_commit_keeps_acknowledged_quota_exceeding_data_intent_control() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let chunk_bytes = content_chunk_size() as u64;
+    let quota_bytes = chunk_bytes * 2;
+    let pool_capacity_bytes = quota_bytes * 8;
+    let allocator_policy = LocalStorageAllocatorPolicy {
+        content_capacity_bytes: pool_capacity_bytes,
+        ..LocalStorageAllocatorPolicy::default()
+    };
+    let parent_id = DatasetId::from_bytes([0x61; 16]);
+    let child_id = DatasetId::from_bytes([0x62; 16]);
+    let mut parent_properties = PropertySet::new();
+    parent_properties.set_local(
+        PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME),
+        PropertyValue::Size(quota_bytes),
+    );
+
+    {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            &root,
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("open root filesystem");
+        fs.create_filesystem_dataset(
+            "parent",
+            parent_id,
+            parent_properties.to_key_value_blob(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .expect("create quota parent filesystem");
+        fs.create_filesystem_dataset(
+            "parent/child",
+            child_id,
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .expect("create child filesystem");
+    }
+
+    {
+        let mut fs = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            "parent/child",
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("open quota child filesystem");
+        let mounted = fs.statfs().expect("quota-clamped statfs");
+        assert_eq!(
+            mounted.blocks,
+            quota_bytes / u64::from(mounted.bsize),
+            "inherited catalog quota must set the mounted capacity ceiling",
+        );
+        assert_eq!(fs.space_counters().quota_bytes, quota_bytes);
+
+        let initial = vec![0x5a; chunk_bytes as usize];
+        fs.create_file("/data.bin", DEFAULT_FILE_PERMISSIONS)
+            .expect("create quota file");
+        fs.write_file("/data.bin", 0, &initial)
+            .expect("write within quota");
+        fs.fsync_file("/data.bin").expect("commit quota file");
+        let before_record = fs.stat("/data.bin").expect("stat before refusal");
+        let before_counters = fs.space_counters();
+        let before_pool = fs
+            .pool_runtime()
+            .physical_capacity()
+            .expect("pool capacity before refusal");
+        let oversized = vec![0xa5; quota_bytes as usize];
+
+        let error = fs
+            .write_file("/data.bin", chunk_bytes, &oversized)
+            .expect_err("growth beyond inherited quota must fail");
+        eprintln!("ordinary write refusal: {error:?}");
+        assert_eq!(
+            fs.read_file("/data.bin").expect("read after refusal"),
+            initial,
+            "quota refusal must preserve committed file content",
+        );
+        assert_eq!(
+            fs.stat("/data.bin").expect("stat after refusal"),
+            before_record,
+        );
+        assert_eq!(fs.space_counters(), before_counters);
+        assert_eq!(
+            fs.pool_runtime()
+                .physical_capacity()
+                .expect("pool capacity after refusal"),
+            before_pool,
+            "quota refusal must not consume Pool capacity",
+        );
+        let admitted = fs.sync_write_intent(
+            before_record.inode_id,
+            chunk_bytes,
+            quota_bytes,
+            checksum64(&oversized),
+            &oversized,
+        );
+        assert!(matches!(error, FileSystemError::QuotaExceeded { .. }), "{error:?}");
+        assert!(matches!(admitted, Ok(IntentLogReplyState::IntentDurable)), "{admitted:?}");
+        assert_eq!(fs.filesystem.intent_log.len(), 1);
+        let baseline = vec![0x5a; chunk_bytes as usize];
+        let before_selected = fs.selected_committed_root_summary().expect("selected predecessor");
+        assert_eq!(fs.read_file("/data.bin").expect("warm predecessor"), baseline);
+        let before_extent = fs.lookup_extents(before_record.inode_id.get(), 0, u64::MAX);
+        crate::persistence::inject_next_sync_failure_after_boundary(
+            crate::types::FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        let failure = fs.commit().expect_err("failed sync must not acknowledge selection");
+        assert!(matches!(failure, FileSystemError::Store(StoreError::Io { .. })), "{failure:?}");
+        assert!(!fs.filesystem.mutation_requires_reopen);
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before_selected);
+        assert_eq!(fs.filesystem.state.inodes[&before_record.inode_id].data_version,
+                   before_record.data_version);
+        assert_eq!(fs.lookup_extents(before_record.inode_id.get(), 0, u64::MAX), before_extent);
+        assert_eq!(fs.space_counters().logical_used_bytes, chunk_bytes);
+        assert_eq!(fs.filesystem.intent_log.len(), 1);
+        assert_eq!(fs.read_file("/data.bin").expect("unchanged warm predecessor"), baseline);
+        fs.commit().expect("retry must fold exactly the same durable prefix");
+        assert!(fs.filesystem.intent_log.is_empty());
+        let mut new_bytes = baseline.clone();
+        new_bytes.extend_from_slice(&oversized);
+        assert_eq!(fs.read_file("/data.bin").expect("warm selected successor"), new_bytes);
+        assert_eq!(fs.space_counters().logical_used_bytes, chunk_bytes + quota_bytes);
+    }
+
+    let mut expected = vec![0x5a; chunk_bytes as usize];
+    expected.extend(vec![0xa5; quota_bytes as usize]);
+    for pass in 1..=2 {
+        let mut reopened = LocalFileSystem::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            "parent/child",
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy,
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::default(),
+                block_devices: None,
+            },
+        )
+        .expect("reopen quota child filesystem");
+        let mounted = reopened
+            .statfs()
+            .expect("quota-clamped statfs after reopen");
+        assert_eq!(mounted.blocks, quota_bytes / u64::from(mounted.bsize),);
+        assert_eq!(reopened.space_counters().quota_bytes, quota_bytes);
+        let actual = reopened.read_file("/data.bin").expect("read acknowledged growth");
+        let counters = reopened.space_counters();
+        eprintln!("post-acknowledgment pass {pass}: length {}, usage {}, quota {}", actual.len(), counters.logical_used_bytes, counters.quota_bytes);
+        assert!(actual == expected, "acknowledged content differs: expected {} bytes, observed {}", expected.len(), actual.len());
+    }
+
 }
 
 #[test]
@@ -1925,7 +2283,7 @@ fn root_for_staged_state(
         generation: staged.generation,
         inode_count,
         inode_allocation_bitmap,
-
+        space_counters: *staged.space_accounting.counters(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -8248,13 +8606,16 @@ fn stage_durable_intent_without_drop(root: &Path, publish_replayed_root: bool) -
         let committed_base = fs.filesystem.intent_log.pending_entries()[0]
             .root_anchor
             .clone();
-        replay_live_data_with_pool(
+        let replay = replay_live_data_with_pool(
             &fs.filesystem.intent_log,
             &mut fs.filesystem.state,
             fs.store.pool_mut(),
             &committed_base,
+            &mut fs.filesystem.extent_allocator,
         )
         .expect("fold durable intent into staged root");
+        fs.filesystem.state.space_accounting.record_replayed_delta(replay.usage_delta)
+            .expect("account exact durable edit in staged root");
         let previous_root = fs
             .selected_committed_root_summary()
             .expect("select crash fixture committed root");
@@ -8494,6 +8855,92 @@ fn sync_write_intent_replays_after_crash_and_failed_pre_publish_recovery() {
         INTENT_REPLAY_CRASH_PAYLOAD
     );
     drop(fs);
+    cleanup(&root);
+}
+
+#[test]
+fn recovered_write_intent_selects_its_space_counters() {
+    let root = temp_root("intent-replay-selected-space-counters");
+    seed_durable_write_before_replay(&root);
+    let expected = INTENT_REPLAY_CRASH_PAYLOAD.len() as u64;
+    for _ in 0..2 {
+        let fs = LocalFileSystem::open_with_options(&root, options()).expect("reopen filesystem");
+        assert_eq!(fs.read_file("/f").unwrap(), INTENT_REPLAY_CRASH_PAYLOAD);
+        assert!(fs.filesystem.intent_log.is_empty());
+        let (committed, _) = recovery::load_canonical_committed_state(
+            &fs.store,
+            fs.filesystem.root_authentication_key,
+        )
+        .expect("open authenticated recovered root");
+        let usage = committed.space_accounting.counters();
+        assert_eq!(usage.logical_used_bytes, expected, "selected logical usage");
+        assert_eq!(usage.physical_used_bytes, expected, "selected accounted physical usage");
+        assert_eq!(usage.reserved_bytes, 0);
+    }
+    cleanup(&root);
+}
+
+#[test]
+fn recovered_overlapping_sparse_intents_consume_only_their_reserved_union() {
+    const STAGE: &str = "selected-ledger-sparse-reservation";
+    const FAR: u64 = 131_072;
+    const FAR_PAYLOAD: &[u8] = b"far range";
+    if let Some(root) = requested_intent_replay_crash_root(STAGE) {
+        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open crash fixture");
+        fs.set_auto_commit(false).expect("turn off auto commit");
+        let inode = fs.create_file("/f", 0o644).unwrap().inode_id;
+        fs.write_file("/f", 0, b"base").unwrap();
+        fs.fallocate_keep_size("/f", 4096, 4096).unwrap();
+        fs.fallocate_keep_size("/f", 32_768, 4096).unwrap();
+        fs.create_file("/neighbor", 0o644).unwrap();
+        fs.write_file("/neighbor", 0, b"unchanged neighbor").unwrap();
+        fs.commit().unwrap();
+        let usage = fs.state.space_accounting.counters();
+        assert_eq!(usage.logical_used_bytes, 22);
+        assert_eq!(usage.physical_used_bytes, 22);
+        assert_eq!(usage.reserved_bytes, 8192);
+        for (offset, data) in [(4608, &[0x41; 1024][..]), (5120, &[0x42; 1024][..]), (FAR, FAR_PAYLOAD)] {
+            assert_eq!(
+                fs.sync_write_intent(inode, offset, data.len() as u64, checksum64(data), data).unwrap(),
+                IntentLogReplyState::IntentDurable,
+            );
+        }
+        std::process::exit(0);
+    }
+
+    let root = temp_root("intent-replay-sparse-reservation-ledger");
+    spawn_intent_replay_crash_stage(
+        "tests::recovered_overlapping_sparse_intents_consume_only_their_reserved_union",
+        STAGE,
+        &root,
+    );
+    let mut selected_tx = None;
+    for _ in 0..2 {
+        let fs = LocalFileSystem::open_with_options(&root, options()).expect("reopen sparse fixture");
+        let inode = fs.lookup("/f").unwrap();
+        let dataset_id = fs.object_keyspace().dataset_id();
+        let (selected, root) = recovery::load_canonical_committed_state(
+            &fs.store,
+            fs.filesystem.root_authentication_key,
+        ).expect("open authenticated recovered root");
+        assert_eq!(*selected_tx.get_or_insert(root.transaction_id), root.transaction_id);
+        assert!(fs.filesystem.intent_log.is_empty());
+        assert_eq!(selected.inodes[&inode].size, FAR + 9);
+        assert_eq!(fs.read_file_range("/f", 0, 4).unwrap(), b"base");
+        assert_eq!(fs.read_file_range("/f", 4592, 16).unwrap(), [0; 16]);
+        assert_eq!(fs.read_file_range("/f", 4608, 512).unwrap(), [0x41; 512]);
+        assert_eq!(fs.read_file_range("/f", 5120, 1024).unwrap(), [0x42; 1024]);
+        assert_eq!(fs.read_file_range("/f", FAR - 64, 64).unwrap(), [0; 64]);
+        assert_eq!(fs.read_file_range("/f", FAR, 9).unwrap(), FAR_PAYLOAD);
+        assert_eq!(fs.read_file("/neighbor").unwrap(), b"unchanged neighbor");
+        assert_eq!(fs.accounted_extent_bytes(inode, 0, u64::MAX), (4 + 1536 + 9, 6656));
+        assert_eq!(fs.accounted_extent_bytes(inode, 32_768, 4096), (0, 4096));
+        let usage = selected.space_accounting.counters();
+        assert_eq!(usage.logical_used_bytes, 22 + 1536 + 9);
+        assert_eq!(usage.physical_used_bytes, 22 + 1536 + 9);
+        assert_eq!(usage.reserved_bytes, 6656);
+        assert_eq!(fs.store.filesystem_reserved_bytes(dataset_id), 6656);
+    }
     cleanup(&root);
 }
 
@@ -8810,6 +9257,7 @@ fn pool_intent_replay_rejects_wrong_selected_base_root_or_manifest() {
             &mut fs.filesystem.state,
             fs.store.pool_mut(),
             wrong_base,
+            &mut fs.filesystem.extent_allocator,
         )
         .expect_err("replay must reject a different selected committed base");
         assert!(matches!(
@@ -8862,6 +9310,7 @@ fn pool_intent_replay_rejects_wrong_inode_base_data_version() {
         &mut fs.filesystem.state,
         fs.store.pool_mut(),
         &committed_base,
+        &mut fs.filesystem.extent_allocator,
     )
     .expect_err("replay must reject a false inode predecessor");
     assert!(matches!(
@@ -8935,6 +9384,7 @@ fn pool_intent_replay_applies_sequential_generations_across_unrelated_live_mutat
         &mut fs.filesystem.state,
         fs.store.pool_mut(),
         &committed_base,
+        &mut fs.filesystem.extent_allocator,
     )
     .expect("replay sequential generations");
     assert_eq!(replayed.entries, 2);
@@ -10006,6 +10456,7 @@ fn format_version_new_superblock_has_current_version() {
         generation: 1,
         inode_count: 1,
         inode_allocation_bitmap: vec![1],
+        space_counters: Default::default(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -10040,6 +10491,7 @@ fn format_version_downgrade_fence_detected_in_round_trip() {
         generation: 1,
         inode_count: 1,
         inode_allocation_bitmap: vec![1],
+        space_counters: Default::default(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION + 1,
     };
@@ -10059,6 +10511,7 @@ fn format_version_round_trips_through_encode_decode() {
         generation: 1,
         inode_count: 1,
         inode_allocation_bitmap: vec![1],
+        space_counters: Default::default(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -10082,6 +10535,7 @@ fn format_version_valid_superblock_passes_mount_gate() {
         generation: 1,
         inode_count: 1,
         inode_allocation_bitmap: vec![1],
+        space_counters: Default::default(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -10103,6 +10557,7 @@ fn format_version_too_old_code_refused_by_min_gate() {
         generation: 1,
         inode_count: 1,
         inode_allocation_bitmap: vec![1],
+        space_counters: Default::default(),
         format_version_min: CURRENT_FORMAT_VERSION + 1,
         format_version_max: CURRENT_FORMAT_VERSION + 1,
     };
@@ -10176,9 +10631,7 @@ fn mounted_open_recovery_authority_raw_only_initializes_empty_pool() {
             state.generation
         );
         assert_eq!(
-            authority
-                .committed_content_used_bytes(&state)
-                .expect("scan committed content allocations through authority"),
+            state.space_accounting.counters().total_consumed_bytes(),
             0
         );
     }
@@ -12046,45 +12499,33 @@ fn fsync_directory_commits_pending_namespace_intent_through_root() {
 // ── Space accounting integration tests ─────────────────────────────
 
 #[test]
-fn space_counters_encode_decode_round_trip() {
-    use tidefs_types_space_accounting_core::DatasetSpaceCountersV1;
-    let counters = DatasetSpaceCountersV1 {
+fn superblock_requires_complete_space_counters() {
+    let counters = tidefs_types_space_accounting_core::DatasetSpaceCountersV1 {
         logical_used_bytes: 1024,
-        physical_used_bytes: 0,
+        physical_used_bytes: 900,
         pinned_snapshot_bytes: 512,
         reserved_bytes: 256,
         orphan_bytes: 128,
-        quota_bytes: 64,
+        quota_bytes: 4096,
         slop_bytes: 32,
-        quota_soft_limit: 0,
+        quota_soft_limit: 3072,
     };
-    let encoded = crate::encode_space_counters(&counters);
-    let decoded = crate::decode_space_counters(&encoded).unwrap();
-    assert_eq!(decoded.logical_used_bytes, 1024);
-    assert_eq!(decoded.pinned_snapshot_bytes, 512);
-    assert_eq!(decoded.reserved_bytes, 256);
-    assert_eq!(decoded.orphan_bytes, 128);
-    assert_eq!(decoded.quota_bytes, 64);
-    assert_eq!(decoded.slop_bytes, 32);
-    assert_eq!(decoded.physical_used_bytes, 0);
-    assert_eq!(decoded.quota_soft_limit, 0);
-}
-
-#[test]
-fn space_counters_decode_rejects_bad_magic() {
-    // 56 bytes: 8-byte bad magic + 6×u64 zeros
-    let mut bad = vec![0u8; 56];
-    bad[..8].copy_from_slice(b"BADMAGIC");
-    let result = crate::decode_space_counters(&bad);
-    assert!(result.is_err());
-}
-
-#[test]
-fn space_counters_decode_rejects_too_short() {
-    // 55 bytes is one short of the 56-byte minimum
-    let short = vec![0u8; 55];
-    let result = crate::decode_space_counters(&short);
-    assert!(result.is_err());
+    let mut bytes = encode_superblock(&SuperblockRecord {
+        next_inode_id: 2,
+        generation: 1,
+        inode_count: 1,
+        inode_allocation_bitmap: vec![1],
+        space_counters: counters,
+        format_version_min: CURRENT_FORMAT_VERSION,
+        format_version_max: CURRENT_FORMAT_VERSION,
+    });
+    assert_eq!(decode_superblock(&bytes).unwrap().space_counters, counters);
+    // Reject the old layout without counters and every partial counters row.
+    for missing in 1..=64 {
+        assert!(decode_superblock(&bytes[..bytes.len() - missing]).is_err());
+    }
+    bytes.push(0);
+    assert!(decode_superblock(&bytes).is_err());
 }
 
 #[test]
@@ -13377,36 +13818,50 @@ fn root_dataset_catalog_decode_failure_fails_closed() {
 }
 
 #[test]
-fn mounted_dataset_spacebook_counters_use_mounted_dataset_id() {
-    let root = temp_root("mounted-dataset-spacebook");
-    let mounted_dataset_id = [0x42; 16];
-
-    let mut fs = LocalFileSystem::open_with_root_authentication_key(
-        &root,
-        options(),
-        RootAuthenticationKey::demo_key(),
-    )
-    .expect("open fs");
-    fs.set_mounted_dataset_id(mounted_dataset_id)
-        .expect("test setup mutation must be admitted");
-    fs.create_file("/dataset-owned.bin", 0o644)
-        .expect("create file");
-    fs.write_file("/dataset-owned.bin", 0, b"dataset-owned payload")
-        .expect("write file");
-    fs.sync_all().expect("sync fs");
-
-    let mounted_usage = fs
-        .dataset_space_usage(mounted_dataset_id)
-        .expect("mounted dataset usage must be persisted");
-    assert!(
-        mounted_usage.bytes_used > 0,
-        "mounted dataset must receive committed logical usage"
-    );
-    assert!(
-        fs.dataset_space_usage(ROOT_DATASET_ID).is_none(),
-        "mounted writes must not be charged to the hard-coded root dataset"
-    );
-
+fn named_filesystem_selects_its_own_space_counters() {
+    let root = temp_root("named-selected-space-counters");
+    let child_id = DatasetId::from_bytes([0x42; 16]);
+    let key = RootAuthenticationKey::demo_key();
+    let payload = b"dataset-owned payload";
+    {
+        let mut fs = LocalFileSystem::open_with_root_authentication_key(&root, options(), key)
+            .expect("open root filesystem");
+        fs.stop_background_scheduler();
+        fs.create_filesystem_dataset(
+            "child",
+            child_id,
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .expect("create child filesystem");
+        let primary = SharedPoolDatasetOwner::new(fs);
+        let child = primary.attach_filesystem("child", false).expect("attach child");
+        {
+            let mut selected = child.borrow_mut();
+            selected.stop_background_scheduler();
+            selected.create_file("/file", 0o644).unwrap();
+            selected.write_file("/file", 0, payload).unwrap();
+            selected.sync_all().unwrap();
+        }
+        primary.detach_filesystem(child).expect("detach child");
+    }
+    let fs = LocalFileSystem::open_with_root_authentication_key(&root, options(), key)
+        .expect("reopen Pool");
+    let (parent, _) = recovery::load_canonical_committed_state(&fs.store, key).unwrap();
+    let (child, _) = recovery::load_canonical_committed_state_for_dataset(&fs.store, child_id, key)
+        .expect("read child's selected root");
+    let parent_usage = parent.space_accounting.counters();
+    assert_eq!(parent_usage.logical_used_bytes, 0);
+    assert_eq!(parent_usage.physical_used_bytes, 0);
+    let child_usage = child.space_accounting.counters();
+    assert_eq!(child_usage.logical_used_bytes, payload.len() as u64);
+    assert_eq!(child_usage.physical_used_bytes, payload.len() as u64);
+    let primary = SharedPoolDatasetOwner::new(fs);
+    let attached = primary.attach_filesystem("child", true).expect("reopen child");
+    assert_eq!(attached.borrow().read_file("/file").unwrap(), payload);
+    primary.detach_filesystem(attached).expect("detach child");
+    drop(primary);
     cleanup(&root);
 }
 

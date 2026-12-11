@@ -141,8 +141,6 @@ pub const CONTENT_DEDUP_FINGERPRINT_DOMAIN: &[u8] =
 
 pub const FILESYSTEM_SNAPSHOT_CATALOG_OBJECT_PREFIX: &str =
     "tidefs.local-filesystem.v1.snapshot-catalog";
-pub const SPACE_COUNTERS_MAGIC_ASCII: &str = "VFSSPAC1";
-pub const SPACE_COUNTERS_MAGIC_BYTES: [u8; 8] = *b"VFSSPAC1";
 
 /// Receive-checkpoint magic: durable marker written to the staging store so a
 /// crashed receive can resume without duplicating or dropping records.
