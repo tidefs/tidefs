@@ -355,6 +355,118 @@ fn owned_stage_can_change_width_at_the_same_root() {
     eprintln!("same-root width retry: source offset {source} reused on the original device; cold bytes exact at {tip}");
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn inherited_stage_does_not_hide_an_empty_bank_slot() {
+    let (f, vol) = Fixture::with_slots(192, Some(2));
+    let stage = f.tier.join(".tidefs-bank-stage-0");
+    let notice = f._dir.path().join("inherited-stage-eio");
+    let (original, dev, fd) = f.attach_with(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
+                .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
+                .env("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT", "1")
+                .env("TIDEFS_TEST_PACK_STAGE", &stage)
+                .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice);
+        },
+    );
+    let status = f.job("status", None);
+    let original_token = status["instance"].as_str().unwrap();
+    fd.write_all_at(&Page([0x11; 4096]).0, 0).unwrap();
+    f.snap(&"09".repeat(16), original_token, status["generation"].as_u64().unwrap() + 1);
+    fd.write_all_at(&Page([0x33; 4096]).0, 0).unwrap();
+    fd.sync_data().unwrap();
+    f.job("recycle-one", Some(original_token));
+    let cut = f.wait("failed")["generation"].as_u64().unwrap();
+    assert!(notice.exists() && stage.exists());
+    assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 1);
+    let held = File::open(&stage).unwrap();
+    let stage_bytes = fs::read(&stage).unwrap();
+    assert_eq!(stage_bytes.len(), 8192);
+    File::open(&f.tier).unwrap().sync_all().unwrap();
+    drop(fd);
+    drop(dev);
+    stop_export(original); // Cleanly releases only the carrier and its socket.
+    let stamp = {
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(cut).unwrap();
+        assert_eq!(view.read_volume(VOL, 0, 4096).unwrap(), [0x33; 4096]);
+        assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, 4096).unwrap(), [0x11; 4096]);
+        view.stamp()
+    };
+    let (mut srv, dev, fd) = f.attach(cut, blake3::Hash::from_bytes(stamp.digest).to_hex().as_str());
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    assert_ne!(token, original_token);
+    let admitted = status["generation"].as_u64().unwrap();
+    assert_eq!(admitted, cut + 1);
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let before = fs::read(&f.member).unwrap();
+    f.job_with_frames("recycle-one", Some(token), Some(2));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let published = loop {
+        let s = f.job("status", None);
+        match s["state"].as_str() {
+            Some("complete") => break s["generation"].as_u64().unwrap(),
+            Some("pending") if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            _ => panic!("the inherited stage hid a usable bank slot: {s}"),
+        }
+    };
+    assert_eq!(published, admitted + 1);
+    let one = f.tier.join("tidefs-bank-1.tpack");
+    assert!(!f.tier.join("tidefs-bank-0.tpack").exists());
+    assert_eq!(fs::metadata(&stage).unwrap().ino(), held.metadata().unwrap().ino());
+    assert_eq!(fs::read(&stage).unwrap(), stage_bytes);
+    assert!(!tidefs_linux_fsverity::enforced(&held).unwrap());
+    let packed = fs::read(&one).unwrap();
+    assert_eq!(packed.len(), 12288);
+    assert!(tidefs_linux_fsverity::enforced(&File::open(&one).unwrap()).unwrap());
+    let mut sources = before.chunks_exact(4096).enumerate()
+        .filter(|(_, b)| *b == &packed[4096..8192]);
+    let source = sources.next().unwrap().0 * 4096;
+    assert!(sources.next().is_none());
+    let mut page = Page([0; 4096]);
+    for value in 1..=96 {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            match fd.write_at(&Page([value; 4096]).0, 16384) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("churn: {other:?}"),
+            }
+        }
+        fd.read_exact_at(&mut page.0, 0).unwrap();
+        assert_eq!(page.0, [0x33; 4096]);
+    }
+    assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
+    let tip = f.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(tip, published + 96);
+    let after = fs::read(&f.member).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_ne!(&after[source..source + 4096], &packed[4096..8192]);
+    assert_eq!(fs::read(&stage).unwrap(), stage_bytes);
+    srv.0.kill().unwrap();
+    assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    let mut expected = [0; 20480];
+    expected[..4096].fill(0x33);
+    expected[16384..].fill(96);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x11);
+    expected[16384..].fill(0);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    eprintln!("inherited stage untouched; source {source} reused on the same live device; cold bytes exact at {tip}");
+}
+
 struct SeparateTier(PathBuf);
 
 impl SeparateTier {
