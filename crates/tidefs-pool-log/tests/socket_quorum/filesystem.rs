@@ -62,6 +62,7 @@ async fn authenticated_filesystem_rename_needs_committed_write_grant_and_majorit
         root,
         filesystem: true,
         volume_bytes: 0,
+        peer_cache_slots: None,
     };
     let scope = |k| Scope {
         pool: pool_id,

@@ -517,6 +517,7 @@ impl Deployment {
                 .as_bytes(),
             filesystem: false,
             volume_bytes: self.seed.volume_bytes,
+            peer_cache_slots: None,
         };
         let volume =
             crate::parser::parse_dataset_path(&self.seed.volume).map_err(io::Error::other)?;
