@@ -11656,10 +11656,14 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, mounted rebake admission under foreground demand.**
-Reconcile the current signed fixture with the old supervised FUSE trial.
-Specify one bounded, nonwaiting job and its refusal and shutdown behavior.
-Do not add a command, register a service, or enable mounted rebake.
+**Mounted rebake admission stays out of the foreground queue.**
+The [admission contract](design/foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
+uses one supervised job, gives up on demand or stale evidence, and keeps
+issued work charged through completion. The current capture reads and
+re-encodes the Pool root under the owner; it needs a bounded exact
+receipt handoff before a mount can use it. The shared worker permit also
+needs to leave headroom for foreground work. This is a design change,
+not a mounted service or a new performance result.
 
 **The signed rebake fixture seals the chunk and layout together.**
 The Pool supplies the chunk's exact receipt generation to the layout

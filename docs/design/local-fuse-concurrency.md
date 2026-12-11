@@ -181,7 +181,9 @@ Selecting a replacement and retiring the old placement are separate operations.
 On disposable mounted media, verify exact live and snapshot bytes and the
 selected receipt after cuts before and after the selecting commit. Include
 a stale-source or changed-policy refusal and an interrupted retry without a
-duplicate retirement. Once that path works, compare serial and bounded
+duplicate retirement. The [mounted admission contract](foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
+threads one bounded move through the existing supervisor without waiting
+for the Pool owner. It does not enable rebake. Compare serial and bounded
 worker preparation with identical authority checks, including under active
 foreground I/O. Threading the planner or no-op adapters cannot qualify the
 maintenance lane.

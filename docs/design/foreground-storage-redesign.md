@@ -1771,6 +1771,107 @@ state, or sent a reply. Reopen or a lost reply never authorizes a fresh
 destination or transaction for the old attempt. A new move requires fresh
 admission. Do not add a durable job log to the first carrier.
 
+#### Admit one optional move without waiting for the mount
+
+Use the existing foreground-mount supervisor to offer work and collect
+terminal results, not a FUSE callback or a second writable Pool. The first
+candidate is one file and one chunk on the writable primary filesystem of
+an online raw singleton. Keep the same protection policy and placement
+epoch. Exclude another writable carrier on that Pool until its admission
+and shutdown are covered. Admit a nomination, not encoded caller input:
+resolve the inode, signed row, receipt and source mapping from the live
+owner. Limit the first candidate to the fixture's inline manifest
+(8 inodes, 32 rows), plain record path and unchanged bytes, holes and
+access. Do not use the test ticket file as a runtime interface.
+
+The FUSE demand flag and `try_borrow_mut` in `MountedIdleReclaim` are
+useful separate checks. Sample demand before trying the owner and again
+after borrowing it. If busy, dirty, unsupported, or shutting down, defer
+without waiting or forcing a flush. A clear flag is not an idle kernel
+queue and does not cover detached requests; even a successful try-lock
+cannot keep a late foreground request from waiting behind a stage already
+issued. Keep only the indivisible seal or select/install under that borrow.
+Recheck quiescence, demand, capture and observed record births before each
+owner-held step, not between selection and install. If the owner is busy
+when a result arrives, defer consumption of it in the same slot. Do not
+queue another attempt behind it. If the demand sample is busy when the
+owner becomes available, discard the result before staging or publishing.
+
+The current [`capture_filesystem_root_replacement`](../../crates/tidefs-pool-runtime/src/lib.rs)
+reads the selected Pool root and re-encodes the live root for comparison.
+A try-lock does not make that read or whole-root encode bounded. Before a
+mounted trial, retain the exact receipt when the Runtime installs the
+selected root. Initialize the same receipt custody from strict import,
+not a separate probe. Give replacements a small capture bound to that
+receipt, the owner incarnation, typed filesystem reference and placement
+epoch. Update the receipt with the root only after the existing
+transition succeeds; invalidate it on uncertainty, replay or topology
+change. Confirm the selected receipt
+from the member with a bounded strict observation before the first staging
+write, and retain the existing fresh final checks. If selected exact
+receipt custody is unavailable, skip this lane rather than use ordinary
+recovery or serialize a full root while holding the mount. Similarly, do
+not rebuild the candidate by loading the whole predecessor from the
+member under the owner as the old FUSE trial did. Carry the bounded,
+authenticated predecessor rows and source births from the worker into
+signing the one-inode delta.
+
+Use one reusable preparation lane, charged to the existing Pool and node
+extra-worker limits. `WorkerBudget::try_reserve` counts admitted workers;
+it does not schedule them or reserve foreground headroom. Optional use
+must leave at least one slot in each configured finite budget unavailable
+to optional jobs (when the limit is 0 or 1, the move defers). Reserve from
+that restricted capacity in the same admission operation, not by sampling
+free slots and then acquiring an unrestricted permit. Foreground may use
+any slot; the reserved one may already be busy. Do not spawn a new thread
+for each offer, borrow a foreground slot, or run inline when admission
+fails. Require finite Pool and node limits for this first trial. Keep the
+permit for each issued wave until its terminal collection. Within the
+wave, keep each raw pin and buffer until its I/O completes; keep returned
+buffers charged to the job until consumed or discarded. Shutdown first
+closes admission, then discards ready results and joins cancelled work
+outside the Pool borrow.
+Cancellation cannot release a submitted request, undo a write, or break
+selection apart from install. If drain cannot be confirmed, keep the
+carrier fenced and do not clean-close or reopen it.
+
+[MountedRebakeAdmission.v](../../proofs/local-root/MountedRebakeAdmission.v)
+checks the one-slot cancellation and collection rule, the fresh selection
+checks, and the optional capacity bound. It assumes terminal completion
+and atomic worker admission; it does not prove either on a live mount.
+
+Give one move a cumulative source/validation read grant, separate final
+read credit, and a staging/commit allowance in addition to the live Pool
+space checks. Check physical append, receipt, tail, authority-reservation
+and barrier costs before issuing work. Do not start a generation extension
+or raw window turnover to complete an optional move in this first lane;
+defer to ordinary authority maintenance instead. Staging may leave
+unselected records allocated. Discarding an attempt does not refund issued
+I/O or free those records. A stale capture, changed birth, short grant or
+cancellation finishes the attempt without automatic renewal; an uncertain
+write takes the recovery path, not fallback. A later nomination requires
+fresh policy admission, and the old placement still needs separate
+retirement evidence.
+
+**Is this good enough?** The first mount experiment should compare no
+rebake, serial preparation and one admitted worker with the same signed
+checks and acknowledgment floors. Use identical foreground load on a
+fresh member and report throughput, run p95/p99, owner-hold time, backing
+queue contention, and attempted, deferred and completed moves separately.
+A run that completes no move cannot qualify background throughput. Hold
+one actual source read and show foreground progress; dirty the filesystem
+or commit a different inode before seal and show refusal. Keep the
+existing error and owner-cut checks, exact live and retained receipts,
+and cold recovery. Use the repository's matched OpenZFS gate before
+shipping. In the earlier mounted singleton trial, the median of run p95
+`fsync` was 73.30 ms with existing idle reclaim versus 6.71 ms on
+OpenZFS; the new chunk/layout batch changes neither path. Do not use an idle flag or fewer
+staging syscalls to bridge that gap. On inexpensive drives, bound issued
+work per backing queue before trying to overlap it; on wide checkpoint
+runs, shorten the authoritative metadata delta before admitting more
+moves. A skipped job protects foreground work but is not a solution to
+starvation. Measure that separately before scaling beyond one owner.
+
 #### Fence the mounted carrier, not just the Pool owner
 
 Closing read admission under the owner prevents new reads of its old
