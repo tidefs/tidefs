@@ -28498,3 +28498,9 @@ claim. Reintroducing just the path reopen failed on Store identity, not
 compilation. Coq 8.20.1 checked both new `OpenedMountRoster` properties
 with no open assumptions after adapting the standard-library prefix.
 Evidence manifest SHA-256: `f1d3a5b26226f0f52cf5c8e5dfe70839657dba28200a159bb9daec3297e97c22`.
+
+**Taken — session b851, M3 member handles for named block writer custody:**
+use the admitted member handles for writable recovery and clean export of
+ordinary standalone ublk and vhost-user-blk. Cover replacement of a former
+path after admission. Preserve the existing label format, recovery checks,
+and mounted FUSE topology handoff; do not extend native or cluster export.
