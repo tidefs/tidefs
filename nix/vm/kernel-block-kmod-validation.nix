@@ -178,7 +178,7 @@ reserved_probe() (
     if insmod "$MOD"; then rmmod tidefs_block; exit 1; fi
     test ! -b "$DEV" && test ! -e /sys/class/block/tidefs &&
         test "$(md5sum "$probe")" = "$before" &&
-        dmesg | grep -q 'refusing raw export of canonical member or pack'
+        dmesg | grep -q 'refusing raw export of a TideFS Pool member or pack'
 )
 if [ -f "$MOD" ]; then
     if reserved_probe; then pass "canonical_raw_refusal"; else fail "canonical_raw_refusal" "reserved backing not explicitly refused intact"; fi

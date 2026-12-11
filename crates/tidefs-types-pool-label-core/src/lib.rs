@@ -25,11 +25,8 @@ extern crate alloc;
 // Magic bytes
 // ---------------------------------------------------------------------------
 
-/// Magic bytes identifying a TideFS pool label.
-pub const POOL_LABEL_MAGIC: [u8; 4] = *b"VBFS";
-
-/// Size of each label copy on disk (256 KiB).
-pub const POOL_LABEL_SIZE: usize = 256 * 1024;
+mod pool_label_signature;
+pub use pool_label_signature::{POOL_LABEL_MAGIC, POOL_LABEL_SIZE};
 
 /// Maximum pool name length in bytes (UTF-8).
 pub const POOL_NAME_MAX: usize = 255;
