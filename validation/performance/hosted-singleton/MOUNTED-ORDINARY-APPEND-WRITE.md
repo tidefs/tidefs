@@ -235,10 +235,9 @@ to replies found no failed OPEN in either trace, but found two 64 KiB
 WRITE requests refused with `EAGAIN` in the first run and one in the
 second. The timeline put those refusals after a write had already taken
 the one waiting-write slot. A single-client trace routed 16/16 writes and
-reopened exactly. This is not a throughput comparison. The next test must
-exercise sufficient bounded waiting-write admission for that workload,
-without adding application retries or letting later work overtake a
-queued sync. No runtime was promoted.
+reopened exactly. This is not a throughput comparison. The follow-up
+below tests a deeper bounded queue without application retries or sync
+overtaking. No runtime was promoted.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -247,3 +246,59 @@ queued sync. No runtime was promoted.
 | Linux `tidefsctl` | `caad6e63172057fabee28b192de672c1039654f889a1ae3088a85e04ec1bc5a5` |
 | Linux provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
 | Retained log and trace manifest | `351bcdbc24d49653579334081a5aba7d2eb481be3e1704329d7ed8f5120d80ae` |
+
+## Three waiting writes
+
+The private adapter admits up to three distinct waiting writes and at most
+192 KiB of waiting data, alongside the existing four file-sync slots. It
+keeps one FIFO and one active ordinary append per member. Waiters hold no
+member space, and the owner revalidates each handle and inode before
+reservation. The Rocq model checks the count bound and excludes a second
+waiter for the active inode.
+
+The mounted saturation test held one provider write, parked an existing
+dirty-file `fsync`, and filled all three write slots. A fourth waiter
+received `EAGAIN` without touching the image. After release, the next
+provider write observed both new selector copies, and subsequent writes
+reached consecutive append positions in order. A cancelled middle waiter
+received `EINTR` and never reached the provider. A forced provider readback
+mismatch sent `EIO` to the active write, all three waiters, and the waiting
+sync; export was withheld and no successor was submitted. All three
+cases reopened with the expected exact bytes.
+
+Both separate four-client traces of the unchanged unmarked workload routed
+16/16 writes to the shared provider. Twelve and thirteen writes waited,
+respectively; the same number of file syncs waited in each run. Both
+reopened exactly. The traces counted 60 and 89 owner member sync calls
+and 16 provider `fdatasync` calls each during the timed file operations.
+
+The untraced comparison repeated the single-member 512 MiB Linux setup
+and the same 16-by-64 KiB workload, including full file and directory
+`fsync`. All 18 runs checked 1 MiB twice after export and read-only reimport.
+The two TideFS arms ran the same executable.
+
+| Clients | Mode | Median MiB/s | Median file p95 | Exact runs |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Hosted append | 0.212 | 665 ms | 3/3 |
+| 1 | Native TideFS | 0.268 | 421 ms | 3/3 |
+| 1 | OpenZFS | 1.790 | 147 ms | 3/3 |
+| 4 | Hosted append | 0.651 | 895 ms | 3/3 |
+| 4 | Native TideFS | 0.438 | 760 ms | 3/3 |
+| 4 | OpenZFS | 13.284 | 25 ms | 3/3 |
+
+The four-client hosted median was 1.49 times native throughput, but its
+file p95 was higher. The single-client hosted arm was slower than native,
+and OpenZFS was about 20 times faster than hosted TideFS with four clients.
+Median guest CPU steal ranged from 30% to 38% across the groups. This small
+workload does not establish a general speedup or OpenZFS parity. It does
+show ordinary requests reaching the provider under the matched workload.
+The next cost to isolate is the owner work that remains between stable
+body completion and the final acknowledgement. No runtime was promoted.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and timing fixture | `98a66e826cac627f68093946546b5555eb838f68` |
+| Private saturation and failure fixture | `6d91a0f7127a94fcd035479286e26e71cc48f253` |
+| Linux `tidefsctl` | `26cf64a5d125228eedca263e8657e9d3bed9dc9e217ef6450500734c94af4701` |
+| Linux provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
+| Retained log and trace manifest | `e7484c842042a1b2debf6b6fcaf815bfb08118630effb6e242b9d436df7f7434` |
