@@ -6866,11 +6866,22 @@ root dataset sender, not receiving, network transport, or power loss.
 | Media and stream digest manifest | `de83fd1638604378c894addac9f80ff15cb255d36fef57e131ee8b58dbdf9e9f` |
 | `IncrementalSendBase.v` compile and check log | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
-**Taken — session six, storage-node incremental send base.** `Send` and
-`SendChunked` still use a detached raw recovery audit after opening their
-source filesystem. Switch both to the live Pool's exact base lookup and
-verify retained, mismatched and no-longer-retained keys over the existing
-transport. No change to receiver, transport admission, or raw diagnostics.
+**Storage-node incremental send uses the open Pool.** Both TCP send forms
+now resolve the exact transaction, generation and checksum against the
+selected root and retained snapshots. The detached raw audit no longer
+participates. Installed `2aaa80960` refused a retained base. The default
+install from `7b8ecb2cd` on Linux `7.0.0-44-generic` returned the exact base
+and changed bytes through both send forms, refused malformed and mismatched
+keys, and refused the same key after its last retaining snapshot was removed.
+The daemon drained on `SIGTERM`. Transport-backed refusal without bound
+sender authority still passes. The wire format, receiver and detached
+recovery diagnostics are unchanged.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed baseline refusal | `c56c49dd50aae4201d01260496c2095c0b1168580860d75d1b87bafd2f0a8316` |
+| Installed `tidefs-storage-node` | `66cc2e3a9707d7c608731cfd9c23e6b705c14eb54de1d776f5f2dbd64f5e42e2` |
+| Installed daemon TCP check | `ae0b5b660a710c7adc8a58b9ca7e8cee01578f40e4db600090a634204f7a63fc` |
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
