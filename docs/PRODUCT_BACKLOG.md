@@ -17806,10 +17806,17 @@ restored header. Damage to one body frame still left its neighbor usable.
 The exact-sector retry on combined read failure also passed. This does
 not establish a latency or throughput improvement.
 
-**Taken — Pool cache delivery:** when a canonical ublk read starts at
-auxiliary pack slot zero, combine its header with the authenticated body
-span. Check actual pack reads, exact fallback and matched warm timings.
-This does not change read binding, pack writing, or cache policy.
+Combining the first auxiliary pack header and body span cut pack reads
+from 8–9 to 5–6 per sampled 128 KiB canonical ublk request. Member reads
+were unchanged. Short opening transfers retried through the checked
+pack, and one damaged body frame caused only one member fallback. In
+two matched warm comparisons, candidate throughput at 128 KiB was
+2,097 and 1,911 IOPS versus 2,156 and 1,888 for the prior build. The
+candidate's p95 was 0.592 and 0.645 ms versus 0.583 and 0.654 ms.
+The OpenZFS zvol reached 6,104 and 5,813 IOPS. Neither run showed a
+repeatable gain or OpenZFS parity. Keep the existing runtime; the
+candidate and probe are on `experiment/auxiliary-opening-span` at
+`tidefs/tidefs@b0adb989d`.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
