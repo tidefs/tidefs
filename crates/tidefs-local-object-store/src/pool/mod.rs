@@ -11458,6 +11458,8 @@ impl Pool {
     }
 
     /// Pin the current payload and receipt positions without reading them.
+    /// This speculative read uses one shared slot; it does not reserve the
+    /// later predecessor selection or publication.
     /// Callers must revalidate the exact live birth and logical authority
     /// under the same imported Pool before using the detached result.
     pub fn prepare_current_member_metadata(
@@ -11474,7 +11476,7 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(lease) = member.lease_raw_read()? else { return Ok(None); };
+        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
         Ok(Some((birth, PreparedMemberMetadata {
             key, device_guid: self.device_guids[0], epoch: self.placement_epoch,
             lease, accounting: single.read_accounting(), payload, copy,

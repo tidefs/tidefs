@@ -613,3 +613,16 @@ Qed.
 
 Print Assumptions named_leaf_needs_current_checked_bytes.
 Print Assumptions a_missing_or_bad_leaf_cannot_answer_absence.
+
+(* The first speculative filesystem manifest and a cold reader each use
+   one of the same two units. Neither release alone permits reuse. *)
+Theorem speculative_manifest_and_cold_read_share_generation g :
+  pin_step (g, Free) (g, One) /\
+  pin_step (g, One) (g, Two) /\ acquire_detached Two = None /\
+  pin_step (g, Two) (g, One) /\ ~ pin_step (g, One) (S g, Free).
+Proof.
+  split; [apply pin_detached; reflexivity|].
+  split; [apply pin_detached; reflexivity|].
+  split; [reflexivity|].
+  split; [apply drop_of_two|apply release_of_one_does_not_allow_reuse].
+Qed.
