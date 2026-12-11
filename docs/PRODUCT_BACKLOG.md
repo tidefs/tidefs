@@ -19961,9 +19961,11 @@ the old prefix settled at 3,932,160 bytes before the last grain refused.
 The current allocator's largest body gap was 122,076 bytes against a
 131,340-byte framed body. The wider read-only search also found no single
 placement among the 640 candidates it examined; this does not prove that no
-other geometry fits. Session five will test whether earlier funded
-settlement leaves enough reusable space. Session three retains the raw
-placement and cut checks. Keep the existing control reserve.
+other geometry fits. Earlier settlement did not fix sustained reuse: the
+second copy still had 52 short files in Strict and 51 in Writeback. Using
+single placements only with earlier settlement left 51 and 43 short.
+On the captured cut, pricing all 168,026 bytes inline also found no
+placement in the bounded planner. Keep the existing control reserve.
 
 **Private inventory move — release the blocked bank before repricing.**
 At the pass-2 Strict cut, the only predecessor-free staging range wide
@@ -20011,6 +20013,28 @@ test-only and available in
 `~/tidefs-session-handoffs/refill-rebank-cut-aa2ebee48.bundle` (base
 `c813e2302`, SHA-256
 `0ea97361e6e5d495d92ec98ca84412022b190c2355ca3dbc61d9365962b2ecdb`).
+
+**Mounted inventory move — safe intermediate recovery, not sustained reuse.**
+On 256 MiB Linux loop members, the private mounted trial installed five
+inventory moves in Strict and three in Writeback. All eight repriced and
+selected a newly funded placement. Killing the mount owner after the
+first verified inventory move but before repricing recovered the exact
+3,932,160-byte prefix in both profiles on read-only reopen. The prior
+files, untouched siblings, inode metadata, ACLs and xattrs matched. Rocq
+checked the separation of the empty cut and the independently funded
+selection; the mounted test checked recovery, not the proof.
+
+The unchanged sustained copy still stopped on pass 2 with 54 Strict and
+51 Writeback files shorter than on pass 1. In both profiles, the first
+move funded one 128 KiB write but not the last grain of that file. At the
+[post-move Strict cut](../validation/fuse-full-copy-reuse/post-inventory-move-refusal-cut.txt),
+the largest live gap was 105,692 bytes against 131,340 needed, and the
+wider read-only search found no single placement among 514 candidates.
+The next file's truncate supplied new retirement candidates. Session five
+will check whether the selecting closure can reduce retained metadata or
+fund the pending file without borrowing from another inode or the control
+reserve. Session three retains the raw placement and cut checks. Keep the
+prototype off `master`; the pinned copy gate has not passed.
 
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
