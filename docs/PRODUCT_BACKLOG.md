@@ -27480,6 +27480,11 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, locate standalone named ublk receipt waits.**
+Hold an exact allocation receipt read on an isolated Linux carrier and
+check sibling progress for the single-block and pinned range paths.
+This does not change read policy, mapping or worker admission.
+
 **Standalone named ublk releases the Pool during a pinned range read.**
 `9f7cb71ab` uses the mounted carrier's verified range plan when it can pin
 all needed allocations. A plan that cannot be built or read still uses the
