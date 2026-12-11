@@ -5045,6 +5045,15 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
+**Taken — session six, exact-input verification on a clean raw volume read.**
+The mounted read profile points to repeated whole-allocation verification
+for a warm 4 KiB request, not the seven positioned member reads alone.
+Try a bounded memo of a full verified raw frame on the published singleton
+allocation path. Require a fresh complete read, including header and tail,
+and compare all bytes at the exact indexed location. The current Pool,
+map, receipt, and full allocation digest checks remain in force. No change
+to the durable format, delegated reads, write drain, or recovery.
+
 **A clean mounted ublk read no longer holds the Pool while it reads its allocation receipt.**
 After the verified level-zero map and leaf are confirmed current, a clean
 read from one published allocation can use the existing standalone
