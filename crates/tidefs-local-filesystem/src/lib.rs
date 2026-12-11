@@ -11512,10 +11512,6 @@ impl PoolDatasetOwner {
         if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
             || record.size <= u64::from(grain)
-            // Policy-observed preparation for an existing file carries no
-            // ledger quote. Seal still authenticates the old allocation
-            // and checks the live ledger before materializing growth.
-            || (cfg!(feature = "policy-observation") && base.size == 0)
         {
             return None;
         }
