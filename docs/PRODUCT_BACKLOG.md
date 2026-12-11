@@ -8980,6 +8980,10 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
+**Taken — snajpagent, exact staged root for serial rebake.** Bind the
+PoolRuntime publisher to the staged typed root's physical payload and
+receipt records. Leave mounted dispatch and ordinary publication alone.
+
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
 payload. The admission plan includes bodies, receipts, and the generation
