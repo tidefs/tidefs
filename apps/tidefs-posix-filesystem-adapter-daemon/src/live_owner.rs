@@ -2200,7 +2200,7 @@ fn block_attach(
             "block export stopped: {}/{}",
             manifest.pool_name, volume
         ))),
-        Err(NamedUblkError::QueueShapeRefused(error)) => (None, LivePoolAdminResponse::error(
+        Err(NamedUblkError::StartupRefused(error)) => (None, LivePoolAdminResponse::error(
             1, format!("block attach for {}/{}: {error}", manifest.pool_name, volume),
         )),
         Err(NamedUblkError::Carrier(error)) => {

@@ -354,8 +354,8 @@ pub fn run_canonical_ublk_device(
 
 /// Failure to attach, distinguished by whether the Pool owes a carrier drain.
 pub enum NamedUblkError {
-    /// Linux granted a different geometry, and the fresh disk was removed before starting.
-    QueueShapeRefused(AppError),
+    /// The fresh slot was removed without submitting START.
+    StartupRefused(AppError),
     /// A carrier failed, or startup did not prove that the slot was safely removed.
     Carrier(AppError),
 }
@@ -427,17 +427,10 @@ fn finish_named_device(
 ) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
     if fresh_slot
         && report.ublk_device_pair_created
-        && !report.start_dev_uring_cmd_completed
+        && !report.start_dev_uring_cmd_attempted
         && report.ublk_device_pair_deleted
     {
-        // A shape mismatch bypasses SET_PARAMS and START entirely.
-        if let UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =
-            report.io_loop_failure_class
-        {
-            return Err(NamedUblkError::QueueShapeRefused(AppError::new(
-                queue_shape_refusal(requested, granted),
-            )));
-        }
+        return Err(NamedUblkError::StartupRefused(AppError::new(report.failure_detail())));
     }
     report.require_clean_close(read_only).map_err(NamedUblkError::Carrier)
 }
@@ -2095,6 +2088,7 @@ fn run_ublk_data_queue_io_loop_impl(
         started_export_admission_artifact_path.is_some();
 
     let report = UblkDataQueueIoLoopReport {
+        start_dev_uring_cmd_attempted,
         start_dev_uring_cmd_completed,
         ublk_device_pair_created,
         ublk_device_pair_deleted,
@@ -2306,6 +2300,7 @@ mod tests {
     fn shutdown_fields_default_to_false_in_non_shutdown_report() {
         // Verify that the report struct defaults work for non-shutdown scenarios
         let report = UblkDataQueueIoLoopReport {
+            start_dev_uring_cmd_attempted: false,
             start_dev_uring_cmd_completed: false,
             ublk_device_pair_created: false,
             ublk_device_pair_deleted: false,
@@ -2349,6 +2344,7 @@ mod tests {
     #[test]
     fn clean_close_result_requires_every_writable_shutdown_boundary() {
         let mut report = UblkDataQueueIoLoopReport {
+            start_dev_uring_cmd_attempted: true,
             start_dev_uring_cmd_completed: true,
             ublk_device_pair_created: true,
             ublk_device_pair_deleted: true,
@@ -2450,6 +2446,7 @@ mod tests {
     #[test]
     fn shutdown_report_handles_drain_timeout_state() {
         let report = UblkDataQueueIoLoopReport {
+            start_dev_uring_cmd_attempted: true,
             start_dev_uring_cmd_completed: true,
             ublk_device_pair_created: true,
             ublk_device_pair_deleted: true,

@@ -133,6 +133,7 @@ impl UblkDataQueueIoLoopFailureClass {
 
 #[derive(Clone, Debug)]
 pub struct UblkDataQueueIoLoopReport {
+    start_dev_uring_cmd_attempted: bool,
     pub(crate) start_dev_uring_cmd_completed: bool,
     ublk_device_pair_created: bool,
     pub(crate) ublk_device_pair_deleted: bool,
@@ -193,12 +194,7 @@ impl UblkDataQueueIoLoopReport {
             failures.push("ublk service loop did not start under daemon ownership".to_string());
         }
         if self.io_loop_failure_class != UblkDataQueueIoLoopFailureClass::None {
-            failures.push(match self.io_loop_failure_class {
-                UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
-                    requested, granted,
-                } => queue_shape_refusal(requested, granted),
-                other => format!("I/O loop failed with class {}", other.as_str()),
-            });
+            failures.push(self.failure_detail());
         }
         if !self.shutdown_graceful {
             failures.push("ublk service loop did not reach graceful shutdown".to_string());
@@ -224,6 +220,28 @@ impl UblkDataQueueIoLoopReport {
         } else {
             Err(failures.join("; additionally "))
         }
+    }
+
+    fn failure_detail(&self) -> String {
+        let class = self.io_loop_failure_class;
+        let (detail, errno) = match class {
+            UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =>
+                return queue_shape_refusal(requested, granted),
+            UblkDataQueueIoLoopFailureClass::DataQueueOpenFailed =>
+                (self.data_queue_open_error_str.as_deref(), self.data_queue_open_errno),
+            UblkDataQueueIoLoopFailureClass::SetParamsFailed => (None, self.set_params_errno),
+            _ => (None, None),
+        };
+        let mut message = format!("I/O loop failed with class {}", class.as_str());
+        if let Some(detail) = detail {
+            message.push_str(": ");
+            message.push_str(detail);
+        }
+        if let Some(errno) = errno {
+            message.push_str(": ");
+            message.push_str(&std::io::Error::from_raw_os_error(errno).to_string());
+        }
+        message
     }
 
     pub fn print(&self) {

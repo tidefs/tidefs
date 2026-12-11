@@ -1010,7 +1010,7 @@ fn handle_attach(
         Ok(report) => (Ok(report), false),
         // Allocating a fresh slot while taking over a stale Pool claim is
         // still recovery. Do not release that claim on a refused attach.
-        Err(NamedUblkError::QueueShapeRefused(error)) => (
+        Err(NamedUblkError::StartupRefused(error)) => (
             Err(format!("ublk attach refused: {error}")),
             !recovery_requested,
         ),
