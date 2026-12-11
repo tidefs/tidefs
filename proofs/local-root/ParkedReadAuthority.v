@@ -259,3 +259,23 @@ Proof.
   unfold append_at_eof. rewrite <- app_assoc.
   induction file; cbn; auto.
 Qed.
+
+(* Typed file ingress withdraws both bindings to the edited inode. Other
+   parked views still need to acquire the existing raw-generation pin. *)
+Definition withdraw_inode_views dataset inode (views : list (nat * nat)) :=
+  filter (fun view => negb (Nat.eqb (fst view) dataset && Nat.eqb (snd view) inode)) views.
+
+Theorem typed_write_withdraws_edited_inode dataset inode views :
+  ~ In (dataset, inode) (withdraw_inode_views dataset inode views).
+Proof.
+  unfold withdraw_inode_views. intro H. apply filter_In in H as [_ H].
+  cbn in H. now rewrite !Nat.eqb_refl in H.
+Qed.
+
+Theorem typed_write_keeps_other_inode dataset edited reader views :
+  edited <> reader -> In (dataset, reader) views ->
+  In (dataset, reader) (withdraw_inode_views dataset edited views).
+Proof.
+  intros Distinct Present. apply filter_In. split; [exact Present |].
+  cbn. rewrite Nat.eqb_refl. apply negb_true_iff, Nat.eqb_neq. congruence.
+Qed.

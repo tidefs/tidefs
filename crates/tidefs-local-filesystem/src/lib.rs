@@ -2880,20 +2880,21 @@ impl SharedPoolDatasetOwner {
         self.read_admitted_member_plan(plan)
     }
 
-    // Only these typed file operations can preserve another dataset's open
-    // read view. Withdraw the selected dataset, including the primary root.
+    // Broader typed operations withdraw the selected dataset. File ingress,
+    // flush and sync can name just the inode whose view is affected.
     // Alternate primary roots, global mutations and reclaim still revoke.
     fn scoped_file_change<T>(
         &self,
         synchronized_file: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
     ) -> Result<T> {
-        self.scoped_file_change_locked(self.lock_selected(), synchronized_file, false, f)
+        self.scoped_file_change_locked(self.lock_selected(), None, synchronized_file, false, f)
     }
 
     fn scoped_file_change_locked<T>(
         &self,
         owner: MutexGuard<'_, PoolDatasetOwner>,
+        inode: Option<InodeId>,
         synchronized_file: bool,
         preserve_view: bool,
         f: impl FnOnce(&mut PoolDatasetOwner) -> Result<T>,
@@ -2904,7 +2905,10 @@ impl SharedPoolDatasetOwner {
         } else if !preserve_view {
             let mut views = self.open_file_reads.lock().unwrap();
             for slot in views[self.open_read_slots()].iter_mut().filter(|view| {
-                view.as_ref().is_some_and(|view| view.dataset == self.dataset)
+                view.as_ref().is_some_and(|view| {
+                    view.dataset == self.dataset
+                        && inode.is_none_or(|inode| view.read.record.inode_id == inode)
+                })
             }) {
                 *slot = None;
             }
@@ -2934,7 +2938,7 @@ impl SharedPoolDatasetOwner {
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
-        self.scoped_file_change_locked(owner.owner, false, false, |owner| {
+        self.scoped_file_change_locked(owner.owner, Some(inode), false, false, |owner| {
             // Select EOF and admit the write under the same owner guard.
             if append {
                 *offset = owner
@@ -2975,7 +2979,7 @@ impl SharedPoolDatasetOwner {
         // write may have arrived in between, so inspect the live state again.
         let preserve_view = !owner.has_buffered_file_state(inode)
             && !owner.inode_has_pending_sync_work(inode);
-        self.scoped_file_change_locked(owner, true, preserve_view, |owner| {
+        self.scoped_file_change_locked(owner, Some(inode), true, preserve_view, |owner| {
             if datasync {
                 owner.fdatasync_inode(inode, true)
             } else {
@@ -2996,7 +3000,7 @@ impl SharedPoolDatasetOwner {
         let mut owner = self.lock_selected();
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
-            return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
+            return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
                 owner.flush_write_buffer_with_prepared(inode, None)
             });
         }
@@ -3029,15 +3033,15 @@ impl SharedPoolDatasetOwner {
             Ok(None) => {
                 drop(permit);
                 let preserve_view = !owner.has_buffered_file_state(inode);
-                return self.scoped_file_change_locked(owner, false, preserve_view, |owner| {
+                return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
                     owner.flush_write_buffer_with_prepared(inode, None)
                 });
             }
-            Err(error) => return self.scoped_file_change_locked(owner, false, false, |_| Err(error)),
+            Err(error) => return self.scoped_file_change_locked(owner, Some(inode), false, false, |_| Err(error)),
         };
         drop(owner);
         let prepared = image.encode();
-        self.scoped_file_change(false, |owner| {
+        self.scoped_file_change_locked(self.lock_selected(), Some(inode), false, false, |owner| {
             let prepared = if owner.detached_file_image_is_current(inode, &image) {
                 prepared?
             } else {
