@@ -648,6 +648,38 @@ accounting, not a cluster-wide budget or a fence for the lost grant.
 | Process-loss log | `d95570bdaad202f5bfe221d753a102ef6408d1427d63537f3d7bf7f2d3bff284` |
 | Clean-return control log | `4b3fa99814989f0060c5fe2bc7cd901acf644cbd823b99eaed47d72694132e90` |
 
+### Replay peer RAM grants after all voters restart
+
+Add `--peer-ram-all-voters` to the same-dataset case. Run once with
+`--peer-ram-process-loss` and once without it, using a fresh output
+directory each time. The fixture returns the other reader and both
+sources, checks the exact grant set, and cuts all three voter kernels.
+It reopens two original journals and checks the grant set again before
+starting the third voter as the new source. No source grant can mask
+the killed reader's grant in those two observations.
+
+On Linux `7.0.0-44-generic` with software RXE, the abrupt arm replayed the
+original reader's exact grant, and the clean arm replayed an empty set.
+In both passing runs, the successor reserved local RAM and verified all
+three blocks. It used 32 forward and two reverse RXE datagrams cold,
+and none warm. Once the successor and its source returned, the abrupt
+arm's old grant still blocked a writer. The clean arm's writer attached,
+synced, read back all three blocks, and returned its grant.
+
+The first clean run also replayed an empty grant set, but the successor
+received `EIO` on its first direct read. The diagnostic rerun passed
+without changing the runtime or the test's acceptance criteria. The
+cause of that failure remains unconfirmed. This checks node-local RAM
+reuse and grant replay, not a cluster-wide RAM limit or a safe fence for
+a lost holder.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with guest library runpath | `7d42761c290e8ec960ccaa12215420f8a4098f56104140f1de00bde0840ce373` |
+| Abrupt loss | `032792dd82cf035738cd1c5152409d8da387bbde1c1dcf067c8e5e66505e55e2` |
+| Clean return | `03c78ad3b3e6785baaedf59e049e8bdaa7cd0e3bf2fb390a0a0e298760285731` |
+| First clean return, failed cold read | `f398561a9b114b9fd2c7c008d9c885c5d043c90715e5b7acc11dedebf74fd75a` |
+
 Add `--cache-return-check` to `--handoff` to require cache teardown before
 the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer

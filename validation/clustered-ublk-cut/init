@@ -338,7 +338,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
             --private-key /cert/writer.key --json >/cache-grants.log 2>&1 ||
             { cat /cache-grants.log; fail 'cache-loss grant view is not confirmed'; }
-        printf 'CUT-CACHE-GRANTS '
+        printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
     if [ "$mode" = probe-lost-reader ]; then
@@ -589,10 +589,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             case "$action" in
                 READ-OWNER-COLD|READ-OWNER-WARM|READ-SUCCESSOR-COLD|READ-SUCCESSOR-WARM)
                     case "$action" in
-                        READ-SUCCESSOR-*) device=$successor_device;;
-                        *) device=ublkb0;;
+                        READ-SUCCESSOR-*) device=$successor_device; log=/successor.log;;
+                        *) device=ublkb0; log=/holder.log;;
                     esac
-                    consumer direct-one "/dev/$device" "$count" || fail "exact $action"
+                    consumer direct-one "/dev/$device" "$count" || { cat "$log"; fail "exact $action"; }
                     echo "CUT-DATASET-RAM-EXACT $action";;
                 READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
                     consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
@@ -662,7 +662,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     successor_device=
                     for entry in /sys/class/block/ublkb*; do
                         [ -e "$entry" ] || continue
-                        [ "${entry##*/}" != ublkb1 ] || continue
+                        [ "${entry##*/}" != ublkb1 ] || [ "${contender_returned:-0}" = 1 ] || continue
                         [ -z "$successor_device" ] || fail 'multiple successor disks'
                         successor_device=${entry##*/}
                     done
@@ -672,9 +672,20 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                         { cat /successor.log; fail 'wrong successor Linux disk size'; }
                     echo "CUT-DATASET-RAM-SUCCESSOR-DISK $successor_device"
                     echo 'CUT-DATASET-RAM-REUSED';;
-                RETURN-BOTH)
-                    stop_reader "$successor" /successor.log "$successor_socket" "$successor_device"
+                RETURN-CONTENDER)
                     stop_reader "$contender" /contender.log "$second_socket" ublkb1
+                    contender_returned=1
+                    echo 'CUT-DATASET-RAM-CONTENDER-RETURNED';;
+                CHECK-REPLAY-GRANTS)
+                    [ "${contender_returned:-0}" = 1 ] || fail 'contender was not returned before replay'
+                    grant_view CUT-RAM-REPLAY-GRANTS;;
+                RETURN-BOTH|RETURN-SUCCESSOR)
+                    stop_reader "$successor" /successor.log "$successor_socket" "$successor_device"
+                    if [ "$action" = RETURN-BOTH ]; then
+                        stop_reader "$contender" /contender.log "$second_socket" ublkb1
+                    else
+                        [ "${contender_returned:-0}" = 1 ] || fail 'contender was not returned before replay'
+                    fi
                     echo 'CUT-DATASET-RAM-DONE'
                     poweroff -f;;
                 *) fail 'invalid same-dataset RAM command';;

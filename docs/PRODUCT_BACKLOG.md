@@ -13849,10 +13849,13 @@ block over RXE. Both readers contacted voters, drained, and returned their
 grants. The fixture checks the slot boundary with real kernel locks, not
 320 live readers or a cluster-wide budget. No runtime policy changed.
 
-**Taken — Pool cache delivery:** check whether a full voter restart
-preserves the distinction between local RAM reuse and a committed reader
-return. Use the existing same-dataset direct ublk/RXE case with matched
-clean and abrupt exits. No runtime or cluster budget change.
+**Local peer RAM reuse stays separate from grant release after full voter
+replay.** The [three-voter restart test](../validation/clustered-ublk-cut/#replay-peer-ram-grants-after-all-voters-restart)
+replayed only the killed reader's grant after abrupt loss, and no grants
+after a clean return. In both passing runs, a new reader reserved local
+RAM and read exactly. Only the clean return allowed the writer to attach
+and sync. An earlier clean run replayed the same empty grant set but hit
+an `EIO` on the successor's first read. No runtime or cluster budget changed.
 
 **Local peer RAM reuse does not return a lost reader's grant.** In the
 [Linux ublk/RXE regression](../validation/clustered-ublk-cut/README.md#reuse-local-peer-ram-after-reader-process-loss),

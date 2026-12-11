@@ -383,7 +383,7 @@ class Lab:
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
-    def spawn(self, slot, mode, source=0, journal=''):
+    def spawn(self, slot, mode, source=0, journal='', *, log_label=None):
         require(slot not in self.vm, 'a disk already has a running VM')
         successor_probe = mode == 'after-issue-cut' and self.opts.successor_read_probe_cut
         guest, switch = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -421,7 +421,7 @@ class Lab:
         self.stack.callback(p.stdout.close)
         self.stack.callback(end, p)
         self.vm[slot] = p
-        self.logs[slot] = self.stack.enter_context((self.opts.out / f'{slot}-{mode}.log').open('xb'))
+        self.logs[slot] = self.stack.enter_context((self.opts.out / f'{slot}-{log_label or mode}.log').open('xb'))
         self.lines[slot], self.partial[slot] = [], b''
         self.poll.register(p.stdout, selectors.EVENT_READ, (slot, 'console'))
         self.poll.register(switch, selectors.EVENT_READ, (slot, 'wire'))
@@ -1231,12 +1231,24 @@ def same_dataset_peer_ram(lab, source):
     def await_reader(marker):
         lab.wait(marker, lambda: lab.has(6, marker), 90, holders=(6,))
 
-    def grants(slot):
-        views = [json.loads(line.removeprefix('CUT-CACHE-GRANTS ')) for line in lab.lines[slot]
-                 if line.startswith('CUT-CACHE-GRANTS ')]
+    def grants(slot, marker='CUT-CACHE-GRANTS', start=0):
+        prefix = marker + ' '
+        views = [json.loads(line.removeprefix(prefix)) for line in lab.lines[slot][start:]
+                 if line.startswith(prefix)]
         require(len(views) == 1 and views[0]['status'] == 'confirmed' and views[0]['source'] == 'quorum',
                 f'guest {slot}: expected one quorum-confirmed grant view')
         return views[0]['grants']
+
+    def check_replay_grants(expected):
+        marker = 'CUT-RAM-REPLAY-GRANTS'
+        start = len(lab.lines[6])
+        command('CHECK-REPLAY-GRANTS')
+        lab.wait('quorum-confirmed replay grant view',
+                 lambda: any(line.startswith(marker + ' ') for line in lab.lines[6][start:]),
+                 90, holders=(6,))
+        observed = grants(6, marker, start)
+        require(observed == expected, f'expected grants {expected}, got {observed}')
+        print(f'{marker} {json.dumps(observed)}', flush=True)
 
     def probe(action, src, hit):
         before, traffic = lab.roce.copy(), lab.traffic.copy()
@@ -1321,26 +1333,53 @@ def same_dataset_peer_ram(lab, source):
         print(f'RAM-OWNER-RETURN elapsed_ms={(time.monotonic() - started)*1000:.3f}', flush=True)
     probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
     stop_source(source)
-    reopen_voter(source)
-    lab.take_down(SUCCESSOR_SOURCE, cut=True)
-    # Wait for the two survivors to elect before starting the new source.
-    lab.wait('two remaining voters elected after cutting independent voter',
-             lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (source, SECOND_SOURCE)), 90)
-    lab.spawn(SUCCESSOR_SOURCE, 'source')
+    if lab.opts.peer_ram_all_voters:
+        command('RETURN-CONTENDER')
+        await_reader('CUT-DATASET-RAM-CONTENDER-RETURNED')
+        stop_source(SECOND_SOURCE)
+        # Return both sources first. Losing them with an open grant would
+        # make the final writer refusal ambiguous.
+        voters = (source, SECOND_SOURCE, SUCCESSOR_SOURCE)
+        for slot in (source, SECOND_SOURCE):
+            lab.spawn(slot, 'reopen', log_label='before-ram-replay')
+        lab.wait('all three original voters online before the replay cut',
+                 lambda: all(lab.has(slot, 'holder service on') for slot in voters), 120)
+        expected = [lost] if lost is not None else []
+        check_replay_grants(expected)
+        for slot in voters:
+            lab.take_down(slot, cut=True)
+        require(not any(slot in lab.vm for slot in voters), 'a voter survived the full replay cut')
+        print('HOST: all three voter kernels cut after peer reader and source return checks', flush=True)
+        for slot in (source, SECOND_SOURCE):
+            lab.spawn(slot, 'reopen', log_label='after-ram-replay')
+        lab.wait('new majority replayed the original journals',
+                 lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (source, SECOND_SOURCE)), 120)
+        check_replay_grants(expected)
+        lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-ram-replay')
+    else:
+        reopen_voter(source)
+        lab.take_down(SUCCESSOR_SOURCE, cut=True)
+        lab.wait('two remaining voters elected after cutting independent voter',
+                 lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (source, SECOND_SOURCE)), 90)
+        lab.spawn(SUCCESSOR_SOURCE, 'source')
     lab.wait('successor source grant',
              lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 60)
     command('START-SUCCESSOR')
     await_reader('CUT-DATASET-RAM-REUSED')
     probe('READ-SUCCESSOR-COLD', SUCCESSOR_SOURCE, False)
     probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, True)
-    probe('READ-CONTENDER-AFTER-SUCCESSOR', SECOND_SOURCE, False)
-    command('RETURN-BOTH')
-    lab.wait('both reader returns', lambda: 6 not in lab.vm, 90, holders=(6,))
-    require(lab.has(6, 'CUT-DATASET-RAM-DONE'), 'both readers did not return')
+    if lab.opts.peer_ram_all_voters:
+        command('RETURN-SUCCESSOR')
+    else:
+        probe('READ-CONTENDER-AFTER-SUCCESSOR', SECOND_SOURCE, False)
+        command('RETURN-BOTH')
+    lab.wait('all surviving reader returns', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, 'CUT-DATASET-RAM-DONE'), 'a surviving reader did not return')
 
     stop_source(SUCCESSOR_SOURCE)
-    reopen_voter(SUCCESSOR_SOURCE)
-    stop_source(SECOND_SOURCE)
+    if not lab.opts.peer_ram_all_voters:
+        reopen_voter(SUCCESSOR_SOURCE)
+        stop_source(SECOND_SOURCE)
     if lost is not None:
         lab.spawn(7, 'probe-lost-reader')
         lab.wait('writer refused by the lost reader alone', lambda: 7 not in lab.vm, 120, holders=(7,))
@@ -2260,9 +2299,13 @@ def main():
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--peer-ram-all-voters', action='store_true',
+                        help='restart all original voters before admitting the same-dataset successor')
     opts = parser.parse_args()
     require(not opts.peer_ram_process_loss or (opts.same_dataset_peer_ram and not opts.peer_ram_timing),
             '--peer-ram-process-loss requires --same-dataset-peer-ram without timing')
+    require(not opts.peer_ram_all_voters or (opts.same_dataset_peer_ram and not opts.peer_ram_timing),
+            '--peer-ram-all-voters requires --same-dataset-peer-ram without timing')
     require(not opts.zero_blocks or opts.source_return, '--zero-blocks requires --source-return')
     require(not opts.mixed_zero_tail or opts.zero_blocks == 'local', '--mixed-zero-tail requires --zero-blocks local')
     require(not opts.mixed_zero_head or (opts.blocks == 2 and not opts.mixed_zero_tail and
@@ -2290,7 +2333,7 @@ def main():
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in (
-                           'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_process_loss')}
+                           'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_process_loss', 'peer_ram_all_voters')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')
