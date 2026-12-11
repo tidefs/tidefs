@@ -8362,7 +8362,7 @@ impl LocalObjectStore {
             let parent = selection.receipt().map_or(0, |previous| previous.sequence);
             let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
             let activation = raw_receipt_selection::PreparedActivation::write_witness(
-                selection, &self.current_file, &self.root, Some(expected),
+                selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
             )?;
             self.sync_raw_checkpoint_prepare()?;
             activation.verify_witness(&self.current_file, &self.root)?;

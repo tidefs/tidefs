@@ -145,3 +145,15 @@ Theorem serial_failure_needs_reopen_at_or_after_tail phase :
 Proof. destruct phase; simpl; intuition discriminate. Qed.
 
 Print Assumptions serial_failure_needs_reopen_at_or_after_tail.
+
+(* Collect a short witness or selector write as a failure, even when
+   the original grant still covers later commands. *)
+Corollary short_write_cannot_issue_the_remainder t offset len x request :
+  issue t (WriteAt offset len) = Some x ->
+  submit (collect (Outstanding x) false) request = None.
+Proof.
+  intro H. rewrite (failed_write_including_dependency_tail_requires_recovery _ _ _ _ H).
+  reflexivity.
+Qed.
+
+Print Assumptions short_write_cannot_issue_the_remainder.

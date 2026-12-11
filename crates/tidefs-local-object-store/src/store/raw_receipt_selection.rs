@@ -31,12 +31,13 @@ struct VerifiedActivation {
 impl PreparedActivation {
     pub(super) fn write_witness(
         predecessor: Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>,
+        write: RawPositionedIo,
     ) -> Result<Self> {
         predecessor.verify_checkpoint_predecessor(file, path)?;
         let generation = predecessor.choice.generation.checked_add(1)
             .ok_or_else(|| invalid("raw receipt selector generation exhausted"))?;
         let next = Choice { generation, receipt };
-        Selection::write_choice(file, path, WITNESS, &next.encode(predecessor.id))?;
+        Selection::write_choice(file, path, WITNESS, &next.encode(predecessor.id), write)?;
         Ok(Self { predecessor, next })
     }
 
@@ -54,15 +55,15 @@ impl PreparedActivation {
             // Confirm all three observations still belong to this transition.
             predecessor.verify_predecessor(file, path, 1 << WITNESS)?;
             self.verify_witness(file, path)?;
-            Selection::write_choice(file, path, first, &bytes)?;
-            Selection::write_choice(file, path, first ^ 1, &bytes)?;
+            Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
+            Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
             Selection::sync_choices(file, path)?;
         } else {
             // A general caller already sealed the receipt, but this witness
             // has not crossed a barrier. Keep the two ordered writes here.
             Selection::write_copy(file, path, first, &bytes)?;
             self.verify_witness(file, path)?;
-            Selection::write_choice(file, path, first ^ 1, &bytes)?;
+            Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::Recovery)?;
             Selection::sync_choices(file, path)?;
         }
         for slot in 0..OFFSETS.len() {
@@ -183,7 +184,7 @@ impl Selection {
         let bytes = self.choice.encode(self.id);
         for slot in 0..OFFSETS.len() {
             if self.repair_mask & (1 << slot) != 0 {
-                Self::write_choice(file, path, slot, &bytes)?;
+                Self::write_choice(file, path, slot, &bytes, RawPositionedIo::Recovery)?;
             }
         }
         Self::sync_choices(file, path)?;
@@ -196,7 +197,7 @@ impl Selection {
 
     pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
         self.repair(file, path)?;
-        let activation = PreparedActivation::write_witness(*self, file, path, receipt)?;
+        let activation = PreparedActivation::write_witness(*self, file, path, receipt, RawPositionedIo::Recovery)?;
         self.accept(activation.execute(file, path, false)?)
     }
 
@@ -217,8 +218,10 @@ impl Selection {
         Ok(())
     }
 
-    fn write_choice(file: &File, path: &Path, slot: usize, bytes: &[u8; LEN]) -> Result<()> {
-        file.write_all_at(bytes, OFFSETS[slot])
+    fn write_choice(
+        file: &File, path: &Path, slot: usize, bytes: &[u8; LEN], write: RawPositionedIo,
+    ) -> Result<()> {
+        write.write_at(file, bytes, OFFSETS[slot])
             .map_err(|source| io_error("publish raw receipt selector", path, source))
     }
 
@@ -227,7 +230,7 @@ impl Selection {
     }
 
     fn write_copy(file: &File, path: &Path, slot: usize, bytes: &[u8; LEN]) -> Result<()> {
-        Self::write_choice(file, path, slot, bytes)?;
+        Self::write_choice(file, path, slot, bytes, RawPositionedIo::Recovery)?;
         Self::sync_choices(file, path)?;
         Self::verify_written_copy(file, path, slot, bytes)
     }
@@ -267,7 +270,7 @@ mod tests {
         Selection::initialize(file, path, id).unwrap();
         let mut current = Selection::recover(file, path, id).unwrap();
         let predecessor = current;
-        let verified = PreparedActivation::write_witness(predecessor, file, path, receipt).unwrap().execute(file, path, false).unwrap();
+        let verified = PreparedActivation::write_witness(predecessor, file, path, receipt, RawPositionedIo::Recovery).unwrap().execute(file, path, false).unwrap();
         assert_eq!(current, predecessor);
         assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), receipt);
 
@@ -281,7 +284,7 @@ mod tests {
         current.accept(verified).unwrap();
         assert_eq!(current, Selection::recover(file, path, id).unwrap());
         let selected = [Selection::read_slot(file, 0), Selection::read_slot(file, 1)];
-        assert!(PreparedActivation::write_witness(predecessor, file, path, None).is_err());
+        assert!(PreparedActivation::write_witness(predecessor, file, path, None, RawPositionedIo::Recovery).is_err());
         assert_eq!([Selection::read_slot(file, 0), Selection::read_slot(file, 1)], selected);
     }
 
@@ -297,7 +300,7 @@ mod tests {
         let reopen = || Selection::recover(file, path, id).unwrap();
         let mut current = reopen();
         current.activate(file, path, Some(old)).unwrap();
-        let activation = PreparedActivation::write_witness(current, file, path, Some(new)).unwrap();
+        let activation = PreparedActivation::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
         Selection::sync_choices(file, path).unwrap();
         activation.verify_witness(file, path).unwrap();
         assert_eq!(reopen().receipt(), Some(old));
@@ -309,7 +312,7 @@ mod tests {
         assert_eq!(reopen().receipt(), Some(old));
         reopen().repair(file, path).unwrap();
 
-        let activation = PreparedActivation::write_witness(current, file, path, Some(new)).unwrap();
+        let activation = PreparedActivation::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
         Selection::sync_choices(file, path).unwrap();
         current.activate_prepared(file, path, Some(new), activation).unwrap();
         for slot in 0..WITNESS {
