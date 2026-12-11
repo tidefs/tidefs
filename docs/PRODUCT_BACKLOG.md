@@ -10976,6 +10976,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, reconcile the raw idle reclaim protection assertions.**
+Check the exact signed graph and Pool-selected filesystem root keys,
+including a retained snapshot source, in the existing reclaim tests.
+
 **Soft foreground reclaim stops before an unfunded protection check.**
 On a raw singleton with append headroom and no checkpoint due, the
 soft-debt drain now limits cold protection checks separately from the
