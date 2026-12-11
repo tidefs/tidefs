@@ -1505,10 +1505,18 @@ fn run_ublk_data_queue_io_loop_impl(
 
                                                 if let Some(stop) = standalone_stop {
                                                     // Cancelling the data ring releases requests that may be
-                                                    // holding the kernel's stop. Never run a second STOP_DEV
-                                                    // or free Pool custody on this fatal serving error.
+                                                    // holding the kernel's stop. Join the one stop worker
+                                                    // before inspecting the dead slot; do not stop it again.
                                                     drop(data_queue_runtime);
                                                     let (request, _) = stop.complete();
+                                                    if let Some(slot) = &fresh_slot_guard {
+                                                        // TRY_STOP_DEV can refuse a busy opener while Linux
+                                                        // is still releasing the now-closed data queue.
+                                                        if let Err(error) = slot.retire_dead(&control_device, Duration::from_millis(250)) {
+                                                            eprintln!("ublk-serve: failed to retire lost serving queue: {error}");
+                                                        }
+                                                    }
+                                                    // Retirement does not release Pool custody cleanly.
                                                     if let Some(request) = request {
                                                         let _ = request.send(Err(io::Error::other(
                                                             "ublk queue failed during normal export",
@@ -1965,7 +1973,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                 // The serving queue is gone. Retire only the exact dead
                                 // slot, without joining its last external block reference.
                                 // Do not set the report's synchronous deletion evidence.
-                                if let Err(error) = slot.retire_dead(&control_device) {
+                                if let Err(error) = slot.retire_dead(&control_device, Duration::ZERO) {
                                     eprintln!("ublk-serve: failed to retire lost serving queue: {error}");
                                 }
                             } else {

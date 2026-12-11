@@ -8,6 +8,7 @@ use std::{
     fs::{self, File},
     io,
     path::Path,
+    time::{Duration, Instant},
     os::{
         fd::{AsFd, AsRawFd},
         unix::fs::FileTypeExt,
@@ -173,18 +174,28 @@ pub struct FreshOwnedSlot {
 
 impl FreshOwnedSlot {
     /// Retire the dead disk without waiting for its old block references.
+    /// Allow a bounded wait for the exact live slot's kernel release work.
     /// Acceptance does not certify destruction or a clean shutdown.
     ///
     /// # Errors
     /// Refuses a slot not proven dead or a failed kernel retirement command.
-    pub fn retire_dead(&self, control: &File) -> io::Result<()> {
-        let info = issue_get_dev_info2(control.as_fd(), self.id)
-            .map_err(|error| io::Error::other(format!("classify fresh ublk slot {}: {error:?}", self.id)))?;
-        if !is_dead_fresh_slot(self.id, &info) {
-            return Err(io::Error::other(format!("fresh ublk slot {} not proven dead", self.id)));
+    pub fn retire_dead(&self, control: &File, wait_for_release: Duration) -> io::Result<()> {
+        let started = Instant::now();
+        loop {
+            let info = issue_get_dev_info2(control.as_fd(), self.id)
+                .map_err(|error| io::Error::other(format!("classify fresh ublk slot {}: {error:?}", self.id)))?;
+            if is_dead_fresh_slot(self.id, &info) {
+                return retire_asynchronously(control, self.id)
+                    .map_err(|error| io::Error::other(format!("retire fresh ublk slot {}: {error:?}", self.id)));
+            }
+            let remaining = wait_for_release.saturating_sub(started.elapsed());
+            if remaining.is_zero() || !is_exact_fresh_slot(self.id, &info)
+                || UblkDeviceState::from_raw(info.state) != UblkDeviceState::Live
+            {
+                return Err(io::Error::other(format!("fresh ublk slot {} not proven dead", self.id)));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
         }
-        retire_asynchronously(control, self.id)
-            .map_err(|error| io::Error::other(format!("retire fresh ublk slot {}: {error:?}", self.id)))
     }
 }
 
@@ -247,9 +258,11 @@ fn retire_dead_fresh_owned(control: &File) -> io::Result<()> {
 }
 
 fn is_dead_fresh_slot(id: u32, info: &tidefs_ublk_abi::UblkSrvCtrlDevInfo) -> bool {
-    info.dev_id == id
-        && info.ublksrv_flags == FRESH_OWNED
-        && UblkDeviceState::from_raw(info.state) == UblkDeviceState::Dead
+    is_exact_fresh_slot(id, info) && UblkDeviceState::from_raw(info.state) == UblkDeviceState::Dead
+}
+
+fn is_exact_fresh_slot(id: u32, info: &tidefs_ublk_abi::UblkSrvCtrlDevInfo) -> bool {
+    info.dev_id == id && info.ublksrv_flags == FRESH_OWNED
 }
 
 fn slot_id(name: &std::ffi::OsStr) -> Option<u32> {
