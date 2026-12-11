@@ -229,12 +229,13 @@ def ordinary_ublk_receipt_witness(opts):
                for field in line.removeprefix(marker).split())
     # The canonical receipt selectors are separate from the span selectors.
     offsets = (282624, 286720)
+    witness = 290816
     length = 80
     pristine, before, interrupted = (path.read_bytes() for path in (disk, seed, split))
     first, second = [pristine[start:start + length] for start in offsets]
     generation, birth = struct.unpack_from('<QQ', first)
-    if first != second or not generation or not birth:
-        raise RuntimeError('acknowledged seed did not converge its nonempty receipt selectors')
+    if first != second or first != pristine[witness:witness + length] or not generation or not birth:
+        raise RuntimeError('acknowledged seed did not converge its nonempty receipt choices')
     ahead, behind = offsets[generation & 1], offsets[(generation & 1) ^ 1]
     old = before[behind:behind + length]
     if (int(cut['offset']) != ahead or int(cut['generation']) != generation
@@ -287,7 +288,8 @@ def ordinary_ublk_receipt_witness(opts):
            damaged, 'M2:ublk-selected-body-damage-refused')
 
     for name, erased in [('intact', ()), ('first', offsets[:1]),
-                         ('second', offsets[1:]), ('all', offsets)]:
+                         ('second', offsets[1:]), ('witness-only', offsets),
+                         ('all', (*offsets, witness))]:
         image = bytearray(pristine)
         for start in erased:
             image[start:start + length] = bytes(length)

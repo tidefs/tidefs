@@ -145,25 +145,26 @@ after an acknowledged write, but makes the predecessor unavailable if the
 new receipt was still being appended. A valid frame, tail position or older
 receipt cannot establish which case occurred.
 
-**Proposed raw-member rule.** Reuse the two-copy activation rule of the raw
-inventory, not its inventory payload. Reserve two bounded, disjoint locations
-per member for the exact canonical receipt choice. Each copy binds its
-member identity, selector generation, and the exact physical birth and digest
-of the receipt, or an explicit empty state. A newly initialized member has
-verified empty copies. A missing or unreadable copy is not empty authority.
-The current member format changes in place; old development media is refused.
+**Raw-member rule.** Each member has two ordinary receipt selectors and a
+third, disjoint witness sector. Each binds the member, selector generation,
+and exact receipt birth and digest, or an explicit empty choice. Only a
+missing pair may use the witness; one authenticated ordinary choice is never
+replaced by the witness. The new witness is prepared before the two selector
+writes, so activating them together cannot lose the only usable choice if
+both writes tear. The current unreleased member format changes in place;
+earlier development media is refused.
 
 The Pool still owns logical placement, receipt election across members, and
-consumer acknowledgement. A raw member stages its canonical receipt as a
-normal immutable physical record. Only after the record and tail are durable
-and the exact receipt rereads may it activate that birth. With no valid new
-copy, a cut keeps the prior selection. With a valid new copy, replay can
-choose its exact verified birth; the owner cannot acknowledge before both
-copies agree. If the selected birth cannot be authenticated, refuse. Never
-retry an older selection to resolve corruption of the chosen one. The copy
-rule assumes isolation of the two selector writes and that completed barriers
-actually persist. Do not promise recovery from arbitrary simultaneous loss of
-both copies or a device violating barrier ordering.
+consumer acknowledgement. It checks the entire required prepare before
+issuing either activation. Bounded direct mirror writes seal the witness
+with the data, receipt and tail, then write both selectors and verify all
+three copies after the next flush. Other paths refresh the same witness
+with the first of their two ordered selector flushes. Recovery must verify
+its selected birth and the Pool's exact required receipt and root evidence;
+it never substitutes an older choice for damaged selected data. This relies
+on the three sectors being disjoint and successful barriers persisting their
+writes. Loss of all three choices, device rollback of authenticated sectors,
+and physical power-loss behavior are not qualified by VM tests.
 
 Raw scan retains physical history; it must not expose an unselected receipt
 to the logical index or to Pool import, repair, scrub convergence or receipt
