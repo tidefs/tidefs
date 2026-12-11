@@ -29,13 +29,20 @@ def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
-def actor(label, path, length, offset):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
+def actor(label, path, length, offset, write):
+    access = os.O_RDWR if write else os.O_RDONLY
+    fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
     try:
         print("open", flush=True)
         assert sys.stdin.buffer.read(1) == b"g"
         with mmap.mmap(-1, length) as buf:
             print("issuing", flush=True)
+            if write:
+                buf[:] = payload('sibling-append')[:length]
+                assert os.pwritev(fd, [buf], offset) == length
+                os.fsync(fd)
+                print("synced", flush=True)
+                return
             assert os.preadv(fd, [buf], offset) == length
             expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
@@ -55,11 +62,11 @@ def direct_write(path, data):
         os.close(fd)
 
 
-def direct_check(path, data):
+def direct_check(path, data, offset=0):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, len(data)) as buf:
-            assert os.preadv(fd, [buf], 0) == len(data)
+            assert os.preadv(fd, [buf], offset) == len(data)
             assert buf[:] == data
     finally:
         os.close(fd)
@@ -181,7 +188,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -272,9 +279,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not any(path.exists() for path in devices.values())
         owner = sibling = None
 
-    def start_actor(label, path, blocks, offset=OFFSET):
+    def start_actor(label, path, blocks, offset=OFFSET, write=False):
         process = sp.Popen([
-            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset),
+            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset), str(int(write)),
         ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
@@ -322,7 +329,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             held_read = 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
         first = start_actor("primary", devices["primary"], primary_blocks, offset)
-        second = start_actor("sibling", devices["sibling"], 1)
+        second = start_actor("sibling", devices["sibling"], 1,
+                             ALLOCATION if write_sibling else OFFSET, write_sibling)
+        verified = b"synced\n" if write_sibling else b"verified\n"
+        operation = 'synced write' if write_sibling else 'read'
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
@@ -338,10 +348,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert second.stdout.readline() == b"issuing\n"
         overlap = bool(select([second.stdout], [], [], 1.5)[0])
         if overlap:
-            assert second.stdout.readline() == b"verified\n"
+            assert second.stdout.readline() == verified
         assert overlap == require_overlap, (
-            f"sibling read completed during held {held_read}" if overlap
-            else f"sibling read waited behind the Pool owner during held {held_read}"
+            f"sibling {operation} completed during held {held_read}" if overlap
+            else f"sibling {operation} waited behind the Pool owner during held {held_read}"
         )
         assert first.poll() is None, "held read returned before release"
         os.write(gate, b"g")
@@ -349,7 +359,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert first.stdout.readline() == b"verified\n"
         if not overlap:
             assert select([second.stdout], [], [], 15)[0]
-            assert second.stdout.readline() == b"verified\n"
+            assert second.stdout.readline() == verified
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
         if check_receipt:
@@ -361,10 +371,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         devices = attach(env, "reopen")
         for volume in volumes:
             direct_check(devices[volume], payload(volume))
+        if write_sibling:
+            direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
         stop(devices)
         print(
-            f"standalone sibling read completed during held {held_read}"
-            if overlap else f"standalone sibling read waited behind the Pool owner during held {held_read}",
+            f"standalone sibling {operation} completed during held {held_read}"
+            if overlap else f"standalone sibling {operation} waited behind the Pool owner during held {held_read}",
             flush=True,
         )
         print("exact direct bytes after clean reopen", flush=True)
@@ -383,8 +395,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 6 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
+    if len(sys.argv) == 7 and sys.argv[1] == "actor":
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1")
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -405,6 +417,8 @@ if __name__ == "__main__":
                           help="read a sparse range in the existing leaf")
         hole.add_argument("--absent-leaf", action="store_true",
                             help="read a sparse range that requires the map but no leaf")
+        parser.add_argument("--write-sibling", action="store_true",
+                            help="append and fsync a 4 KiB block on the sibling during the hold")
         args = parser.parse_args()
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
@@ -415,4 +429,4 @@ if __name__ == "__main__":
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
-            args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset)
+            args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling)

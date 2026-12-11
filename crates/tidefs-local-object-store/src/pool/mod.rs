@@ -32266,6 +32266,10 @@ mod tests {
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let root = Pool::canonical_root_key();
         pool.put(IoClass::Data, root, b"retained canonical root").unwrap();
+        let map = ObjectKey::from_name(b"retained map");
+        let leaf = ObjectKey::from_name(b"retained span leaf");
+        pool.put(IoClass::Data, map, leaf.as_bytes()).unwrap();
+        pool.put(IoClass::Data, leaf, b"span bytes").unwrap();
         let dataset = 17_u128;
         let key = ObjectKey::from_name(format!("__space_acct_{dataset:032x}"));
         for used in 1..=16 {
@@ -32282,6 +32286,32 @@ mod tests {
         }
         assert!(pool.has_raw_online_checkpoint_work());
         assert!(pool.pending_deletions.is_empty());
+        let walk = pool.prepare_published_member_node_walk(map, digest32(leaf.as_bytes()))
+            .unwrap().unwrap();
+        let frontier = pool.raw_member_next_records();
+        assert!(!pool.has_raw_online_checkpoint_work());
+        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!()).unwrap().0, 0);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.raw_primary_store().version_locations(key).len(), 16);
+        let (map_view, child) = walk.read(|bytes| {
+            assert_eq!(bytes, leaf.as_bytes());
+            Some(Some((leaf, digest32(b"span bytes"))))
+        }).unwrap();
+        let (leaf_view, bytes) = child.unwrap();
+        assert_eq!(bytes, b"span bytes");
+        assert!(map_view.is_current(&pool) && leaf_view.is_current(&pool));
+        // Even with the same physical pair, a conflicting configured digest
+        // must refuse the detached observation before the caller can use it.
+        let wrong = tidefs_checksum_tree::ObjectDigest::compute(
+            b"not the leaf", &tidefs_checksum_tree::DomainTag::ReadVerify.derive_key(),
+        );
+        let original = pool.devices[0].store_mut().checksums.insert(leaf, wrong);
+        assert!(!leaf_view.is_current(&pool));
+        let checksums = &mut pool.devices[0].store_mut().checksums;
+        checksums.remove(&leaf);
+        checksums.extend(original.map(|digest| (leaf, digest)));
+        assert!(leaf_view.is_current(&pool));
+        assert!(pool.has_raw_online_checkpoint_work());
         assert!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!()).unwrap().0 > 0);
         assert_eq!(pool.raw_primary_store().version_locations(key).len(), 1);
         let expected = pool.raw_primary_store().get(key).unwrap().unwrap();
