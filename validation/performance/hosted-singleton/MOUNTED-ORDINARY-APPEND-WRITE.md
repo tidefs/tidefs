@@ -292,8 +292,9 @@ and OpenZFS was about 20 times faster than hosted TideFS with four clients.
 Median guest CPU steal ranged from 30% to 38% across the groups. This small
 workload does not establish a general speedup or OpenZFS parity. It does
 show ordinary requests reaching the provider under the matched workload.
-The next cost to isolate is the owner work that remains between stable
-body completion and the final acknowledgement. No runtime was promoted.
+The [follow-up stack and FUSE trace](HOSTED-APPEND-OWNER-SYNC.md) separates
+owner work from stable placement through acknowledgement. No runtime
+was promoted.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

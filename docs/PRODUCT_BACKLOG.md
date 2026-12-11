@@ -7096,6 +7096,13 @@ against native TideFS, but file p95 was higher and OpenZFS throughput
 was about 20 times higher. See the [matched results and recovery tests](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#three-waiting-writes).
 No runtime was promoted.
 
+**Owner sync after the hosted append:** with full body routing, both
+single-client arms still made 224 owner member syncs. At four clients,
+space-counter and final Store work caused 36/60 and 43/80 owner syncs
+in the traced hosted runs. Isolate the exact replay and accounting
+contract for growing files rather than adding wait slots or skipping
+barriers. See the [stack and FUSE joins](../validation/performance/hosted-singleton/HOSTED-APPEND-OWNER-SYNC.md).
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
