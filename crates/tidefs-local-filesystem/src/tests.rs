@@ -5711,6 +5711,18 @@ fn changed_record_send_receive_round_trips_current_root_and_snapshot() {
     assert!(encoded.starts_with(&SEND_RECEIVE_STREAM_MAGIC_BYTES));
     let decoded = ChangedRecordExport::decode(&encoded).expect("decode stream");
     assert_eq!(decoded, export);
+    // A valid envelope and payload checksum cannot supply an omitted receipt.
+    let mut short = export.clone();
+    let mapping = short.roots.iter_mut().flat_map(|root| &mut root.records)
+        .find(|r| r.role == ChangedRecordObjectRole::VersionedContent
+            && (r.payload.starts_with(&CONTENT_MANIFEST_MAGIC)
+                || r.payload.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC))
+            && r.payload.len() >= 92)
+        .expect("nonempty file mapping");
+    mapping.payload.truncate(mapping.payload.len() - 8);
+    mapping.checksum = checksum64(&mapping.payload);
+    assert!(matches!(ChangedRecordExport::decode(&short.encode()),
+        Err(FileSystemError::Decode { object: "local filesystem content manifest", .. })));
     let mut wrong_spec = decoded.clone();
     wrong_spec.spec = "wrong send/receive stream spec";
     let err =
