@@ -3615,17 +3615,44 @@ long as OpenZFS. This matched memory-backed guest crash test neither
 establishes parity nor tests physical power loss. Run log SHA-256:
 `e1e53b582d8ae727066d11848785a6c5c6d1f7228776d85d8bc93f2ba390afea`.
 
-**Taken — session three, replace the shared serial payload checksum.**
-Test replacing the per-byte payload checksum with a domain-separated
-64-bit projection of BLAKE3 using the existing shared checksum entry
-point. Do not change object keys, raw header/footer markers, record or
-receipt digests, selector barriers, or error/admission handling. This
-changes TideFS-owned development checksums in place, including the
-TideFS send/receive record checksums; use fresh media and matching sender
-and receiver, with no older-format fallback. Confirm all active writers
-and readers share the helper, verify corruption refusal and exact reopen,
-and measure matched Linux FUSE recovery/readback. This owns the shared
-checksum algorithm, not allocation, root publication or EC dispatch.
+**Shipped — use BLAKE3 for the shared payload checksum.**
+`d0ef24a71` replaces the serial byte loop with a domain-separated 64-bit
+projection of BLAKE3. Raw records and filesystem references use the same
+function. Object keys, header and footer marker algorithms, full record
+and receipt digests, selector barriers and admission rules are unchanged.
+This changes the checksum values on TideFS-owned development media and
+in TideFS snapshot streams. Recreate development members and streams
+with a matching build; there is no older-format fallback.
+
+Three alternating Linux loop pairs recovered the exact 64 MiB after
+writer loss. Median first-pass read rose from 299.67 to 557.61 MiB/s and
+median p95 fell from 3.375 to 1.824 ms. Mutating a byte beyond the
+requested slice but inside its frame returned `EIO`; restoring the byte
+and reopening recovered the exact file. The delivery build repeated both
+checks. The 21 strict and checksum tests and release all-targets checks
+passed. Mounted VFSSEND1/VFSSEND2 sending and in-process VFSSEND1 receive
+tests passed. Six directory-verifier checks reported identical failures
+on the unchanged control and candidate, including `EmptyStore` for a
+nonempty fixture; those checks are not a pass. Operator receive remains
+unavailable.
+
+The matched 2 GiB whole-guest crash run used the same consumer, settings,
+sync schedule and raw geometry in all four arms. The two TideFS binaries
+were built from the same source except for the checksum delta. All arms
+recovered 208,192 exact names and all 2 GiB on a fresh writable import.
+
+| Measured step | OpenZFS 2.4.1 before / after | TideFS control / BLAKE3 |
+| --- | ---: | ---: |
+| Write and sync 2 GiB | 2.27 / 2.23 s | 35.12 / 26.41 s |
+| Create and sync 208,192 names | 8.04 / 6.23 s | 67.16 / 65.70 s |
+| Fresh guest launch to writable mount | 6.05 / 6.76 s | 15.23 / 15.03 s |
+| Read and verify 2 GiB | 1.44 / 1.52 s | 8.75 / 5.36 s |
+
+The guest used memory-backed storage with guest flushes; this is neither
+OpenZFS parity nor a test of physical power loss. Whole-guest log SHA-256:
+`47ef04028b70a0922c6e65b6bb80a247ee669b2ad438b9f860c45a291e9d58ab`.
+Delivery checks SHA-256:
+`aeeb051a02faf610a3acd956e53f3f05b98697911eabbe8b48121397271afd05`.
 
 **Shipped — share unchanged directory rows across rollback views.**
 `9d6fcbc8e` retains immutable rows when copying an edited leaf. Replacing
