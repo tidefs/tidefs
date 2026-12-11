@@ -1476,6 +1476,35 @@ or a power-loss check. No mode qualifies.
 Log SHA-256: `6b870687980ba6f4d8e08be0ae83de3551f04b9fb65ee7661ce344938815c7c2`.
 Pinned input SHA-256: `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b`.
 
+#### Mirrored archive metadata request trace
+
+A separate run of the `tidefs/tidefs@bad2b54e` install traced the same
+archive after clean export and reopen on stock Linux `7.0.0-44-generic`.
+The Strict `noatime` mount recovered all 5,198 paths and 25,128,021 file
+bytes on both passes. The trace matched request starts and completions
+for this mount, with no lost events.
+
+| `lstat` pass | Elapsed (s) | `LOOKUP` / `GETATTR` requests | Time with a FUSE request in flight (s) | Member read requests |
+| --- | ---: | ---: | ---: | ---: |
+| First | 7.352 | 35,740 / 40,938 | 4.828 | 2 per member |
+| Repeat | 5.882 | 35,740 / 40,938 | 3.492 | 0 |
+
+Repeat `LOOKUP` and `GETATTR` p95 were 0.057 ms and 0.052 ms. On the
+repeat byte check, those two opcodes contributed 3.593 s of request
+latency out of 6.320 s spent with requests in flight. Reads contributed
+1.912 s. Little block read activity does not mean the owner was idle. It
+also issued writes during verification; the request trace does not
+identify why, or attribute the time to work under the owner lock. The
+trace shows that sustained metadata request volume matters even with
+warm backing data. It does not justify relaxing Strict revalidation or
+changing a performance oracle to pass an acceptance gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Trace inputs | `3a985bd397759eb9df336818693e12af0337d4d0a7df2e6b8b939fc1bc0b2659` |
+| Raw events | `6c203a6d7e1eb31d437841dbe7f7d7e1ca96b0bd03ead00e777134ab611ed517` |
+| Joined requests and device counters | `63678333ae6f643a3f443d4b8b13b9caba66701b70b62814c9af607409470899` |
+
 #### Extraction trace before selected accounting
 
 A separate kernel trace on `58c3fd46` recorded 30.51 s of
@@ -1662,7 +1691,7 @@ on the second copy with this accounting build.
 
 ### Installed queue refusal and named-volume space reuse
 
-On December 11, 2026 UTC, the same default Nix install from
+On December 11, 2026, the same default Nix install from
 `tidefs/tidefs@2fd091784618677ad65b4be8f6602ad540abf19e` passed two
 independent KVM fixtures on Linux `7.0.0-44-generic`:
 
@@ -1677,9 +1706,16 @@ independent KVM fixtures on Linux `7.0.0-44-generic`:
   recovered the exact primary volume, mounted file, and saved snapshot;
   the victim stayed absent and the Pool exported cleanly.
 
-This confirms the two cases on one install. It does not cover interrupted
-inventory selection, sustained mounted file refill, physical power loss,
-mirrored reuse, or performance.
+The same install also passed a separate [clustered ublk reader shutdown
+case](../validation/clustered-ublk-cut/run.py) using Linux software RXE.
+The fixture stopped the reader during the initial source check after a
+grant. It saw no reader device or RXE payload, and verified the host slot
+and source grant were returned. A distinct writer then read the two
+original blocks exactly, wrote and synced a third, and read all three back.
+
+These runs do not cover interrupted inventory selection, sustained mounted
+file refill, mirrored reuse, physical power loss, physical RNICs, or
+performance.
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -1687,6 +1723,7 @@ mirrored reuse, or performance.
 | Combined run | `95ccd2508627a58a1c113cf5a0648709eb7db7300887585266cdd0bd6ac12a9a` |
 | Queue refusal and exact retry | `eaf080181e75a63f3a083a2954e4e7f796c298aa72aff60ccc258b4724479767` |
 | Release, physical reuse, and cold reopen | `bee012ddbf2ba203b1b9be954b818fcf14a7ae81a0173fee7d6426db5db0c4f1` |
+| Clustered RXE reader shutdown and successor | `7ca7f15d0dfac342df915d00feb1957f8dd5aae520216002862d0ae310307e29` |
 
 ### Installed filesystem quota and nonvoting block learner
 
