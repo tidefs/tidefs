@@ -28465,6 +28465,12 @@ format change. It does not qualify performance or physical power loss.
 Integrated console archive SHA-256:
 `11f2d2dea5475ffcaf5cb7df66e8f929ce9eaa2b23cfd60e1d71ba9805721230`.
 
+**Taken — live-packs delivery agent, replayable ublk final flush with pending intents.**
+Check whether final flush can publish a successor and age out a damaged
+previously retained backup before validating it. Compare the same live
+ublk shutdown with healthy and damaged backups and recover the acknowledged
+intent on a fresh guest. Keep the existing format and durable write path.
+
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
 the same generation and batch. It can ignore the error only outside the
