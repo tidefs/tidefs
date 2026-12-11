@@ -136,6 +136,29 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Lower a live shared project limit
+
+Append `shared-contract` to start with a 32 KiB ext4 project limit shared
+by two independent ublk attachments. Two 12 KiB packs and the two
+directory blocks fill the project. Lower the limit to 20 KiB while both
+attachments are reading from verified packs. Existing allocations stay
+charged and both packs remain readable.
+
+A synced overwrite on the second member needs a replacement pack. The
+test pauses the first real `EDQUOT`, detaches the first owner, and checks
+that unlinking its pack leaves usage at 32 KiB while a descriptor pins
+the inode. After releasing the worker, the old second pack retires, but
+the pin still holds usage at 20 KiB and a retry gets `EDQUOT`. The second
+attachment serves exact member bytes throughout. Closing the pin lets
+it install a verified replacement on the same ublk device without a new
+write or another quota change. Both members reopen with exact bytes.
+
+This passed twice on Linux `7.0.0-44-generic` with the optimized CLI at
+`tidefs/tidefs@98825692b`. The fixed-limit `shared-project` test passed
+with the same fixture. A lower ext4 limit prevents growth; it does not
+immediately evict existing bytes. This tests that filesystem behavior,
+not a TideFS quota or a cluster-wide limit.
+
 ## Charge a synced pack before it has a name
 
 Append `anonymous-stage` to share a 20 KiB project limit between two

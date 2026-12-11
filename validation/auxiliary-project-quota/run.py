@@ -47,6 +47,7 @@ HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
 HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
 RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
+CONTRACT = sys.argv[4:] == ['shared-contract']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -59,7 +60,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, CONTRACT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -77,9 +78,14 @@ def until(fn, detail):
     raise AssertionError(detail())
 
 
-def quota(project):
+def project_charge(project):
     raw = sp.check_output([ROOT / 'quota', DEVICE, str(project)], text=True, timeout=10)
-    kib, used = map(int, raw.split())
+    limit, used = map(int, raw.split())
+    return limit, used
+
+
+def quota(project):
+    kib, used = project_charge(project)
     assert used <= 1024 * kib, (project, used, kib)
     return used
 
@@ -433,6 +439,55 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def contract_shared_project(left, right):
+    project = left.project
+    gate = ROOT / 'contract-edquot'
+    gate.mkdir()
+    assert right.project == project and project_charge(project) == (32, 2 * BLOCK)
+    with right.attached('contract', follow=True, gate=gate) as (b, blog), contextlib.ExitStack() as pins:
+        old_b = installed(right, b, 0x32)
+        seq = right.diskseq
+        try:
+            with left.attached('contract', follow=True) as (a, alog):
+                old_a = installed(left, a, 0x21)
+                pin = pins.enter_context(old_a.open('rb'))
+                assert project_charge(project) == (32, 8 * BLOCK)
+                set_limit(project, 20)
+                # The lower limit refuses growth; it does not confiscate
+                # existing allocations or invalidate either verified pack.
+                assert project_charge(project) == (20, 8 * BLOCK)
+                assert_pack_reads(old_a, a, 0x21)
+                assert_pack_reads(old_b, b, 0x32)
+                write(b, 0x56)
+                until((gate / 'refused').exists, blog.read_text)
+                assert project_charge(project) == (20, 8 * BLOCK)
+                assert left.packs() == {old_a} and right.packs() == {old_b}
+                exact(b, 0x56)
+                assert_pack_reads(old_a, a, 0x21)
+            assert not left.packs() and right.packs() == {old_b}
+            assert os.fstat(pin.fileno()).st_nlink == 0
+            assert project_charge(project) == (20, 8 * BLOCK)
+            (gate / 'release').touch()
+            until((gate / 'retry-refused').exists, blog.read_text)
+            assert not right.packs() and quota(project) == 5 * BLOCK
+            exact(b, 0x56)
+            pins.close()
+        finally:
+            (gate / 'release').touch()
+        installed(right, b, 0x56)
+        assert right.diskseq == seq and project_charge(project) == (20, 5 * BLOCK)
+    report = blog.read_text()
+    assert ' retired=2 ' in report and re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', report), report
+    assert ' retired=1 ' in alog.read_text() and ' quota_bypasses=0 error=None' in alog.read_text()
+    assert not left.packs() and not right.packs() and project_charge(project) == (20, 2 * BLOCK)
+    for v, value in ((left, 0x21), (right, 0x56)):
+        with v.attached('contract-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print(alog.read_text(), report, sep='', end='', flush=True)
+    print('PASS: contracted 32 -> 20 KiB; live packs stayed readable, unlink held the charge, '
+          'EDQUOT delayed replacement until final close, and both members reopened exact', flush=True)
 
 
 @contextlib.contextmanager
@@ -1668,7 +1723,7 @@ def set_limit(project, kib):
     sp.run([ROOT / 'quota', DEVICE, str(project), str(kib)], check=True, timeout=10)
 
 
-left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS else 22)
+left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
@@ -1731,6 +1786,10 @@ if RETIRE_SYNC:
 
 if SHARED:
     shared_project(left, right)
+    sys.exit(0)
+
+if CONTRACT:
+    contract_shared_project(left, right)
     sys.exit(0)
 
 if MIRROR:

@@ -18302,11 +18302,14 @@ OpenZFS control did not show the same tail increase. Do not extrapolate
 the serial pinning gain to two busy attachments. No cache or CPU policy
 changed, and separate vCPUs did not establish parity.
 
-**Taken — Pool cache delivery:** contract a live shared ext4 auxiliary
-project limit below its current charge. Use independent ublk attachments
-to check that unlink does not release an externally pinned inode, growth
-is refused, and verified copies resume only after the project has room.
-No new quota policy or pack layout change.
+The [live shared quota contraction test](../validation/auxiliary-project-quota/README.md#lower-a-live-shared-project-limit)
+lowered an ext4 project from 32 to 20 KiB while two independent ublk
+attachments had 32 KiB charged. Existing packs remained readable, and
+the replacement allocation hit `EDQUOT`. Unlinking a pinned pack did
+not release its charge. After the final close, the waiting attachment
+installed a verified replacement without another write or quota change.
+Both members reopened exact. No runtime policy changed; ext4 did not
+evict existing bytes on contraction.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
