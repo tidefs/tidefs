@@ -81,6 +81,8 @@ pub enum StoreError {
         expected: ProductionIntegrityDigest,
         actual: ProductionIntegrityDigest,
     },
+    /// An exact indexed raw record has an all-zero integrity trailer.
+    UnwrittenIntegrityTrailer { location: crate::ObjectLocation },
     ContentAddressCollision {
         key: ObjectKey,
     },
@@ -144,6 +146,10 @@ impl fmt::Display for StoreError {
             ),
             Self::ProductionIntegrityMismatch { segment_id, offset, field, expected, actual } => write!(
                 f, "production integrity {field} mismatch at segment {segment_id}, offset {offset}: expected {expected}, actual {actual}"
+            ),
+            Self::UnwrittenIntegrityTrailer { location } => write!(
+                f, "unwritten production integrity trailer for record {} at segment {}, offset {}",
+                location.sequence, location.segment_id, location.record_offset
             ),
             Self::ContentAddressCollision { key } => write!(
                 f,

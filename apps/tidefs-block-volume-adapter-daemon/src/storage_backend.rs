@@ -1038,6 +1038,7 @@ fn map_pool_runtime_error(error: tidefs_pool_runtime::PoolRuntimeError) -> Backe
             StoreError::CorruptHeader { .. }
             | StoreError::ChecksumMismatch { .. }
             | StoreError::ProductionIntegrityMismatch { .. }
+            | StoreError::UnwrittenIntegrityTrailer { .. }
             | StoreError::ContentAddressMismatch { .. }
             | StoreError::ObjectChecksumMismatch { .. },
         )) => BackendError::Io(std::io::Error::other(error)),

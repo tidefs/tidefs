@@ -19280,6 +19280,7 @@ pub(crate) fn is_skippable_store_error(err: &StoreError) -> bool {
         StoreError::ChecksumMismatch { .. }
             | StoreError::CorruptHeader { .. }
             | StoreError::ProductionIntegrityMismatch { .. }
+            | StoreError::UnwrittenIntegrityTrailer { .. }
             | StoreError::UnknownRecordKind { .. }
     )
 }

@@ -11796,6 +11796,15 @@ impl Pool {
                 let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
                 match self.devices[idx].get(shard_key) {
                     Ok(bytes) => bytes.filter(|bytes| digest32(bytes) == target.stored_digest),
+                    Err(error @ StoreError::UnwrittenIntegrityTrailer { location })
+                        if !canonical && matches!(mode, ErasureReadMode::Ordinary)
+                            && location.payload_len == u64::from(receipt.shard_len)
+                            && self.devices[idx].single_raw_receipt_store()
+                                .and_then(|store| store.location_of(shard_key)) == Some(location) =>
+                    {
+                        body_error.get_or_insert(error);
+                        continue;
+                    }
                     Err(
                         error @ (StoreError::ChecksumMismatch { .. }
                         | StoreError::ProductionIntegrityMismatch { .. }
@@ -26035,6 +26044,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn raw_erasure_refill_replays_torn_and_complete_prefixes() {
+        // Cover both inline frame reads and separate header/body reads.
+        for payload_len in [512, 256 * 1024] {
+            check_raw_erasure_refill_prefixes(payload_len);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_raw_erasure_refill_prefixes(payload_len: usize) {
         use crate::RECORD_FOOTER_LEN_U64;
 
         let dir = tempfile::tempdir().unwrap();
@@ -26052,7 +26069,7 @@ mod tests {
         let options = StoreOptions::default();
         let class = IoClass::Data;
         let key = ObjectKey::from_name(b"raw erasure refill prefix");
-        let payload: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..payload_len).map(|i| (i % 251) as u8).collect();
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let (_, receipt) = pool.put_with_receipt(class, key, &payload).unwrap();
         let location = |pool: &Pool, target: &PlacementReceiptTarget| {
@@ -26121,16 +26138,34 @@ mod tests {
                 assert_eq!(strict.unwrap(), Some((payload.clone(), receipt.clone())));
             } else {
                 assert!(strict.is_err());
-                // Open/indexing is not an authenticity verdict. For the
-                // trailer-only tear even the logical read fails closed.
-                if indexed {
-                    assert!(matches!(pool.get(class, key), Err(StoreError::CorruptHeader { .. })));
-                } else {
-                    assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
-                }
             }
+            assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
             eprintln!("EC_REFILL_PREFIX bytes={cut} indexed={indexed} strict_verified={verified}");
         }
+
+        // The trailer-only tear may be read around, but repair must not
+        // treat the indexed birth as absent or install new authority.
+        let footer_end = footer_end as usize;
+        member.write_all_at(&old[footer_end..], birth.record_offset + footer_end as u64).unwrap();
+        member.sync_data().unwrap();
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        let generation = pool.next_placement_receipt_generation;
+        assert!(matches!(
+            pool.get_erasure_with_repair_receipt(class, key),
+            Err(StoreError::UnwrittenIntegrityTrailer { location }) if location == birth
+        ));
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.raw_member_next_records(), after);
+
+        // A nonzero invalid trailer or damaged footer is not this case.
+        let trailer_at = birth.record_offset + footer_end as u64;
+        member.write_all_at(&[0x01], trailer_at).unwrap();
+        assert!(matches!(pool.get(class, key), Err(StoreError::CorruptHeader { .. })));
+        member.write_all_at(&[0], trailer_at).unwrap();
+        let footer_at = trailer_at - RECORD_FOOTER_LEN_U64;
+        member.write_all_at(&[complete[footer_end - RECORD_FOOTER_LEN_U64 as usize] ^ 1], footer_at).unwrap();
+        assert!(matches!(pool.get(class, key), Err(StoreError::CorruptHeader { .. })));
+        assert_eq!(pool.raw_member_next_records(), after);
     }
 
     #[test]
