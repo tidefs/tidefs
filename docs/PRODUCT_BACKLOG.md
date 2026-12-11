@@ -1849,6 +1849,12 @@ physical power-loss or OpenZFS-class performance qualification.
 | Standalone ublk handoff and cold reopen | `b99027da4c10545efcd26ef54317a80d4876ff98c8497ae29773e47486b080eb`, `c95a83ad5a80d7867458be578dd74ba06c7488039272c32a5e4035a1206ae806` |
 | Mixed shutdown fault and cold recovery | `c541ffb450151e9375c6a9256b65238898ee8c7acc0d888d274a376c4ca08488`, `e2c3b674f76de9ef7c0a2e128393c9649f3890424175b2eb7a1860d7ea18c4f4` |
 
+**Taken — session six, fatal queue errors after an ordinary mounted ublk attach.**
+Check whether a previously opened block descriptor can hold the named export
+and its Pool shutdown after a fatal data-queue poll. Verify the old descriptor's
+error, clean-close refusal, and recovery of acknowledged bytes. Keep this
+separate from startup refusal, normal busy detach, and mirror receipt custody.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
