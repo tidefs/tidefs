@@ -26470,6 +26470,13 @@ not physical media. Neither the format nor the performance gates changed.
 Console archive SHA-256:
 `bae113c60a8ae62ade8b5ee1d06af263ae853e4d6c25048e0054fac9d2bbe902`.
 
+**Taken — live-packs delivery, replayable ublk intent prefix admission.**
+Check whether an ordinary 4 KiB write can acknowledge on the original
+ublk device after an earlier acknowledged intent lost a mirror. Require
+refusal and fencing before any new slot changes, and use a real guest cut
+to verify the original intent from the exact surviving copy. Scope is
+software-owned canonical replayable ublk, not ordinary Pool or native I/O.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
