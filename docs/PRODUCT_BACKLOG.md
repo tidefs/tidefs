@@ -2007,11 +2007,22 @@ canonical-member verifier or whole-Pool scrub.
 | Control carrier log | `f7152ed63bbad2f7094b1881548273fd57181f40008e9c5e0e2e7e73a654f95b` |
 | Rocq recheck log | `696ea74fb086848b222392ca206b8617a16c7ad1ad32390901c80608c00ddb03` |
 
-**Taken — session three, explicit-device Pool status:** when live routing
-is unavailable, do not report `EXPORTED` from labels while a read-only
-mount still owns the same local Pool. Reuse the offline inspection claim;
-verify status refusal and post-export reporting on real Linux FUSE, leaving
-live routing, `pool scan`, and canonical status unchanged.
+**Shipped — explicit-device Pool status honors local import exclusion
+(`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
+while the read-only FUSE owner still held the Pool. The new status path
+refuses with `already imported` and reports no offline state. It reuses the
+existing claim and reads the exact exported labels under that claim. Once
+the owner closes, the same offline request returns the exported status.
+Live routing, label-only `pool scan`, and canonical status are unchanged.
+
+The Linux regular-file and loop gates kept the live claim inode and contents
+unchanged, then verified all 135,179 witness bytes and the unchanged member
+hash after export and read-only reopen. The mounted status/integrity
+regression, empty-root integrity regression and CLI all-targets release
+check passed. Rocq rechecked `OfflineExportOwnership.v`; this is local
+ownership within one lock namespace, not cross-host fencing or a Rust proof.
+The carrier run on the serial-rebake baseline (`2a66cf975`) is retained as
+SHA-256 `86cd2b070a5e1ead1e6b43a1d45901697eb7c953976ff54bd63ffb5301250701`.
 
 At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
 `c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
