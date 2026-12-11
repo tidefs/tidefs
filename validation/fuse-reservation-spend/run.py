@@ -34,7 +34,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def run(cli, scratch, step, compare_cli, split):
+def run(cli, scratch, step, compare_cli, split, vary):
     case = Path(tempfile.mkdtemp(prefix='reservation-spend-', dir=scratch))
     print('fixture:', case, flush=True)
     member = case / 'member.img'
@@ -109,27 +109,32 @@ def run(cli, scratch, step, compare_cli, split):
                 if owner is not None or err.errno != errno.ENOTCONN:
                     raise
 
-        with ExitStack() as stack, mmap.mmap(-1, step) as aligned:
+        with ExitStack() as stack, mmap.mmap(-1, step * (2 if vary else 1)) as aligned:
             fds = []
             for path, _ in targets:
                 fd = os.open(path, os.O_RDWR | os.O_DIRECT)
                 stack.callback(close_writer, fd)
                 fds.append(fd)
-            for n in range(GRANT // step):
+            n = 0
+            while prefixes[-1] < grant:
                 slot = n % len(targets)
                 offset = prefixes[slot]
+                length = 2 * step if vary and (n // len(targets)) % 2 else step
+                length = min(length, grant - offset)
                 _, tag = targets[slot]
-                aligned[:] = b''.join(contents(tag, i, PAGE)
-                                      for i in range(offset // PAGE, (offset + step) // PAGE))
-                try:
-                    count = os.pwrite(fds[slot], aligned, offset)
-                except OSError as err:
-                    if err.errno != errno.ENOSPC:
-                        raise
-                    break  # Verify every acknowledged prefix before reporting refusal.
-                assert count == step, ('short direct write', slot, offset, count, step)
+                with memoryview(aligned)[:length] as payload:
+                    payload[:] = b''.join(contents(tag, i, PAGE)
+                                          for i in range(offset // PAGE, (offset + length) // PAGE))
+                    try:
+                        count = os.pwrite(fds[slot], payload, offset)
+                    except OSError as err:
+                        if err.errno != errno.ENOSPC:
+                            raise
+                        break  # Verify every acknowledged prefix before reporting refusal.
+                assert count == length, ('short direct write', slot, offset, count, length)
                 os.fsync(fds[slot])
                 prefixes[slot] += count
+                n += 1
             # Close can flush, and a directory sync can publish additional work.
             # Cut while every writer is still open; only the file fsyncs count.
             owner.kill()
@@ -173,6 +178,8 @@ def run(cli, scratch, step, compare_cli, split):
                 os.fsync(f.fileno())
         sync_dir()
         export()
+        if vary:
+            print('alternating write sizes:', step, 2 * step, flush=True)
         if compare_cli is None:
             assert spend() == GRANT, 'ENOSPC while spending an acknowledged reservation'
             print('FUSE-RESERVATION-SPEND-PASS', step, flush=True)
@@ -210,6 +217,7 @@ parser.add_argument('scratch', type=Path)
 parser.add_argument('step', type=int, choices=(PAGE, MIB))
 parser.add_argument('--compare-cli', type=Path, help='spend the same exported grant with both binaries')
 parser.add_argument('--split', action='store_true', help='alternate writes to two equal grants in the same filesystem')
+parser.add_argument('--vary', action='store_true', help='alternate the write size on each file between step and twice step')
 args = parser.parse_args()
 cli = args.cli.resolve(strict=True)
 scratch = args.scratch.resolve(strict=True)
@@ -218,4 +226,4 @@ if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
 compare_cli = args.compare_cli.resolve(strict=True) if args.compare_cli else None
 if compare_cli is not None and (not compare_cli.is_file() or not os.access(compare_cli, os.X_OK)):
     parser.error('expected an executable comparison tidefsctl')
-run(cli, scratch, args.step, compare_cli, args.split)
+run(cli, scratch, args.step, compare_cli, args.split, args.vary)

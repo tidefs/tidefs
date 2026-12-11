@@ -36,3 +36,10 @@ To check competing grants in one filesystem, pass `--split`. The same 16 MiB
 is now reserved by two files, 8 MiB each. Writes alternate between the two
 files, and read-only recovery checks each prefix and zero tail separately.
 The pass condition is unchanged: both grants must be spent in full.
+
+Add `--vary` to alternate between the requested size and twice that size on
+**each** file. For example, `4096 --split --vary` writes 4 KiB to both files,
+then 8 KiB to both, and repeats until both grants are spent. Every write must
+sync, including the first time its size changes. The final write is clipped
+to the remaining grant. Use `--compare-cli` to exercise a grant issued before
+the new writer was installed.
