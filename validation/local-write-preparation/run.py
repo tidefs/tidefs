@@ -43,7 +43,8 @@ TWO_HOLES = ("overwrite-two-holes", "overwrite-two-holes-zero", "overwrite-two-h
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE, *TWO_HOLES)
 INTERIOR_MEMBER_READS = (*INTERIOR_OVERWRITES, "overwrite-interior-hole-crossing", *DATA_TO_HOLE)
 SPARSE_APPENDS = ("append-sparse-tail", "append-sparse-tail-zero", "append-sparse-tail-wide")
-APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide", *SPARSE_APPENDS)
+APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "append-unaligned-wide",
+           "append-unaligned-over-limit", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
@@ -132,7 +133,11 @@ def extension(shape):
 
 
 def append_bytes(shape):
-    if shape in ("append-unaligned-wide", "append-sparse-tail-wide"):
+    if shape == "append-unaligned-over-limit":
+        return CHILD[:336 << 10]
+    if shape == "append-sparse-tail-wide":
+        return CHILD[:192 << 10] + bytes(32 << 10)
+    if shape == "append-unaligned-wide":
         return CHILD[:224 << 10]
     if shape == "append-sparse-tail-zero":
         return bytes(64 << 10) + CHILD[64 << 10:96 << 10]
@@ -518,6 +523,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 128 << 10
                         next_data = (384 if shape == "append-sparse-tail-zero" else 256) << 10
                         assert os.lseek(f.fileno(), 128 << 10, os.SEEK_DATA) == next_data
+                        if shape == "append-sparse-tail-wide":
+                            assert os.lseek(f.fileno(), 384 << 10, os.SEEK_HOLE) == 512 << 10
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
                 extents = extension(shape)

@@ -69,32 +69,33 @@ add 64 KiB after a chunk boundary. Use `serial` on the baseline and
 `overlap` on the candidate. Use those same modes with `--extents
 append-unaligned` to append 64 KiB within the short final chunk on a raw
 singleton. The same modes with `--extents append-unaligned-crossing` test a
-96 KiB append across one boundary. `serial --extents append-unaligned-wide`
-still waits: the 224 KiB append touches three chunks. Reopen checks the exact
-prefix and appended bytes.
+96 KiB append across one boundary. `append-unaligned-wide` appends 224 KiB
+across two boundaries. Use `serial` on the old build and `overlap` on the
+candidate. `serial --extents append-unaligned-over-limit` crosses a third
+boundary and still waits. Reopen checks the exact prefix and appended bytes.
 
 Use the encoder gate with `--extents append-sparse-tail` to append across
 a short committed hole. Use `serial` on the baseline and `overlap` on the
-candidate. `serial --extents append-sparse-tail-wide` checks the guarded
-three-chunk path. `plain --extents append-sparse-tail-zero` checks that an
+candidate. `overlap --extents append-sparse-tail-wide` checks the three-chunk
+path and verifies that the final all-zero chunk stays a hole.
+`plain --extents append-sparse-tail-zero` checks that an
 all-zero replacement leaves the old tail sparse while the new chunk has data.
 
 With `instrument.py SOURCE --append-decode-cut`, the same cross-chunk
 case holds the predecessor checksum and decoder instead of the encoder.
 Run `serial --extents append-unaligned-crossing --child-sync fsync` on the
-baseline and `overlap` with the same options on the candidate. Keep
-`serial --extents append-unaligned-wide` as the guarded control.
+baseline and `overlap` with the same options on the candidate.
 
 To hold the actual predecessor payload `pread64`, build the existing
 `validation/local-read-progress/stall.c` with `cc -shared -fPIC -o stall.so
 stall.c -ldl`. Pass `--member-read-gate /absolute/path/to/stall.so` to the
 same `serial` and `overlap` commands, using uninstrumented binaries.
 The gate ignores small receipt and manifest reads and matches the exact
-raw member. The three-chunk control still uses `serial`.
+raw member.
 For `append-unaligned-crossing`, add `--manifest-gate first` or
 `--manifest-gate second` to hold that read of the predecessor manifest
-instead of the chunk. Use `append-unaligned-wide` with the first-read gate
-as the guarded control.
+instead of the chunk. Use `append-unaligned-over-limit` with the receipt
+gate as the guarded control.
 
 With the same member read gate, `--extents overwrite-interior-chunk` patches
 64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the

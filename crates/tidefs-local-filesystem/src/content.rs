@@ -3085,10 +3085,10 @@ impl PreparedFileChunks {
             predecessors: Some((proof, None)),
             retained_manifest: None,
         };
-        for (index, chunk, sparse) in [(index, bytes.as_slice(), sparse), (index + 1, next, true)] {
-            if chunk.is_empty() {
-                continue;
-            }
+        let chunks = std::iter::once((bytes.as_slice(), sparse))
+            .chain(next.chunks(grain).map(|chunk| (chunk, true)));
+        for (relative, (chunk, sparse)) in chunks.enumerate() {
+            let index = index + relative as u64;
             let zero = sparse && chunk.iter().all(|&byte| byte == 0);
             let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
                 Err(_) if zero => return Ok(None),
@@ -3925,7 +3925,7 @@ pub(crate) fn detached_replacement_bytes(
 pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
     let prefix = eof % grain;
-    (prefix != 0 && start == eof && len != 0 && len as u64 <= 2 * grain - prefix
+    (prefix != 0 && start == eof && len != 0 && len as u64 <= 3 * grain - prefix
         && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
 }
 
