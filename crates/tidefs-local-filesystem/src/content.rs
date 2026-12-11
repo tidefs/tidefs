@@ -3924,13 +3924,14 @@ pub(crate) fn short_tail_growth(
     let mut charged_end = tail_start.saturating_add(grain).min(next);
     let mut charge = charged_end - tail_start;
     let mut previous_end = tail_start;
-    let single = extents.len() == 1;
     for (start, len) in extents {
         let end = start.checked_add(len as u64)?;
-        if len == 0 || start < previous_end || end > next
-            || (single && start == tail_start)
-            || (!single && start / grain == index && end > eof)
-        {
+        if len == 0 || start < previous_end || end > next {
+            return None;
+        }
+        // A patch covering the entire growing tail takes the replacement
+        // path and must not require reading the old tail.
+        if start == tail_start && end >= tail_start.saturating_add(grain).min(next) {
             return None;
         }
         let chunk_start = start - start % grain;
