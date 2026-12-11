@@ -334,3 +334,45 @@ Proof.
   cbn. intros H. exists fresh_bound. split; [reflexivity|].
   now apply (proj2 (private_pair_requires_combined_credit live reserve left fresh_bound old next)).
 Qed.
+
+Section PinnedFlushMap.
+Context {Owner Root Birth Node Publication : Type}.
+Variables (owner_eq : Owner -> Owner -> bool)
+          (root_eq : Root -> Root -> bool)
+          (birth_eq : Birth -> Birth -> bool).
+Hypotheses (owner_eq_sound : forall x y, owner_eq x y = true -> x = y)
+           (root_eq_sound : forall x y, root_eq x y = true -> x = y)
+           (birth_eq_sound : forall x y, birth_eq x y = true -> x = y).
+Variable checked_node : Owner -> Root -> Birth -> option Node.
+Variable publish : Node -> Publication.
+
+(* The raw pin protects the reads, not later admission. The checked bytes
+   must decode the node from that exact birth; a failed check yields None.
+   Guarded capture/publication runs with the current owner and root. *)
+Definition pinned_flush_map old_owner old_root old_birth live_owner live_root live_birth
+    (read : option Node) : option Publication :=
+  let guarded := fun _ : unit => option_map publish (checked_node live_owner live_root live_birth) in
+  if owner_eq old_owner live_owner && root_eq old_root live_root && birth_eq old_birth live_birth
+  then match read with Some node => Some (publish node) | None => guarded tt end
+  else guarded tt.
+
+Theorem pinned_flush_map_matches_guarded
+    old_owner old_root old_birth live_owner live_root live_birth read :
+  (forall n, read = Some n -> checked_node old_owner old_root old_birth = Some n) ->
+  pinned_flush_map old_owner old_root old_birth live_owner live_root live_birth read =
+  option_map publish (checked_node live_owner live_root live_birth).
+Proof.
+  intros verified. unfold pinned_flush_map.
+  destruct (_ && _) eqn:equal; [|reflexivity].
+  apply andb_true_iff in equal as [pair birth].
+  apply andb_true_iff in pair as [owner root].
+  apply owner_eq_sound in owner. apply root_eq_sound in root. apply birth_eq_sound in birth.
+  subst. destruct read as [n|]; [now rewrite (verified n eq_refl)|reflexivity].
+Qed.
+
+Theorem pinned_flush_map_failed_read_never_supplies_a_node
+    old_owner old_root old_birth live_owner live_root live_birth :
+  pinned_flush_map old_owner old_root old_birth live_owner live_root live_birth None =
+  option_map publish (checked_node live_owner live_root live_birth).
+Proof. unfold pinned_flush_map. now destruct (_ && _). Qed.
+End PinnedFlushMap.
