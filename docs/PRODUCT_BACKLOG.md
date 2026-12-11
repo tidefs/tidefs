@@ -11928,6 +11928,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, fund the fresh singleton rebake staging seal.**
+Charge the append, tail check, barrier, and persisted readback before
+issue. No retry or recovery I/O under the optional budget. Exercise a
+short grant and member failure; do not enable mounted dispatch.
+
 **Optional rebake staging funds exact input reads.**
 The Pool charges the selector, canonical pair, and receipt-generation
 marker before reading them. The settled singleton index establishes
