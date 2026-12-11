@@ -80,7 +80,9 @@ model checks that a full slot preserves its waiter and that a live request
 can reserve only at an idle frontier; cancelled requests and fenced
 frontiers cannot reserve. It does not model Linux dispatch or persistence.
 No runtime was promoted. The trial does not qualify generic request shapes,
-multiple waiting writes, or same-Pool throughput against OpenZFS.
+multiple waiting writes, or parallel member appends. The comparison
+below measures what happens when the same narrow route accepts unmarked
+application bytes.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -89,3 +91,50 @@ multiple waiting writes, or same-Pool throughput against OpenZFS.
 | Linux `tidefsctl` | `d41442518021aaee962fe7418b742e45498062064e0327d4ca90f62dc54d8078` |
 | Linux provider | `2c9473fb88f4befd9f1ded3b37d4bf3b9fd857580d9fb5eb171d4fb0fd352799` |
 | Retained log manifest | `fa8d5b41d32c0ac9824ad4ee5965662ffc4a1717ab711fe59fa0ad41cd31876f` |
+
+## Unmarked write comparison
+
+Removing the payload marker did not make the private provider the normal
+write path. In separate traced runs, one of 16 FUSE WRITEs reached the
+provider as an exact 66,393-byte prefix with one client. None did with
+four clients. The native control had no provider member writes. The
+four-client provider-enabled run still issued 118 member sync calls
+from the owner during the timed file operations, compared with 131 in
+the native control. These counts describe the traced runs only.
+
+The untraced comparison used one fresh 512 MiB preallocated ext4-backed
+member per run on Linux 6.8.0-147. Both TideFS arms ran the same executable.
+Each arm wrote 16 precreated empty files with identical unmarked 64 KiB
+payloads. The timer covered `open`, `write`, full file `fsync`, `close`,
+and a final directory `fsync`. OpenZFS 2.2.2 used 64 KiB records,
+`sync=standard`, BLAKE3, no compression, no dedup, no atime, and enabled
+cache flushes. All 18 runs checked 1 MiB byte for byte twice after clean
+export and read-only reimport. The warm-up file also matched.
+
+| Clients | Mode | Median MiB/s | Median file p95 | Exact runs |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Provider enabled | 0.176 | 1,044 ms | 3/3 |
+| 1 | Native TideFS | 0.232 | 491 ms | 3/3 |
+| 1 | OpenZFS | 1.024 | 313 ms | 3/3 |
+| 4 | Provider enabled | 0.461 | 840 ms | 3/3 |
+| 4 | Native TideFS | 0.409 | 1,194 ms | 3/3 |
+| 4 | OpenZFS | 13.299 | 24 ms | 3/3 |
+
+The four-client medians do not establish a provider speedup: the traced
+comparison saw no four-client provider writes, and median guest CPU steal
+varied from 35% to 38% across the six groups. The prototype still uses the
+clean dependency-barrier check to admit a body prefix, which requires an
+empty Store commit group and a closed Store intent log. This run did not
+count refusals by reason. The next test should identify those reasons and
+verify whether a body-only append can coexist with open Store transaction
+state without certifying it. Reducing the provider's handoff copies cannot
+address writes that never reach it. This is a timing miss, not a product
+activation or an OpenZFS parity claim.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `cf7f38ba90820071271da569ece296d3f44c66fa` |
+| Private comparison | `ca6ebf2a387aa7b4b1a01fbb3c496833392075b6` |
+| Linux `tidefsctl` | `81347f939d72bfa0560d690d4ba08f7d6ca70b835cdd144c3e19229ec289acc2` |
+| Linux provider | `2c9473fb88f4befd9f1ded3b37d4bf3b9fd857580d9fb5eb171d4fb0fd352799` |
+| Retained log and trace manifest | `f20393b913e16916dff238c29f044039b6d6927f72928c50587d952fa0b4d0a7` |
