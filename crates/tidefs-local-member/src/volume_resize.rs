@@ -90,6 +90,7 @@ impl LocalPool {
         };
         let pending = PendingTakeover {
             root: view.root,
+            pinned: expectation.expected_digest.is_some(),
             first_free: view.first_free,
             scanned,
             member,

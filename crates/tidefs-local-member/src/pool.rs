@@ -794,6 +794,7 @@ struct PendingTakeover {
     member: MemberReader,
     scanned: crate::root::RetainedRoots,
     root: RecoveredRoot,
+    pinned: bool,
     first_free: u64,
     intent: Option<volume_intent::Batch>,
     usage: CatalogUse,
@@ -842,6 +843,7 @@ impl PendingTakeover {
                 member,
                 scanned,
                 root,
+                pinned: expectation.expected_digest.is_some(),
                 first_free,
                 intent,
                 usage,
@@ -861,6 +863,7 @@ impl PendingTakeover {
             member,
             scanned,
             root,
+            pinned,
             first_free,
             intent,
             usage,
@@ -890,6 +893,9 @@ impl PendingTakeover {
         } else {
             append_frontier(&member, first_free)?
         };
+        let repair_rescue = layout.format == crate::MemberFormat::Replayable
+            && pinned
+            && scanned.missing_copies() == Some(1);
         let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
             None
         } else {
@@ -902,8 +908,9 @@ impl PendingTakeover {
                 || mutation_frames != 0
                 || first_free >= next
                 || next != layout.backup()
-                || scanned.missing_copies() != Some(0)
-                || !crate::root::may_rotate(g, &scanned.pairs)
+                || (!repair_rescue
+                    && (scanned.missing_copies() != Some(0)
+                        || !crate::root::may_rotate(g, &scanned.pairs)))
             {
                 return Err(Error::NoSpace);
             }
@@ -939,6 +946,12 @@ impl PendingTakeover {
             batch.repair_unreadable(writer.reader())?;
         }
         writer.prepare_takeover(&scanned)?;
+        if seal_allocator && repair_rescue {
+            // Before spending the marked slot, reread the repaired pair
+            // under the same lock. Repair may not change either root.
+            let repaired = writer.reader().retained_roots(g.get())?;
+            repaired.check_repair(&scanned)?;
+        }
         if let Some(batch) = intent {
             // Replay is the successor that takes custody. Publishing a blank
             // takeover first would make this acknowledged prefix disappear.

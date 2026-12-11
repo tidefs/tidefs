@@ -143,3 +143,20 @@ Proof.
   intro H. apply rescue_slot_safe in H. destruct H as (_ & _ & _ & _ & _ & B & M).
   apply Bool.orb_false_iff in M. tauto.
 Qed.
+
+(* When the mark came from a repairable cold selection, reservation may
+   choose a dead slot, but no allocator write may precede the exact mirror
+   reread. The caller has already confirmed its root pin under the lock. *)
+Definition rescue_repair_ready pinned one_missing exact_repaired :=
+  pinned && one_missing && exact_repaired.
+
+Theorem rescue_with_repair_preserves_both_graphs pinned one_missing repaired
+    base first next older tip s :
+  rescue_repair_ready pinned one_missing repaired = true ->
+  rescue_slot true true 0 base first next next (fun p => older p || tip p) = Some s ->
+  pinned = true /\ one_missing = true /\ repaired = true /\
+  base <= s < first /\ older s = false /\ tip s = false.
+Proof.
+  unfold rescue_repair_ready. repeat rewrite Bool.andb_true_iff.
+  intros [[P M] E] S. apply rescue_preserves_both_graphs in S. tauto.
+Qed.
