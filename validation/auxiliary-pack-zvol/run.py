@@ -49,7 +49,7 @@ def ublk_devices():
 
 @contextlib.contextmanager
 def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False, with_pid=False,
-           existing=()):
+           existing=(), trace_opens=False):
     existing = {p.name for p in existing}
     assert ublk_devices() == existing
     if packs is not None:
@@ -57,8 +57,9 @@ def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=
     if trace is not None:
         # Attaching to a live ublk process can interrupt its io_uring wait.
         # Start tracing before launch; -D keeps the CLI our direct child.
-        args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '0', '-e', 'trace=pread64',
-                '-e', 'signal=none', '-o', trace, *(short_root or ()), '--', *args]
+        calls = 'pread64,openat' if trace_opens else 'pread64'
+        args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '256' if trace_opens else '0',
+                '-e', f'trace={calls}', '-e', 'signal=none', '-o', trace, *(short_root or ()), '--', *args]
     with log.open('xb') as fd:
         child = sp.Popen(args, stdin=sp.DEVNULL, stdout=fd, stderr=sp.STDOUT)
     try:
@@ -244,7 +245,7 @@ TRACE_EVENT = re.compile(r'^\s*\d+\s+(\d+)\.(\d+) (.+)$')
 PREAD = re.compile(r'^pread64\(\d+<([^>]+)>, .*?, (\d+), (\d+)\)\s+= (\d+)$')
 
 
-def backing_counts(member, packs, trace, intervals, replayable):
+def backing_counts(member, packs, trace, intervals, replayable, *, missing_pack=None):
     label_bytes = 1 << 20
     backup = member.stat().st_size - label_bytes
     # root_wire::slot_offset and redo_layout::slot_start, respectively.
@@ -259,6 +260,12 @@ def backing_counts(member, packs, trace, intervals, replayable):
         for counts, (start, end) in zip(results, intervals):
             if not start <= stamp <= end:
                 continue
+            if missing_pack is not None and syscall.startswith('openat('):
+                if f'<{packs}>, "{missing_pack.name}",' in syscall:
+                    counts['pack_open'] += 1
+                    if re.search(r'\)\s+= -1 ENOENT\b', syscall):
+                        counts['missing_pack'] += 1
+                break
             match = PREAD.fullmatch(syscall)
             assert match, f'unparsed in-flight read: {line}'
             path, requested, offset, result = match.groups()
@@ -451,6 +458,45 @@ def rejected_headers(cli, work, expected_attempts):
                 assert os.preadv(fd, [page], at) == BLOCK and page[:] == data[at:at + BLOCK]
 
 
+def missing_pack_opens(cli, work, expected_attempts):
+    size = 7 * BLOCK  # Eight canonical frames, all in one pack.
+    member, packs, args, data = fixture(cli, work, False, size)
+    log, trace = work / 'missing.log', work / 'missing.trace'
+    intervals = []
+    with attach(args, log, packs, trace, trace_opens=True) as disk:
+        wait_for_packs(packs, log, size)
+        pack, = packs.glob('*.tpack')
+        hidden = work / 'parked-pack'
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as buf:
+            def read():
+                start = time.time_ns()
+                assert os.preadv(fd, [buf], 0) == size
+                intervals.append((start, time.time_ns()))
+                assert buf[:] == data[:size]
+
+            read()
+            pack.rename(hidden)
+            try:
+                read()
+                read()  # A separate request must still look for the pack.
+            finally:
+                hidden.rename(pack)
+            read()
+
+    for label, counts, opens, misses in zip(
+            ('clean', 'missing', 'still-missing', 'restored'),
+            backing_counts(member, packs, trace, intervals, False, missing_pack=pack),
+            (1, expected_attempts, expected_attempts, 1),
+            (0, expected_attempts, expected_attempts, 0), strict=True):
+        print(json.dumps({'request': label, **counts}), flush=True)
+        assert counts['pack_open'] == opens and counts['missing_pack'] == misses, counts
+        assert counts['arena'] == (8 if misses else 0), counts
+        assert counts['pack_first'] + counts['pack_body'] + counts['span_frames'] == (0 if misses else 8), counts
+    with attach([*args, '--read-only'], work / 'member-reopen.log') as disk:
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as buf:
+            assert os.preadv(fd, [buf], 0) == size and buf[:] == data[:size]
+
+
 def fail_first_pack_pair(cli, work, replayable, shim):
     _, packs, args, data = fixture(cli, work, replayable)
     log = work / 'first-pair.log'
@@ -602,6 +648,8 @@ if __name__ == '__main__':
                         help='inject an I/O error on the combined pack header and first frame')
     parser.add_argument('--rejected-header-attempts', choices=(1, 2), type=int,
                         help='count header reads with a corrupt and subsequently restored pack')
+    parser.add_argument('--missing-pack-opens', choices=(1, 8), type=int,
+                        help='count opens with a missing and subsequently restored pack')
     parser.add_argument('--expect-binding-pair', action='store_true', help='require one combined catalog and map root read')
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
@@ -610,6 +658,12 @@ if __name__ == '__main__':
                         help='interleave a second pinned pack build with this build and the zvol')
     parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
     opts = parser.parse_args()
+    if opts.missing_pack_opens is not None and (not opts.trace_reads or any((
+            opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans,
+            opts.fail_pack_span, opts.short_root_read, opts.fail_first_pack_pair,
+            opts.expect_binding_pair, opts.short_binding_pair, opts.rejected_header_attempts,
+            opts.frame_alloc_probe, opts.flat_map_alloc_probe))):
+        parser.error('--missing-pack-opens requires a separate append-only --trace-reads run')
     if opts.rejected_header_attempts is not None and (not opts.trace_reads or any((
             opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans,
             opts.fail_pack_span, opts.short_root_read, opts.fail_first_pack_pair,
@@ -660,7 +714,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.rejected_header_attempts is not None:
+    if opts.missing_pack_opens is not None:
+        missing_pack_opens(cli, work, opts.missing_pack_opens)
+    elif opts.rejected_header_attempts is not None:
         rejected_headers(cli, work, opts.rejected_header_attempts)
     elif opts.flat_map_alloc_probe:
         flat_map_allocations(cli, work, opts.flat_map_alloc_probe)
