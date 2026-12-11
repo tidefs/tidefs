@@ -9151,9 +9151,15 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
-**Taken — snajpagent, bounded signed rebake selection handoff.** Exercise
-the signed filesystem validator and current serial Pool publisher together.
-Keep the mounted dispatcher and release policy unchanged.
+**Bounded signed rebake selection, private Linux trial.** The signed
+validator carried 11 checked payload and receipt pairs into the current
+serial publisher. A grant one content byte short refused validation.
+Reissuing an inherited chunk's receipt with identical bytes invalidated
+the earlier result without another append. Fresh validation selected the
+successor, and read-only reopen verified the file and retained snapshot.
+The trial passed on a regular-file member and a loop device. No runtime
+or mounted dispatcher changed. See the [validation and selection
+boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
 **Serial rebake also checks every record in the sealed typed-root batch.**
 On a Linux raw singleton, a later unselected append shadowed one staged

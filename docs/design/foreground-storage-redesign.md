@@ -1762,6 +1762,27 @@ before selection must keep the corresponding fresh reads in its final
 validation grant, or leave this lane disabled. Do not claim a fresh
 whole-graph media scrub at selection.
 
+A private Linux trial (`tidefs/tidefs@98c35b737`) exercised this handoff
+through the current serial publisher on a file-backed member and a loop
+device. The validator checked 11 payload and receipt pairs, including
+an inherited chunk outside the staging batch. The exact grant charged
+9 metadata reads (1,614 payload bytes), 3 content reads (262,364 payload
+bytes), and 36 control reads (14,520 bytes), including the reserved
+typed-root reread. One fewer content byte refused validation. Reissuing
+the inherited chunk's receipt with identical bytes changed its physical
+identity. The original evidence then refused selection without another
+append; fresh evidence selected the successor, and read-only reopen
+verified the file and retained snapshot. The serial publisher kept its
+ordinary selector and final seal. Those operations are outside the
+validation grant.
+
+This trial ran under the owner, accepted only inline manifests and plain
+singleton records, and refused content redirects. It did not qualify a
+detached worker, a public evidence interface, or a mounted service. Rocq
+checked `RebakeSemanticEvidence`, `RebakeValidationWaves`, and
+`StrictReceiptObservation`; the tests exercise the actual member reads
+and selector. No production path changed.
+
 #### Reuse payload work, not a stale publication attempt
 
 Verify immutable source and destination bytes before assigning the
