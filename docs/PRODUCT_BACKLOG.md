@@ -24301,6 +24301,14 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
+**Taken — live-packs delivery, cut the mixed named-release inventory selection.**
+Exercise the existing full local-member witness before either selectable copy
+changes and after the first copy syncs, while the original ublk and FUSE
+handles wait for refill. A new boot must keep the acknowledged live and saved
+bytes, repair the selected pair as needed, and finish a new allocation.
+Scope: this mixed carrier and its existing idle-release transition; not a new
+inventory format or allocator, mounted refill policy, or commit fast path.
+
 **A mounted named-volume release funds a new allocation on a full member.**
 On installed `75880e274702` in Linux `7.0.0-44-generic` KVM, a 16 MiB singleton
 with the victim retained refused the next direct 64 KiB write at `ENOSPC`.
