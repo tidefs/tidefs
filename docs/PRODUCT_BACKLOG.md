@@ -24804,6 +24804,10 @@ detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
 **Shipped — prefer verified member data after a failed S3 connection.**
+**Taken — Pool cache delivery:** avoid repeated optional S3 range GETs for
+one missing pack while the matching member frame verifies. A missing pack
+must not suppress another object's probe or prevent remote rescue.
+
 A failed TCP connection to the optional range endpoint now starts the same
 five-second preference as a timeout or HTTP 503. If the member cannot verify
 the requested frame, the read can still probe the endpoint. Object checks,
