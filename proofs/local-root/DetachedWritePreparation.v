@@ -1161,3 +1161,10 @@ Proof.
   destruct (i <? eof); [| reflexivity].
   apply andb_true_iff in Live as [Read Birth]. now apply Exact.
 Qed.
+
+(* Growth ending in the old tail needs no third image: the full earlier
+   chunk and the enlarged tail fit within two grains. *)
+Theorem paired_growth_within_tail_is_bounded grain tail_start eof next :
+  tail_start < eof < next -> next <= tail_start + grain ->
+  grain + (next - tail_start) <= 2 * grain.
+Proof. lia. Qed.
