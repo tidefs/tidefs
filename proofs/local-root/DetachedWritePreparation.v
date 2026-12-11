@@ -941,3 +941,19 @@ Proof.
   unfold mixed_growth_base. rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
   reflexivity.
 Qed.
+
+(* The early patch ends within the old chunk. Beyond EOF, the crossing
+   patch supplies all bytes up to its end without reading the old chunk. *)
+Theorem aligned_crossing_after_early_patch_uses_write_beyond_eof
+    eof early early_len crossing crossing_len i old first last :
+  early + early_len <= crossing -> crossing < eof ->
+  eof <= i < crossing + crossing_len ->
+  partial_chunk_byte
+    (partial_chunk_byte (mixed_growth_base eof old) first early early_len)
+    last crossing crossing_len i = last (i - crossing).
+Proof.
+  intros Ordered Start [Below Bound].
+  unfold partial_chunk_byte.
+  rewrite (proj2 (Nat.leb_le crossing i)) by lia.
+  now rewrite (proj2 (Nat.ltb_lt _ _) Bound).
+Qed.

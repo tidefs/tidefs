@@ -3977,11 +3977,12 @@ pub(crate) fn aligned_growth_with_old_patch(
         return None;
     }
     let index = old_start / stride;
+    let old_chunk_end = (index + 1) * stride;
     let old_end = old_start.checked_add(old_len as u64)?;
     if old_end > eof {
         // Only the prefix of the last full old chunk needs a seed. The
         // union charge also checks that later extents do not overlap it.
-        if old_start % stride == 0 || eof - old_start >= stride {
+        if old_start % stride == 0 || old_chunk_end != eof {
             return None;
         }
         let bytes = detached_replacement_bytes(grain, 0, next,
@@ -3990,16 +3991,21 @@ pub(crate) fn aligned_growth_with_old_patch(
     }
     let mut extents = extents.peekable();
     let &(second_start, second_len) = extents.peek()?;
-    let old_chunk_end = (index + 1) * stride;
     if old_len as u64 >= stride || old_end > old_chunk_end {
         return None;
     }
     if second_start < eof {
         // A second old patch may share this seed but not need another.
-        if second_start <= old_end || second_len == 0
-            || second_start.checked_add(second_len as u64)? > old_chunk_end
-        {
+        if second_start <= old_end || second_start >= old_chunk_end || second_len == 0 {
             return None;
+        }
+        if second_start.checked_add(second_len as u64)? > old_chunk_end {
+            if old_chunk_end != eof {
+                return None;
+            }
+            let bytes = detached_replacement_bytes(grain, 0, next,
+                std::iter::once((old_start, old_len)).chain(extents))?;
+            return (bytes <= 3 * stride).then_some((index, bytes));
         }
         extents.next();
     }
