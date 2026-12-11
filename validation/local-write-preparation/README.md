@@ -164,7 +164,9 @@ leaves old bytes in the earlier chunk and still waits on the candidate.
 `extend-tail-paired` patches both an earlier chunk and the short old tail
 before extending across a sparse gap. Use `serial` on the baseline and
 `overlap` on the candidate. `extend-tail-paired-wide` touches four chunks
-and still waits. Both check exact bytes and hole placement on reopen.
+but fits below 512 KiB because the final chunk is short. Use `serial` on
+the baseline and `overlap` on the candidate; `extend-tail-paired-at-cap`
+fills the final chunk and still waits. Reopen checks exact bytes and holes.
 `extend-tail-pair-within` patches an earlier chunk but grows only within
 the old short tail. Compare `serial` on the baseline with `overlap` on the
 candidate. Reopen checks the old tail, the unwritten zeros between the
@@ -173,8 +175,9 @@ old chunk (`extend-tail-pair-within-three`) still takes the guarded path.
 `extend-tail-mixed-earlier` patches an earlier chunk and writes across a
 sparse gap without touching the old short tail. Compare `serial` on the
 baseline with `overlap` on the candidate. `extend-tail-mixed-earlier-wide`
-still waits: the old tail counts toward the three-chunk limit even though
-the write does not touch it. Both cases check exact contents and holes.
+and `extend-tail-mixed-earlier-separated` use the same comparison with
+two new chunks, one short. The untouched old tail counts toward the
+byte cap. The separated case checks both gaps on reopen.
 With the same gate,
 `extend-mixed-partial` holds the actual predecessor manifest read for one
 partial old chunk plus a sparse extension. Use `serial` on the baseline and

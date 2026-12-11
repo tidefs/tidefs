@@ -70,11 +70,13 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-overlap", "extend-tail-overlap-earlier",
                      "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide",
                      "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-mixed-earlier-wide",
+                     "extend-tail-mixed-earlier-separated",
                      "extend-tail-four", "extend-tail-four-wide",
                      "extend-tail-crossing-patches", "extend-tail-crossing-wide",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial",
                      "extend-tail-prefix-full", "extend-tail-prefix-partial",
-                     "extend-tail-paired", "extend-tail-paired-wide", "extend-tail-pair-within",
+                     "extend-tail-paired", "extend-tail-paired-wide", "extend-tail-paired-at-cap",
+                     "extend-tail-pair-within",
                      "extend-tail-pair-within-three")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
@@ -190,7 +192,8 @@ def extension(shape):
         return [*earlier, (160 << 10, CHILD[160 << 10:176 << 10]),
                 (336 << 10, CHILD[336 << 10:352 << 10])]
     if shape.startswith("extend-tail-paired"):
-        length = (160 if shape.endswith("-wide") else 32) << 10
+        length = {"extend-tail-paired": 32, "extend-tail-paired-wide": 160,
+                  "extend-tail-paired-at-cap": 240}[shape] << 10
         return [(160 << 10, CHILD[160 << 10:176 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
                 (8208 << 10, CHILD[:length])]
     if shape.startswith("extend-tail-earlier-"):
@@ -206,8 +209,11 @@ def extension(shape):
         third = (8464 if shape.endswith("wide") else 8272) << 10
         return [(272 << 10, CHILD[:16 << 10]), (8208 << 10, CHILD[16 << 10:48 << 10]),
                 (third, CHILD[64 << 10:96 << 10]), (8800 << 10, CHILD[96 << 10:128 << 10])]
-    if shape in ("extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-mixed-earlier-wide"):
+    if shape.startswith("extend-tail-mixed"):
         start = (272 if shape == "extend-tail-mixed" else 224) << 10
+        if shape.endswith("-separated"):
+            return [(start, CHILD[:16 << 10]), (8208 << 10, CHILD[96 << 10:128 << 10]),
+                    (8720 << 10, CHILD[128 << 10:160 << 10])]
         length = (160 if shape.endswith("-wide") else 32) << 10
         return [(start, CHILD[:16 << 10]), (8208 << 10, CHILD[96 << 10:(96 << 10) + length])]
     if shape.startswith("extend-tail-two-"):
@@ -691,7 +697,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         hole = {"extend-tail-crossing-patches": 512, "extend-tail-crossing-wide": 640}.get(shape, 384) << 10
                         assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == hole
                         assert os.lseek(f.fileno(), hole, os.SEEK_DATA) == 8192 << 10
-                        if shape == "extend-tail-four":
+                        if shape in ("extend-tail-four", "extend-tail-mixed-earlier-separated"):
                             assert os.lseek(f.fileno(), 8192 << 10, os.SEEK_HOLE) == 8320 << 10
                             assert os.lseek(f.fileno(), 8320 << 10, os.SEEK_DATA) == 8704 << 10
                 if shape.startswith(("extend-tail-gap-skip-", "extend-tail-two-")):
