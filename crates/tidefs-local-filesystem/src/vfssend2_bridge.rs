@@ -837,19 +837,27 @@ mod tests {
 pub fn receive_vfssend2_to_changed_records(
     stream_bytes: &[u8],
 ) -> crate::Result<crate::types::ChangedRecordExport> {
-    let (header, dataset) = receive_vfssend2_dataset(stream_bytes)?;
-    let incremental = header
-        .flags
-        .contains(tidefs_send_stream::StreamFlags::INCREMENTAL);
-    let mut snapshots: Vec<_> = dataset.snapshots.values().collect();
-    snapshots.sort_by_key(|snapshot| snapshot.commit_group);
-    let mut roots = Vec::with_capacity(snapshots.len());
+    let mut roots = Vec::new();
     let mut total_records = 0_u64;
     let mut payload_bytes = 0_u64;
     let mut from_root: Option<CommittedRootSummary> = None;
     let mut referenced_objects = BTreeSet::new();
+    let mut boundaries = BTreeSet::new();
 
-    for snapshot in snapshots {
+    // The staging dataset is a live index. Later snapshots can reuse a key
+    // with different root metadata. Capture each binding at its own end.
+    let builder = receive_vfssend2_dataset(stream_bytes, |builder, snapshot_id| {
+        let dataset = builder.staged_dataset();
+        let snapshot = dataset.snapshots.get(&snapshot_id).ok_or(crate::FileSystemError::CorruptState {
+            reason: "completed VFSSEND2 snapshot boundary is missing",
+        })?;
+        if !boundaries.insert(snapshot_id) {
+            return Err(crate::FileSystemError::Decode {
+                object: "VFSSEND2 changed-record metadata",
+                reason: "repeated VFSSEND2 snapshot boundary",
+            });
+        }
+        let incremental = builder.header().flags.contains(tidefs_send_stream::StreamFlags::INCREMENTAL);
         let mut source_root: Option<CommittedRootSummary> = None;
         let mut records: Vec<crate::types::ChangedObjectRecord> =
             Vec::with_capacity(snapshot.object_ids.len());
@@ -932,7 +940,12 @@ pub fn receive_vfssend2_to_changed_records(
             source_root,
             records,
         });
-    }
+        Ok(())
+    })?;
+    let header = builder.header();
+    let dataset = builder.staged_dataset();
+    let incremental = header.flags.contains(tidefs_send_stream::StreamFlags::INCREMENTAL);
+    roots.sort_by_key(|r| r.source_root.generation);
 
     if roots.is_empty() {
         return Err(crate::FileSystemError::LifecycleError {
@@ -1001,7 +1014,8 @@ pub fn receive_vfssend2_snapshot_mutations(
     stream_bytes: &[u8],
 ) -> crate::Result<Vec<crate::SnapshotMutationApplyReport>> {
     fs.ensure_mutation_allowed("receive VFSSEND2 snapshot mutations")?;
-    let (_header, dataset) = receive_vfssend2_dataset(stream_bytes)?;
+    let builder = receive_vfssend2_dataset(stream_bytes, |_, _| Ok(()))?;
+    let dataset = builder.staged_dataset();
     let mut reports = Vec::with_capacity(dataset.snapshot_mutations.len());
     for mutation in &dataset.snapshot_mutations {
         reports.push(fs.apply_vfssend2_snapshot_mutation(mutation)?);
@@ -1011,10 +1025,8 @@ pub fn receive_vfssend2_snapshot_mutations(
 
 fn receive_vfssend2_dataset(
     stream_bytes: &[u8],
-) -> crate::Result<(
-    tidefs_send_stream::SendStreamHeader,
-    tidefs_send_stream::ReceivedDataset,
-)> {
+    mut on_snapshot: impl FnMut(&tidefs_send_stream::ReceiveBuilder, Id128) -> crate::Result<()>,
+) -> crate::Result<tidefs_send_stream::ReceiveBuilder> {
     use tidefs_send_stream::{ReceiveBuilder, ReceiveProgress, SendStreamHeader};
 
     let (header, _tail) = SendStreamHeader::decode(stream_bytes).map_err(|e| {
@@ -1046,6 +1058,7 @@ fn receive_vfssend2_dataset(
                 }
                 break;
             }
+            Ok(ReceiveProgress::SnapshotReceived { snapshot_id, .. }) => on_snapshot(&builder, snapshot_id)?,
             Ok(_) => continue,
             Err(e) => {
                 return Err(crate::FileSystemError::LifecycleError {
@@ -1055,7 +1068,7 @@ fn receive_vfssend2_dataset(
         }
     }
 
-    Ok((header, builder.staged_dataset().clone()))
+    Ok(builder)
 }
 
 /// Auto-detect stream format and convert to [`ChangedRecordExport`].

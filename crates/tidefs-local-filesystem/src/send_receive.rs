@@ -6,10 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tidefs_local_object_store::pool::{is_strict_read_authority_error, PlacementReceipt, Pool};
+use tidefs_local_object_store::pool::{is_strict_read_authority_error, Pool};
 use tidefs_local_object_store::{
     checksum64, IntegrityDigest64, LocalObjectStore, ObjectKey, StoreError, StoreOptions,
-    StoredObject,
 };
 use tidefs_pool_runtime::PoolRuntime;
 use tidefs_receive_stream::receive_persistence::{
@@ -19,7 +18,6 @@ use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::constants::*;
 use crate::content::*;
-use crate::dedup::DedupIndex;
 use crate::encoding::*;
 use crate::encoding::{decode_dedup_redirect, is_dedup_redirect};
 use crate::error::{
@@ -966,7 +964,7 @@ pub(crate) fn prepare_changed_record_root(
     }
 
     let (state, inode_key_map, dir_key_map) =
-        load_state_from_changed_records(&records, &root_commit, &manifest, is_incremental)?;
+        load_state_from_changed_records(&records, &root_commit, &manifest)?;
     validate_transaction_manifest_matches_changed_records(
         &records,
         &root_commit,
@@ -987,7 +985,6 @@ pub(crate) fn load_state_from_changed_records(
     records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
     root: &RootCommitRecord,
     manifest: &TransactionManifestRecord,
-    is_incremental: bool,
 ) -> Result<LoadedStateWithObjectMaps> {
     let superblock_key = transaction_superblock_object_key(root.transaction_id);
     let superblock_bytes = changed_record_payload(records, superblock_key)?;
@@ -1058,7 +1055,6 @@ pub(crate) fn load_state_from_changed_records(
         &superblock,
         root.transaction_id,
         &manifest.entries,
-        is_incremental,
     )?;
     Ok((state, inode_key_map, dir_key_map))
 }
@@ -1068,7 +1064,6 @@ pub(crate) fn load_state_from_superblock_changed_records(
     superblock: &SuperblockRecord,
     transaction_id: u64,
     manifest_entries: &[TransactionManifestEntry],
-    is_incremental: bool,
 ) -> Result<LoadedStateWithObjectMaps> {
     // Build inode_id → object_key mappings from the manifest entries.
     // This is necessary because clean (unchanged) inodes and directories
@@ -1151,7 +1146,8 @@ pub(crate) fn load_state_from_superblock_changed_records(
     if !inode_rows.is_empty() {
         return Err(FileSystemError::CorruptState { reason: "stream contains an unallocated inode" });
     }
-    validate_loaded_state_changed_records(records, &inodes, &directories, is_incremental)?;
+    // The following transaction-manifest comparison validates each carried file row.
+    validate_namespace_invariants(&inodes, &directories)?;
     // v3+: snapshots are stored as separate catalog objects, not in the superblock.
     // Send/receive transports the catalog entries separately via changed records.
     let mut snapshots = BTreeMap::new();
@@ -1214,23 +1210,6 @@ fn load_changed_directory(
             Ok(record.payload.clone())
         },
     )
-}
-
-pub(crate) fn validate_loaded_state_changed_records(
-    records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
-    inodes: &BTreeMap<InodeId, InodeRecord>,
-    directories: &BTreeMap<InodeId, DirectoryTable>,
-    is_incremental: bool,
-) -> Result<()> {
-    validate_namespace_invariants(inodes, directories)?;
-    if !is_incremental {
-        for inode in inodes.values().filter(|inode| inode.is_file_like()) {
-            read_content_from_changed_records(records, inode.inode_id, inode)?;
-        }
-    }
-    // The following transaction-manifest comparison validates each incremental
-    // layout and carried child. Only the destination can resolve omitted children.
-    Ok(())
 }
 
 pub(crate) fn validate_transaction_manifest_matches_changed_records(
@@ -1385,7 +1364,7 @@ pub(crate) fn transaction_manifest_entries_for_content_changed_records(
         checksum: checksum64(content_bytes),
     }];
     if let ContentLayout::Chunked(manifest) = layout {
-        for chunk_ref in &manifest.chunks {
+        for chunk_ref in manifest.chunks.iter().filter(|row| !row.is_hole()) {
             let object_key = content_chunk_object_key_for_version(
                 manifest.inode_id,
                 chunk_ref.data_version,
@@ -1404,41 +1383,6 @@ pub(crate) fn transaction_manifest_entries_for_content_changed_records(
         }
     }
     Ok(entries)
-}
-
-pub(crate) fn read_content_from_changed_records(
-    records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
-    inode_id: InodeId,
-    record: &InodeRecord,
-) -> Result<Vec<u8>> {
-    // Empty files have no required body in the canonical manifest.
-    if record.size == 0
-        && !records.contains_key(&content_object_key_for_version(inode_id, record.data_version))
-    {
-        return Ok(Vec::new());
-    }
-    match read_content_layout_from_changed_records(records, inode_id, record)? {
-        ContentLayout::Inline(content) => Ok(content.bytes),
-        ContentLayout::Chunked(manifest) => {
-            let capacity =
-                usize::try_from(record.size).map_err(|_| FileSystemError::SizeOverflow {
-                    requested: record.size,
-                })?;
-            let mut out = Vec::with_capacity(capacity);
-            for chunk_ref in &manifest.chunks {
-                let chunk =
-                    read_content_chunk_from_changed_records(records, manifest.inode_id, chunk_ref)?;
-                out.extend_from_slice(&chunk.bytes);
-            }
-            if u64::try_from(out.len()).unwrap_or(u64::MAX) != record.size {
-                return Err(FileSystemError::Decode {
-                    object: "local filesystem send/receive root",
-                    reason: "chunked content size does not match inode",
-                });
-            }
-            Ok(out)
-        }
-    }
 }
 
 pub(crate) fn read_content_layout_from_changed_records(
@@ -1494,7 +1438,7 @@ pub(crate) fn read_content_chunk_from_changed_records(
     } else {
         bytes
     };
-    let chunk = decode_content_chunk(chunk_bytes)?;
+    let chunk = decode_content_chunk_exact(chunk_bytes, chunk_ref.len)?;
     // For dedup-resolved chunks, skip inode_id, data_version, and
     // chunk_index checks: the canonical data may differ on all three
     // fields from the redirect reference (#841).
@@ -1542,13 +1486,31 @@ fn validate_incremental_content_entry_payload(
             object: "local filesystem incremental receive target",
             reason: missing_reason,
         })?;
-    if checksum64(&payload) != entry.checksum {
+    if checksum64(&payload) != entry.checksum && !matches_materialized_redirect(entry, &payload)? {
         return Err(FileSystemError::Decode {
             object: "local filesystem incremental receive target",
             reason: checksum_reason,
         });
     }
     Ok(())
+}
+
+/// Recover the sender's redirect identity from a strictly receipted local
+/// frame, not from an unreferenced canonical object or a matching offset.
+fn matches_materialized_redirect(entry: &TransactionManifestEntry, payload: &[u8]) -> Result<bool> {
+    if entry.role != TransactionManifestObjectRole::VersionedContentChunk
+        || !payload.starts_with(&CONTENT_CHUNK_MAGIC)
+    {
+        return Ok(false);
+    }
+    let frame = decode_content_chunk(payload)?;
+    if content_chunk_object_key_for_version(frame.inode_id, frame.data_version, frame.chunk_index)
+        != entry.object_key
+    {
+        return Ok(false);
+    }
+    let canonical = content_dedup_object_key(&compute_content_fingerprint(&frame.bytes));
+    Ok(checksum64(&encode_dedup_redirect(canonical)) == entry.checksum)
 }
 
 fn validate_omitted_incremental_content_manifest(
@@ -1570,7 +1532,8 @@ fn validate_omitted_incremental_content_manifest(
             reason: "omitted content manifest has no matching file inode",
         })?;
 
-    let _content = MountedContentReadAuthority::new(pool).read_all(inode.inode_id, inode)?;
+    let layout = MountedContentReadAuthority::new(pool).read_layout(inode.inode_id, inode)?;
+    pool_content_graph(pool, inode, &layout)?;
     Ok(())
 }
 
@@ -1622,15 +1585,21 @@ fn complete_incremental_file_chunks(
                     .binary_search_by_key(&row.chunk_index, |r| r.chunk_index)
                     .map_err(|_| not_in_base())?;
                 let old = &rows[index];
-                if old.data_version != row.data_version
-                    || old.len != row.len
-                    || old.checksum != row.checksum
-                {
+                if old.data_version != row.data_version || old.len != row.len {
                     return Err(not_in_base());
                 }
-                let payload = authority.read_stored_chunk(id, old)?;
-                if checksum64(&payload) != row.checksum {
+                let mut payload = authority.read_stored_chunk(id, old)?;
+                if checksum64(&payload) != old.checksum {
                     return Err(not_in_base());
+                }
+                if old.checksum != row.checksum {
+                    let frame = authority.read_chunk(id, old)?;
+                    let canonical =
+                        content_dedup_object_key(&compute_content_fingerprint(&frame.bytes));
+                    payload = encode_dedup_redirect(canonical);
+                    if checksum64(&payload) != row.checksum {
+                        return Err(not_in_base());
+                    }
                 }
                 resolved.push((
                     key,
@@ -1682,9 +1651,15 @@ fn validate_incremental_content_objects(
                 }) {
                     continue;
                 }
+                // Stream preparation validated the wire checksum. A materialized
+                // row (or its manifest) has a distinct prepared local checksum.
+                let local = TransactionManifestEntry {
+                    checksum: root.records[&entry.object_key].checksum,
+                    ..entry.clone()
+                };
                 validate_incremental_content_entry_payload(
                     pool,
-                    entry,
+                    &local,
                     "content object required by incoming manifest is missing from target",
                     "content object required by incoming manifest failed checksum validation",
                 )?;
@@ -1974,7 +1949,6 @@ pub(crate) fn rewrite_snapshot_roots_for_import(
 #[derive(Default)]
 struct ReceivedContentGraph {
     keys: BTreeSet<ObjectKey>,
-    canonical_dedup_keys: BTreeSet<ObjectKey>,
 }
 
 fn validate_received_canonical_dedup_payload(
@@ -2025,7 +1999,6 @@ fn changed_record_content_graph(
             })?;
             validate_received_canonical_dedup_payload(canonical_key, &canonical_record.payload)?;
             graph.keys.insert(canonical_key);
-            graph.canonical_dedup_keys.insert(canonical_key);
         }
     }
     Ok(graph)
@@ -2066,7 +2039,6 @@ fn pool_content_graph(
         if is_dedup_redirect(&payload) {
             let canonical_key = decode_dedup_redirect(&payload)?;
             graph.keys.insert(canonical_key);
-            graph.canonical_dedup_keys.insert(canonical_key);
         }
     }
     Ok(graph)
@@ -2091,29 +2063,6 @@ fn logical_receive_probe_is_incomplete(error: &FileSystemError) -> bool {
     }
 }
 
-fn staged_content_graph_if_valid(
-    pool: &Pool,
-    inode: &InodeRecord,
-) -> Result<Option<(Vec<u8>, ReceivedContentGraph)>> {
-    let authority = MountedContentReadAuthority::new(pool);
-    let layout = match authority.read_layout(inode.inode_id, inode) {
-        Ok(layout) => layout,
-        Err(error) if logical_receive_probe_is_incomplete(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let content = match authority.read_all(inode.inode_id, inode) {
-        Ok(content) => content,
-        Err(error) if logical_receive_probe_is_incomplete(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let graph = match pool_content_graph(pool, inode, &layout) {
-        Ok(graph) => graph,
-        Err(error) if logical_receive_probe_is_incomplete(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(Some((content, graph)))
-}
-
 fn logically_completed_received_content_keys(
     pool: &Pool,
     prepared: &PreparedChangedRecordExport,
@@ -2131,31 +2080,35 @@ fn logically_completed_received_content_keys(
                 continue;
             }
 
-            let Some((staged_content, staged_graph)) = staged_content_graph_if_valid(pool, inode)?
-            else {
-                continue;
-            };
             let sender_layout =
                 read_content_layout_from_changed_records(&root.records, inode.inode_id, inode)?;
-            let sender_content =
-                read_content_from_changed_records(&root.records, inode.inode_id, inode)?;
-            let sender_graph = changed_record_content_graph(&root.records, inode, &sender_layout)?;
-            if !sender_graph
-                .keys
-                .iter()
-                .all(|key| records_and_checkpoint_contain(&root.records, completed, *key))
-            {
-                continue;
-            }
-
-            if staged_content != sender_content {
-                continue;
-            }
-
-            for key in sender_graph.keys.intersection(&staged_graph.keys) {
-                if !sender_graph.canonical_dedup_keys.contains(key) {
-                    logically_completed.insert((root_identity, *key));
+            if let ContentLayout::Chunked(map) = sender_layout {
+                if map.chunks.iter().filter(|r| !r.is_hole()).any(|row| {
+                    let key = content_chunk_object_key_for_version(
+                        inode.inode_id,
+                        row.data_version,
+                        row.chunk_index,
+                    );
+                    !records_and_checkpoint_contain(&root.records, completed, key)
+                }) {
+                    continue;
                 }
+            }
+            // Every prepared child must be byte-identical on this Pool before
+            // skipping a manifest with destination-local receipt fields.
+            let expected = match rebound_content_manifest(pool, &root.records, inode) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(error) if logical_receive_probe_is_incomplete(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            match MountedContentReadAuthority::new(pool).read_current_object(content_key) {
+                Ok(Some((stored, _))) if stored == expected => {
+                    logically_completed.insert((root_identity, content_key));
+                }
+                Ok(_) => {}
+                Err(error) if logical_receive_probe_is_incomplete(&error) => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -2174,7 +2127,6 @@ fn received_content_candidate_keys(
     prepared: &PreparedChangedRecordExport,
 ) -> Result<BTreeSet<ObjectKey>> {
     let mut candidates = BTreeSet::new();
-    let mut logical_content_by_key = BTreeMap::new();
     let mut stream_payload_by_key = BTreeMap::new();
     for root in &prepared.roots {
         let mut allowed_stream_keys = BTreeSet::new();
@@ -2189,31 +2141,9 @@ fn received_content_candidate_keys(
 
             let sender_layout =
                 read_content_layout_from_changed_records(&root.records, inode.inode_id, inode)?;
-            let sender_content =
-                read_content_from_changed_records(&root.records, inode.inode_id, inode)?;
-            if logical_content_by_key
-                .insert(content_key, sender_content.clone())
-                .is_some_and(|existing| existing != sender_content)
-            {
-                return Err(FileSystemError::Decode {
-                    object: "local filesystem send/receive stream",
-                    reason: "deterministic content key has conflicting logical bytes across roots",
-                });
-            }
             let sender_graph = changed_record_content_graph(&root.records, inode, &sender_layout)?;
             allowed_stream_keys.extend(sender_graph.keys.iter().copied());
             candidates.extend(sender_graph.keys);
-
-            if inode.size > 0 {
-                candidates.insert(content_key);
-                for chunk_index in 0..content_chunk_count(crate::constants::content_chunk_size(), inode.size)? {
-                    candidates.insert(content_chunk_object_key_for_version(
-                        inode.inode_id,
-                        inode.data_version,
-                        chunk_index,
-                    ));
-                }
-            }
         }
 
         for record in root.records.values().filter(|record| {
@@ -2224,8 +2154,8 @@ fn received_content_candidate_keys(
             )
         }) {
             if stream_payload_by_key
-                .insert(record.object_key, record.payload.clone())
-                .is_some_and(|existing| existing != record.payload)
+                .insert(record.object_key, record.payload.as_slice())
+                .is_some_and(|existing| existing != record.payload.as_slice())
             {
                 return Err(FileSystemError::Decode {
                     object: "local filesystem send/receive stream",
@@ -2242,6 +2172,114 @@ fn received_content_candidate_keys(
         }
     }
     Ok(candidates)
+}
+
+/// The stream carries canonical bytes, not a transfer of the source's reference
+/// counts. Materialize new redirect keys before staging. Only a redirect already
+/// selected by this Pool can be reused without acquiring a new durable owner.
+fn prepare_destination_frames(
+    pool: &Pool,
+    protected: &BTreeSet<ObjectKey>,
+    prepared: &mut PreparedChangedRecordExport,
+) -> Result<()> {
+    for root in &mut prepared.roots {
+        let manifest = decode_transaction_manifest(changed_record_payload(
+            &root.records,
+            transaction_manifest_object_key(root.source_root.transaction_id),
+        )?)?;
+        let mut members = BTreeSet::new();
+        for entry in manifest
+            .entries
+            .iter()
+            .filter(|e| e.role == TransactionManifestObjectRole::VersionedContentChunk)
+        {
+            members.insert(entry.object_key);
+        }
+        for inode in root
+            .state
+            .inodes
+            .values()
+            .filter(|inode| inode.is_file_like())
+        {
+            let key = content_object_key_for_version(inode.inode_id, inode.data_version);
+            let Some(sender) = root.records.get(&key) else {
+                continue;
+            };
+            let sparse = sender.payload.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC);
+            let ContentLayout::Chunked(mut map) = decode_content_layout(&sender.payload)? else {
+                continue;
+            };
+            let mut changed = false;
+            for row in map.chunks.iter_mut().filter(|r| !r.is_hole()) {
+                let key = content_chunk_object_key_for_version(
+                    inode.inode_id,
+                    row.data_version,
+                    row.chunk_index,
+                );
+                let sender = changed_record_payload(&root.records, key)?;
+                if !is_dedup_redirect(sender) {
+                    continue;
+                }
+                let canonical = decode_dedup_redirect(sender)?;
+                if protected.contains(&key)
+                    && receive_completed_content_record_is_valid(pool, &root.records[&key])?
+                {
+                    // The selected target already owns this exact redirect. Its
+                    // canonical frame can differ in encoding, not content.
+                    let body = MountedContentReadAuthority::new(pool)
+                        .read_current_object(canonical)?
+                        .ok_or(FileSystemError::CorruptState {
+                            reason: "protected dedup redirect has no canonical target",
+                        })?
+                        .0;
+                    validate_received_canonical_dedup_payload(canonical, &body)?;
+                    continue;
+                }
+                let chunk =
+                    read_content_chunk_from_changed_records(&root.records, inode.inode_id, row)?;
+                let mut owner = inode.clone();
+                owner.data_version = row.data_version;
+                let bytes = encode_content_chunk(
+                    &owner,
+                    row.chunk_index,
+                    &chunk.bytes,
+                    &ContentCompressionPolicy::default(),
+                )?;
+                row.checksum = checksum64(&bytes);
+                root.records.insert(
+                    key,
+                    ChangedObjectRecord {
+                        role: ChangedRecordObjectRole::VersionedContentChunk,
+                        object_key: key,
+                        checksum: row.checksum,
+                        payload: bytes,
+                    },
+                );
+                changed = true;
+            }
+            if changed {
+                let bytes = if sparse {
+                    encode_content_manifest_sparse(&map)
+                } else {
+                    encode_content_manifest(&map)
+                };
+                root.records.insert(
+                    key,
+                    ChangedObjectRecord {
+                        role: ChangedRecordObjectRole::VersionedContent,
+                        object_key: key,
+                        checksum: checksum64(&bytes),
+                        payload: bytes,
+                    },
+                );
+            }
+        }
+        // Auxiliary canonical frames are transport inputs, never new local owners.
+        root.records.retain(|key, record| {
+            record.role != ChangedRecordObjectRole::VersionedContentChunk || members.contains(key)
+        });
+    }
+    Ok(())
 }
 
 fn protected_received_target_keys(
@@ -2299,7 +2337,6 @@ fn protected_committed_content_keys(
                 });
             }
             let layout = authority.read_layout(inode.inode_id, inode)?;
-            let _content = authority.read_all(inode.inode_id, inode)?;
             let graph = pool_content_graph(pool, inode, &layout)?;
             protected.extend(graph.keys);
         }
@@ -2360,137 +2397,55 @@ fn stage_received_content_record(
     }
 }
 
-/// Receipt-producing writer for content that has been validated from a
-/// changed-record stream but is not yet named by any committed target root.
-struct ReceivedContentWriteStore<'a> {
-    pool: &'a mut Pool,
-    inode_id: InodeId,
-    data_version: u64,
-    file_size: u64,
-    records: &'a BTreeMap<ObjectKey, ChangedObjectRecord>,
-    replaceable_keys: &'a BTreeSet<ObjectKey>,
-}
-
-impl ContentWriteStore for ReceivedContentWriteStore<'_> {
-    fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .pool
-            .get_with_current_receipt(tidefs_local_object_store::DeviceIoClass::Data, key)?
-            .map(|(bytes, _receipt)| bytes))
+/// No file offsets or frame identities change domains on receive. Rebind the
+/// manifest's non-hole receipt fields to the *same* bytes on this Pool.
+fn rebound_content_manifest(
+    pool: &Pool,
+    records: &BTreeMap<ObjectKey, ChangedObjectRecord>,
+    inode: &InodeRecord,
+) -> Result<Option<Vec<u8>>> {
+    let key = content_object_key_for_version(inode.inode_id, inode.data_version);
+    let sender = changed_record_payload(records, key)?;
+    let layout = decode_content_layout(sender)?;
+    validate_content_layout(inode.inode_id, inode, &layout)?;
+    let ContentLayout::Chunked(mut map) = layout else {
+        return Ok(None);
+    };
+    let authority = MountedContentReadAuthority::new(pool);
+    for row in map.chunks.iter_mut().filter(|r| !r.is_hole()) {
+        let key =
+            content_chunk_object_key_for_version(inode.inode_id, row.data_version, row.chunk_index);
+        let expected = changed_record_payload(records, key)?;
+        let (stored, receipt) =
+            authority
+                .read_current_object(key)?
+                .ok_or(FileSystemError::CorruptState {
+                    reason: "received file mapping references an unstaged frame",
+                })?;
+        if receipt.generation == 0 || stored != expected || checksum64(&stored) != row.checksum {
+            return Err(FileSystemError::CorruptState {
+                reason: "received frame does not match the authenticated sender mapping",
+            });
+        }
+        if is_dedup_redirect(&stored) {
+            let canonical = decode_dedup_redirect(&stored)?;
+            let (body, _) =
+                authority
+                    .read_current_object(canonical)?
+                    .ok_or(FileSystemError::CorruptState {
+                        reason: "received file mapping references an unstaged canonical frame",
+                    })?;
+            validate_received_canonical_dedup_payload(canonical, &body)?;
+        }
+        row.placement_receipt_generation = receipt.generation;
     }
-
-    fn get_with_receipt_generation(
-        &self,
-        key: ObjectKey,
-    ) -> Result<Option<(Vec<u8>, Option<u64>)>> {
-        Ok(self
-            .pool
-            .get_with_current_receipt(tidefs_local_object_store::DeviceIoClass::Data, key)?
-            .map(|(bytes, receipt)| (bytes, Some(receipt.generation))))
-    }
-
-    fn put_with_receipt(&mut self, key: ObjectKey, payload: &[u8]) -> Result<PlacementReceipt> {
-        let manifest_key = content_object_key_for_version(self.inode_id, self.data_version);
-        let may_replace = self.replaceable_keys.contains(&key);
-        if key == manifest_key {
-            let manifest = decode_content_manifest(payload)?;
-            if manifest.inode_id != self.inode_id
-                || manifest.data_version != self.data_version
-                || manifest.file_size != self.file_size
-            {
-                return Err(FileSystemError::CorruptState {
-                    reason: "received content manifest does not match its validated inode",
-                });
-            }
+    Ok(Some(
+        if sender.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC) {
+            encode_content_manifest_sparse(&map)
         } else {
-            let chunk = decode_content_chunk(payload)?;
-            let expected_key = content_chunk_object_key_for_version(
-                self.inode_id,
-                self.data_version,
-                chunk.chunk_index,
-            );
-            if chunk.inode_id != self.inode_id
-                || chunk.data_version != self.data_version
-                || key != expected_key
-            {
-                return Err(FileSystemError::CorruptState {
-                    reason: "received content write escaped its validated data version",
-                });
-            }
-        }
-
-        if may_replace {
-            // INTEGRITY: this exact key is in the candidate-key difference from
-            // every recursively retained committed content graph. A valid
-            // different value may be replaced only when it is byte-for-byte
-            // the already authenticated sender record being normalized. This
-            // keeps retry normalization possible without turning the generic
-            // prepublication ensure API into an arbitrary overwrite authority.
-            match self
-                .pool
-                .get_with_current_receipt(tidefs_local_object_store::DeviceIoClass::Data, key)
-            {
-                Ok(Some((current, receipt))) if current == payload => return Ok(receipt),
-                Ok(Some((current, _receipt))) => {
-                    let sender_record = self.records.get(&key).ok_or(
-                        FileSystemError::CorruptState {
-                            reason: "received normalization has no authenticated sender record for its content key",
-                        },
-                    )?;
-                    if sender_record.object_key != key
-                        || current != sender_record.payload
-                        || checksum64(&current) != sender_record.checksum
-                    {
-                        return Err(FileSystemError::CorruptState {
-                            reason: "received normalization found unexpected current receipt-backed content",
-                        });
-                    }
-                    return Ok(self
-                        .pool
-                        .put_with_receipt(
-                            tidefs_local_object_store::DeviceIoClass::Data,
-                            key,
-                            payload,
-                        )?
-                        .1);
-                }
-                Ok(None) => {}
-                Err(error) if is_strict_read_authority_error(&error) => {}
-                Err(error) => return Err(FileSystemError::Store(error)),
-            }
-            return Ok(self
-                .pool
-                .ensure_prepublication_data_object_with_receipt(key, payload)?);
-        }
-
-        match self
-            .pool
-            .get_with_current_receipt(tidefs_local_object_store::DeviceIoClass::Data, key)?
-        {
-            Some((current, receipt)) if current == payload => Ok(receipt),
-            Some((_current, _receipt)) => Err(FileSystemError::CorruptState {
-                reason: "received normalization would replace committed content authority",
-            }),
-            None => Err(FileSystemError::CorruptState {
-                reason: "received normalization lost staged content authority",
-            }),
-        }
-    }
-
-    fn put(&mut self, _key: ObjectKey, _payload: &[u8]) -> Result<StoredObject> {
-        Err(FileSystemError::Unsupported {
-            operation: "changed-record content normalization",
-            reason: "received content must publish through proven-uncommitted receipt authority",
-        })
-    }
-
-    fn raw_store(&self) -> &LocalObjectStore {
-        self.pool.raw_primary_store()
-    }
-
-    fn raw_store_mut(&mut self) -> &mut LocalObjectStore {
-        self.pool.raw_primary_store_mut()
-    }
+            encode_content_manifest(&map)
+        },
+    ))
 }
 
 fn normalize_received_content_receipts(
@@ -2501,7 +2456,6 @@ fn normalize_received_content_receipts(
     replaceable_keys: &BTreeSet<ObjectKey>,
     merge_plan: Option<&crate::receive_merge_planner::ReceiveMergePlan>,
 ) -> Result<()> {
-    let mut dedup_index = DedupIndex::new();
     for inode in state.inodes.values() {
         if !inode.is_file_like() || inode.size == 0 {
             continue;
@@ -2525,34 +2479,35 @@ fn normalize_received_content_receipts(
             // content graph. It must not be bypassed by the target-generation
             // normalization pass that follows ordinary record staging.
             let authority = MountedContentReadAuthority::new(pool);
-            let _layout = authority.read_layout(inode.inode_id, inode)?;
-            let _content = authority.read_all(inode.inode_id, inode)?;
+            let layout = authority.read_layout(inode.inode_id, inode)?;
+            pool_content_graph(pool, inode, &layout)?;
             continue;
         }
-        // The incoming manifest names sender-local placement generations, so
-        // decode the already-validated sender graph rather than comparing
-        // those generations with the target Pool. Rewriting below publishes
-        // target-local generations through receipt-producing writes.
-        let _sender_layout =
-            read_content_layout_from_changed_records(records, inode.inode_id, inode)?;
-        let content = read_content_from_changed_records(records, inode.inode_id, inode)?;
-        let mut store = ReceivedContentWriteStore {
-            pool,
-            inode_id: inode.inode_id,
-            data_version: inode.data_version,
-            file_size: inode.size,
-            records,
-            replaceable_keys,
+        let Some(expected) = rebound_content_manifest(pool, records, inode)? else {
+            continue;
         };
-        write_chunked_content(
-            false,
-            &mut store,
-            inode,
-            &content,
-            &mut dedup_index,
-            #[cfg(feature = "quorum-write")]
-            None,
-            &state.content_compression_policy,
+        let authority = MountedContentReadAuthority::new(pool);
+        let (current, _) =
+            authority
+                .read_current_object(content_key)?
+                .ok_or(FileSystemError::CorruptState {
+                    reason: "received normalization lost staged content authority",
+                })?;
+        if current == expected {
+            continue;
+        }
+        // Never rotate a retained root's receipt or replace unrelated bytes.
+        if !replaceable_keys.contains(&content_key)
+            || current != changed_record_payload(records, content_key)?
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "received normalization would replace committed or unrelated content",
+            });
+        }
+        pool.put_with_receipt(
+            tidefs_local_object_store::DeviceIoClass::Data,
+            content_key,
+            &expected,
         )?;
     }
     Ok(())
@@ -2677,7 +2632,6 @@ pub(crate) fn receive_incremental_changed_records(
             return Err(no_ancestor.into());
         }
         let authorized_base = verify_incremental_base_root_authority(&existing, &audit, from_root)?;
-        validate_incremental_content_objects(existing.store.pool(), &prepared, None)?;
         validate_local_incremental_receive_contract(&existing, &audit, &authorized_base, export)?;
         let base_state = crate::recovery::load_state_from_transaction_pool(
             existing.store.pool(),
@@ -2685,10 +2639,12 @@ pub(crate) fn receive_incremental_changed_records(
             root_authentication_key,
         )?;
         complete_incremental_file_chunks(existing.store.pool(), &base_state, &mut prepared)?;
+        validate_incremental_content_objects(existing.store.pool(), &prepared, None)?;
     }
     let runtime = &mut existing.store;
     let candidate_keys = received_content_candidate_keys(&prepared)?;
     let protected_keys = protected_received_target_keys(runtime, root_authentication_key)?;
+    prepare_destination_frames(runtime.pool(), &protected_keys, &mut prepared)?;
     let pool = runtime.pool_mut();
     let replaceable_keys: BTreeSet<ObjectKey> = candidate_keys
         .difference(&protected_keys)
@@ -3003,7 +2959,7 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     target_root: &Path,
     staging_root: &Path,
     options: StoreOptions,
-    prepared: PreparedChangedRecordExport,
+    mut prepared: PreparedChangedRecordExport,
     root_authentication_key: RootAuthenticationKey,
     skip_keys: &BTreeSet<ObjectKey>,
 ) -> Result<(ChangedRecordImportReport, BTreeSet<ObjectKey>)> {
@@ -3032,6 +2988,7 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
 
     let candidate_keys = received_content_candidate_keys(&prepared)?;
     let protected_keys = protected_received_target_keys(&mut runtime, root_authentication_key)?;
+    prepare_destination_frames(runtime.pool(), &protected_keys, &mut prepared)?;
     let pool = runtime.pool_mut();
     let replaceable_keys: BTreeSet<ObjectKey> = candidate_keys
         .difference(&protected_keys)

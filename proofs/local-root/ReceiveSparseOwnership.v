@@ -34,3 +34,18 @@ Section Receive.
     - intros [r [S [V R]]]. now rewrite S, V, R.
   Qed.
 End Receive.
+
+(* A wire object key can occur under several roots. Close the current root
+   over the bindings at its validated boundary, not the last live binding. *)
+Section SnapshotBoundary.
+  Context {Root Key Value : Type}.
+  Variable equal_root : forall (a b : Root), {a = b} + {a <> b}.
+  Definition capture (prior : Root -> Key -> option Value) root
+    (current : Key -> option Value) :=
+    fun name => if equal_root name root then current else prior name.
+  Theorem captured_boundary_exact prior r cur k : capture prior r cur r k = cur k.
+  Proof. unfold capture. destruct (equal_root r r); congruence. Qed.
+  Theorem next_boundary_preserves_prior prior r cur next later k :
+    r <> next -> capture (capture prior r cur) next later r k = cur k.
+  Proof. intro H. unfold capture. destruct (equal_root r next), (equal_root r r); congruence. Qed.
+End SnapshotBoundary.
