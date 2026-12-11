@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Stop after a pack's final link, then fail only its first directory sync.
+// Stop at the first directory sync after link. Either complete it or return EIO.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -30,9 +30,12 @@ int fsync(int fd)
         if (errno == EEXIST) return sync(fd);
         _exit(82);
     }
-    if (close(event)) _exit(83);
+    int pause_only = getenv("TIDEFS_TEST_KEEP_LINK_SYNC") != NULL;
+    if (pause_only && sync(fd)) _exit(85);
+    if (write(event, "1", 1) != 1 || close(event)) _exit(83);
     for (int i = 0; i < 1500; ++i) {
         if (!access(release, F_OK)) {
+            if (pause_only) return 0;
             errno = EIO;
             return -1;
         }
