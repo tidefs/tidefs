@@ -4461,10 +4461,16 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
-**Taken — bounded empty-base FUSE preparation with policy observation (snajpagent):**
-move new and truncated file encoding outside the Pool owner while retaining
-the strict empty-predecessor lookup and live allocation gate at seal. Check
-mounted encoder overlap, sparse reopen and live claim refusal.
+**Bounded empty-base FUSE preparation with policy observation:** in the
+Linux `tidefs-local-filesystem/full` build, the root `fsync` finished while
+the encoder was held for sparse creation and regrowth after truncate.
+On `1f72c3db4` it waited for the sparse creation. The 512 KiB control
+still waited, and all cases reopened with exact bytes and holes. The
+uninstrumented build also reopened the sparse creation exactly. Seal
+still checks the predecessor and live allocation; the focused test
+refused an exhausted ledger without appending or dropping the dirty
+write, then published exact bytes on retry. The default Nix install and
+matched throughput remain untested here.
 
 **Bounded FUSE growth with policy observation:** a nonempty predecessor
 can prepare off-owner under the existing 512 KiB limit. In the Linux
