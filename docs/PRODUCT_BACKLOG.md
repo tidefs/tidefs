@@ -18148,10 +18148,12 @@ the packed arm also hashed three pack headers. Both recomputed the same
 separate candidate from changing how fresh sectors or frames are verified.
 No runtime change or timing claim.
 
-**Taken — Pool cache delivery:** derive the topology digest once per
-append-only member root scan. Check that the Linux ublk carrier still
-reads and verifies every sector and refuses an altered topology field.
-This does not change replay, the kernel reader, or cache policy.
+The [topology digest reuse experiment](../validation/auxiliary-pack-zvol/README.md#topology-digest-reuse-did-not-improve-both-read-sizes)
+reduced hashes of the held identity from four to one per append-only
+root scan and preserved fresh sector checks and refusal on real ublk.
+It did not produce a repeatable throughput gain against the matched
+control; the runtime patch stays on `experiment/canonical-root-topology-once`.
+Do not repeat this change as a standalone performance fix.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
