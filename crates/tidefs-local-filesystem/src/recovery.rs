@@ -2785,11 +2785,10 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         keyspace,
     )?;
     validate_transaction_manifest_matches_loaded_state_pool(
@@ -2798,7 +2797,7 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
+        &candidate.objects,
         keyspace,
     )?;
     let mut state = materialized.state;
@@ -2955,11 +2954,10 @@ fn load_replicated_repair_recovery_root(
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         keyspace,
     )?;
 
@@ -2982,12 +2980,11 @@ fn load_replicated_repair_recovery_root(
 
     let mut admitted_references = BTreeSet::new();
     validate_transaction_manifest_matches_loaded_state_with_content(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         root,
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
         |inode| {
             replicated_repair_recovery_transaction_content_entries(
                 pool,
@@ -3295,11 +3292,10 @@ fn load_replicated_repair_prewrite_root_inner(
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         keyspace,
     )?;
 
@@ -3325,12 +3321,11 @@ fn load_replicated_repair_prewrite_root_inner(
 
     let mut admitted_reference = false;
     validate_transaction_manifest_matches_loaded_state_with_content(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         root,
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
         |inode| {
             replicated_repair_prewrite_transaction_content_entries(
                 pool,
@@ -3950,11 +3945,10 @@ fn load_state_from_transaction_pool_for_replicated_repair_reconciliations_inner(
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         keyspace,
     )?;
 
@@ -3975,12 +3969,11 @@ fn load_state_from_transaction_pool_for_replicated_repair_reconciliations_inner(
 
     let mut admitted_transitions = BTreeSet::new();
     validate_transaction_manifest_matches_loaded_state_with_content(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         root,
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
         |inode| {
             replicated_repair_reconciliations_transaction_content_entries(
                 pool,
@@ -4113,11 +4106,10 @@ fn load_state_from_transaction_pool_for_pending_device_lifecycle(
         read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         keyspace,
     )?;
 
@@ -4137,12 +4129,11 @@ fn load_state_from_transaction_pool_for_pending_device_lifecycle(
     }
 
     validate_transaction_manifest_matches_loaded_state_with_content(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         root,
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
         |inode| {
             pending_device_lifecycle_transaction_content_entries(
                 pool,
@@ -4746,21 +4737,19 @@ fn load_state_from_transaction_store_candidate(
     )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_with_content_validation(
-        store,
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         Some(root.transaction_id),
-        true,
+        Some(store),
         Some(&candidate.manifest.entries),
-        Some(&candidate.objects),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
     validate_transaction_manifest_matches_loaded_state_with_content(
-        store,
+        MetadataSource::Candidate(&candidate.objects),
         root,
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
         |inode| transaction_manifest_entries_for_existing_content(store, inode),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
@@ -4781,11 +4770,10 @@ fn load_state_from_transaction_pool_candidate(
     )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(&candidate.objects),
         &superblock,
         root.transaction_id,
         &candidate.manifest.entries,
-        Some(&candidate.objects),
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
     validate_transaction_manifest_matches_loaded_state_pool(
@@ -4794,7 +4782,7 @@ fn load_state_from_transaction_pool_candidate(
         &materialized,
         &candidate.manifest,
         &candidate.superblock_bytes,
-        Some(&candidate.objects),
+        &candidate.objects,
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
     )?;
     Ok(materialized.state)
@@ -4897,14 +4885,11 @@ fn load_state_from_transaction_with_manifest_validation_in_keyspace(
     }
     let materialized = if validate_manifest_against_loaded_state {
         load_state_from_superblock_with_content_validation(
-            store,
+            MetadataSource::RawRecovery(store),
             &superblock,
             Some(root.transaction_id),
-            true,
-            manifest
-                .as_ref()
-                .map(|manifest| manifest.entries.as_slice()),
-            None,
+            Some(store),
+            manifest.as_ref().map(|manifest| manifest.entries.as_slice()),
             keyspace,
         )?
     } else {
@@ -4912,11 +4897,10 @@ fn load_state_from_transaction_with_manifest_validation_in_keyspace(
             reason: "content inspection requires a manifest-backed committed root",
         })?;
         load_state_from_superblock_for_content_inspection(
-            store,
+            MetadataSource::RawRecovery(store),
             &superblock,
             root.transaction_id,
             &manifest.entries,
-            None,
             keyspace,
         )?
     };
@@ -5003,12 +4987,11 @@ fn validate_transaction_manifest_matches_loaded_state_in_keyspace(
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
     validate_transaction_manifest_matches_loaded_state_with_content(
-        store,
+        MetadataSource::RawRecovery(store),
         root,
         materialized,
         manifest,
         superblock_bytes,
-        None,
         |inode| transaction_manifest_entries_for_existing_content(store, inode),
         keyspace,
     )
@@ -5020,17 +5003,16 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
     materialized: &MaterializedFilesystem,
     manifest: &TransactionManifestRecord,
     superblock_bytes: &[u8],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
+    candidate_objects: &BTreeMap<ObjectKey, Vec<u8>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
     let workers = crate::content::ContentVerificationWorkers::new(pool.worker_budget().clone());
     validate_transaction_manifest_matches_loaded_state_with_content(
-        pool.raw_primary_store(),
+        MetadataSource::Candidate(candidate_objects),
         root,
         materialized,
         manifest,
         superblock_bytes,
-        candidate_objects,
         |inode| {
             transaction_manifest_entries_for_pool_content_in_keyspace(
                 pool, inode, keyspace, &workers,
@@ -5041,12 +5023,11 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
 }
 
 fn validate_transaction_manifest_matches_loaded_state_with_content(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     root: &RootCommitRecord,
     materialized: &MaterializedFilesystem,
     manifest: &TransactionManifestRecord,
     superblock_bytes: &[u8],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     mut content_entries: impl FnMut(&InodeRecord) -> Result<Vec<TransactionManifestEntry>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<()> {
@@ -5064,7 +5045,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
             },
         )?;
         if previous_inode_key != Some(inode_key) {
-            let inode_bytes = recovery_object_bytes(store, candidate_objects, inode_key)?.ok_or(
+            let inode_bytes = metadata.read(inode_key)?.ok_or(
                 FileSystemError::CorruptState {
                     reason: "transaction manifest validation expected a missing inode object",
                 },
@@ -5094,7 +5075,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                     reason: "transaction manifest validation expected a missing directory object",
                 },
             )?;
-            let directory_bytes = recovery_object_bytes(store, candidate_objects, directory_key)?
+            let directory_bytes = metadata.read(directory_key)?
                 .ok_or(FileSystemError::CorruptState {
                 reason: "transaction manifest validation expected a missing directory object",
             })?;
@@ -5107,7 +5088,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
                     })?;
             let (checked, pages) = load_directory(
                 inode, &directory_bytes, root.transaction_id, keyspace,
-                |key| directory_page_bytes(store, candidate_objects, key),
+                |key| directory_page_bytes(metadata, key),
             )?;
             if checked != *directory {
                 return Err(FileSystemError::CorruptState {
@@ -5129,7 +5110,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
     for entry in &manifest.entries {
         if entry.role == TransactionManifestObjectRole::TransactionExtentMap {
             if let Some(ext_bytes) =
-                recovery_object_bytes(store, candidate_objects, entry.object_key)?
+                metadata.read(entry.object_key)?
             {
                 expected.push(TransactionManifestEntry {
                     role: TransactionManifestObjectRole::TransactionExtentMap,
@@ -5148,7 +5129,7 @@ fn validate_transaction_manifest_matches_loaded_state_with_content(
     // v3+: snapshot catalog entries
     for snapshot in state.snapshots.values() {
         let snap_key = keyspace.transaction_snapshot(root.transaction_id, &snapshot.name);
-        let snap_bytes = recovery_object_bytes(store, candidate_objects, snap_key)?.ok_or(
+        let snap_bytes = metadata.read(snap_key)?.ok_or(
             FileSystemError::CorruptState {
                 reason: "transaction manifest validation expected a missing snapshot catalog entry",
             },
@@ -5213,31 +5194,43 @@ fn find_directory_key(
     None
 }
 
-fn recovery_object_bytes<'a>(
-    store: &LocalObjectStore,
-    candidate_objects: Option<&'a BTreeMap<ObjectKey, Vec<u8>>>,
-    key: ObjectKey,
-) -> Result<Option<Cow<'a, [u8]>>> {
-    match candidate_objects {
-        Some(objects) => Ok(objects.get(&key).map(|bytes| Cow::Borrowed(bytes.as_slice()))),
-        None => Ok(store.get(key)?.map(Cow::Owned)),
+/// Candidate metadata cannot consult a Store for an omitted object.
+#[derive(Clone, Copy)]
+enum MetadataSource<'a> {
+    Candidate(&'a BTreeMap<ObjectKey, Vec<u8>>),
+    RawRecovery(&'a LocalObjectStore),
+}
+
+impl<'a> MetadataSource<'a> {
+    fn read(self, key: ObjectKey) -> Result<Option<Cow<'a, [u8]>>> {
+        match self {
+            Self::Candidate(objects) => Ok(objects.get(&key).map(|bytes| Cow::Borrowed(bytes.as_slice()))),
+            Self::RawRecovery(store) => Ok(store.get(key)?.map(Cow::Owned)),
+        }
+    }
+
+    fn raw_store(self) -> Result<&'a LocalObjectStore> {
+        match self {
+            Self::RawRecovery(store) => Ok(store),
+            Self::Candidate(_) => Err(FileSystemError::CorruptState {
+                reason: "candidate metadata requires an authenticated manifest",
+            }),
+        }
     }
 }
 
 fn directory_page_bytes<'a>(
-    store: &LocalObjectStore,
-    candidate_objects: Option<&'a BTreeMap<ObjectKey, Vec<u8>>>,
+    metadata: MetadataSource<'a>,
     key: ObjectKey,
 ) -> Result<Cow<'a, [u8]>> {
-    recovery_object_bytes(store, candidate_objects, key)?.ok_or(FileSystemError::CorruptState {
+    metadata.read(key)?.ok_or(FileSystemError::CorruptState {
         reason: "directory root references a page absent from the candidate",
     })
 }
 
 fn manifest_namespace_rows(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     entries: &[TransactionManifestEntry],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
 ) -> Result<(BTreeMap<InodeId, (ObjectKey, InodeRecord)>, BTreeMap<InodeId, ObjectKey>)> {
     let mut inode_rows = BTreeMap::new();
     let mut directory_keys = BTreeMap::new();
@@ -5246,7 +5239,7 @@ fn manifest_namespace_rows(
     };
     for entry in entries.iter().filter(|entry| matches!(entry.role,
         TransactionManifestObjectRole::TransactionInode | TransactionManifestObjectRole::TransactionDirectory)) {
-        let bytes = recovery_object_bytes(store, candidate_objects, entry.object_key)?.ok_or(
+        let bytes = metadata.read(entry.object_key)?.ok_or(
             FileSystemError::CorruptState { reason: "transaction manifest references a missing namespace object" },
         )?;
         if checksum64(&bytes) != entry.checksum {
@@ -5268,16 +5261,15 @@ fn manifest_namespace_rows(
 }
 
 fn manifest_snapshot_records(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     entries: &[TransactionManifestEntry],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
 ) -> Result<BTreeMap<Vec<u8>, SnapshotRecord>> {
     let mut snapshots = BTreeMap::new();
     for entry in entries {
         if entry.role != TransactionManifestObjectRole::TransactionSnapshotCatalogEntry {
             continue;
         }
-        let bytes = recovery_object_bytes(store, candidate_objects, entry.object_key)?.ok_or(
+        let bytes = metadata.read(entry.object_key)?.ok_or(
             FileSystemError::CorruptState {
                 reason: "manifest references missing snapshot catalog entry",
             },
@@ -5299,9 +5291,8 @@ fn manifest_snapshot_records(
 }
 
 fn manifest_extent_maps(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     entries: &[TransactionManifestEntry],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     transaction_id: u64,
     inodes: &BTreeMap<InodeId, InodeRecord>,
     keyspace: FilesystemObjectKeyspace,
@@ -5310,7 +5301,7 @@ fn manifest_extent_maps(
     BTreeMap<InodeId, u64>,
 )> {
     crate::transaction_extent_map::load_records(entries, transaction_id, keyspace, inodes, |key| {
-        recovery_object_bytes(store, candidate_objects, key)?
+        metadata.read(key)?
             .map(Cow::into_owned)
             .ok_or(FileSystemError::CorruptState {
                 reason: "transaction manifest references a missing extent map",
@@ -5328,35 +5319,32 @@ struct MaterializedFilesystem {
 }
 
 fn load_state_from_superblock_for_content_inspection(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     superblock: &SuperblockRecord,
     transaction_id: u64,
     manifest_entries: &[TransactionManifestEntry],
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<MaterializedFilesystem> {
     load_state_from_superblock_with_content_validation(
-        store,
+        metadata,
         superblock,
         Some(transaction_id),
-        false,
+        None,
         Some(manifest_entries),
-        candidate_objects,
         keyspace,
     )
 }
 
 fn load_state_from_superblock_with_content_validation(
-    store: &LocalObjectStore,
+    metadata: MetadataSource<'_>,
     superblock: &SuperblockRecord,
     transaction_id: Option<u64>,
-    validate_file_content: bool,
+    content_store: Option<&LocalObjectStore>,
     manifest_entries: Option<&[TransactionManifestEntry]>,
-    candidate_objects: Option<&BTreeMap<ObjectKey, Vec<u8>>>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<MaterializedFilesystem> {
     let (mut manifest_inode_rows, manifest_directory_keys) = manifest_entries
-        .map(|entries| manifest_namespace_rows(store, entries, candidate_objects))
+        .map(|entries| manifest_namespace_rows(metadata, entries))
         .transpose()?
         .map_or((None, None), |(inode_keys, directory_keys)| {
             (Some(inode_keys), Some(directory_keys))
@@ -5365,7 +5353,7 @@ fn load_state_from_superblock_with_content_validation(
     let mut inodes = BTreeMap::new();
     let mut inode_keys = BTreeMap::new();
     let mut directories = BTreeMap::new();
-    let mut candidate_directory_rows = candidate_objects.map(|_| BTreeMap::new());
+    let mut candidate_directory_rows = matches!(metadata, MetadataSource::Candidate(_)).then(BTreeMap::new);
     for (word_idx, word) in superblock.inode_allocation_bitmap.iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -5380,9 +5368,10 @@ fn load_state_from_superblock_with_content_validation(
                 inode_keys.insert(inode_id, key);
                 inode
             } else {
+                let store = metadata.raw_store()?;
                 let key = transaction_id.and_then(|tx| find_inode_key(store, tx, inode_id, keyspace))
                     .unwrap_or_else(|| keyspace.inode(inode_id));
-                let bytes = recovery_object_bytes(store, candidate_objects, key)?.ok_or(
+                let bytes = metadata.read(key)?.ok_or(
                     FileSystemError::CorruptState { reason: "superblock references a missing inode object" },
                 )?;
                 decode_inode(&bytes)?
@@ -5398,19 +5387,19 @@ fn load_state_from_superblock_with_content_validation(
                         reason: "directory inode id is not present in the manifest",
                     })?,
                     None => match transaction_id {
-                        Some(tx) => find_directory_key(store, tx, inode_id, keyspace)
+                        Some(tx) => find_directory_key(metadata.raw_store()?, tx, inode_id, keyspace)
                             .unwrap_or_else(|| keyspace.directory(inode_id)),
                         None => keyspace.directory(inode_id),
                     },
                 };
-                let dir_bytes = recovery_object_bytes(store, candidate_objects, dir_key)?.ok_or(
+                let dir_bytes = metadata.read(dir_key)?.ok_or(
                     FileSystemError::CorruptState {
                         reason: "directory inode is missing its directory object",
                     },
                 )?;
                 let (directory, pages) = load_directory(
                     &inode, &dir_bytes, transaction_id.unwrap_or(inode.metadata_version), keyspace,
-                    |key| directory_page_bytes(store, candidate_objects, key),
+                    |key| directory_page_bytes(metadata, key),
                 )?;
                 if let Some(rows) = candidate_directory_rows.as_mut() {
                     rows.insert(
@@ -5432,16 +5421,15 @@ fn load_state_from_superblock_with_content_validation(
             reason: "transaction manifest contains an unallocated inode object",
         });
     }
-    if validate_file_content {
+    if let Some(store) = content_store {
         validate_loaded_state(store, &inodes, &directories)?;
     } else {
         validate_loaded_namespace_state(&inodes, &directories)?;
     }
     let (extent_maps, last_extent_map_write_tx) = match manifest_entries {
         Some(entries) => manifest_extent_maps(
-            store,
+            metadata,
             entries,
-            candidate_objects,
             transaction_id.ok_or(FileSystemError::CorruptState {
                 reason: "extent-map manifest has no transaction identity",
             })?,
@@ -5454,11 +5442,12 @@ fn load_state_from_superblock_with_content_validation(
     // a later transaction can retain by immutable reference.
     let dirty_extent_maps = extent_maps.keys().copied().collect();
     let mut snapshots = match manifest_entries {
-        Some(entries) => manifest_snapshot_records(store, entries, candidate_objects)?,
+        Some(entries) => manifest_snapshot_records(metadata, entries)?,
         None => BTreeMap::new(),
     };
     if manifest_entries.is_none() {
         if let Some(cg_id) = transaction_id {
+            let store = metadata.raw_store()?;
             // Load current snapshot records from transaction manifest entries.
             let manifest_key = keyspace.transaction_manifest(cg_id);
             if let Some(manifest_bytes) = store.get(manifest_key)? {
@@ -7064,9 +7053,27 @@ mod receipt_validation_tests {
         let second = inodes.next().unwrap();
         let good = pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, first.object_key)
             .unwrap().unwrap();
-        assert_eq!(pool.singleton_metadata_read_probe().unwrap()(first.object_key), Some(good));
+        assert_eq!(pool.singleton_metadata_read_probe().unwrap()(first.object_key).as_deref(), Some(good.as_slice()));
         assert_eq!(load_canonical_committed_state(&fs.store, auth).unwrap().0.inodes.len(),
             2 * TRANSACTION_METADATA_READ_WINDOW + 1);
+        let mut candidate = read_pool_transaction_candidate_objects(pool, &root, auth, keyspace).unwrap();
+        let superblock = decode_candidate_superblock(&root, &candidate.superblock_bytes).unwrap();
+        let omitted = candidate.objects.remove(&first.object_key).unwrap();
+        assert_eq!(omitted, good);
+        assert!(matches!(
+            load_state_from_superblock_for_content_inspection(
+                MetadataSource::Candidate(&candidate.objects),
+                &superblock,
+                root.transaction_id,
+                &candidate.manifest.entries,
+                keyspace,
+            ),
+            Err(FileSystemError::CorruptState {
+                reason: "transaction manifest references a missing namespace object",
+            })
+        ));
+        assert_eq!(pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, first.object_key)
+            .unwrap(), Some(omitted));
         let pool = fs.store.pool_mut();
         pool.put(DeviceIoClass::Metadata, first.object_key, b"other receipted bytes").unwrap();
         pool.raw_primary_store_mut().retire_raw_objects([second.object_key]).unwrap();
@@ -7130,8 +7137,6 @@ mod receipt_validation_tests {
     fn paged_extent_maps_reassemble_exactly_and_reject_mixed_roots() {
         use crate::transaction_extent_map::{encode_storage, object_key};
         use tidefs_extent_map::ExtentMap;
-        let path = temp_dir("extent-map-pieces");
-        let store = make_store(&path);
         let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
         let mut inodes = (*initial_state().inodes).clone();
         let inode = InodeId(7);
@@ -7148,7 +7153,7 @@ mod receipt_validation_tests {
                 object_key: object_key(keyspace,b), checksum: checksum64(b),
             }).collect::<Vec<_>>();
             let objects = entries.iter().zip(rows).map(|(e,b)| (e.object_key,b.clone())).collect();
-            manifest_extent_maps(&store, &entries, Some(&objects), 5, &inodes, keyspace)
+            manifest_extent_maps(MetadataSource::Candidate(&objects), &entries, 5, &inodes, keyspace)
         };
         let rows = |p: &crate::transaction_extent_map::EncodedMap| -> Vec<Vec<u8>> {
             p.pages.iter().chain([&p.root]).cloned().collect()
@@ -7164,15 +7169,12 @@ mod receipt_validation_tests {
         assert!(reopen(next_rows.iter().skip(1).collect()).is_err());
         assert!(reopen(next.pages.iter().chain([&old.root]).collect()).is_err());
         assert!(reopen(next_rows.iter().chain([&next.pages[0]]).collect()).is_err());
-        drop(store); let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]
     fn immutable_extent_map_owner_birth_and_payload_are_bound() {
         use crate::transaction_extent_map::{encode, object_key};
 
-        let path = temp_dir("bound-extent-map-owners");
-        let store = make_store(&path);
         let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
         let tx = 52;
         let mut inodes = (*initial_state().inodes).clone();
@@ -7190,7 +7192,7 @@ mod receipt_validation_tests {
                 .iter()
                 .map(|(entry, bytes)| (entry.object_key, bytes.clone()))
                 .collect();
-            manifest_extent_maps(&store, &entries, Some(&objects), tx, &inodes, keyspace)
+            manifest_extent_maps(MetadataSource::Candidate(&objects), &entries, tx, &inodes, keyspace)
         };
         let exact = encode(file, tx - 3, &map).unwrap();
         assert_eq!(
@@ -7226,8 +7228,6 @@ mod receipt_validation_tests {
         let mut trailing = exact;
         trailing.push(0);
         assert!(decode(&[(entry(&trailing), trailing)]).is_err());
-        drop(store);
-        cleanup(&path);
     }
 
     fn make_chunk_ref(

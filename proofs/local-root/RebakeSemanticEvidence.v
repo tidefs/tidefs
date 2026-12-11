@@ -125,3 +125,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions recheck_requires_exact_coverage.
 Print Assumptions admit_requires_current_capture_and_typed_root_read.
+
+(* The candidate projection can use only the captured metadata. Raw
+   recovery is a separate choice, not a fallback for a missing object. *)
+Inductive metadata_source :=
+| Candidate (checked_objects : nat -> option nat)
+| RawRecovery (raw_objects : nat -> option nat).
+
+Definition metadata_at source key :=
+  match source with Candidate objects | RawRecovery objects => objects key end.
+
+Theorem candidate_missing_metadata_stays_missing checked_objects key :
+  checked_objects key = None -> metadata_at (Candidate checked_objects) key = None.
+Proof. exact (fun missing => missing). Qed.
+
+Print Assumptions candidate_missing_metadata_stays_missing.

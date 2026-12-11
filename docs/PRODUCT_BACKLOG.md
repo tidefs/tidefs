@@ -9225,9 +9225,15 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
-**Taken — snajpagent, candidate-only signed metadata recovery.** Remove
-the Store handle from signed metadata projection when checked candidate
-bytes are already available. Keep acquisition and content checks unchanged.
+**Signed metadata projection uses only the checked candidate.** The
+filesystem decoder no longer receives a Store as a metadata source when
+it has captured objects. A Linux raw-member test omitted an inode object
+from an authenticated candidate while leaving its exact receipt and bytes
+readable from the Pool. Projection refused the omission. The signed serial
+rebake reopen test passed. The wider recovery filter reported 44 passes
+and the same two failures on both builds: two-Store quorum startup and
+older-root retention after newer content loses authority. Metadata
+acquisition, content verification, and publication are unchanged.
 
 **Bounded signed rebake selection, private Linux trial.** The signed
 validator carried 11 checked payload and receipt pairs into the current
