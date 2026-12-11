@@ -32737,6 +32737,21 @@ userspace-assisted native I/O. Scope: the ordinary native writer and its
 ublk-to-native workload. Standalone ublk and mounted FUSE reclaim are
 separate backlog work.
 
+The offline `a2f11b59b` package passed mounted ext4 journal recovery,
+four successive flushed overwrites, checkpoint handoff, selector-prefix
+recovery, witness write-error fencing, and the 12 read-only/custody
+profiles. Its package manifest SHA-256 is
+`962074d2b7855c73f36205f1577a05ab67596b5bc554d36b2756d7033fbca386`.
+The separately hashed saturation fixture used a 64 MiB raw member and
+an 8 MiB ordinary volume with a fixed one-block overwrite working set.
+The same native attachment acknowledged and flushed 906 writes, then
+returned `ENOSPC`. A retry left the entire member unchanged. Native
+verified all 2,048 blocks before a VM cut, and a fresh named ublk boot
+verified every block again. This is safe refusal, not write availability:
+native admission caps the genesis append below the Store seal threshold
+and does not publish an inventory rollover. Saturation manifest SHA-256:
+`a7d3ed862557024cea7f10944935321576876c62da2cb6c1eae4c9747dae6447`.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded

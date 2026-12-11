@@ -93,6 +93,16 @@ rejects backing writes during the explicit checkpoint, checks that the
 kernel writer fences, then kills QEMU. The unchanged pending prefix must
 replay through ublk on the next boot and verify the whole volume.
 
+## Ordinary native write saturation
+
+`--profile ordinary-native-space-cut` reproduces the bounded writer's
+append limit on a 64 MiB raw member. The workload repeatedly overwrites
+one block through native block, flushing each successful write. After the
+first `ENOSPC`, it retries and compares the full member digest. It checks
+every block live, kills QEMU, and checks every block again through named
+ublk on the same member. The current write limit is a product gap, not an
+acceptance target or performance measurement.
+
 ## Mounted ext4 on native block
 
 For an ordinary named raw Pool volume, run `--profile ordinary-ext4-cut

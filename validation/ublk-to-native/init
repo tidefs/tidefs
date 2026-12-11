@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-space-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -118,7 +118,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         done
         for command in "$@"; do
             case "$command" in
-                ext4_seed|ext4_recover) "$command" /dev/ublkb0;;
+                ext4_seed|ext4_recover|ordinary_full_recover) "$command" /dev/ublkb0;;
                 *) indexed-cost "$command" /dev/ublkb0;;
             esac
         done
@@ -143,7 +143,13 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         ext4-files verify /mnt
         $bb umount /mnt
     }
+    ordinary_full_recover() {
+        acknowledged=$($bb sed -n 's/.* tidefs_m3b_ordinary_acked=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+        indexed-cost ordinary-verify-full "$1" "$acknowledged"
+        echo "M3B:ordinary-safe-handback-acked=$acknowledged"
+    }
     case "$mode" in
+    ordinary-native-space-reopen) ublk_check ordinary_full_recover; exit 0;;
     ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
     ordinary-ext4-cut)
         tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
@@ -261,6 +267,17 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         echo M3B:ordinary-native-write-refused-read-only
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
+        if [ "$mode" = ordinary-native-space-cut ]; then
+            indexed-cost ordinary-fill /dev/tidefs >/full
+            $bb cat /full
+            acknowledged=$($bb sed -n 's/^M3B:ordinary-full-acked=//p' /full)
+            before=$($bb sha256sum /dev/vda)
+            indexed-cost ordinary-retry-full /dev/tidefs "$acknowledged"
+            [ "$("$bb" sha256sum /dev/vda)" = "$before" ]
+            indexed-cost ordinary-verify-full /dev/tidefs "$acknowledged"
+            echo M3B:ordinary-space-refused-without-media-change
+            while :; do $bb sleep 60; done
+        fi
         if [ "$mode" = ordinary-native-write-repeat-cut ]; then
             indexed-cost ordinary-overwrite-repeat /dev/tidefs
             indexed-cost ordinary-verify-repeated /dev/tidefs

@@ -180,7 +180,15 @@ static int promotion(const char *mode, const char *path)
 /* Put patterns in several ordinary 1 MiB leaves, not only in the first.
  * A multi-block allocation is overwritten in the middle; its retained
  * suffix must read at the original nonzero payload offset. */
-static int ordinary(const char *mode, const char *path)
+#define ORDINARY_FILL_LIMIT 2048
+#define ORDINARY_FILL_BLOCK 770
+
+static unsigned char ordinary_fill_value(unsigned writes)
+{
+    return (writes - 1) % 253 + 1;
+}
+
+static int ordinary(const char *mode, const char *path, unsigned acknowledged)
 {
     const int seed = !strcmp(mode, "ordinary-seed");
     const int empty = !strcmp(mode, "ordinary-empty");
@@ -188,8 +196,11 @@ static int ordinary(const char *mode, const char *path)
     const int repeat = !strcmp(mode, "ordinary-overwrite-repeat");
     const int repeated = !strcmp(mode, "ordinary-verify-repeated");
     const int written = !strcmp(mode, "ordinary-verify-written") || repeated;
+    const int fill = !strcmp(mode, "ordinary-fill");
+    const int retry = !strcmp(mode, "ordinary-retry-full");
+    if ((!strcmp(mode, "ordinary-verify-full") || retry) != (acknowledged != 0)) return 2;
     uint64_t bytes;
-    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat ? O_RDWR : O_RDONLY;
+    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat || fill || retry ? O_RDWR : O_RDONLY;
     int fd = open(path, access | O_DIRECT | O_CLOEXEC);
     if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != (empty ? 2 * CAPACITY : CAPACITY))
         fail("ordinary open/size");
@@ -201,6 +212,23 @@ static int ordinary(const char *mode, const char *path)
         put(fd, 769, 0x60);
         put(fd, 2047, 0x73);
         if (fdatasync(fd)) fail("ordinary fdatasync");
+    } else if (fill || retry) {
+        unsigned start = retry ? acknowledged : 0;
+        unsigned stop = retry ? acknowledged + 1 : ORDINARY_FILL_LIMIT;
+        for (unsigned i = start; i < stop; i++) {
+            memset(expected, ordinary_fill_value(i + 1), BLOCK);
+            ssize_t n = pwrite(fd, expected, BLOCK, (off_t)ORDINARY_FILL_BLOCK * BLOCK);
+            if (i && n == -1 && errno == ENOSPC) {
+                if (fdatasync(fd)) fail("ordinary full device flush");
+                printf("M3B:ordinary-%s-acked=%u\n", retry ? "retry-full" : "full", i);
+                return close(fd) ? 1 : 0;
+            }
+            if (n != BLOCK) fail("ordinary fill pwrite");
+            if (retry) { fputs("ordinary retry unexpectedly wrote data\n", stderr); return 1; }
+            if (fdatasync(fd)) fail("ordinary fill sync");
+        }
+        fputs("ordinary fill reached the workload bound without ENOSPC\n", stderr);
+        return 1;
     } else if (overwrite || repeat) {
         put(fd, 770, 0x9a);
         if (fdatasync(fd)) fail("ordinary native fdatasync");
@@ -217,6 +245,7 @@ static int ordinary(const char *mode, const char *path)
             unsigned value = 0;
             if (!empty) {
                 if (b % 4 == 0 && b / 4 < 20) value = b / 4 + 1;
+                else if (acknowledged && b == ORDINARY_FILL_BLOCK) value = ordinary_fill_value(acknowledged);
                 else if (written && b == 770) value = repeated ? 0xb7 : 0x9a;
                 else if (repeated && b == 771) value = 0x86;
                 else if (repeated && b == 1539) value = 0xcd;
@@ -342,7 +371,15 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-overwrite") ||
                       !strcmp(argv[1], "ordinary-verify-written") ||
                       !strcmp(argv[1], "ordinary-overwrite-repeat") ||
-                      !strcmp(argv[1], "ordinary-verify-repeated"))) return ordinary(argv[1], argv[2]);
+                      !strcmp(argv[1], "ordinary-verify-repeated") ||
+                      !strcmp(argv[1], "ordinary-fill"))) return ordinary(argv[1], argv[2], 0);
+    if (argc == 4 && (!strcmp(argv[1], "ordinary-verify-full") ||
+                      !strcmp(argv[1], "ordinary-retry-full"))) {
+        char *end;
+        unsigned long acknowledged = strtoul(argv[3], &end, 10);
+        if (*end || acknowledged < 1 || acknowledged >= ORDINARY_FILL_LIMIT) return 2;
+        return ordinary(argv[1], argv[2], (unsigned)acknowledged);
+    }
     if (argc == 3 && !strncmp(argv[1], "height-", 7)) return height(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
