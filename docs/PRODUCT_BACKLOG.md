@@ -9396,14 +9396,25 @@ consumed up to it. Keep the existing serial reader. This was not an
 OpenZFS comparison. Larger-slice run log SHA-256:
 `542dd8cef73a71664d1bb5e628fffb909331bcb28daca7416a0667c158c6487d`.
 
-**Taken — session eight, reuse planner checks within one receipt decode.**
-The strict singleton source-prefix profile spends time decoding placement
-receipts. Keep the planner seal, authenticated target order, width, and
-structural checks. Test a borrowed validation path that does not allocate
-an unused placement decision or reverify the same decoded receipt within
-that observation. Later observations still reread and verify the member;
-recovery and publication keep their existing error boundaries. This does
-not change receipt bytes, reclaim scheduling, or placement selection.
+**Check planner replay once per decoded placement receipt.** The decoder
+still checks the seal, policy width, ordered targets and placement bindings.
+It no longer creates a placement decision just to discard it or rechecks
+those same fields in the strict wrapper. Later observations still reread
+and verify the member. Receipt bytes, publication and recovery are unchanged.
+The model checks preservation of target order and reuse of the check on the
+same immutable receipt. The raw-member test refuses a damaged replay seal
+and an outer receipt that disagrees with a valid replay subject.
+
+The 1,024-file default FUSE bracket showed no elapsed improvement:
+29.48 s control and 29.97 s candidate through the last directory sync
+(medians of three runs). A separate profile measured about 1.74 s versus
+1.07 s of sampled owner CPU inside strict receipt decoding, not less total
+owner CPU. Every immediate owner kill recovered all 1,064 paths and data on
+both exact passes after a fresh mount. This is not a full-archive or OpenZFS
+parity result. Bracket log SHA-256:
+`d6fbe7417b1c81089ab20617436d9719a8ad9cdfeb640624ed216ed2e2b9efd4`.
+Profile log SHA-256:
+`de4a60144d3dd17e55685059cc90091911dc7e92622a46513cdc4dec4430fd86`.
 
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)

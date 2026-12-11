@@ -836,12 +836,8 @@ impl PlacementReplayReceipt {
         self.targets.iter().map(|target| target.device_id).collect()
     }
 
-    /// Rebuild a placement decision from receipt authority.
-    ///
-    /// This consumes only persisted receipt fields: it verifies the seal and
-    /// policy width, then returns the recorded target order without consulting
-    /// any current topology inventory.
-    pub fn replay_decision(&self) -> Result<PlacementDecision, PlacementReplayError> {
+    /// Verify the persisted seal and policy width without allocating a placement decision.
+    pub fn validate_replay(&self) -> Result<(), PlacementReplayError> {
         if !self.verify_seal() {
             return Err(PlacementReplayError::SealMismatch);
         }
@@ -851,9 +847,16 @@ impl PlacementReplayReceipt {
             return Err(PlacementReplayError::TargetWidthMismatch { expected, actual });
         }
 
+        Ok(())
+    }
+
+    /// Rebuild a placement decision from receipt authority without consulting
+    /// current topology inventory.
+    pub fn replay_decision(&self) -> Result<PlacementDecision, PlacementReplayError> {
+        self.validate_replay()?;
         Ok(PlacementDecision::new(
             self.device_targets(),
-            expected,
+            self.policy.total_shards(),
             self.failure_domain_separation,
             self.deterministic_seed,
             self.object_id,
@@ -2162,10 +2165,15 @@ mod tests {
         receipt.targets[0].device_id ^= 0x55;
 
         assert!(!receipt.verify_seal());
-        assert!(matches!(
-            receipt.replay_decision(),
-            Err(PlacementReplayError::SealMismatch)
-        ));
+        assert_eq!(receipt.validate_replay(), Err(PlacementReplayError::SealMismatch));
+        assert_eq!(receipt.replay_decision(), Err(PlacementReplayError::SealMismatch));
+
+        receipt.targets.pop().unwrap();
+        assert_eq!(receipt.validate_replay(), Err(PlacementReplayError::SealMismatch));
+        receipt.seal = receipt.compute_seal();
+        let error = PlacementReplayError::TargetWidthMismatch { expected: 2, actual: 1 };
+        assert_eq!(receipt.validate_replay(), Err(error.clone()));
+        assert_eq!(receipt.replay_decision(), Err(error));
     }
 
     // -- Failure-domain separation ---------------------------------

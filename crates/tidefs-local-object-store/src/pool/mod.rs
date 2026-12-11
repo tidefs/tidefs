@@ -1440,7 +1440,7 @@ fn decode_planner_replay_receipt(cursor: &mut ReceiptCursor<'_>) -> Option<Place
         });
     }
     let seal = cursor.array()?;
-    let receipt = PlacementReplayReceipt {
+    Some(PlacementReplayReceipt {
         object_id,
         placement_key,
         size_hint_bytes,
@@ -1452,9 +1452,7 @@ fn decode_planner_replay_receipt(cursor: &mut ReceiptCursor<'_>) -> Option<Place
         failure_domain_separation,
         targets,
         seal,
-    };
-    receipt.replay_decision().ok()?;
-    Some(receipt)
+    })
 }
 
 const fn replay_shard_role_as_u8(role: PlacementReplayShardRole) -> u8 {
@@ -1501,10 +1499,7 @@ fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
     {
         return false;
     }
-    let Ok(decision) = replay_receipt.replay_decision() else {
-        return false;
-    };
-    if decision.device_targets.len() != receipt.targets.len() {
+    if replay_receipt.validate_replay().is_err() {
         return false;
     }
     let mut replay_device_ids = BTreeSet::new();
@@ -1515,7 +1510,6 @@ fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
             || replay_target.shard_index != target.shard_index
             || placement_role_from_replay(replay_target.shard_role) != target.role
             || replay_target.device_id != placement_target_device_id(target)
-            || decision.device_targets[idx] != placement_target_device_id(target)
             || !replay_device_ids.insert(replay_target.device_id)
             || (replay_receipt.failure_domain_separation
                 && !replay_failure_domains.insert(replay_target.failure_domain_key))
@@ -1648,9 +1642,8 @@ fn decode_strict_receipt(raw: &[u8], key: ObjectKey) -> Result<PlacementReceipt>
                 "strict read requires nonzero placement receipt epoch and generation",
         });
     }
-    if receipt.planner_replay_receipt.is_none()
-        || !planner_replay_receipt_matches_receipt(&receipt)
-    {
+    // Decode verified any planner replay authority present in this wire.
+    if receipt.planner_replay_receipt.is_none() {
         return Err(StoreError::InvalidOptions {
             reason: "strict read requires matching planner replay authority",
         });
@@ -21692,6 +21685,43 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(reread(&pool).unwrap_err().to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn strict_single_raw_decode_rejects_bad_replay_seal_and_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            single_regular_file_pool_config(dir.path()),
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        ).unwrap();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"strict singleton borrowed receipt validation");
+        let receipt_key = placement_receipt_object_key(key);
+        let payload = b"exact checked bytes";
+        let (_, receipt) = pool.put_with_receipt(class, key, payload).unwrap();
+        assert!(pool.devices[0].has_single_raw_receipt_slot());
+        let wire = pool.devices[0].get(receipt_key).unwrap().unwrap();
+        assert_eq!(PlacementReceipt::decode(&wire), Some(receipt.clone()));
+
+        let mut bad_seal = wire.clone();
+        *bad_seal.last_mut().unwrap() ^= 1;
+        let mut bad_subject = receipt.clone();
+        bad_subject.epoch += 1;
+        assert!(bad_subject.planner_replay_receipt.as_ref().unwrap().verify_seal());
+        for bad_wire in [bad_seal, bad_subject.encode().unwrap()] {
+            pool.devices[0].put_pool_internal(receipt_key, &bad_wire).unwrap();
+            pool.sync_all().unwrap();
+            assert_eq!(pool.devices[0].get(receipt_key).unwrap().unwrap(), bad_wire);
+            assert_invalid_options_reason_contains(
+                pool.get_with_current_receipt(class, key),
+                "strict read found a corrupt or unverifiable placement receipt",
+            );
+        }
+        pool.devices[0].put_pool_internal(receipt_key, &wire).unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap(),
+            Some((payload.to_vec(), receipt)));
     }
 
     #[test]
