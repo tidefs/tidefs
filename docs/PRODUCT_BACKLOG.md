@@ -25635,12 +25635,30 @@ p95 with 160 flushes. All six arms reopened exact. The two rounds do not
 isolate a candidate latency change. Neither TideFS build reached OpenZFS
 parity, and the timed xfstests gate is not qualified for this candidate.
 
-**Taken — live-packs delivery agent, detached pin during named overwrites.**
-The production named-retirement path is already on `master`. Check whether
-an open, older volume view prevents unrelated overwrite retirement under the
-same mounted singleton owner. Protect the exact held graph and keep its
-nomination evidence; exercise live pressure, and test cold recovery on the
-same member. No new inventory encoding, mirror scope, or timed parity claim.
+**Ordinary mounted singleton overwrites with an older volume reader.**
+An older scrub could prevent all named overwrite retirement: the 16 MiB
+Linux control on `dac7a047e` hit `ENOSPC` before a new allocation. The Pool
+now keeps the exact held keys and puts their outstanding retirement work
+on the existing durable release cursor before selecting an inventory that
+discards the old nomination history. It can retire unrelated keys while
+the scrub runs. Oversized scans and detached pins on standalone or mirror
+owners remain conservative. No on-disk format change.
+
+On Linux `7.0.0-44-generic`, `182eff01d` passed both
+`--mixed-sustained short --mixed-sustained-pinned resume` and `cut`.
+Both runs used the original ublk and FUSE descriptors for 12,288 synced
+block overwrites and 1,536 synced file overwrites. The original ublk
+descriptor allocated and read back a previously unwritten block at write
+8,192, before the scrub resumed. The `resume` run then verified all 32
+pinned payloads. The `cut` run instead held the scrub through guest loss.
+Fresh boots in both runs verified live data, the clone, and the file and
+volume snapshots exactly. This demonstrates capacity reuse on the fixed
+member, not the physical address of that allocation. The existing
+release-scrub and ordinary shared-ublk power cuts also passed. Rocq checked
+the hold and selector-ordering rules in `PoolCheckpointRetention`; the
+running code still relies on receipt verification and durable barriers.
+This does not qualify throughput, p95, timed xfstests, or physical power
+loss.
 
 **Ordinary named-volume overwrites and Pool-owned retirement.** Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
