@@ -293,8 +293,7 @@ impl PolymorphicExtentMap {
         self.promote_to_btree(&existing)
     }
 
-    /// Defragment the extent map by merging adjacent extents with the same
-    /// locator and contiguous logical ranges.
+    /// Defragment the extent map without changing the metadata at any offset.
     ///
     /// Returns (extents_before, extents_after) so callers can compute the
     /// fragmentation reduction.
@@ -306,7 +305,6 @@ impl PolymorphicExtentMap {
 
         let entries = self.collect_entries();
 
-        // Merge adjacent extents with the same locator and kind.
         let merged = Self::merge_adjacent_extents(&entries);
 
         let after = merged.len() as u64;
@@ -334,9 +332,7 @@ impl PolymorphicExtentMap {
         (before, self.entry_count())
     }
 
-    /// Merge adjacent extents with the same locator and extent kind,
-    /// where the next extent's logical offset equals the previous extent's
-    /// end offset.
+    /// Merge adjacent extents with identical stored metadata.
     fn merge_adjacent_extents(
         entries: &[tidefs_types_extent_map_core::ExtentMapEntryV2],
     ) -> Vec<tidefs_types_extent_map_core::ExtentMapEntryV2> {
@@ -347,11 +343,7 @@ impl PolymorphicExtentMap {
         merged.push(entries[0].clone());
         for entry in &entries[1..] {
             let last = merged.last_mut().unwrap();
-            if last.locator_id == entry.locator_id
-                && last.extent_kind == entry.extent_kind
-                && last.end_offset() == entry.logical_offset
-                && last.checksum == entry.checksum
-            {
+            if last.can_coalesce_with(entry) {
                 last.length += entry.length;
             } else {
                 merged.push(entry.clone());

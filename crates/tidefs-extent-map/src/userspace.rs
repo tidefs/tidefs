@@ -831,12 +831,7 @@ impl ExtentMapOps for InlineExtentMap {
                 if e.logical_offset < prev_range.end {
                     return Err(ExtentMapError::OverlappingExtent);
                 }
-                if e.logical_offset == prev_range.end
-                    && e.extent_type() == prev.extent_type()
-                    && e.locator_id == prev.locator_id
-                    && e.checksum == prev.checksum
-                {
-                    // Adjacent entries of same type, locator, and checksum should have been merged.
+                if prev.can_coalesce_with(e) {
                     return Err(ExtentMapError::Corrupt);
                 }
             }
@@ -992,7 +987,7 @@ fn debug_assert_extent_invariants(entries: &[ExtentMapEntryV2]) {
     }
 }
 
-/// Merge adjacent entries of the same type, locator, and checksum.
+/// Join adjacent extents with identical stored metadata.
 fn merge_adjacent(entries: Vec<ExtentMapEntryV2>) -> Vec<ExtentMapEntryV2> {
     if entries.is_empty() {
         return entries;
@@ -1003,11 +998,7 @@ fn merge_adjacent(entries: Vec<ExtentMapEntryV2>) -> Vec<ExtentMapEntryV2> {
 
     for entry in entries.into_iter().skip(1) {
         let last = result.last_mut().unwrap();
-        if last.end_offset() == entry.logical_offset
-            && last.extent_type() == entry.extent_type()
-            && last.locator_id == entry.locator_id
-            && last.checksum == entry.checksum
-        {
+        if last.can_coalesce_with(&entry) {
             // Merge: extend the last entry.
             last.length += entry.length;
         } else {

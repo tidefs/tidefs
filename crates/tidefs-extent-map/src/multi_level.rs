@@ -271,11 +271,7 @@ impl MultiLevelBTreeExtentMap {
         result.push(entries[0].clone());
         for e in &entries[1..] {
             let last = result.last_mut().unwrap();
-            if last.end_offset() == e.logical_offset
-                && last.extent_type() == e.extent_type()
-                && last.locator_id == e.locator_id
-                && last.checksum == e.checksum
-            {
+            if last.can_coalesce_with(e) {
                 last.length += e.length;
             } else {
                 result.push(e.clone());
@@ -796,23 +792,17 @@ impl ExtentMapOps for MultiLevelBTreeExtentMap {
         // Check sorted, non-overlapping, no zero-length.
         let mut entry_count = 0u64;
         let mut computed_alloc = 0u64;
-        let mut previous: Option<(u64, ExtentType, LocatorId, [u8; 32])> = None;
+        let mut previous: Option<&ExtentMapEntryV2> = None;
 
         for (_, e) in self.tree.range_scan(..) {
-            if e.length == 0 {
+            if e.length == 0 || e.logical_offset.checked_add(e.length).is_none() {
                 return Err(ExtentMapError::InvalidRange);
             }
-            if let Some((prev_end, prev_type, prev_locator, prev_checksum)) = previous {
-                if e.logical_offset < prev_end {
+            if let Some(prev) = previous {
+                if e.logical_offset < prev.end_offset() {
                     return Err(ExtentMapError::OverlappingExtent);
                 }
-                if e.logical_offset == prev_end
-                    && e.extent_type() == prev_type
-                    && e.locator_id == prev_locator
-                    && e.checksum == prev_checksum
-                {
-                    // Adjacent entries of same type, locator, and checksum
-                    // should have been merged.
+                if prev.can_coalesce_with(e) {
                     return Err(ExtentMapError::Corrupt);
                 }
             }
@@ -836,7 +826,7 @@ impl ExtentMapOps for MultiLevelBTreeExtentMap {
             }
 
             entry_count += 1;
-            previous = Some((e.end_offset(), e.extent_type(), e.locator_id, e.checksum));
+            previous = Some(e);
         }
 
         // Check header stats consistency.

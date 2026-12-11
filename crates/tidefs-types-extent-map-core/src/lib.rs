@@ -293,6 +293,20 @@ impl ExtentMapEntryV2 {
         }
     }
 
+    /// Adjacent entries may share one row only if the stored metadata of
+    /// every byte survives. In particular, FIEMAP's data class does not
+    /// distinguish pending from finalized data, or name the allocation birth.
+    #[must_use]
+    pub fn can_coalesce_with(&self, next: &Self) -> bool {
+        self.logical_offset.checked_add(self.length) == Some(next.logical_offset)
+            && self.extent_kind == next.extent_kind
+            && self.birth_commit_group == next.birth_commit_group
+            && self.locator_id == next.locator_id
+            && self.flags == next.flags
+            && self.checksum == next.checksum
+            && self.reserved == next.reserved
+    }
+
     #[must_use]
     pub const fn byte_range(&self) -> core::ops::Range<u64> {
         self.logical_offset..self.logical_offset + self.length

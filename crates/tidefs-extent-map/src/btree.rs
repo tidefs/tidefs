@@ -20,7 +20,7 @@
 
 use tidefs_btree::{BPlusTree, RebuildFromSortedIterError};
 use tidefs_types_extent_map_core::{
-    ExtentMapEntryV2, ExtentMapError, ExtentMapOps, ExtentMapV2, ExtentType, FiemapExtent,
+    ExtentMapEntryV2, ExtentMapError, ExtentMapOps, ExtentMapV2, FiemapExtent,
     FreedExtent, LocatorId, EXTENT_MAP_LEAF_ENTRIES_ESTIMATE,
 };
 
@@ -294,11 +294,7 @@ impl BTreeExtentMap {
         result.push(entries[0].clone());
         for e in &entries[1..] {
             let last = result.last_mut().unwrap();
-            if last.end_offset() == e.logical_offset
-                && last.extent_type() == e.extent_type()
-                && last.locator_id == e.locator_id
-                && last.checksum == e.checksum
-            {
+            if last.can_coalesce_with(e) {
                 last.length += e.length;
             } else {
                 result.push(e.clone());
@@ -817,7 +813,7 @@ impl ExtentMapOps for BTreeExtentMap {
         // Check sorted, non-overlapping, no zero-length.
         let mut actual_count = 0u64;
         let mut expected_alloc = 0u64;
-        let mut previous: Option<(u64, ExtentType, LocatorId, [u8; 32])> = None;
+        let mut previous: Option<&ExtentMapEntryV2> = None;
 
         for (_, e) in self.tree.range_scan(..) {
             if e.length == 0 {
@@ -828,17 +824,11 @@ impl ExtentMapOps for BTreeExtentMap {
                 .checked_add(e.length)
                 .ok_or(ExtentMapError::Corrupt)?;
 
-            if let Some((prev_end, prev_type, prev_locator, prev_checksum)) = previous {
-                if e.logical_offset < prev_end {
+            if let Some(prev) = previous {
+                if e.logical_offset < prev.end_offset() {
                     return Err(ExtentMapError::OverlappingExtent);
                 }
-                if e.logical_offset == prev_end
-                    && e.extent_type() == prev_type
-                    && e.locator_id == prev_locator
-                    && e.checksum == prev_checksum
-                {
-                    // Adjacent entries of same type, locator, and checksum
-                    // should have been merged.
+                if prev.can_coalesce_with(e) {
                     return Err(ExtentMapError::Corrupt);
                 }
             }
@@ -862,7 +852,7 @@ impl ExtentMapOps for BTreeExtentMap {
             }
 
             actual_count = actual_count.checked_add(1).ok_or(ExtentMapError::Corrupt)?;
-            previous = Some((entry_end, e.extent_type(), e.locator_id, e.checksum));
+            previous = Some(e);
         }
 
         if self.header.entry_count != actual_count {
