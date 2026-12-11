@@ -25599,15 +25599,24 @@ it does not fund control records at the third refill. Local handoff:
 (base `d96f6853a`, SHA-256
 `9b7f7f6aa06022389c82ffd4b280183223e7b5ae05e5dd1057006a77830ab784`).
 
-**Taken — session three, keep raw inventory staging after replacement.**
-On a complete raw singleton, test whether an append window can leave an
-aligned landing range for the following inventory, using bytes released by
-superseding the old inventory only after both selector writes verify. Do
-not reduce the recovery reserve or spend the staged range as append credit.
-Keep the current wire format and exact predecessor reads. This is Store
-placement only; session five retains mounted demand, admission and retry.
-Compare the ordinary 256 MiB Strict and Writeback six-copy path and check
-cold recovery. A one-write improvement will not qualify sustained reuse.
+**Not shipped — setting aside one inventory lane did not fund a refill.**
+The `f8f353ede` control and the private Store trial both wrote 257,687,552
+bytes and 61 complete files on the first fill of fresh 256 MiB Linux loop
+members, in Strict and Writeback FUSE. The second fill stopped at 3,145,728
+bytes on the control and 2,752,512 bytes on the trial; both profiles still
+had no complete file and 72 `ENOSPC` errors in each arm. Neither arm reached
+the cold recovery phase.
+
+The trial left a 385,024-byte landing range for another inventory by
+shortening the first selected append window from 11,636,736 to 11,251,712
+bytes. The first inventory required 253,952 aligned bytes and the unchanged
+plan copied 144 frames. The reserve, selectors and predecessor checks did
+not change. No following retirement plan used the saved range in these
+runs. A place to write the next inventory is not space for its live copies
+or a usable next append. Do not retry by just shaving the first window.
+Handoff: `linux-following-inventory-lane.tar.gz` in the December 11
+raw-release directory (SHA-256
+`52a13398bf3d3b188e59dafc0e7bc078001301e3b4d029f87f6e99717b8b47d7`).
 
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
