@@ -9977,6 +9977,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, distinguish serial rebake publication refusals.**
+Return the owner's decision and preserve final-read credit only when it was
+not charged. Keep staged evidence and mounted admission unchanged.
+
 **Serial rebake reserves the final typed-root read.** The publisher
 requires enough positioned reads and framed bytes for both receipts and
 the root body. On Linux, one request short or one byte short refused
