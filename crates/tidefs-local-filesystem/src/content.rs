@@ -3107,27 +3107,35 @@ impl PreparedFileChunks {
         Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
     }
 
-    pub(crate) fn encode_crossing(
+    pub(crate) fn encode_pair<'a>(
         record: &InodeRecord,
         predecessor: CapturedChunkPredecessor,
         right: CapturedChunkPredecessor,
-        offset: u64,
-        patch: &[u8],
+        mut extents: impl Iterator<Item = (u64, &'a [u8])>,
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
+        let Some((offset, patch)) = extents.next() else { return Ok(None); };
         let start = (offset % grain as u64) as usize;
-        let (first, rest) = patch.split_at(patch.len().min(grain - start));
-        if rest.is_empty() {
-            return Ok(None);
-        }
+        let (first, right_start, rest) = if let Some((right_offset, right_patch)) = extents.next() {
+            if extents.next().is_some() {
+                return Ok(None);
+            }
+            (patch, (right_offset % grain as u64) as usize, right_patch)
+        } else {
+            let (first, rest) = patch.split_at(patch.len().min(grain - start));
+            if rest.is_empty() {
+                return Ok(None);
+            }
+            (first, 0, rest)
+        };
         let mut prepared = Self {
             batch: Vec::new(), descriptors: Vec::new(), zero_chunks: Vec::new(),
             predecessors: None,
             retained_manifest: None,
         };
         let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
-        let Some(right_proof) = prepared.push_partial_chunk(record, right, 0, rest, policy)? else { return Ok(None); };
+        let Some(right_proof) = prepared.push_partial_chunk(record, right, right_start, rest, policy)? else { return Ok(None); };
         prepared.predecessors = Some((proof, Some(right_proof)));
         Ok(Some(prepared))
     }
@@ -3997,6 +4005,12 @@ pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64
     (start % grain != 0 || end < right_end).then_some(index)
 }
 
+pub(crate) fn partial_adjacent_chunks(grain: u32, eof: u64, next: u64, first: (u64, usize), second: (u64, usize)) -> Option<u64> {
+    let left = partial_existing_chunk(grain, eof, next, std::iter::once(first))?;
+    let right = partial_existing_chunk(grain, eof, next, std::iter::once(second))?;
+    (right.checked_sub(left) == Some(1) && first.0.checked_add(first.1 as u64)? < second.0).then_some(left)
+}
+
 pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, len: usize) -> bool {
     let grain = u64::from(grain);
     let Some(base) = index.checked_mul(grain) else { return false; };
@@ -4061,6 +4075,12 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                     partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                         == Some(first.index)
                         && right.index == first.index + 1
+                        && matches_live(first) && matches_live(right)
+                }
+                (Some((first, Some(right))), [left_patch, right_patch]) => {
+                    partial_adjacent_chunks(grain, predecessor.file_size, size,
+                        (left_patch.offset, left_patch.bytes.len()), (right_patch.offset, right_patch.bytes.len()),
+                    ) == Some(first.index) && right.index == first.index + 1
                         && matches_live(first) && matches_live(right)
                 }
                 (Some(_), _) => false,
