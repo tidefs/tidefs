@@ -6669,10 +6669,13 @@ shutdown also waited in a separate test. Exact frame damage made `pread`
 return `EIO` without changing the image. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PROVIDER-READ.md).
 No product runtime change.
 
-**Taken — snajpagent, mounted append read versus checkpoint selection:**
-hold the existing private provider read across ordinary mounted allocator
-pressure and verify the raw selector before and after terminal release.
-This does not change the refill planner, format, or checkpoint policy.
+**Mounted append pin versus reclaim checkpoint, private:** on a 64 MiB
+singleton, FUSE wrote and retired 40 MiB while a provider read was held.
+Ordinary append sealing completed, but the reclaim checkpoint was not
+selected until the exact read returned. A matched unpinned control
+selected the same checkpoint geometry; both cold reopens were exact.
+See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PIN-CHECKPOINT.md).
+No runtime or allocation-policy change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
