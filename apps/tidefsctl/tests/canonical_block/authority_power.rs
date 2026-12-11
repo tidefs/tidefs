@@ -45,6 +45,52 @@ fn allocation_reused(g: u64, member: &[u8], sources: &[usize]) -> Option<(usize,
     })
 }
 
+fn read_only_after_reuse(f: &Fixture, g: u64, digest: &str, pack: &Path, expected: &[u8]) {
+    let command = |root: &str, with_pack: bool| {
+        let mut cmd = export_command(&f.member, VOL, g, None);
+        cmd.args(["--read-only", "--expected-root-digest", root]);
+        if with_pack {
+            cmd.arg("--authoritative-pack-dir").arg(&f.tier);
+        }
+        cmd
+    };
+    let before = fs::read(&f.member).unwrap();
+    let sealed = fs::read(pack).unwrap();
+    let meta = fs::metadata(pack).unwrap();
+    expect_refused(command(digest, false), "UnsupportedBacking");
+    expect_refused(command(&"00".repeat(32), true), "RootDigestMismatch");
+    let withheld = pack.with_extension("withheld");
+    fs::rename(pack, &withheld).unwrap();
+    expect_refused(command(digest, true), "No such file or directory");
+    assert!(!pack.exists());
+    fs::rename(withheld, pack).unwrap();
+
+    // Independently hold both shared locks while the real device opens.
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let (srv, device, sys) = wait_for_device(Server(command(digest, true).spawn().unwrap()), false);
+    drop(reader);
+    assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+    let mut bytes = vec![0xff; expected.len()];
+    device.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(bytes, expected);
+    expect_refused(f.command(g, digest), "MemberBusy");
+    // The device, not the independent reader, still owns the directory lock.
+    let dir = File::open(&f.tier).unwrap();
+    assert_eq!(unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, -1);
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EWOULDBLOCK));
+    let path = Path::new("/dev").join(sys.file_name().unwrap());
+    let error = OpenOptions::new().write(true).open(path)
+        .and_then(|f| f.write_at(&[0x76; 4096], 0)).unwrap_err();
+    assert!(matches!(error.raw_os_error(), Some(libc::EROFS | libc::EACCES | libc::EPERM)));
+    drop(device);
+    stop_export(srv);
+    assert_eq!(unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    assert_eq!(fs::read(&f.member).unwrap(), before);
+    assert_eq!(fs::metadata(pack).unwrap().ino(), meta.ino());
+    assert_eq!(fs::read(pack).unwrap(), sealed);
+    console("READ-ONLY-AUTHORITY-UNCHANGED");
+}
+
 fn cold_after_reuse(f: &Fixture, point: &str, digest: &str, pack: &Path) {
     let evidence = std::env::var("TIDEFS_TEST_PACK_REUSE").unwrap();
     let fields = evidence.split(':').collect::<Vec<_>>();
@@ -84,6 +130,7 @@ fn cold_after_reuse(f: &Fixture, point: &str, digest: &str, pack: &Path) {
     tidefs_canonical_frame::verify(&reused.frame, &image).unwrap();
     drop(view);
     drop(reader);
+    read_only_after_reuse(f, g, digest, pack, &expected);
 
     let (srv, dev, direct) = f.attach(g, digest);
     let mut page = Page([0; 4096]);
