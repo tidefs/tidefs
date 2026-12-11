@@ -1286,6 +1286,30 @@ A later write into the same buffer can change that plan and must fund the
 replacement before acceptance. The next test must still pay for durable
 publication and spend the *whole* grant; reducing a quote alone is not proof.
 
+#### Pricing the short frame exposed exhausted raw append credit
+
+Charging for a short frame instead of a native frame let the previously
+refused 4 KiB write sync. After the owner was killed, read-only import
+verified that extra page, the unchanged sibling and the reduced reservation.
+In a separate buffered-write test, extending one dirty page into two either
+acquired the larger claim or left the first page and its claim intact. Both
+outcomes survived sync and reopen with the expected bytes and reservation.
+
+From the same post-grant member as the preceding trial, 4 KiB writes synced
+13,119,488 bytes before `ENOSPC`, leaving 3,657,728 reserved; 1 MiB writes
+spent all 16,777,216 bytes. Both recovered on read-only import after owner
+loss. On a copy of the new stopped member, the next page requested **9,786
+bytes**, with no other claims charged. The Pool counted 19,102,349 bytes free
+in aggregate, but its raw member reported **zero data append credit**. The
+write was refused before buffering. No smaller positive frame quote could
+make that retry fit.
+
+Keep the experimental format off master. Test whether the Pool can turn
+the remaining grant into placeable data *and* retain the workspace to select
+and recover its successor. Preserve the metadata and recovery reserve. The
+acceptance test is an immediate write through the mount and full conversion
+of the grant, not a positive aggregate free-space counter or an extra user sync.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
