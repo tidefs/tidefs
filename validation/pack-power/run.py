@@ -72,6 +72,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
             "pending-prior", "pending-healthy", "tip", "prior", "expired", "healthy"))
     if replayable_redo_fold:
         points = tuple(f"replayable-redo-fold-{side}" for side in (
+            "append-prior", "append-tip", "append-healthy",
             "wide-prior", "full-prior", "wide-healthy", "full-healthy"))
     if replayable_prefix:
         points = ("replayable-prefix",)
@@ -197,7 +198,7 @@ if __name__ == "__main__":
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")
     profiles.add_argument("--replayable-redo-flush", action="store_true", help="verify the held redo backup on final ublk flush, then cut and reboot")
-    profiles.add_argument("--replayable-redo-fold", action="store_true", help="verify held redo before a wide write or full-window rotation, then cut and reboot")
+    profiles.add_argument("--replayable-redo-fold", action="store_true", help="verify held redo before appending or folding intents, then cut and reboot")
     profiles.add_argument("--replayable-prefix", action="store_true", help="lose a live intent mirror before another write, then cut and cold-recover")
     profiles.add_argument("--replayable-intent-read", action="store_true", help="read through a healthy or damaged intent prefix before a guest cut")
     profiles.add_argument("--replayable-primary-order", action="store_true", help="persist only an unacknowledged checkpoint primary, then cold-recover the acknowledged prefix")

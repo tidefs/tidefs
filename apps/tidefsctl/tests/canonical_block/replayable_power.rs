@@ -62,16 +62,17 @@ fn acknowledged_block_write() {
     let final_flush = redo.and_then(|fault| fault.strip_prefix("flush-"));
     let pending_flush = final_flush.and_then(|fault| fault.strip_prefix("pending-"));
     let fold = redo.and_then(|fault| fault.strip_prefix("fold-"));
+    let append = fold.is_some_and(|mode| mode.starts_with("append-"));
     let (fold_full, fold_fault) = match fold {
-        Some("wide-prior") => (false, true),
-        Some("wide-healthy") => (false, false),
+        Some("wide-prior" | "append-prior" | "append-tip") => (false, true),
+        Some("wide-healthy" | "append-healthy") => (false, false),
         Some("full-prior") => (true, true),
         Some("full-healthy") => (true, false),
         None => (false, false),
         Some(other) => panic!("unknown foreground fold fixture: {other}"),
     };
     let pending = final_flush.is_some_and(|s| s.starts_with("pending-")) || fold.is_some();
-    let needs_replay = pending_flush == Some("prior") || fold_fault;
+    let needs_replay = pending_flush == Some("prior") || fold_fault || append;
     let retained_fault = matches!(final_flush, Some("tip" | "prior" | "pending-prior"));
     assert!(
         media.is_some()
@@ -273,6 +274,21 @@ fn acknowledged_block_write() {
             expect_refused(stale, "Input/output error");
             assert!(fs::read(member).unwrap() == before);
             redo_repair = Some((raw, at, first));
+        } else if append && fold_fault {
+            let g = base.generation.get() - u64::from(fold == Some("append-prior"));
+            let rel = tidefs_canonical_frame::redo_layout::relative(std::num::NonZeroU64::new(g).unwrap());
+            let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
+            let raw = File::open(member).unwrap();
+            let mut primary = [0; 4096];
+            raw.read_exact_at(&mut primary, rel).unwrap();
+            let (arena, digest) = tidefs_canonical_frame::redo_wire::rows(&primary).unwrap().next().unwrap();
+            let mut original = [0; 4096];
+            raw.read_exact_at(&mut original, arena).unwrap();
+            assert_eq!(blake3::hash(&original).as_bytes(), digest);
+            let mut damaged = [1; 4096];
+            raw.read_exact_at(&mut damaged, backup + 4096).unwrap();
+            assert_eq!(damaged, [0; 4096]);
+            redo_repair = Some((raw, backup + 4096, original));
         } else if let Some(side) = redo.filter(|_| final_flush.is_none() && fold.is_none()) {
             let age = match side {
                 "expired" => 2,
@@ -450,7 +466,7 @@ fn acknowledged_block_write() {
             exact[8192..12288].copy_from_slice(&pending_page);
             if !fold_fault {
                 let at = fold_offset as usize;
-                let len = if fold_full { 4096 } else { 8192 };
+                let len = if fold_full || append { 4096 } else { 8192 };
                 exact[at..at + len].fill(fold_page[0]);
             }
             let mut actual = Page([0; 4096]);
@@ -532,7 +548,7 @@ fn acknowledged_block_write() {
                 }
                 if fold.is_some() && !fold_fault {
                     let at = fold_offset as usize;
-                    let len = if fold_full { 4096 } else { 8192 };
+                    let len = if fold_full || append { 4096 } else { 8192 };
                     exact[at..at + len].fill(fold_page[0]);
                 }
                 assert_eq!(view.read_volume(VOL, 0, exact.len()).unwrap(), exact);
@@ -742,7 +758,9 @@ fn acknowledged_block_write() {
         let sealed = generation + rotations;
         assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
         let mut cut_generation = sealed;
-        if let Some(side) = final_flush.or(fold.map(|_| "pending-prior")) {
+        if let Some(side) = final_flush.or(fold.map(|mode| {
+            if mode == "append-tip" { "tip" } else { "pending-prior" }
+        })) {
             let age = match side {
                 "tip" | "healthy" | "pending-healthy" => 0,
                 "prior" | "pending-prior" => 1,
@@ -766,6 +784,7 @@ fn acknowledged_block_write() {
             let mut original = [0; 4096];
             raw.read_exact_at(&mut original, arena).unwrap();
             assert_eq!(original, mirror);
+            let sequence = fs::read_to_string(sys.join("diskseq")).unwrap();
             if pending {
                 let count = if fold_full { tidefs_canonical_frame::intent_wire::LIMIT } else { 1 };
                 for i in 0..count {
@@ -793,7 +812,7 @@ fn acknowledged_block_write() {
             dev.read_exact_at(&mut check.0, 0).unwrap();
             assert_eq!(check.0, data.0);
             if let Some(mode) = fold {
-                let result = if fold_full {
+                let result = if fold_full || append {
                     dev.write_at(&Page(fold_page).0, fold_offset)
                 } else {
                     dev.write_at(&TwoPages([fold_page[0]; 8192]).0, fold_offset)
@@ -810,11 +829,25 @@ fn acknowledged_block_write() {
                     assert_eq!(fs::read(member).unwrap(), damaged);
                     assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
                 } else {
-                    assert_eq!(result.unwrap(), if fold_full { 4096 } else { 8192 });
+                    assert_eq!(result.unwrap(), if fold_full || append { 4096 } else { 8192 });
                     assert!(changed);
-                    cut_generation += 1;
+                    if append {
+                        let at = tidefs_canonical_frame::intent_wire::position(sealed, 1);
+                        let mut a = [0; 8192];
+                        let mut b = [0; 8192];
+                        raw.read_exact_at(&mut a, at).unwrap();
+                        raw.read_exact_at(&mut b, MEMBER_BYTES - LABEL_AREA_BYTES + at).unwrap();
+                        assert_eq!(&a[..8], b"TIDEVINT");
+                        assert_eq!(a, b);
+                        let mut live = Page([0; 4096]);
+                        dev.read_exact_at(&mut live.0, fold_offset).unwrap();
+                        assert_eq!(live.0, fold_page);
+                    } else {
+                        cut_generation += 1;
+                    }
                     assert_eq!(exact(cut_generation, 0), exact(cut_generation, MEMBER_BYTES - LABEL_AREA_BYTES));
                 }
+                assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), sequence);
                 println!("POWER-CUT {point} {}", exact(cut_generation, 0));
                 loop {
                     thread::park();
