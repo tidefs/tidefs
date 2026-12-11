@@ -12138,9 +12138,15 @@ capacity shortfall above. The refusal now reports the available bytes from the
 Pool admission check, after subtracting the child grant. Previously the
 filesystem replaced that figure with a fresh query that included the grant.
 
-**Taken — Pool cache delivery:** skip retaining lookup history and scanning
-prune candidates when the Linux FUSE adapter cannot notify the kernel. Keep
-lookup references, reclaim decisions, and the unavailable metric unchanged.
+**Shipped — FUSE skips prune bookkeeping when notification is unavailable.**
+The adapter no longer saves lookup frequencies or scans prune candidates
+without a kernel notification path. On Linux `7.0.0-44-generic`, a mounted
+test checked exact inode numbers and kernel lookup references for 32 names.
+The control retained lookup frequencies; the fixed build did not. Under
+inode pressure, lookup still returned `EAGAIN` and recorded the unsupported
+notification. It succeeded after pressure was released. Cache admission
+and kernel reference accounting are unchanged. This test does not measure
+process RSS or latency.
 
 **Verified — FUSE bounds the observation history used for live rollback.**
 Each mount tracks at most 4,096 names and inodes combined. A duplicate
