@@ -1485,26 +1485,36 @@ fn handle_pool_integrity_check(
         };
     let metadata_dir =
         super::offline_pool::metadata_dir("pool", "integrity-check", &config.pool_uuid);
-    let mut filesystem = match LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &metadata_dir,
+    let report = tidefs_pool_import::with_exported_pool_inspection(
         &device_paths,
-        &pool,
-        PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-        StoreOptions::default(),
-        root_authentication_key,
-        RecoveryPolicy::ReadOnly,
-    ) {
-        Ok(filesystem) => filesystem,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |admitted| {
+            let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &metadata_dir,
+                &device_paths,
+                &admitted.pool_name,
+                PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
+                StoreOptions::default(),
+                root_authentication_key,
+                RecoveryPolicy::ReadOnly,
+            )
+            .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+            if filesystem.pool_runtime().pool().pool_guid() != admitted.pool_uuid {
+                return Err("opened devices no longer identify the claimed Pool".into());
+            }
+            OfflinePoolIntegrityReport::collect(&mut filesystem)
+        },
+    );
+    let report = match report {
+        Ok(Ok(report)) => report,
+        Ok(Err(error)) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),
         Err(error) => exit_offline_integrity_error(
             &pool,
             device_paths.len(),
             json,
-            &format!("read-only Pool open failed: {error}"),
+            &format!("offline Pool inspection refused: {error}"),
         ),
-    };
-    let report = match OfflinePoolIntegrityReport::collect(&mut filesystem) {
-        Ok(report) => report,
-        Err(error) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),
     };
     let passed = report.passed();
     if json {
