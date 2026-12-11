@@ -580,7 +580,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
     CommandSurface {
         path: "block recover-reader-return",
-        class: CommandClass::DevelopmentDiagnostic,
+        class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,
         summary: "recover one exact drained peer reader grant on the RAM prototype",
     },
