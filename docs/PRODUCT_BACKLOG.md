@@ -10777,6 +10777,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, connect FUSE request demand to mounted maintenance.**
+Use the existing session loop and scheduler flag. Skip new maintenance
+ticks while a foreground FUSE callback is active; leave rebake disabled.
+
 **One signed rebake validation holds its worker slot through collection.**
 The acceptance path refuses a second walk while the first is running or
 its result is uncollected. On a Linux loop member, cancellation between
