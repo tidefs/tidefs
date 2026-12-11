@@ -71,6 +71,13 @@ path and `--require-overlap` on the candidate. The
 `--overwrite-admission append-unaligned-small --expect-wait` control still
 uses the guarded path for a 2 KiB append.
 
+Run `child --nonzero-offset --read-first --overwrite-admission append-enospc
+--require-overlap` for the refusal case on a disposable 64 MiB singleton.
+While the attached append's manifest read is held, the primary writer
+writes until even a 4 KiB write returns `ENOSPC`. The attached append must
+then return `ENOSPC` from `write` without changing the file. Only then may
+the primary writer call `fsync`. Both files are checked after reopen.
+
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
 prepared at open. Add `--require-overlap` to require this selection to return
