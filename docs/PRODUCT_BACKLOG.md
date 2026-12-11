@@ -12225,6 +12225,10 @@ charge through the burst, released it on unmount, and read and charged
 the same bytes on a read-only remount. The shared host slot stayed held
 until Pool export. This checks payload weights, not process RSS or latency.
 
+**Taken — Pool cache delivery:** honor strict FUSE's zero negative TTL
+in the daemon name cache. Verify repeated misses, inode charges and
+exact lookup after rename on a live mount. Leave non-strict TTLs unchanged.
+
 **A denied negative FUSE name replacement keeps the cached miss.**
 At capacity, the daemon funds growth before evicting the oldest name.
 The Linux lookup regression reproduced a lost 47-byte entry on the old
