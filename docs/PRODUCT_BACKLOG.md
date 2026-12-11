@@ -8946,10 +8946,12 @@ and the [older hosted trace](../validation/performance/hosted-singleton/HOSTED-A
 Qualify the final sync against the exact current Store frontier before
 changing it; the current hosted path remains unmeasured.
 
-**Taken — snajpagent, final scoped sync on the current raw singleton:**
-qualify reuse of an exact freshly verified selector only after the mounted
-commit tail. Keep the final barrier and failure fence for any dirty Store
-state or ambiguous frontier; verify actual Linux `fsync` and recovery.
+**Final scoped sync on the current raw singleton, private:** a fresh,
+unchanged selector covered the clean file-sync tail in both mounted
+traces. Dirty Store authority used the original sync; an uncertain
+selector read fenced the owner. The matched four-client run improved
+throughput but regressed file p95; the runtime stays private. See the
+[recovery and matched evidence](../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md).
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.

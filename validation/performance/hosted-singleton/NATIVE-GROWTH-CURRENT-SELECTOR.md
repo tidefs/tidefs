@@ -60,6 +60,9 @@ the retention of old reclaim entries.
 
 ## What to change next
 
+The [scoped seal trial](NATIVE-SCOPED-FILE-SYNC.md) tested this narrow
+reuse on the native path. It did not qualify for promotion.
+
 Keep the selected filesystem ledger. Test whether the current exact
 fresh-selector seal can cover the final scoped sync **only** when no
 post-selection authority remains dirty and the same member frontier and
