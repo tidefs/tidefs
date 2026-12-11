@@ -22300,13 +22300,29 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
-**Taken — session three, dirty-extent scheduling on ordinary FUSE
-writes.** The adapter hashes every accepted write for a bounded
-staging scheduler even after the scheduler stops accepting entries.
-Make the scheduler refuse before computing a staging fingerprint.
-Keep admitted work items identical, retain writeback tracking, and
-verify ordinary Strict and Writeback mounts. This does not change
-Store integrity or payload admission.
+**Shipped — skip dirty staging fingerprints when the FUSE scheduler
+refuses the entry.** A full queue, out-of-range extent or exhausted
+work-item IDs now reject before hashing. Admitted entries retain the
+same fingerprint, and ordinary dirty-range tracking and Store
+integrity checks do not change. Six focused tests passed, including a
+callback that must not run on any of the three refusal paths. Rocq
+checked the admission model, not the Rust implementation.
+
+Three rotating Strict runs per arm compared `af23aca02` with the
+fingerprint change alone and OpenZFS 2.4.1 on Linux `7.0.0-44-generic`.
+Two 104 MiB copies on a zeroed 256 MiB loop included file and directory
+fsync. Median first copy fell from 0.610 s to 0.530 s; OpenZFS took
+0.285 s. Median two-copy throughput was 126.0, 141.5 and 111.3 MiB/s;
+median pass p95 was 1.039, 0.933 and 1.597 s, respectively. The
+candidate's first copy still fails the performance target; this is
+not a sustained near-full or full archive comparison.
+
+Every Strict run and a separate Writeback candidate run recovered exact
+contents, metadata, ACLs and a guard after owner kill and reopen.
+OpenZFS used clean export and read-only import. No power cut was tested.
+Scripts, individual runs and binary hashes:
+`~/tidefs-session-handoffs/dirty-staging-fingerprint-20261211/linux-dirty-staging.tar.gz`
+(SHA-256 `e6bf0ed7f9c6c1a9ee9cbbf55f986bd6ca6a7281ca348e0febcf16c73199d868`).
 
 **Not shipped — coalescing detached readback did not speed up the first
 copy.** A separate syscall trace on the 104 MiB Strict loop workload
