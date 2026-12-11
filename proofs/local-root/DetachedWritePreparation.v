@@ -1074,3 +1074,22 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
   now apply separated_overwrite_preserves_skipped_hole.
 Qed.
+
+(* Bytes supplied by a full replacement do not require a seed even when
+   the two other writes both lie on the same side of that replacement. *)
+Theorem paired_full_edge_uses_only_patch
+    i full len left left_len right right_len old data a b :
+  left + left_len <= right ->
+  (full + len <= left \/ right + right_len <= full) ->
+  full <= i < full + len ->
+  partial_chunk_byte
+    (partial_chunk_byte (partial_chunk_byte old data full len) a left left_len)
+    b right right_len i = data (i - full).
+Proof.
+  intros Ordered Edge Inside.
+  assert (OutsideLeft : i < left \/ left + left_len <= i) by (destruct Edge; lia).
+  assert (OutsideRight : i < right \/ right + right_len <= i) by (destruct Edge; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by exact OutsideRight.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by exact OutsideLeft.
+  now apply (fully_covered_side_uses_only_patch old data full len full (full + len) i).
+Qed.

@@ -3137,20 +3137,38 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let grain = content_chunk_size();
-        let between = left.index() + 1..right.index();
-        // Find a fully covered chunk without walking the untouched gap.
-        let middle = extents.clone().find_map(|(start, bytes)| {
-            let index = start.div_ceil(u64::from(grain)).max(between.start);
-            (between.contains(&index) && patch_covers_chunk(grain, record.size, index, start, bytes.len()))
-                .then_some(index)
+        // At most one touched chunk is outside the captured pair. Find it
+        // from the supplied bytes without walking any untouched gaps.
+        let pair = [left.index(), right.index()];
+        let mut replacement = extents.clone().find_map(|(start, bytes)| {
+            let mut index = start.div_ceil(u64::from(grain));
+            for captured in pair {
+                if index == captured {
+                    index += 1;
+                }
+            }
+            patch_covers_chunk(grain, record.size, index, start, bytes.len()).then_some(index)
         });
-        let Some(left) = prepared.push_partial_chunk(record, left, extents.clone(), policy)? else { return Ok(None); };
-        if let Some(middle) = middle {
-            if prepared.push_partial_chunk(record, CapturedChunkPredecessor::Replaced { index: middle }, extents.clone(), policy)?.is_none() {
+        let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy);
+        let mut proofs = [None, None];
+        for (proof, captured) in proofs.iter_mut().zip([left, right]) {
+            if let Some(index) = replacement.filter(|&index| index < captured.index()) {
+                if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
+                    return Ok(None);
+                }
+                replacement = None;
+            }
+            *proof = encode(captured)?;
+            if proof.is_none() {
                 return Ok(None);
             }
         }
-        let Some(right) = prepared.push_partial_chunk(record, right, extents, policy)? else { return Ok(None); };
+        if let Some(index) = replacement {
+            if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
+                return Ok(None);
+            }
+        }
+        let [Some(left), Some(right)] = proofs else { return Ok(None); };
         prepared.predecessors = Some((left, Some(right)));
         Ok(Some(prepared))
     }
@@ -4059,8 +4077,8 @@ pub(crate) fn partial_existing_chunk(
     (touched != 2).then_some((seed?, bytes))
 }
 
-// Two touched chunks with at least one partial side, or two partial ends
-// with a fully supplied chunk between them.
+// Two touched chunks with at least one partial side, or three touched
+// chunks with exactly one full replacement.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
@@ -4091,8 +4109,10 @@ pub(crate) fn partial_chunk_pair(
         &[(left, full_left), (right, full_right)] if !full_left || !full_right => {
             Some((left, right, chunk_bytes(left) + chunk_bytes(right)))
         }
-        &[(left, false), (middle, true), (right, false)] => {
-            Some((left, right, chunk_bytes(left) + chunk_bytes(middle) + chunk_bytes(right)))
+        &[(full, true), (left, false), (right, false)]
+        | &[(left, false), (full, true), (right, false)]
+        | &[(left, false), (right, false), (full, true)] => {
+            Some((left, right, chunk_bytes(left) + chunk_bytes(full) + chunk_bytes(right)))
         }
         _ => None,
     }
