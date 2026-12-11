@@ -11750,6 +11750,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, reuse one worker for signed rebake preparation.**
+Use a one-slot acceptance lane through completion, collection and reuse.
+Keep exact capture and staged evidence, and test a cancelled member read.
+No mounted dispatch or public command.
+
 **The signed rebake fixture signs a one-inode delta without reloading the predecessor.**
 The worker carries the authenticated inline manifest, superblock, and
 exact snapshot records. After staging the chunk and layout, the signer
