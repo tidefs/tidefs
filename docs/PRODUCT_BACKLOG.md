@@ -962,6 +962,12 @@ persistence order, or format. Rocq checked the two-member decision, not
 Linux I/O. Integrated console manifest SHA-256:
 `eb633d4c2053fd12cdfac0a4be7dcbfbd10c231c3f39573d4daa64bddeccfd9a`.
 
+**Taken — live-packs delivery agent, clean ordinary ublk mirror receipt bodies.**
+Damage one or both selected receipt bodies without changing their selectors.
+Check clean flush and cold attach on the complete standalone raw mirror,
+including whether the other member can still recover. Keep the existing
+barriers, dirty publication and checkpoint replay policy.
+
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
 and rechecks the full predecessor pair before selecting a successor.
