@@ -1703,6 +1703,25 @@ state. Retained snapshots and admitted reads of the old birth still count
 against retirement. Use the same caller and durability sequence for the
 later worker comparison.
 
+The signed singleton fixture now derives the new chunk from the selected
+predecessor. It uses a separate read grant for the signed envelope, live
+inode row, layout, and selected receipt pair. The layout edit replaces
+one materialized row and preserves the sparse map and file attributes.
+The [row model](../../proofs/local-root/RebakeExactSource.v) assumes exact
+source authentication and an encoder that preserves decoded bytes. It
+checks that the move preserves logical data and holes, not that Rust
+implements the model or that a durable root was selected.
+
+Keep this narrow serial path as a reference. It holds the owner through
+29 reads and two staging barriers on the loop fixture. For foreground
+contention or wide checkpoints, do not pay that whole cost under the
+owner for every chunk. Carry exact source births through a bounded copy,
+recheck them before sealing, and keep the existing publication barriers.
+The new layout needs the chunk's actual receipt generation, so combining
+the two staging barriers would require a checked reservation of that
+receipt before encoding the layout. Neither optimization is qualified by
+this test.
+
 The signed fixture now prepares existing inode and signed-key slots before
 Pool publication. An extra reference to the inode map refuses without I/O
 or view withdrawal, rather than copying the map. This covers the trusted

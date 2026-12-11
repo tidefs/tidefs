@@ -11558,10 +11558,20 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, stage a rebake chunk from the exact selected source.**
-Use a bounded signed predecessor read and derive the successor dependency
-from verified source bytes, keeping holes and unrelated rows unchanged.
-Do not enable mounted dispatch.
+**The signed rebake fixture stages one chunk from the selected predecessor.**
+It checks the selected typed root, signed inode and layout, and exact
+source receipt within a separate read grant. The encoder takes the
+verified source bytes, not a caller payload, and changes only the moved
+row and the file's data version. Holes, neighboring rows, and access
+attributes stay unchanged. A changed inode, a hole, a one-byte-short
+content grant, and a damaged frame all refused without a member write
+or barrier. Two Linux loop-device runs staged the exact move and reopened
+both the replacement and retained snapshot. Staging used 29 member
+reads, two writes, and two barriers in each run, before successor
+publication. Four file-backed controls passed. This does not enable
+mounted rebake or qualify foreground latency.
+Tested at `tidefs/tidefs@adb812801`; run log SHA-256:
+`129f80ea6a38dff0c9441251b70f4dd28ff48d4aabc2513ed28b6c2c0f6c474f`.
 
 **The signed rebake fixture prepares the live inode slots before selection.**
 On a Linux loop member, an extra reference to the live inode map caused
