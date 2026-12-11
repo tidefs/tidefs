@@ -27040,3 +27040,11 @@ Evidence: `m6-join-epochs.LSNEWW` in the b851 guest work root, SHA-256 of `SHA25
 Destructive reset still clears the hardware floor. No board is assigned to
 this guest; PCIe/DMA isolation and reset containment, timing closure and
 matched host+card performance are not established by this check.
+
+### M3: report the bounded native VFS writer fence through syncfs
+
+**Taken — release integration agent:** Compare file `fsync` and Linux
+`syncfs` on the same canonical native VFS mount, before and after a verified
+read fences the writer. Exercise a clean sync and exact FUSE cold handoff
+on the installed kernel path. Scope is the canonical mount's existing
+confirmation check, not ordinary FUSE, a new mount mode, or a new format.
