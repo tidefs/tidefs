@@ -811,36 +811,9 @@ fn storage_node_vfssend2_ids(config: &StorageNodeConfig, fs_root: &Path) -> (Id1
     )
 }
 
-fn parse_send_base_root(
-    fs_root: &Path,
-    auth_key: RootAuthenticationKey,
-    key: &[u8],
-) -> Result<vfs::CommittedRootSummary, String> {
-    if key.len() != 24 {
-        return Err(format!("send key must be 0 or 24 bytes, got {}", key.len()));
-    }
-
-    let tid = u64::from_le_bytes(key[0..8].try_into().unwrap());
-    let gen = u64::from_le_bytes(key[8..16].try_into().unwrap());
-    let csum = u64::from_le_bytes(key[16..24].try_into().unwrap());
-    let audit = vfs::audit_recovery_with_root_authentication_key(
-        fs_root,
-        StoreOptions::default(),
-        auth_key,
-    )
-    .map_err(|e| format!("audit: {e}"))?;
-    audit
-        .valid_committed_roots
-        .iter()
-        .find(|r| r.transaction_id == tid && r.generation == gen && r.superblock_checksum.0 == csum)
-        .cloned()
-        .ok_or_else(|| format!("from_root not found: tid={tid} gen={gen} csum={csum:#016x}"))
-}
-
 fn build_vfssend2_send_stream(
     fs: &mut vfs::LocalFileSystem,
     fs_root: &Path,
-    auth_key: RootAuthenticationKey,
     config: &StorageNodeConfig,
     key: &[u8],
 ) -> Result<Vec<u8>, String> {
@@ -849,7 +822,17 @@ fn build_vfssend2_send_stream(
         fs.export_vfssend2(pool_id, dataset_id)
             .map_err(|e| format!("VFSSEND2 export: {e}"))
     } else {
-        let from_root = parse_send_base_root(fs_root, auth_key, key)?;
+        let key: &[u8; 24] = key
+            .try_into()
+            .map_err(|_| format!("send key must be 0 or 24 bytes, got {}", key.len()))?;
+        let tid = u64::from_le_bytes(key[0..8].try_into().unwrap());
+        let gen = u64::from_le_bytes(key[8..16].try_into().unwrap());
+        let csum = u64::from_le_bytes(key[16..24].try_into().unwrap());
+        let from_root = fs
+            .resolve_incremental_send_base(
+                tid, gen, tidefs_local_object_store::IntegrityDigest64(csum),
+            )
+            .map_err(|e| format!("resolve incremental send base: {e}"))?;
         fs.export_incremental_vfssend2(pool_id, dataset_id, &from_root)
             .map_err(|e| format!("VFSSEND2 incremental export: {e}"))
     }
@@ -873,11 +856,10 @@ fn bridge_vfssend2_send_stream(stream: Vec<u8>) -> Result<Vec<u8>, SendTransport
 fn build_bridged_vfssend2_send_payload(
     fs: &mut vfs::LocalFileSystem,
     fs_root: &Path,
-    auth_key: RootAuthenticationKey,
     config: &StorageNodeConfig,
     key: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let stream = build_vfssend2_send_stream(fs, fs_root, auth_key, config, key)?;
+    let stream = build_vfssend2_send_stream(fs, fs_root, config, key)?;
     bridge_vfssend2_send_stream(stream).map_err(|e| format!("VFSSEND2 transport bridge: {e}"))
 }
 
@@ -5900,8 +5882,7 @@ fn handle_frame_ctx(
                     })
                 }
             };
-            match build_bridged_vfssend2_send_payload(&mut fs, fs_root, auth_key, &ctx.config, key)
-            {
+            match build_bridged_vfssend2_send_payload(&mut fs, fs_root, &ctx.config, key) {
                 Ok(export) => Some(Frame::SendResponse { export }),
                 Err(message) => Some(Frame::Error { message }),
             }
@@ -6020,13 +6001,7 @@ fn handle_frame_ctx(
                     })
                 }
             };
-            let export = match build_bridged_vfssend2_send_payload(
-                &mut fs,
-                fs_root,
-                auth_key,
-                &ctx.config,
-                key,
-            ) {
+            let export = match build_bridged_vfssend2_send_payload(&mut fs, fs_root, &ctx.config, key) {
                 Ok(export) => export,
                 Err(message) => return Some(Frame::Error { message }),
             };
@@ -6341,7 +6316,7 @@ fn handle_vsnp_pull_request(
     )
     .map_err(|e| format!("open fs for send: {e}"))?;
 
-    let export = build_bridged_vfssend2_send_payload(&mut fs, fs_root, auth_key, &ctx.config, &[])?;
+    let export = build_bridged_vfssend2_send_payload(&mut fs, fs_root, &ctx.config, &[])?;
 
     Ok(Some(build_vsnp_pull_response(&export)))
 }
