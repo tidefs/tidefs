@@ -3109,72 +3109,55 @@ impl PreparedFileChunks {
 
     pub(crate) fn encode_pair<'a>(
         record: &InodeRecord,
-        predecessor: CapturedChunkPredecessor,
+        left: CapturedChunkPredecessor,
         right: CapturedChunkPredecessor,
-        mut extents: impl Iterator<Item = (u64, &'a [u8])>,
+        extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
-        let grain = content_chunk_size() as usize;
-        let Some((offset, patch)) = extents.next() else { return Ok(None); };
-        let start = (offset % grain as u64) as usize;
-        let (first, right_start, rest) = if let Some((right_offset, right_patch)) = extents.next() {
-            if extents.next().is_some() {
-                return Ok(None);
-            }
-            (patch, (right_offset % grain as u64) as usize, right_patch)
-        } else {
-            let (first, rest) = patch.split_at(patch.len().min(grain - start));
-            if rest.is_empty() {
-                return Ok(None);
-            }
-            (first, 0, rest)
-        };
         let mut prepared = Self {
             batch: Vec::new(), descriptors: Vec::new(), zero_chunks: Vec::new(),
             predecessors: None,
             retained_manifest: None,
         };
-        let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
-        let Some(right_proof) = prepared.push_partial_chunk(record, right, right_start, rest, policy)? else { return Ok(None); };
-        prepared.predecessors = Some((proof, Some(right_proof)));
+        let Some(left) = prepared.push_partial_chunk(record, left, extents.clone(), policy)? else { return Ok(None); };
+        let Some(right) = prepared.push_partial_chunk(record, right, extents, policy)? else { return Ok(None); };
+        prepared.predecessors = Some((left, Some(right)));
         Ok(Some(prepared))
     }
 
-    fn push_partial_chunk(
+    fn push_partial_chunk<'a>(
         &mut self,
         record: &InodeRecord,
         predecessor: CapturedChunkPredecessor,
-        start: usize,
-        patch: &[u8],
+        extents: impl Iterator<Item = (u64, &'a [u8])>,
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<ChunkPredecessorProof>> {
-        let (proof, mut bytes) = match predecessor {
-            CapturedChunkPredecessor::Replaced { index } => {
-                if start != 0 || patch.len() != content_chunk_len(content_chunk_size(), record.size, index)? as usize {
-                    return Ok(None);
-                }
-                let zero = patch.iter().all(|&byte| byte == 0);
-                let (payload, descriptor) = match prepare_encoded_chunk(record, index, patch, policy) {
-                    Err(_) if zero => return Ok(None),
-                    encoded => encoded?,
-                };
-                self.batch.push(payload);
-                self.descriptors.push(descriptor);
-                if zero { self.zero_chunks.push(index); }
-                return Ok(Some(ChunkPredecessorProof { index, source: ChunkPredecessorSource::Replaced }));
-            }
-            CapturedChunkPredecessor::Hole { index, len } => {
-                (ChunkPredecessorProof { index, source: ChunkPredecessorSource::Hole }, vec![0; len])
-            }
+        let grain = content_chunk_size();
+        let index = predecessor.index();
+        let chunk_start = content_chunk_start(grain, index)?;
+        let chunk_len = content_chunk_len(grain, record.size, index)? as usize;
+        let (source, mut image) = match predecessor {
+            CapturedChunkPredecessor::Replaced { .. } => (ChunkPredecessorSource::Replaced, Vec::new()),
+            CapturedChunkPredecessor::Hole { len, .. } => (ChunkPredecessorSource::Hole, vec![0; len]),
             CapturedChunkPredecessor::Materialized { reference, birth, payload } => {
                 let Some(bytes) = payload.decode(record.inode_id, &reference)? else { return Ok(None); };
-                (ChunkPredecessorProof { index: reference.chunk_index, source: ChunkPredecessorSource::Materialized(reference, birth) }, bytes)
+                (ChunkPredecessorSource::Materialized(reference, birth), bytes)
             }
         };
-        bytes[start..start + patch.len()].copy_from_slice(patch);
-        let index = proof.index;
-        let zero = matches!(proof.source, ChunkPredecessorSource::Hole) && patch.iter().all(|&byte| byte == 0);
-        let (payload, descriptor) = match prepare_encoded_chunk(record, index, &bytes, policy) {
+        let chunk = if matches!(source, ChunkPredecessorSource::Replaced) {
+            let Some(bytes) = extents.into_iter().find_map(|(offset, patch)| {
+                let start = usize::try_from(chunk_start.checked_sub(offset)?).ok()?;
+                patch.get(start..start.checked_add(chunk_len)?)
+            }) else { return Ok(None); };
+            bytes
+        } else {
+            for (offset, patch) in extents.take_while(|(offset, _)| *offset < chunk_start + chunk_len as u64) {
+                overlay_chunk_bytes(grain, index, offset, patch, &mut image)?;
+            }
+            &image
+        };
+        let zero = !matches!(source, ChunkPredecessorSource::Materialized(..)) && chunk.iter().all(|&byte| byte == 0);
+        let (payload, descriptor) = match prepare_encoded_chunk(record, index, chunk, policy) {
             Err(_) if zero => return Ok(None),
             encoded => encoded?,
         };
@@ -3183,7 +3166,7 @@ impl PreparedFileChunks {
         if zero {
             self.zero_chunks.push(index);
         }
-        Ok(Some(proof))
+        Ok(Some(ChunkPredecessorProof { index, source }))
     }
 
     fn omit_zeros_over_holes(&mut self, old: &ContentManifestObject) {
@@ -4005,10 +3988,26 @@ pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64
     (start % grain != 0 || end < right_end).then_some(index)
 }
 
-pub(crate) fn partial_separate_chunks(grain: u32, eof: u64, next: u64, first: (u64, usize), second: (u64, usize)) -> Option<(u64, u64)> {
-    let left = partial_existing_chunk(grain, eof, next, std::iter::once(first))?;
-    let right = partial_existing_chunk(grain, eof, next, std::iter::once(second))?;
-    (left < right && first.0.checked_add(first.1 as u64)? < second.0).then_some((left, right))
+// Two distinct existing chunks, each patched only partly and with no
+// extent crossing a boundary. The caller has already bounded extent count.
+pub(crate) fn partial_separate_chunks(
+    grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
+) -> Option<(u64, u64)> {
+    let mut left = None;
+    let mut right = None;
+    let mut end = None;
+    for extent @ (start, len) in extents {
+        if end.is_some_and(|end| start <= end) {
+            return None;
+        }
+        let index = partial_existing_chunk(grain, eof, next, std::iter::once(extent))?;
+        let first = *left.get_or_insert(index);
+        if index != first && *right.get_or_insert(index) != index {
+            return None;
+        }
+        end = start.checked_add(len as u64);
+    }
+    Some((left?, right?))
 }
 
 pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, len: usize) -> bool {
@@ -4077,12 +4076,11 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                         && right.index == first.index + 1
                         && matches_live(first) && matches_live(right)
                 }
-                (Some((first, Some(right))), [left_patch, right_patch]) => {
+                (Some((first, Some(right))), patches) => {
                     partial_separate_chunks(grain, predecessor.file_size, size,
-                        (left_patch.offset, left_patch.bytes.len()), (right_patch.offset, right_patch.bytes.len()),
+                        patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
                     ) == Some((first.index, right.index)) && matches_live(first) && matches_live(right)
                 }
-                (Some(_), _) => false,
                 (None, _) => detached_replacement_bytes(
                     grain, predecessor.file_size, size,
                     request.patches.iter().map(|patch| (patch.offset, patch.bytes.len())),

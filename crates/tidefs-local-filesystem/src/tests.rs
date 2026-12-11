@@ -674,21 +674,15 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         fs.write_file_by_inode(inode, start as u64, &bytes[start..start + len]).unwrap();
     }
     let grain = content_chunk_size();
-    let partial = partial_existing_chunk(grain, size as u64, size as u64,
-        extents.iter().map(|&(start, len)| (start as u64, len)),
-    );
-    let prepared_bytes = partial.map_or_else(
-        || match extents {
-            &[first, second] if partial_separate_chunks(grain, size as u64, size as u64,
-                (first.0 as u64, first.1), (second.0 as u64, second.1),
-            ).is_some() => {
-                let grain = u64::from(grain);
-                grain + (size as u64 - (second.0 as u64 / grain) * grain).min(grain)
-            }
-            _ => extents.iter().map(|&(_, len)| len as u64).sum(),
-        },
-        |index| u64::from(grain).min(size as u64 - index * u64::from(grain)),
-    );
+    let patches = || extents.iter().map(|&(start, len)| (start as u64, len));
+    let chunk_bytes = |index| u64::from(grain).min(size as u64 - index * u64::from(grain));
+    let prepared_bytes = if let Some((left, right)) = partial_separate_chunks(grain, size as u64, size as u64, patches()) {
+        chunk_bytes(left) + chunk_bytes(right)
+    } else if let Some(index) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
+        chunk_bytes(index)
+    } else {
+        patches().map(|(_, len)| len as u64).sum()
+    };
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
     let initial = fs.prepare_initial_detached_manifest(inode).unwrap();
     let initial = initial.and_then(|read| read.read().unwrap());
@@ -727,7 +721,7 @@ fn detached_paired_overwrites_refuse_stale_image() {
     let second = (2 * g + g / 8, g / 8);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[first, second]);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
-        3 * g + g / 2, &[first, (second.0 + g, second.1)],
+        3 * g + g / 2, &[first, (g + g / 2, g / 8), (second.0 + g, second.1), (3 * g + 3 * g / 8, g / 8)],
     );
 }
 
