@@ -21365,13 +21365,39 @@ arms recovered the exact zero-length target, other files and metadata after
 scan to make up for it. The next selection still needs a placement that
 funds the mounted write, mandatory publication and a further handoff.
 
-**Taken — session three, useful first raw handoff:** test whether the
-bounded first inventory activation can fund an ordinary whole-file
-replacement and leave room for the next checkpoint. Compare its legal
-placements at the first retirement boundary, not a wider search after
-exhaustion. Preserve the existing reserve, staging safety, copy ceiling,
-and ordinary post-activation payback. Session five retains mounted
-publication pricing and retry policy.
+**First raw handoff — one write passes, a whole file still cannot fit.**
+On fresh 256 MiB Linux loop members, the isolated first write passed with
+exact recovery in Strict and Writeback on `7e0adf1f2` plus a range trace.
+The first retirement had just one 7,667,712-byte staging gap. The chosen
+checkpoint copied 7,397,010 and 7,397,769 bytes, respectively, and left
+an 11,636,736-byte append window. With stop and reserve withheld that
+is 3,265,440 bytes before publication. Only 94,208 aligned bytes remained
+outside the new window for the 253,952-byte inventory of the same size.
+
+An offline sector-aligned scan required only the 32 framed 128 KiB
+bodies, the same reserve and stop, and one same-sized next inventory.
+No range fit even with aggregate staging in place of exact copy
+placements, either directly or after an inventory-only selection at either
+end of the old staging gap. The check kept the 8 MiB copy ceiling and did
+not charge receipts or filesystem publication. Shorter windows for 8 or
+16 body slots left a second workspace; the 24-slot witnesses in the
+bounded packer did not. This does not price, install, or qualify a partial
+publication. Do not select smaller first windows on this evidence alone.
+
+The unmodified `bad2b54e6` accounting build also reaches just 3,145,728
+replacement bytes, no full files, and 72 `ENOSPC` / zero `EIO` on copy two
+in both profiles. Copy one reached 257,687,552 bytes and 61 full files;
+neither profile reached cold recovery. The accounting change does not
+remove the refill failure. Session three retains raw placement; session
+five retains mounted publication and retry. The next implementation must
+fund the whole publication without requiring all its bodies in one
+contiguous interval, or free additional stage before the first selection.
+
+Linux traces and rescans: `~/tidefs-session-handoffs/raw-first-cut-7e0adf1f2/`.
+First cut archive SHA-256:
+`551083e38054faaf071fe5ceef074410fb4297b906d5f01ef0d7d48df66f75de`.
+Accounting rerun archive SHA-256:
+`451774f5becafcdd249308aa0f9054534add086fdadc821a0f83eed329660a04`.
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
