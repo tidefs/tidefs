@@ -1334,6 +1334,29 @@ update to the changed data range and its mapping, with the space needed to
 publish and recover that update charged separately from the other file's
 remaining grant. Use both complete files, not a successful retry, as the gate.
 
+#### Two grants: changing write size must still work
+
+A singleton trial combined short data frames and native-span folding with
+checkpoint placement that protects the other writer's remaining grant.
+On byte-identical copies of the post-reservation member, the public writer
+(`2668fc955`) synced 212,992 bytes per file; the trial synced all 8 MiB per
+file. The [mounted test](../../validation/fuse-reservation-spend/README.md)
+at `9c340fb1a` killed each owner before closing either writer or syncing the
+directory. Read-only import verified both prefixes, zero tails, the original
+64 MiB sibling, and the precise remaining reservation (zero for the trial).
+In a separate matched run, the short-frame writer **without** demand-driven
+placement synced 4,984,832 bytes per file before refusal.
+
+Do not ship that combination as-is. On a freshly reserved pair, write and
+sync 4 KiB to the first file. Write the next 8 KiB with `O_DIRECT` and sync
+again. The public writer recovered all 12 KiB. The trial returned the full
+8 KiB from the second write, then `EIO` from its `fsync`; only the first
+4 KiB recovered. Its plan cannot replace mixed native and short frames for
+that write shape. Price and implement the same changed ranges in admission,
+publication and retirement. Exercise the size change before the native span
+has folded, along with truncation, snapshots and receive; a run consisting
+only of page-sized writes misses this regression.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
