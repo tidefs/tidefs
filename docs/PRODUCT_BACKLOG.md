@@ -20921,9 +20921,15 @@ The shipped 256 MiB loop run produced 16 second-copy `EIO` errors in each
 profile. The same counts reproduce before compact inventory (`d2d4341e`).
 The first filesystem fence follows a selected truncate and a clean
 no-space refusal while forgetting completed paged reclaim entries. A
-private candidate retained the selected queue and removed that cascade;
-copy two still accepted zero bytes. Session eight's selected-page
-comparison and the required Store barrier remain separate.
+private candidate retained the selected queue and removed that cascade
+before the first-write improvement. With the current first-write path,
+the separate cleanup fix removed all 11 second-copy `EIO` errors in each
+profile. Each loop still stopped after 3 MiB of replacement data, with
+72 `ENOSPC` errors and no complete second-copy files. First-write recovery
+passed in both profiles; sustained reuse and recovery are still open.
+The focused regression distinguishes an unchanged selected queue after
+clean refusal from an uncertain root sync, which still fences writes.
+The selected-page comparison and the required Store barrier are unchanged.
 
 The pinned row on a regular-file member still produced 329 second-copy
 pathname `EIO` errors per profile. Its first fence is earlier: the required
