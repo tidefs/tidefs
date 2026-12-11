@@ -25413,8 +25413,14 @@ p95 with 160 flushes. All six arms reopened exact. The two rounds do not
 isolate a candidate latency change. Neither TideFS build reached OpenZFS
 parity, and the timed xfstests gate is not qualified for this candidate.
 
-**Taken — live-packs delivery agent:** connect ordinary named-volume
-overwrites to Pool-owned retirement. Keep the live map, snapshots, clones,
+**Taken — live-packs delivery agent, detached pin during named overwrites.**
+The production named-retirement path is already on `master`. Check whether
+an open, older volume view prevents unrelated overwrite retirement under the
+same mounted singleton owner. Protect the exact held graph and keep its
+nomination evidence; exercise live pressure, and test cold recovery on the
+same member. No new inventory encoding, mirror scope, or timed parity claim.
+
+**Ordinary named-volume overwrites and Pool-owned retirement.** Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
 flush critical path. Exercise a fixed working set on a small member through
 the original ublk attachment and check exact bytes after a separate cold
