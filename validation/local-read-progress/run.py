@@ -556,7 +556,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     hole_path = read_dir / "readable" if punch_mode == "reader" else writer_path
                     with hole_path.open("rb") as f:
                         assert os.lseek(f.fileno(), offset, os.SEEK_HOLE) == offset
-                if punch_mode == "reader" or second_file:
+                if punch_mode == "reader" or (second_file and second_child):
                     assert (other_dir / "readable").read_bytes() == PREFIX + SECOND_PAYLOAD
                 if second_file:
                     assert (read_dir / "second-file").read_bytes() == PREFIX + SECOND_FILE
@@ -661,9 +661,13 @@ if __name__ == "__main__":
             parser.error("--observe-capacity requires child write-first without --replace-child-before-write")
         if args.second_child and (args.mode != "child" or not args.nonzero_offset or args.active_worker_limit is not None):
             parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
-        if args.second_file and (not args.second_child or not args.require_overlap or args.read_first
-                                 or args.directory_sync or args.punch or args.sibling_writer):
-            parser.error("--second-file requires ordinary write-first --second-child --require-overlap")
+        if args.second_file:
+            if args.primary_reader:
+                if args.append_writer or args.directory_sync or args.file_sync or args.punch or args.sparse or args.short_read or args.second_handle:
+                    parser.error("--second-file with --primary-reader requires ordinary file reads and a sibling overwrite")
+            elif (not args.second_child or not args.require_overlap or args.read_first
+                  or args.directory_sync or args.punch or args.sibling_writer):
+                parser.error("--second-file requires --primary-reader or ordinary write-first --second-child --require-overlap")
         if args.append_writer and (args.mode != "child" or args.read_first):
             parser.error("--append-writer requires child write-first")
         if args.directory_sync and (args.mode != "child" or not args.nonzero_offset or args.read_first
