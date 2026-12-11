@@ -3509,6 +3509,11 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
+**Taken — detached aligned-EOF mixed FUSE growth (snajpagent):**
+prepare a partial patch to one existing chunk plus sparse growth outside
+the Pool owner. Check the actual predecessor read, exact reopen and guarded
+fallback with a second partial predecessor; keep publication ordering.
+
 **Bounded multi-page FUSE predecessor manifests:** existing detached write
 leases admit manifest payloads up to 8 KiB, with the same receipt cap and
 chunk-data budget. On Linux, root fsync completed during the second held
