@@ -956,6 +956,27 @@ mod checkpoint_activation_tests {
     }
 
     #[test]
+    fn grant_relocation_keeps_a_whole_descriptor_and_two_disjoint_record_copies() {
+        let at = |i| DATA_START + i * ALIGN;
+        let staging = [at(12)..at(14), at(15)..at(16), at(17)..at(18)];
+        let choose = |movable| {
+            let records = vec![(at(2)..at(3), movable), (at(6)..at(7), true),
+                (at(10)..at(12), false), (at(14)..at(15), false), (at(16)..at(17), false)];
+            plan_relocation(at(18), &staging, records, 2 * ALIGN, 2 * ALIGN, 2 * ALIGN,
+                false, Some(10 * ALIGN), true)
+        };
+        let plan = choose(true).unwrap();
+        assert_eq!(plan.window, at(0)..at(10));
+        assert_eq!(plan.descriptor, at(12));
+        let CopyPlacement::Scattered(placed) = plan.copies else { panic!("two separate gaps required") };
+        assert_eq!(placed.keys().copied().collect::<Vec<_>>(), [at(2), at(6)]);
+        let mut destinations: Vec<_> = placed.into_values().collect();
+        destinations.sort_unstable();
+        assert_eq!(destinations, [at(15), at(17)]);
+        assert!(choose(false).is_none_or(|p| p.window.end - p.window.start < 10 * ALIGN));
+    }
+
+    #[test]
     fn relocation_window_matches_all_aligned_ranges_in_a_fragmented_member() {
         let at = |sector| DATA_START + sector * ALIGN;
         let limit = at(12);
