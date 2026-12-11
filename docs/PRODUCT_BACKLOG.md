@@ -9177,6 +9177,15 @@ actual damaged-page refusal and default Linux source prefix after owner loss.
 This does not claim mirror or erasure reads, a new cache, wider pages,
 reclaim deltas, physical retirement, or full-archive parity.
 
+**Taken — session eight, reuse planner checks within one receipt decode.**
+The strict singleton source-prefix profile spends time decoding placement
+receipts. Keep the planner seal, authenticated target order, width, and
+structural checks. Test a borrowed validation path that does not allocate
+an unused placement decision or reverify the same decoded receipt within
+that observation. Later observations still reread and verify the member;
+recovery and publication keep their existing error boundaries. This does
+not change receipt bytes, reclaim scheduling, or placement selection.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
