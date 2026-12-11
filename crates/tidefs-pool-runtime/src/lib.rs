@@ -3142,7 +3142,8 @@ impl PoolRuntime {
 
     /// Only a locally selected file grant may request one bounded relocation.
     /// Moving retained bytes gives no credit until the real claim is rechecked.
-    pub fn make_file_grant_room(&mut self, id: DatasetId, demand: u64) -> Result<bool> {
+    pub fn make_file_grant_room(&mut self, id: DatasetId, local_floor: u64,
+        dirty_siblings: impl Iterator<Item = (DatasetId, u64)>, demand: u64) -> Result<bool> {
         if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
             || self.pending_payload.total() != 0 || self.root.file_reservations.total == 0
             || self.root.file_reservations.total != self.filesystem_reserved_bytes(id)
@@ -3150,7 +3151,12 @@ impl PoolRuntime {
             return Ok(false);
         }
         self.ensure_writable_owner("prepare file grant conversion")?;
-        Ok(self.pool.make_raw_grant_append_room(demand)?)
+        // A successor must cover the same unconverted grants as the real
+        // claim. Only the current writer's eligible unwritten suffix is credit.
+        let Some(logical) = self.other_file_reservations(id, dirty_siblings)
+            .and_then(|peers| peers.checked_add(local_floor)) else { return Ok(false) };
+        let Some(required) = self.file_append_floor(logical)?.checked_add(demand) else { return Ok(false) };
+        Ok(self.pool.make_raw_grant_append_room(required)?)
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {

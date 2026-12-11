@@ -16562,7 +16562,7 @@ impl Pool {
     /// Reopen append space for a refused claim. This nominates no semantic
     /// retirements and grants no admission: the caller must retry the claim.
     pub fn make_raw_grant_append_room(&mut self, demand: u64) -> Result<bool> {
-        if !self.has_single_raw_checkpoint_inventory() || !self.has_raw_checkpoint_work_for_files()
+        if !self.has_single_raw_checkpoint_inventory() || !self.raw_checkpoint_roster_ready()
             || self.mutation_requires_reopen() || self.properties.low_watermark_bytes != 0
             || self.pool_stats().available_bytes < demand
             || self.raw_data_append_credit()?.is_none_or(|credit| credit >= demand)
@@ -16579,7 +16579,7 @@ impl Pool {
             return Ok(false);
         };
         let key = blake3::derive_key("TideFS grant append demand v1", &demand.to_le_bytes());
-        let Some(attempt) = store.begin_raw_online_checkpoint(Some(key)) else { return Ok(false) };
+        let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
         let plan = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
             store.raw_mirror_omissions().clone(), Some(bytes))?;
         let Some(plan) = plan else { return Ok(false) };

@@ -161,11 +161,7 @@ pub(crate) fn content_allocation_entries_for_layout(
     let mut entries = BTreeMap::new();
     match layout {
         ContentLayout::Inline(content) => {
-            let grains = allocation_grains_for_len(content.bytes.len() as u64)?;
-            debug_assert!(
-                grains == 0 || grains % content_chunk_size() as u64 == 0,
-                "inline content allocation grains must be grain-aligned"
-            );
+            let grains = inline_allocation_bytes(content.bytes.len() as u64)?;
             entries.insert(
                 content_object_key_for_version(inode_id, content.data_version),
                 grains,
@@ -177,11 +173,7 @@ pub(crate) fn content_allocation_entries_for_layout(
                 if chunk_ref.is_hole() {
                     continue;
                 }
-                let grains = allocation_grains_for_len(u64::from(chunk_ref.len))?;
-                debug_assert!(
-                    grains % content_chunk_size() as u64 == 0,
-                    "chunk allocation grains must be grain-aligned"
-                );
+                let grains = u64::from(manifest.chunk_size);
                 entries.insert(
                     content_chunk_object_key_for_version(
                         manifest.inode_id,
@@ -201,12 +193,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_full_content(
 ) -> Result<BTreeMap<ObjectKey, u64>> {
     let mut entries = BTreeMap::new();
     for chunk_index in 0..content_chunk_count(content_chunk_size(), record.size)? {
-        let len = content_chunk_len(content_chunk_size(), record.size, chunk_index)?;
-        let grains = allocation_grains_for_len(u64::from(len))?;
-        debug_assert!(
-            grains % content_chunk_size() as u64 == 0,
-            "planned chunk allocation grains must be grain-aligned"
-        );
+        let grains = u64::from(content_chunk_size());
         entries.insert(
             content_chunk_object_key_for_version(record.inode_id, record.data_version, chunk_index),
             grains,
@@ -226,7 +213,7 @@ pub(crate) fn planned_reflink_allocation_entries_for_source_layout(
                 u64::try_from(content.bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
-            let grains = allocation_grains_for_len(len)?;
+            let grains = inline_allocation_bytes(len)?;
             if grains > 0 {
                 entries.insert(
                     content_object_key_for_version(dest_record.inode_id, dest_record.data_version),
@@ -239,17 +226,14 @@ pub(crate) fn planned_reflink_allocation_entries_for_source_layout(
                 if chunk_ref.is_hole() {
                     continue;
                 }
-                let grains = allocation_grains_for_len(u64::from(chunk_ref.len))?;
-                if grains > 0 {
-                    entries.insert(
-                        content_chunk_object_key_for_version(
-                            dest_record.inode_id,
-                            dest_record.data_version,
-                            chunk_ref.chunk_index,
-                        ),
-                        grains,
-                    );
-                }
+                entries.insert(
+                    content_chunk_object_key_for_version(
+                        dest_record.inode_id,
+                        dest_record.data_version,
+                        chunk_ref.chunk_index,
+                    ),
+                    u64::from(manifest.chunk_size),
+                );
             }
         }
     }
@@ -318,11 +302,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 } else {
                     new_record.data_version
                 };
-                let grains = allocation_grains_for_len(u64::from(expected_len))?;
-                debug_assert!(
-                    grains % content_chunk_size() as u64 == 0,
-                    "sparse size-change chunk allocation grains must be grain-aligned"
-                );
+                let grains = u64::from(old_layout.write_chunk_size());
                 entries.insert(
                     content_chunk_object_key_for_version(
                         new_record.inode_id,
@@ -355,11 +335,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 {
                     continue;
                 }
-                let grains = allocation_grains_for_len(u64::from(old_ref.len))?;
-                debug_assert!(
-                    grains % content_chunk_size() as u64 == 0,
-                    "retained sparse overlay chunk allocation grains must be grain-aligned"
-                );
+                let grains = u64::from(old_layout.write_chunk_size());
                 entries.insert(
                     content_chunk_object_key_for_version(
                         new_record.inode_id,
@@ -388,11 +364,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                         continue;
                     }
 
-                    let grains = allocation_grains_for_len(u64::from(len))?;
-                    debug_assert!(
-                        grains % content_chunk_size() as u64 == 0,
-                        "new sparse overlay chunk allocation grains must be grain-aligned"
-                    );
+                    let grains = u64::from(old_layout.write_chunk_size());
                     entries.insert(
                         content_chunk_object_key_for_version(
                             new_record.inode_id,
@@ -430,11 +402,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 } else {
                     new_record.data_version
                 };
-                let grains = allocation_grains_for_len(u64::from(new_len))?;
-                debug_assert!(
-                    grains % content_chunk_size() as u64 == 0,
-                    "retained sparse size-changing overlay chunk allocation grains must be grain-aligned"
-                );
+                let grains = u64::from(old_layout.write_chunk_size());
                 entries.insert(
                     content_chunk_object_key_for_version(
                         new_record.inode_id,
@@ -466,11 +434,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                         continue;
                     }
 
-                    let grains = allocation_grains_for_len(u64::from(len))?;
-                    debug_assert!(
-                        grains % content_chunk_size() as u64 == 0,
-                        "new sparse size-changing overlay chunk allocation grains must be grain-aligned"
-                    );
+                    let grains = u64::from(old_layout.write_chunk_size());
                     entries.insert(
                         content_chunk_object_key_for_version(
                             new_record.inode_id,
@@ -496,11 +460,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
             if retained.is_hole() {
                 continue;
             }
-            let grains = allocation_grains_for_len(u64::from(retained.len))?;
-            debug_assert!(
-                grains % content_chunk_size() as u64 == 0,
-                "retained overlay chunk allocation grains must be grain-aligned"
-            );
+            let grains = u64::from(old_layout.write_chunk_size());
             entries.insert(
                 content_chunk_object_key_for_version(
                     new_record.inode_id,
@@ -534,12 +494,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_overlay_layout(
                 }
             }
         }
-        let len = content_chunk_len(old_layout.write_chunk_size(), new_record.size, chunk_index)?;
-        let grains = allocation_grains_for_len(u64::from(len))?;
-        debug_assert!(
-            grains % content_chunk_size() as u64 == 0,
-            "new overlay chunk allocation grains must be grain-aligned"
-        );
+        let grains = u64::from(old_layout.write_chunk_size());
         entries.insert(
             content_chunk_object_key_for_version(
                 new_record.inode_id,
@@ -593,16 +548,12 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
             continue;
         }
         let new_len = content_chunk_len(manifest.chunk_size, new_record.size, old_ref.chunk_index)?;
-        let (data_version, len) = if old_ref.len == new_len {
-            (old_ref.data_version, old_ref.len)
+        let data_version = if old_ref.len == new_len {
+            old_ref.data_version
         } else {
-            (new_record.data_version, new_len)
+            new_record.data_version
         };
-        let grains = allocation_grains_for_len(u64::from(len))?;
-        debug_assert!(
-            grains % content_chunk_size() as u64 == 0,
-            "retained patch-batch chunk allocation grains must be grain-aligned"
-        );
+        let grains = u64::from(manifest.chunk_size);
         entries.insert(
             content_chunk_object_key_for_version(
                 new_record.inode_id,
@@ -635,11 +586,7 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
             continue;
         }
 
-        let grains = allocation_grains_for_len(u64::from(len))?;
-        debug_assert!(
-            grains % content_chunk_size() as u64 == 0,
-            "new patch-batch chunk allocation grains must be grain-aligned"
-        );
+        let grains = u64::from(manifest.chunk_size);
         entries.insert(
             content_chunk_object_key_for_version(
                 new_record.inode_id,
@@ -679,7 +626,7 @@ pub(crate) fn dirty_overlay_allocation_bytes(
                 })?;
         if range_intersects_overlay(chunk_start, chunk_end, overlay_offset, overlay_bytes)? {
             total = total
-                .checked_add(allocation_grains_for_len(u64::from(chunk_len))?)
+                .checked_add(u64::from(grain))
                 .ok_or(FileSystemError::SizeOverflow {
                     requested: u64::MAX,
                 })?;
@@ -688,27 +635,13 @@ pub(crate) fn dirty_overlay_allocation_bytes(
     Ok(total)
 }
 
-pub(crate) fn allocation_grains_for_len(len: u64) -> Result<u64> {
-    if len == 0 {
-        return Ok(0);
-    }
-    let rounded =
-        len.checked_add(content_chunk_size() as u64 - 1)
-            .ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })?
-            / content_chunk_size() as u64
-            * content_chunk_size() as u64;
-    debug_assert_eq!(
-        rounded % content_chunk_size() as u64,
-        0,
-        "allocation grains must be a multiple of content chunk size"
-    );
-    debug_assert!(
-        rounded >= len,
-        "allocation grains ({rounded}) must cover at least the requested length ({len})"
-    );
-    Ok(rounded)
+// Inline bytes have no stored record width. Chunked files instead own one
+// native slot per non-hole row, including a partial final row. Use that same
+// width in planned charges and in the allocation union reconstructed on import.
+fn inline_allocation_bytes(len: u64) -> Result<u64> {
+    let grain = u64::from(content_chunk_size());
+    len.div_ceil(grain).checked_mul(grain)
+        .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
 }
 
 pub(crate) fn merge_allocation_entries(

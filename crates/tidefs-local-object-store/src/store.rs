@@ -10105,13 +10105,17 @@ impl LocalObjectStore {
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
-        self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure()
+        self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
     }
 
     pub(crate) fn raw_retirement_checkpoint_due(&self) -> bool {
+        self.raw_request_checkpoint_due(raw_span::TARGET)
+    }
+
+    fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
         self.raw_checkpoint_attempts().is_none_or(|attempt| {
             attempt.retirements.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
-        }) && self.raw_online_checkpoint_has_pressure()
+        }) && self.raw_online_checkpoint_has_pressure(demand)
     }
 
     /// These states can settle without advancing the raw replay frontier.
@@ -10124,7 +10128,7 @@ impl LocalObjectStore {
             && !self.snapshot_extent_pin_set_dirty
     }
 
-    fn raw_online_checkpoint_has_pressure(&self) -> bool {
+    fn raw_online_checkpoint_has_pressure(&self, demand: u64) -> bool {
         let Some(active) = self.raw_span else {
             return false;
         };
@@ -10140,7 +10144,7 @@ impl LocalObjectStore {
                     active.has_empty_checkpoint(self.current_offset)
                         || (left <= capacity / 2
                             && (!self.retired_raw_births.is_empty()
-                                || data_append_credit(capacity, left) <= raw_span::TARGET))
+                                || data_append_credit(capacity, left) <= demand))
                 })
     }
 
@@ -10157,8 +10161,14 @@ impl LocalObjectStore {
     pub(crate) fn begin_raw_online_checkpoint(
         &mut self, retirement: Option<[u8; 32]>,
     ) -> Option<RawCheckpointAttempt> {
+        self.begin_raw_checkpoint_for_request(retirement, raw_span::TARGET)
+    }
+
+    pub(crate) fn begin_raw_checkpoint_for_request(
+        &mut self, retirement: Option<[u8; 32]>, demand: u64,
+    ) -> Option<RawCheckpointAttempt> {
         if let Some(request) = retirement {
-            if !self.raw_retirement_checkpoint_due()
+            if !self.raw_request_checkpoint_due(demand.max(raw_span::TARGET))
                 || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.retirements.contains(&request))
             {
                 return None;

@@ -133,10 +133,11 @@ impl PoolDatasetOwner {
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
         let mut result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
-        if converting != 0 && protected == 0 && old == 0
+        if converting != 0 && old == 0
             && matches!(result, Err(PoolRuntimeError::PhysicalNoSpace { .. }))
         {
-            match self.store.make_file_grant_room(dataset, next) {
+            let peers = Self::dirty_parked_file_reservations(&self.parked_filesystems);
+            match self.store.make_file_grant_room(dataset, protected, peers, next) {
                 Ok(true) => {
                     let siblings = Self::dirty_parked_file_reservations(&self.parked_filesystems);
                     result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
@@ -168,7 +169,11 @@ impl PoolDatasetOwner {
             (held.claim.reserved_bytes(), held.grain)
         } else {
             let base_layout = self.read_committed_content_layout(id, base)?;
-            let chunk_size = base_layout.write_chunk_size();
+            let chunk_size = if converted != 0 {
+                base_layout.grant_write_grain()
+            } else {
+                base_layout.write_chunk_size()
+            };
             layout = Some(base_layout);
             (0, chunk_size)
         };
@@ -256,7 +261,10 @@ impl PoolDatasetOwner {
         };
         let base = self.committed_inode_record(id)?;
         let layout = self.read_committed_content_layout(id, &base)?;
-        let chunk_size = layout.write_chunk_size();
+        // Reprice all dirty ranges in the already-admitted coordinates,
+        // even before their first row has reached a manifest.
+        let chunk_size = self.filesystem.buffered_space.get(&id)
+            .map_or_else(|| layout.write_chunk_size(), |held| held.grain);
         let grain = u64::from(chunk_size);
         let mut end_chunk = 0;
         let mut total = 0u64;

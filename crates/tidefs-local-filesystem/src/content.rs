@@ -787,6 +787,25 @@ impl PatchManifestRead {
 }
 
 impl MountedPatchPredecessor {
+    /// Reconcile the buffered admission quote with the authenticated map.
+    /// Only an unmaterialized file may change its native record size.
+    pub(crate) fn select_claim_grain(&mut self, grain: u32) -> Result<()> {
+        if grain == self.layout.write_chunk_size() {
+            return Ok(());
+        }
+        if grain != self.layout.grant_write_grain() {
+            return Err(FileSystemError::CorruptState {
+                reason: "buffered claim grain disagrees with selected file records",
+            });
+        }
+        // grant_write_grain differs from the selected grain only for an
+        // empty chunk map. The immutable predecessor itself is never rewritten.
+        if let ContentLayout::Chunked(m) = &mut self.layout {
+            m.chunk_size = grain;
+        }
+        Ok(())
+    }
+
     pub(crate) fn layout(&self) -> &ContentLayout {
         &self.layout
     }
@@ -1643,6 +1662,15 @@ pub(crate) fn decode_content_layout(bytes: &[u8]) -> Result<ContentLayout> {
 }
 
 impl ContentLayout {
+    /// A sparse map with no named rows has no positions to reinterpret.
+    /// Honor previously selected grains on every nonempty map.
+    pub(crate) fn grant_write_grain(&self) -> u32 {
+        match self {
+            Self::Chunked(m) if m.chunks.is_empty() => m.chunk_size.min(16 * 1024),
+            _ => self.write_chunk_size(),
+        }
+    }
+
     // Existing chunk indices name positions in this file, not in the current mount.
     pub(crate) fn write_chunk_size(&self) -> u32 {
         match self {

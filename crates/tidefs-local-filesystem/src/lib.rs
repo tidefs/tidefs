@@ -1111,16 +1111,8 @@ fn dirty_patch_batch_allocation_bytes(
         }
     }
 
-    let mut total = 0_u64;
-    for chunk_index in touched_chunks {
-        let chunk_len = u64::from(content_chunk_len(grain, new_size, chunk_index)?);
-        total = total
-            .checked_add(crate::allocation::allocation_grains_for_len(chunk_len)?)
-            .ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })?;
-    }
-    Ok(total)
+    u64::from(grain).checked_mul(touched_chunks.len() as u64)
+        .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })
 }
 
 /// Captures old values of inodes, directories, and snapshots
@@ -10767,7 +10759,7 @@ impl PoolDatasetOwner {
             materialized_bytes,
         } = self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
         #[cfg(feature = "policy-observation")]
-        let new_blocks = allocation_bytes / content_chunk_size() as u64;
+        let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
         #[cfg(feature = "policy-observation")]
         self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(planned_inode_id))?;
         self.ensure_content_capacity_with_planned_inode(None, entries)?;
@@ -11334,10 +11326,15 @@ impl PoolDatasetOwner {
         Self::ensure_file_like_content(inode_id, &old_record)?;
         let reader = self.mounted_content_reader();
         let retained = detached.as_mut().and_then(|prepared| prepared.retained_manifest.take());
-        let predecessor = match retained.and_then(|manifest| reader.reuse_patch_predecessor(inode_id, &old_record, manifest)) {
+        let mut predecessor = match retained.and_then(|manifest| reader.reuse_patch_predecessor(inode_id, &old_record, manifest)) {
             Some(predecessor) => predecessor,
             None => reader.read_patch_predecessor(inode_id, &old_record)?,
         };
+        if uses_pending_version {
+            if let Some(claim) = self.filesystem.buffered_space.get(&inode_id) {
+                predecessor.select_claim_grain(claim.grain)?;
+            }
+        }
         let old_layout = predecessor.layout();
         let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
             old_layout,
@@ -11351,7 +11348,7 @@ impl PoolDatasetOwner {
         let allocation_bytes = allocation_bytes(&planned_entries)?;
         let dirty_allocation_bytes = dirty_patch_batch_allocation_bytes(old_layout.write_chunk_size(), new_size, patches)?;
         #[cfg(feature = "policy-observation")]
-        let new_blocks = allocation_bytes / content_chunk_size() as u64;
+        let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
         let patch_ranges = self.coalesced_patch_ranges(patches)?;
         let replaced_data_bytes =
             Self::materialized_layout_bytes_in_ranges(old_layout, old_record.size, &patch_ranges)?;
@@ -12155,7 +12152,7 @@ impl PoolDatasetOwner {
 
         #[cfg(feature = "policy-observation")]
         {
-            let new_blocks = _allocation_bytes / content_chunk_size() as u64;
+            let new_blocks = _allocation_bytes.div_ceil(u64::from(content_chunk_size()));
             self.record_policy_allocation_claim(_inode_id, new_blocks, _tick);
         }
 
@@ -15944,7 +15941,7 @@ impl PoolDatasetOwner {
             ..
         } = self.reflink_clone_content_plan(source_inode_id, &source_record, &dest_record)?;
         #[cfg(feature = "policy-observation")]
-        let new_blocks = _allocation_bytes / content_chunk_size() as u64;
+        let new_blocks = _allocation_bytes.div_ceil(u64::from(content_chunk_size()));
         #[cfg(feature = "policy-observation")]
         self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(dest_inode_id))?;
         self.ensure_content_capacity_with_planned_inode(Some(dest_inode_id), entries)?;
@@ -16010,7 +16007,7 @@ impl PoolDatasetOwner {
         #[cfg(feature = "policy-observation")]
         let allocation_bytes = allocation_bytes(&planned_entries)?;
         #[cfg(feature = "policy-observation")]
-        let new_blocks = allocation_bytes / content_chunk_size() as u64;
+        let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
         #[cfg(feature = "policy-observation")]
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
@@ -16117,7 +16114,7 @@ impl PoolDatasetOwner {
         let dirty_allocation_bytes =
             dirty_overlay_allocation_bytes(old_layout.write_chunk_size(), new_size, overlay_offset, overlay_bytes)?;
         #[cfg(feature = "policy-observation")]
-        let new_blocks = allocation_bytes / content_chunk_size() as u64;
+        let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
         let replaced_data_bytes = if overlay_bytes.is_empty() {
             0
         } else {
