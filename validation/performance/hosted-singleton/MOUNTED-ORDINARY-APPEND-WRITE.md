@@ -169,10 +169,9 @@ outcomes; it does not model Linux dispatch or persistence.
   while hosted reservations and a waiting write were active, but do not
   identify which internal call returned the first error.
 
-This change is not a product candidate. The next gate is to hold an actual
-file `fsync` behind a reserved prefix, prevent later writes from overtaking
-it, and prove that the original synchronous request succeeds only after
-normal publication. Provider failure must still fail the waiting `fsync`.
+This change is not a product candidate. The follow-up below tests a
+waiting file `fsync` with the same body-only admission; it does not change
+FLUSH into a durability operation.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -182,3 +181,36 @@ normal publication. Provider failure must still fail the waiting `fsync`.
 | Linux candidate `tidefsctl` | `91dea04af5547e1aad99307ca4b09a9d9d8b537a6127dac660e967aa72e676ff` |
 | Linux candidate provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
 | Retained log and trace manifest | `2f210125eba284ec8f57f9aebd48d5bd7fd72738c81b1943f3d8547f4e6b9684` |
+
+## File fsync behind the append
+
+The private FUSE adapter keeps the original file `fsync` request in the
+same bounded queue as a waiting append: up to four file syncs and one
+write. The queue retains the handle, request context, and sync flags, not
+an owner lock or a member reservation. After the active append installs,
+the adapter rechecks the handle and runs the normal file sync before
+submitting any later queued write. No worker selects a root. The Rocq
+model checks dequeue order and that a held or fenced frontier does not
+resume file sync; it does not model kernel dispatch or persistence.
+
+| Disposable Linux case | Observation |
+| --- | --- |
+| Hold a provider result, issue `fsync` on a dirty file, then issue a later write | The read of a disjoint guard completed. Both selector copies stayed unchanged while the requests waited. At the later provider write, both copies already showed the new selection. The original `fsync` succeeded without retry. After the remaining file syncs and owner loss, the three files reopened byte for byte. |
+| Force a provider readback mismatch | The active write, waiting `fsync`, and later write returned `EIO`. The worker saw no successor submission. Label export was withheld; cold reopen returned the exact predecessor. |
+| Interrupt the waiting `fsync` | It returned `EINTR` while the first write was still held. The later provider write still saw the old selector copies. Explicit subsequent syncs and cold reopen recovered the exact bytes. |
+
+The unchanged unmarked comparison still failed with four clients: three
+writable `open` calls returned `EAGAIN` in the same run. One client routed
+16/16 writes and reopened exactly at 0.186 MiB/s in a traced run; that is
+not a performance bracket. Next, separate registration of a nontruncating
+writable handle from the temporary append reservation, while preserving
+refusal on a failed owner and leaving `O_TRUNC` behind the mutation gate.
+This test does not qualify generic concurrent writes or OpenZFS parity.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `998ce662ca434c5eb3b6291affd86592e156f488` |
+| Private fixture | `5d87fa5391261218576c068823e00e19d6bf6724` |
+| Linux `tidefsctl` | `4ec3509e58f7141cccc2acb822d0c5e7332d1d34de6c1a6bb867398db02d4520` |
+| Linux provider | `1141d4751b4437978ecf2695cb087afab9282e01dd9f54304e0dc711e2765f9e` |
+| Retained log and trace manifest | `367a47683a33102d3064d9d560fc1c9542c27722a38a91c6399e72869083eee7` |
