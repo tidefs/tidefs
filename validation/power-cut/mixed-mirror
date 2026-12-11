@@ -209,7 +209,11 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy single --devices "$@"
         tidefsctl volume create "$pool/v" --size 1048576 --devices "$@"
     fi
+    if [ "$mode" = sustained-write ] && [ -f /sustained-pinned ]; then
+        export LD_PRELOAD=/checkpoint-cut.so
+    fi
     mount_owner "$@"
+    unset LD_PRELOAD
     attach v
     if [ "$mode" = sustained-write ]; then
         m2-consumer sustained-seed "$disk"
@@ -223,6 +227,21 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     attach clone
     clone=$disk; clone_client=$client
     if [ "$mode" = sustained-write ]; then
+        if [ -f /sustained-pinned ]; then
+            m2-consumer sustained-pin-seed "$source"
+            if $bb grep -qw tidefs_pinned_to_cut=1 /proc/cmdline; then
+                export M2_PINNED_TO_CUT=1
+            fi
+            : >/arm-release-scrub
+            tidefsctl volume scrub "$pool/v" --json >/release-scrub.log 2>&1 &
+            export M2_RELEASE_SCRUB_PID=$!
+            for i in $($bb seq 1 200); do
+                [ ! -f /release-scrub-paused ] || break
+                kill -0 "$M2_RELEASE_SCRUB_PID" || { $bb cat /release-scrub.log; exit 1; }
+                $bb sleep 0.05
+            done
+            [ -f /release-scrub-paused ] || { $bb cat /owner.log; exit 1; }
+        fi
         m2-consumer sustained-churn "$source" "$clone" "$order"
         exit 1
     fi

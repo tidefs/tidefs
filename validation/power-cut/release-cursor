@@ -20,6 +20,24 @@ inventory_generation() {
     [ "$#" = 2 ] && [ "$1" = "$2" ] && echo "$1"
 }
 case "$1" in
+held-scrub)
+    [ ! -e /resume-release-scrub ] && kill -0 "$M2_RELEASE_SCRUB_PID"
+    ;;
+finish-scrub)
+    [ ! -e /resume-release-scrub ] && kill -0 "$M2_RELEASE_SCRUB_PID"
+    : >/resume-release-scrub
+    wait_count=0
+    while [ "$wait_count" -lt 80 ]; do
+        if $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /release-scrub.log; then
+            $bb grep -Eq "\"payloads\"[[:space:]]*:[[:space:]]*$2," /release-scrub.log
+            echo M2:mixed-release-scrub-exact
+            exit 0
+        fi
+        wait_count=$((wait_count+1)); $bb sleep 0.1
+    done
+    $bb cat /release-scrub.log
+    exit 1
+    ;;
 held)
     if [ "${M2_RELEASE_PRESSURE:-}" = release ]; then
         [ "$(inventory_generation)" = 2 ]
@@ -72,18 +90,7 @@ drain)
         if [ "$after" -le "$((before-8))" ]; then
             echo "M2:mixed-release-drained objects=$before:$after"
             if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
-                [ ! -e /resume-release-scrub ] && kill -0 "$M2_RELEASE_SCRUB_PID"
-                : >/resume-release-scrub
-                for i in $($bb seq 1 80); do
-                    if $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /release-scrub.log; then
-                        $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*16,' /release-scrub.log
-                        echo M2:mixed-release-scrub-exact
-                        exit 0
-                    fi
-                    $bb sleep 0.1
-                done
-                $bb cat /release-scrub.log
-                exit 1
+                exec "$0" finish-scrub 16
             fi
             exit 0
         fi

@@ -94,9 +94,10 @@ ssize_t recv(int fd, void *buf, size_t count, int flags)
     if (!real) _exit(92);
     ssize_t n = real(fd, buf, count, flags);
     if (n > 0 && !access("/arm-release-scrub", F_OK) &&
-        memmem(buf, n, "\"command\":\"volume_scrub\"", sizeof("\"command\":\"volume_scrub\"") - 1) &&
-        memmem(buf, n, "\"pinned\"", sizeof("\"pinned\"") - 1))
-        release_scrub_request = 1;
+        memmem(buf, n, "\"command\":\"volume_scrub\"", sizeof("\"command\":\"volume_scrub\"") - 1)) {
+        const char *target = access("/sustained-pinned", F_OK) == 0 ? "\"v\"" : "\"pinned\"";
+        release_scrub_request = memmem(buf, n, target, strlen(target)) != NULL;
+    }
     return n;
 }
 
@@ -109,8 +110,9 @@ int sched_yield(void)
         mark("mixed-release-scrub-paused", 0, 0);
         int ready = open("/release-scrub-paused", O_WRONLY | O_CREAT | O_EXCL, 0600);
         if (ready < 0 || close(ready)) _exit(94);
+        int limit = access("/sustained-pinned", F_OK) == 0 ? 24000 : 600;
         for (int i = 0; access("/resume-release-scrub", F_OK); ++i) {
-            if (i == 600) _exit(95);
+            if (i == limit) _exit(95);
             usleep(50000);
         }
     }

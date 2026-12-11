@@ -294,12 +294,20 @@ static int sustained(int argc, char **argv) {
         barrier(dir);
         return 0;
     }
+    if (argc == 3 && !strcmp(verb, "pin-seed")) {
+        int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
+        // Unlike the existing snapshot and clone, the scrub owns this birth.
+        sustained_put(v, 0, 0x5ffff);
+        return close(v) != 0;
+    }
     if (argc != 5 || (strcmp(argv[4], "long") && strcmp(argv[4], "short"))) return 2;
     const unsigned count = !strcmp(argv[4], "long") ? 65536 : 12288;
     int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
     if (!strcmp(verb, "churn")) {
         int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
         int f = sustained_open("/mnt/data", O_RDWR);
+        const int pinned = access("/sustained-pinned", F_OK) == 0;
+        const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
         for (unsigned i = 0; i < count; ++i) {
             sustained_put(v, i % 32, 0x10000 + i);
@@ -308,13 +316,22 @@ static int sustained(int argc, char **argv) {
                 sustained_put(v, 48, 0x3ffff);
                 sustained_check(v, 48, 0x3ffff);
                 sustained_check(clone, 48, 0);
+                if (pinned) {
+                    puts("M2:sustained-pinned-allocated while scrub held"); fflush(stdout);
+                    if (!pinned_to_cut && system("/release-cursor finish-scrub 32"))
+                        fail("finish detached scrub");
+                }
             }
             if (i % 2048 == 2047) {
                 printf("M2:mixed-progress %u\n", i + 1);
                 fflush(stdout);
             }
         }
+        for (int p = 0; p < 32; ++p) sustained_check(v, p, 0x10000 + count - 32 + p);
+        sustained_check(v, 48, 0x3ffff);
+        sustained_check(f, 0, 0x20000 + count / 8 - 1);
         sustained_check_saved_disk(clone);
+        if (pinned_to_cut && system("/release-cursor held-scrub")) fail("scrub not held at cut");
         printf("M2:mixed-sustained-ack %u %u\n", count, count / 8);
         fflush(stdout);
         for (;;) pause(); /* guest cut with all three data descriptors open */

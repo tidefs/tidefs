@@ -68,8 +68,10 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_release_cursor or opts.mixed_release_reuse:
+            if opts.mixed_release_cursor or opts.mixed_release_reuse or opts.mixed_sustained_pinned:
                 files.append((here / 'release-cursor', 'release-cursor'))
+            if opts.mixed_sustained_pinned:
+                (out / 'sustained-pinned').touch()
             if opts.mixed_resize_pressure or opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -552,8 +554,14 @@ def mixed_sustained(opts):
         image.truncate(16 << 20)
     profile = opts.mixed_sustained
     counts = '65536 8192' if profile == 'long' else '12288 1536'
+    pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
+    scrub = ('M2:mixed-release-scrub-exact',)
+    hold_to_cut = opts.mixed_sustained_pinned == 'cut'
     boot(opts, f'mixed-sustained-write:{profile}', disk,
-         cut_when=(f'M2:mixed-sustained-ack {counts}',))
+         cut_when=(f'M2:mixed-sustained-ack {counts}',),
+         expect=pinned + (scrub if opts.mixed_sustained_pinned == 'resume' else ()),
+         forbid=scrub if hold_to_cut else (),
+         extra_cmdline='tidefs_pinned_to_cut=1' if hold_to_cut else '')
     epoch, _ = verify_inventory_selectors(disk)
     print(f'M2:mixed-sustained-selector {epoch}', flush=True)
     boot(opts, f'mixed-sustained-cold:{profile}', disk,
@@ -1020,6 +1028,8 @@ def main():
                    help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
                    help='with --mixed-release-reuse, cut before selection and after one selector')
+    p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
+                   help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
                        help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
     modes.add_argument('--owner-loss', action='store_true',
@@ -1141,6 +1151,8 @@ def main():
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
+    if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
+        p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.
     opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub
