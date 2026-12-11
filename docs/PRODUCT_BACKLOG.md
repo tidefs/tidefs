@@ -6882,6 +6882,11 @@ write received `EAGAIN`; failure or interruption discarded the parked
 request before it could write. See the [Linux result](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#one-same-pool-successor).
 This does not make same-member writes parallel.
 
+**Taken — snajpagent, unmarked singleton append write comparison:** run
+ordinary first-chunk writes through the existing private provider and
+compare verified routing and durable timing with native TideFS and matched
+OpenZFS. No allocator, extent format, or product activation change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
