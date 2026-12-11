@@ -96,6 +96,51 @@ Theorem named_history_survives_partial_or_unselected_checkpoint owner scan detac
   consume_named_history owner scan detached pairs selected = false.
 Proof. now destruct owner, scan, detached, pairs, selected; cbn; intuition discriminate. Qed.
 
+(* In a singleton the ordinary Pool root can select a release cursor before
+   the raw inventory drops the earlier nominations. The cursor holds only
+   object keys; the inventory must still keep all pinned objects. Assume
+   pins come from selected immutable graphs, and both selectors preserve
+   their predecessors until selection. Staging a cursor is not selection. *)
+Section DetachedCursor.
+Context {Key : Type}.
+Variables pinned reachable owned_by_cursor : Key -> bool.
+
+Definition hold_for_checkpoint k := pinned k || reachable k || owned_by_cursor k.
+
+Definition unowned_pin k := pinned k && negb (reachable k || owned_by_cursor k).
+
+Definition successor_cursor published k :=
+  owned_by_cursor k || (published && unowned_pin k).
+
+Theorem detached_pin_never_omitted (history : list Key) selected k :
+  pinned k = true -> In k history ->
+  In k (retained selected hold_for_checkpoint history).
+Proof. intros P I. apply exact_hold_never_omitted; [unfold hold_for_checkpoint; now rewrite P | exact I]. Qed.
+
+Theorem detached_pin_nomination_survives_the_two_selectors published selected k :
+  pinned k = true -> reachable k = false ->
+  (selected = true -> unowned_pin k = true -> published = true) ->
+  negb selected || successor_cursor published k = true.
+Proof.
+  unfold successor_cursor, unowned_pin.
+  intros P R Ordered. rewrite P, R in *. simpl in *.
+  destruct selected, (owned_by_cursor k); simpl in *; auto.
+  rewrite andb_true_r. now apply Ordered.
+Qed.
+
+Theorem unrelated_nominated_key_can_retire (history : list Key) k :
+  pinned k = false -> reachable k = false -> owned_by_cursor k = false ->
+  ~ In k (retained true hold_for_checkpoint history).
+Proof.
+  intros P R C H. apply filter_In in H as [_ H].
+  unfold hold_for_checkpoint in H. now rewrite P, R, C in H.
+Qed.
+End DetachedCursor.
+
+Print Assumptions detached_pin_never_omitted.
+Print Assumptions detached_pin_nomination_survives_the_two_selectors.
+Print Assumptions unrelated_nominated_key_can_retire.
+
 (* The owner admits the whole scan or keeps all named nomination history.
    Bounds apply before reading the plan or copying histories. A bounded
    lifecycle cursor still needs an exact plan count after authentication. *)

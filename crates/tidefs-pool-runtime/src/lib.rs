@@ -2820,7 +2820,7 @@ impl PoolRuntime {
     fn publish_volume_release(
         &mut self,
         released_reference: DatasetRootRef,
-        mut next: CanonicalPoolRoot,
+        next: CanonicalPoolRoot,
     ) -> Result<u64> {
         if next.volume_reclaim_cursors.len() >= MAX_PENDING_VOLUME_RECLAIM_PLANS {
             return Err(PoolRuntimeError::InvalidVolume(
@@ -2833,22 +2833,31 @@ impl PoolRuntime {
                 "released-volume reclaim plan exceeds the bounded object limit",
             ));
         }
-        let candidate_count = u64::try_from(candidates.len()).map_err(|_| {
-            PoolRuntimeError::InvalidVolume("released-volume reclaim candidate count exceeds u64")
-        })?;
         if candidates.is_empty() {
             self.publish_administrative_root(next)?;
             return Ok(0);
         }
-        let bytes = encode_volume_reclaim_plan(&candidates);
+        self.publish_nonempty_volume_reclaim_plan(released_reference, next, &candidates)?;
+        Ok(candidates.len() as u64)
+    }
+
+    fn publish_nonempty_volume_reclaim_plan(
+        &mut self,
+        reference: DatasetRootRef,
+        mut next: CanonicalPoolRoot,
+        candidates: &[ObjectKey],
+    ) -> Result<ObjectKey> {
+        debug_assert!((1..=MAX_VOLUME_RECLAIM_PLAN_KEYS).contains(&candidates.len()));
+        debug_assert!(next.volume_reclaim_cursors.len() < MAX_PENDING_VOLUME_RECLAIM_PLANS);
+        let bytes = encode_volume_reclaim_plan(candidates);
         let digest = *blake3::hash(&bytes).as_bytes();
         let plan = ImmutableObjectRef {
-            object_key: volume_reclaim_plan_key(released_reference, next.generation, digest),
+            object_key: volume_reclaim_plan_key(reference, next.generation, digest),
             digest,
         };
         next.volume_reclaim_cursors.push(VolumeReclaimCursor {
             plan,
-            candidate_count,
+            candidate_count: candidates.len() as u64,
             next_index: 0,
         });
         self.validate_root_publication(&next)?;
@@ -2860,7 +2869,7 @@ impl PoolRuntime {
             self.stage_immutable_dependencies(&[(plan.object_key, &bytes)])?;
             self.publish_root(next)?;
         }
-        Ok(candidate_count)
+        Ok(plan.object_key)
     }
 
     fn finish_volume_reclaim(&mut self, candidate_objects: u64) -> VolumeReclaimOutcome {

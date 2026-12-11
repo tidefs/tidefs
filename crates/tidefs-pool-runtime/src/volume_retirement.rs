@@ -143,17 +143,18 @@ pub(super) fn checkpoint(
     if !runtime.pool.has_single_raw_checkpoint_inventory() && !named_mirror {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
     }
-    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
     // Named history gets one semantic scan at a frontier; later bounded
     // file batches can advance without consuming the named nominations.
     if !ordinary_due {
+        let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
         return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
     }
     let mut permits_file_payload = permits_file_payload;
-    match select(runtime, expected, latest, files, &mut permits_file_payload) {
+    match select(runtime, !standalone, latest, files, &mut permits_file_payload) {
         Ok(Some(report)) => Ok(report),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) if named_mirror => Ok((0, Vec::new())),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
+            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
             runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
         }
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
@@ -162,13 +163,43 @@ pub(super) fn checkpoint(
 
 fn select(
     runtime: &mut PoolRuntime,
-    expected: [u8; 32],
+    can_drain_selected_cursor: bool,
     latest: Option<ObjectKey>,
     files: &[ObjectKey],
     permits_file_payload: &mut impl FnMut(ObjectKey, &[u8]) -> bool,
 ) -> RetirementScanResult<Option<(u64, Vec<ObjectKey>)>> {
     let mut protected = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     protected.add_roots(&runtime.pool, &runtime.root, false)?;
+    // The owner serializes pin creation and advancement. Concurrent drops
+    // only make this snapshot conservative.
+    let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pins.roots.len() > MOUNTED_RELEASE_SCAN_LIMIT {
+        return Err(VolumeRetirementScanError::Deferred);
+    }
+    let detached = pins.roots.values().copied()
+        .filter(|pin| !protected.volume_roots.contains(&pin.object_key))
+        .collect::<Vec<_>>();
+    // Only the mounted singleton drives selected cursors between writes.
+    if !can_drain_selected_cursor && !detached.is_empty() {
+        return Ok(None);
+    }
+    if !detached.is_empty()
+        && (runtime.root.dataset_roots.len().saturating_add(pins.roots.len()) > MOUNTED_RELEASE_SCAN_LIMIT
+            || protected.keys.len().saturating_add(runtime.root.volume_reclaim_cursors.len())
+                > MOUNTED_RELEASE_SCAN_LIMIT - 2)
+    {
+        // Do not turn an over-budget pin into a cursor that this owner
+        // cannot drain. Also leave room for the new plan and Pool root.
+        return Err(VolumeRetirementScanError::Deferred);
+    }
+    drop(pins);
+    let mut held = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+    for &pin in &detached {
+        held.add_volume(&runtime.pool, pin, false)?;
+    }
+    // A selected graph can nominate its own later retirement when it stops
+    // retaining a key. The detached keys have no such future root.
+    let mut unowned: BTreeSet<_> = held.keys.difference(&protected.keys).copied().collect();
     let mut remaining_plan_keys = MAX_GRAPH_KEYS as u64;
     for cursor in &runtime.root.volume_reclaim_cursors {
         protected.nominate(cursor.plan.object_key)?;
@@ -183,20 +214,36 @@ fn select(
                     "volume-reclaim plan count differs from its cursor",
                 ).into());
             }
-            for key in keys {
+            for (index, key) in keys.into_iter().enumerate() {
                 protected.nominate(key)?;
+                if index as u64 >= cursor.next_index {
+                    unowned.remove(&key);
+                }
             }
         }
     }
-    // Exact read pins do not follow the latest root. Until their selection
-    // witness can survive a sparse inventory without a format change, keep
-    // the whole canonical nomination history. Dropping a pin only makes
-    // this check conservative; opening or advancing it needs this owner.
-    if runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-        .roots.values().any(|pin| !protected.volume_roots.contains(&pin.object_key))
-    {
-        return Ok(None);
+    for key in held.keys {
+        protected.nominate(key)?;
     }
+    if let Some(&reference) = detached.first().filter(|_| !unowned.is_empty()) {
+        if runtime.root.volume_reclaim_cursors.len() >= MAX_PENDING_VOLUME_RECLAIM_PLANS
+            || unowned.len() as u64 > remaining_plan_keys
+        {
+            return Err(VolumeRetirementScanError::Deferred);
+        }
+        // Select the ordinary release cursor *before* admitting an inventory
+        // that could discard its historical nominations. A cut before the
+        // cursor keeps the ancestry, and a cut after it can use the cursor.
+        let mut next = runtime.root.clone();
+        next.generation = next_generation(next.generation)?;
+        let candidates: Vec<_> = unowned.into_iter().collect();
+        match runtime.publish_nonempty_volume_reclaim_plan(reference, next, &candidates) {
+            Ok(key) => protected.nominate(key)?,
+            Err(PoolRuntimeError::Store(StoreError::NoSpace)) => return Err(VolumeRetirementScanError::Deferred),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
     let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
     let generation = runtime.root.generation;
     let selection = runtime.pool.begin_raw_named_retirement(
