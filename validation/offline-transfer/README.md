@@ -45,6 +45,24 @@ index and removes an old row through ublk. The gate records closure,
 profile, binary, console and media hashes. It does not publish an artifact,
 exercise guest or clustered carriers, or remove power from real hardware.
 
+## Installed receiver result
+
+The gate passed on `tidefs/tidefs@d63a3f7a82367d688ddd1277df21d8889cfb91c3`
+on December 11, 2026. A receiver with no network and an empty Nix store
+rejected all six invalid inputs before import. It then verified 28 closure
+paths, installed the four outputs in one fresh profile, and passed the
+mounted FUSE and ublk recovery and corruption checks, the FUSE-to-native
+readback, and the native block pending-intent recovery. This test used
+one QA host with isolated namespaces and disposable signing keys; it was
+not distribution of an official release or a physical power-loss check.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `430162c7eb01d802254bba7fc84ff504f01100eba8dd55e668181d953eeb0a1f` |
+| Transferred archive (70,502,772 bytes) | `93e659d024229cfae1b8903da9c8fbabe001b29d2d33ca62ea036c522fa46b9d` |
+| Identical producer and receiver closure manifests | `8383e4b1a53e6ca5afb0ef37c6a264bd39a123cc637a99700cf3018cdd8616cc` |
+| Receiver runtime hash list | `d8a85252fcf527e297ac55c1c84125a70893f3123e856cba98fa1c84d538cd1c` |
+
 ## Verify a transferred bundle
 
 Before receiving a bundle, obtain the full expected Git revision and the
