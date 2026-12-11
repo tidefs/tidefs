@@ -21550,6 +21550,34 @@ quote from the actual prepared content and selecting records, and keep
 the next handoff separate. Do not retain a separate charge for the
 obsolete post-selection usage write.
 
+**Extra virgin append headroom is not a refill fix.** On four fresh
+256 MiB Linux loop pairs with `e5330be5e`, both FUSE profiles filled the
+requested 244, 240, 232 and 216 MiB exactly, but copy two wrote only
+3.125, 9, 24.5 and 55.25 MiB respectively. All copy-two failures were
+`ENOSPC`, and none reached cold recovery. Do not reduce advertised data
+capacity as a workaround for the present replay layout.
+
+At two fixed loads both systems could fill (104 and 112 MiB), separate
+256 MiB loop members on the same guest ran the same alternating `cp -rf`
+workload. TideFS Strict completed both first passes, then left one and two
+files short on pass three, respectively. OpenZFS 2.4.1 completed all six
+passes at both loads and verified the final data and metadata after sync,
+clean export and read-only import. The 216 and 240 MiB attempts exceeded
+OpenZFS's initial usable space on this small carrier, so those arms are
+not equivalent capacity comparisons. This is a progress comparison, not
+an equal-durability timing result or evidence of power-loss recovery.
+
+The first-cut retained physical records leave at most 3,868,380 bytes in
+Strict and 3,867,629 in Writeback after the existing reserve and stop.
+Thirty-two whole body frames alone need 4,202,880 bytes, before receipts,
+selection or inventory. Splitting the addresses at that cut cannot pay for
+an entire replacement. The raw path needs independently reusable bodies
+and a bounded control publication that can retire and reallocate them
+without rewriting a full inventory on each replacement. Keep data and
+control charges separate and keep the mounted publication with its owner.
+Linux logs and runners: `~/tidefs-session-handoffs/raw-refill-headroom-20261211/linux-refill-headroom.tar.gz`
+(SHA-256 `1cdd8f21dfbb48f2772d7423224b3ffd06bab3bcb1b9775f5f20e5295bd7446b`).
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
