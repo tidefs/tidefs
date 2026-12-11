@@ -16,6 +16,7 @@ check() {
 check raw_veto_guard crates/tidefs-block-kmod/src/raw_veto.in
 check pack_cut_guard crates/tidefs-local-member/src/pack_cut.in
 check pack_unlink_guard crates/tidefs-local-member/src/pack_unlink.in
+check mirror_continue_guard crates/tidefs-local-member/src/mirror_continue.in
 check mirror_get_guard crates/tidefs-local-member/src/mirror_get.in
 check retry_dispatch crates/tidefs-local-member/src/mirror_retry.in
 check retry_settle crates/tidefs-local-member/src/mirror_settle.in

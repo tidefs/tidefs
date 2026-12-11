@@ -88,7 +88,12 @@ impl CopyService {
         // Only this attempt owns pins. A later publication cannot revoke an
         // already-issued conditional PUT but prevents any more for its old cut.
         let count = receipt.frames() as u64;
-        let result = receipt.mirror(&self.store, self.mirror.as_ref().ok_or(Error::InvalidPack)?);
+        let result = receipt.mirror(
+            &self.store, self.mirror.as_ref().ok_or(Error::InvalidPack)?, &self.stop,
+        );
+        if self.stop.load(Ordering::Acquire) {
+            return Err(Error::WriterFenced);
+        }
         let o = shared.lock().map_err(|_| Error::WriterFenced)?;
         let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
         observed(&mut p, &result, true);

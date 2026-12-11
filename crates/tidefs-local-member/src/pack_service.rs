@@ -459,7 +459,10 @@ impl CopyService {
                         return Ok(r);
                     }
                     drop(o);
-                    let result = receipt.mirror(&self.store, mirror);
+                    let result = receipt.mirror(&self.store, mirror, &self.stop);
+                    if self.stop.load(Ordering::Acquire) {
+                        return Err(Error::WriterFenced);
+                    }
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     mirror_retry::observed(&mut p, &result, false);
                     drop(p);
