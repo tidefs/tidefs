@@ -144,18 +144,27 @@ Print Assumptions retirement_quote_never_queues_protected.
 Print Assumptions unique_old_births_produce_unique_queue_rows.
 Print Assumptions unqueued_old_birth_remains_protected.
 
-(* Same-member refill starts with a missing indexed body. The successful
-   result requires the barrier and a fresh check of the appended birth, not
-   just a readable logical payload under the unchanged receipt. *)
-Definition refill_ack absent matched written_birth observed_birth sealed :=
-  absent && matched && sealed && (written_birth =? observed_birth).
+(* The reconstructed bytes and the fresh post-barrier observation must
+   separately match. A surviving receipt does not stand in for readback. *)
+Definition refill_ack absent rebuilt_matches sealed written_birth observation :=
+  match observation with
+  | Some (observed_birth, body_matches) =>
+      absent && rebuilt_matches && sealed && (written_birth =? observed_birth) && body_matches
+  | None => false
+  end.
 
-Theorem refill_needs_the_exact_sealed_birth absent matched written observed sealed :
-  refill_ack absent matched written observed sealed = true ->
-  absent = true /\ matched = true /\ sealed = true /\ written = observed.
+Theorem refill_needs_the_exact_sealed_birth absent rebuilt_matches sealed written observation :
+  refill_ack absent rebuilt_matches sealed written observation = true ->
+  absent = true /\ rebuilt_matches = true /\ sealed = true /\
+  observation = Some (written, true).
 Proof.
-  unfold refill_ack. rewrite !andb_true_iff, Nat.eqb_eq.
-  intros [[[A M] S] B]. auto.
+  destruct observation as [[observed matches]|]; simpl; [|discriminate].
+  rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[[[A M] S] B] R]. now subst.
 Qed.
+
+Example verified_reconstruction_cannot_ack_a_damaged_readback :
+  refill_ack true true true 9 (Some (9, false)) = false.
+Proof. reflexivity. Qed.
 
 Print Assumptions refill_needs_the_exact_sealed_birth.

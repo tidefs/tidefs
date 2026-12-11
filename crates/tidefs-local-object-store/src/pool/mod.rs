@@ -25607,6 +25607,7 @@ mod tests {
     fn trial_refill_absent_erasure_shard(
         pool: &mut Pool,
         key: ObjectKey,
+        after_barrier: impl FnOnce(&std::path::Path, ObjectLocation),
     ) -> Result<([u8; 16], ObjectLocation)> {
         let refuse = |reason| StoreError::InvalidOptions { reason };
         let roster = [0, 1, 2];
@@ -25667,6 +25668,7 @@ mod tests {
             .filter(|location| location.sequence == stored.sequence
                 && location.payload_len == u64::from(receipt.shard_len))
             .ok_or_else(|| refuse("new shard birth is not current"))?;
+        after_barrier(&pool.config.devices[idx].path, birth);
         let fresh = store.read_raw_plain_frame_once(birth)?;
         if !fresh.is_some_and(|bytes| bytes == shard.bytes) || read_receipt(pool)? != receipt {
             return Err(refuse("selective refill did not seal the exact birth under the same receipt"));
@@ -25714,7 +25716,8 @@ mod tests {
                 let generation = pool.next_placement_receipt_generation;
                 let before = std::time::Instant::now();
                 let (selected, repaired_birth) = if selective {
-                    let (guid, birth) = trial_refill_absent_erasure_shard(&mut pool, key).unwrap();
+                    let (guid, birth) =
+                        trial_refill_absent_erasure_shard(&mut pool, key, |_, _| {}).unwrap();
                     assert_eq!(guid, victim.device_guid);
                     (original.clone(), Some(birth))
                 } else {
@@ -25756,6 +25759,97 @@ mod tests {
                 eprintln!("EC_REFILL pair={pair} missing_index={missing_index} selective={selective} elapsed_us={} records={appended} shard_writes={shard_writes} shard_bytes_written={shard_bytes_written}", elapsed.as_micros());
             }
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn raw_erasure_refill_refuses_resident_and_post_barrier_damage() {
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"raw erasure refill damaged readback");
+        let payload = vec![0x6a; 256 * 1024];
+        let dir = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-refill-readback".into(),
+            root_path: dir.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = pool.put_with_receipt(class, key, &payload).unwrap();
+        let victim = &receipt.targets[0];
+        let idx = pool.resolve_receipt_target(victim).unwrap();
+        let shard_key = placement_shard_object_key(key, victim.shard_index);
+        let survivors = |pool: &Pool| {
+            receipt.targets[1..].iter().map(|target| {
+                let idx = pool.resolve_receipt_target(target).unwrap();
+                let key = placement_shard_object_key(key, target.shard_index);
+                pool.devices[idx].store().location_of(key).unwrap()
+            }).collect::<Vec<_>>()
+        };
+        let survivor_locations = survivors(&pool);
+
+        // A readable record with the wrong shard digest is still resident.
+        let wrong_bytes = vec![0xc4; receipt.shard_len as usize];
+        pool.devices[idx].put_pool_internal(shard_key, &wrong_bytes).unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.devices[idx].get(shard_key).unwrap(), Some(wrong_bytes));
+        let before = pool.raw_member_next_records();
+        assert!(matches!(
+            trial_refill_absent_erasure_shard(&mut pool, key, |_, _| panic!("resident shard written")),
+            Err(StoreError::InvalidOptions { reason: "refill trial will not replace a resident shard" })
+        ));
+        assert_eq!(pool.raw_member_next_records(), before);
+
+        assert!(pool.devices[idx].delete_pool_internal(shard_key).unwrap());
+        pool.sync_all().unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        let mut original_byte = [0];
+        let mut damaged = None;
+        let mut expected = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        let result = trial_refill_absent_erasure_shard(&mut pool, key, |path, birth| {
+            assert_eq!(path, config.devices[idx].path);
+            assert_eq!(birth.sequence, expected[&victim.device_guid]);
+            let member = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+            member.read_exact_at(&mut original_byte, birth.payload_offset).unwrap();
+            member.write_all_at(&[original_byte[0] ^ 1], birth.payload_offset).unwrap();
+            member.sync_data().unwrap();
+            damaged = Some((member, birth));
+        });
+        let (member, birth) = damaged.expect("the trial must reach the post-barrier fault");
+        assert!(matches!(result, Err(StoreError::ChecksumMismatch { .. })
+            | Err(StoreError::ObjectChecksumMismatch { .. })
+            | Err(StoreError::ProductionIntegrityMismatch { .. })));
+        *expected.get_mut(&victim.device_guid).unwrap() += 1;
+        assert_eq!(pool.raw_member_next_records(), expected);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(survivors(&pool), survivor_locations);
+        drop(pool);
+
+        let reopen = || Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        let pool = reopen();
+        assert_eq!(pool.raw_member_next_records(), expected);
+        assert_eq!(pool.devices[idx].store().location_of(shard_key), Some(birth));
+        assert_eq!(survivors(&pool), survivor_locations);
+        assert_eq!(pool.placement_receipt_for_key(class, key).unwrap().as_ref(), Some(&receipt));
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        assert!(pool.get_with_current_receipt(class, key).is_err());
+        drop(pool);
+
+        // Restore only the damaged byte. The same receipt and birth must pass.
+        member.write_all_at(&original_byte, birth.payload_offset).unwrap();
+        member.sync_data().unwrap();
+        let pool = reopen();
+        assert_eq!(pool.devices[idx].store().location_of(shard_key), Some(birth));
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((payload, receipt)));
     }
 
     #[test]
