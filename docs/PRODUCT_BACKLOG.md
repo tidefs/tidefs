@@ -12343,12 +12343,36 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS lower-member reservation comparison.**
-Compare unwritten ext4 space reserved with `fallocate` against sparse and
-initialized-prefix controls, and OpenZFS, through the final durability
-drain. Preserve member bytes and all three TideFS ordering barriers.
-This covers only bounded canonical file members, not POSIX reservations,
-native block or ordinary Pool shaping.
+### M3/M7: reserving ext4 member space does not remove a flush
+
+Keep sparse creation. The installed comparison at `tidefs/tidefs@1b6d6ce14`
+used `fallocate(FALLOC_FL_KEEP_SIZE)` and `fdatasync` on the closed,
+seeded canonical member. FIEMAP confirmed continuous coverage of the
+first 8 MiB, including 7,802,880 unwritten bytes. The entire member hash
+matched before and after preparation. Four arms ran three times each,
+with the same Linux `7.0.0-44-generic` kernel and 96 acknowledged file
+overwrites per batch. All 12 cold reopens after the drain recovered exact
+file bytes and lengths.
+
+| Arm | Through drain (MiB/s) | Including timed preparation (MiB/s) | Write p95 (ms) | Sectors / flushes through drain |
+| --- | ---: | ---: | ---: | ---: |
+| Sparse TideFS | 2.5217 | 2.5217 | 1.5047 | 9,288 / 386 |
+| Unwritten reservation | 2.5112 | 2.4366 | 1.5055 | 8,528 / 386 |
+| Initialized prefix | 3.4489 | 3.1462 | 1.0892 | 5,448 / 290 |
+| OpenZFS | 4.2431 | 4.2431 | 0.7445 | 6,744 / 197 |
+
+These are medians. The reservation cost 48 sectors and two flushes, and
+reduced the subsequent batch by 760 sectors without saving any of its
+flushes. Having physical space reserved is not sufficient: writing into
+unwritten extents still changes ext4 metadata. Only the initialized
+control removed the extra lower flush, and even its fastest run without
+preparation was slower than the slowest OpenZFS run. The sparse,
+reservation, and OpenZFS throughput spreads exceeded 5%; no performance
+qualification follows. Preserve the staged-data, backup, and primary
+barriers. This closed-member diagnostic is not a new provisioning policy.
+
+Evidence `native-vfs-reserve.jlTnrE`, manifest SHA-256
+`c61bc283fcf1e011de2a718361bcf59b2029d73b16c8417c033cf60cb7345a4c`.
 
 ### M3/M7: use the exact zero-chunk shortcut in native VFS edits
 
