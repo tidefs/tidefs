@@ -49,9 +49,10 @@ success. A descriptor held across last unlink or replacement by rename
 still refers to its original inode. Writes and size changes to that inode
 stay private to the pinned inode. They do not consume disk frames, restore
 its name, or survive loss of the mount. They are visible to other open
-references to that inode. `fsync` and `fdatasync` still check the backing
-writer; they do not republish a detached inode. Admission failure does
-not fall back to read-only or to the legacy filesystem.
+references to that inode. `fsync`, `fdatasync`, and blocking `syncfs` all
+check the same backing writer and report its fence; they do not republish a
+detached inode. Admission failure does not fall back to read-only or to the
+legacy filesystem.
 
 Run `validation/fuse-to-native/run.py --help` for the same-member Linux
 read-only handoff and the bounded overwrite, VM cut, and FUSE reopen test.

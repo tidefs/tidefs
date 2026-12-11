@@ -27464,8 +27464,34 @@ matched host+card performance are not established by this check.
 
 ### M3: report the bounded native VFS writer fence through syncfs
 
-**Taken — release integration agent:** Compare file `fsync` and Linux
-`syncfs` on the same canonical native VFS mount, before and after a verified
-read fences the writer. Exercise a clean sync and exact FUSE cold handoff
-on the installed kernel path. Scope is the canonical mount's existing
-confirmation check, not ordinary FUSE, a new mount mode, or a new format.
+The bounded canonical native VFS now registers a superblock `sync_fs`
+callback. Its blocking pass uses the same held-owner, live-writer and lower
+writeback confirmation as file `fsync`; Linux's nonblocking pass queues no
+work. This reuses `NativeGraphAdmission.native_namespace_sync_exact` and
+`native_fenced_cannot_ack`. Coq 8.20.1 checked the model with only the `Stdlib` import prefix adapted
+to `Coq` in a scratch copy. The emitted expression matched the Rust owner,
+and both properties were closed under the global context.
+
+The baseline at `1a67ca9470049398c0ff491132d06cc60ebbebab` returned
+success from `syncfs` after the read and file `fsync` failed with `EIO`.
+On the offline package built from `d4600992544f0a6dc8c6c5254889daddad892494`,
+file `fsync` and `syncfs` first completed cleanly. The fixture then changed one selected-frame byte below the mounted
+writer. The next read fenced the writer, and that read, file `fsync`, and
+`syncfs` all returned `EIO`. After restoring the fixture byte, a fresh
+read-only FUSE mount opened the original digest and verified the exact bytes,
+inode and hard link. The existing acknowledged native-overwrite and cold
+FUSE-reopen profile also passed on the same installed CLI, Linux kernel and
+module.
+
+This result is limited to the bounded canonical file-member mount. It does not
+add repair, change ordinary FUSE, extend the general native Pool path, or model
+physical power loss.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed CLI SHA-256 | `f25c7f1c719e6219d6ff34ec219540891df319b5ea30999637ce18f4b770d0ba` |
+| Linux 7.0 kernel SHA-256 | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Installed native VFS module SHA-256 | `ffaf142d0abca98644b6d217aedc69903b0be0287cccbdb6945fc5bd40a5db73` |
+| Closed proof log SHA-256 | `8c182ed38971042b459c3057eeee6264b1ec8d3215489c55ed0b066e7565e575` |
+| Installed-package evidence manifest SHA-256 | `d347ac8087fa6103525eb66a1bdda91df966ae1e56840226d5f79763f67246eb` |
+| Baseline plus candidate witness manifest SHA-256 | `c533c924b17e8b901bbb50623a56504561e769b080b4d891a309a4a4a6da6992` |
