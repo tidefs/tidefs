@@ -116,6 +116,14 @@ impl PolymorphicExtentMap {
         }
     }
 
+    pub(crate) fn allocated_bytes(&self) -> u64 {
+        match self.active {
+            ExtentMapRepr::Inline => self.inline.header.alloc_bytes,
+            ExtentMapRepr::BTree => self.btree.header.alloc_bytes,
+            ExtentMapRepr::MultiLevel => self.multi_level.header.alloc_bytes,
+        }
+    }
+
     pub(crate) fn for_each_entry(&self, mut visit: impl FnMut(&ExtentMapEntryV2)) {
         match self.active {
             ExtentMapRepr::Inline => self.inline.entries.iter().for_each(visit),

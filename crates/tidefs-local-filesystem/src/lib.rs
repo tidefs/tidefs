@@ -9011,9 +9011,7 @@ impl PoolDatasetOwner {
     /// beyond EOF.
     pub(crate) fn inode_attr(&self, record: &InodeRecord) -> InodeAttr {
         let mut attr = record.to_inode_attr();
-        let (data_bytes, reserved_bytes) =
-            self.accounted_extent_bytes(record.inode_id, 0, u64::MAX);
-        attr.posix.blocks_512 = data_bytes.saturating_add(reserved_bytes).div_ceil(512);
+        attr.posix.blocks_512 = self.extent_allocator.st_blocks(record.inode_id.get());
         attr
     }
 
