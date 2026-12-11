@@ -282,6 +282,98 @@ impl<'a> Validated<'a> {
     }
 }
 
+/// Select and install the fixture's single-file move under one owner borrow.
+/// The trusted staging input already preserves bytes, holes and namespace;
+/// signed validation alone does not establish that equivalence.
+pub(crate) fn select_and_install_file(
+    shared: &crate::SharedPoolDatasetOwner,
+    validated: &mut Validated<'_>,
+    predecessor: tidefs_pool_runtime::DatasetRootRef,
+    inode: InodeId,
+    commit: &mut ReplacementCommitCredit,
+) -> Result<FilesystemReplacementOutcome> {
+    let mut guard = shared.lock_selected();
+    let owner = &mut *guard;
+    owner.ensure_mutation_allowed("install signed rebake")?;
+    let successor = validated.staged.reference();
+    if successor.dataset_id != predecessor.dataset_id
+        || owner.mounted_dataset_id() != *successor.dataset_id.as_bytes()
+        || owner.store.dataset_root(predecessor.dataset_id) != Some(&predecessor)
+        || owner.mounted_mutation_quiescence_failure().is_some()
+    {
+        return Err(refuse("rebake live predecessor unavailable"));
+    }
+    let fs = &mut owner.filesystem;
+    let state = &mut fs.state;
+    let next = &validated.state;
+    if state.generation != predecessor.semantic_generation || next.generation != successor.semantic_generation {
+        return Err(refuse("rebake filesystem generation changed"));
+    }
+    if state.inodes.len() > 8
+        || state.inodes.len() != next.inodes.len()
+        || state.committed_inode_keys.len() != next.committed_inode_keys.len()
+        || state.committed_inode_keys.iter().any(|(id, key)| {
+            *id != inode && next.committed_inode_keys.get(id) != Some(key)
+        })
+        || state.committed_directory_keys != next.committed_directory_keys
+        || state.snapshots != next.snapshots
+    {
+        return Err(refuse("rebake live update exceeds one inode"));
+    }
+    // Recovery queues even retained maps for a later allocator visit. The
+    // tracking flag is not an edit; compare the small exact maps instead.
+    let live_maps = state.extent_maps.try_lock().map_err(|_| refuse("live extent maps unavailable"))?;
+    let signed_maps = next.extent_maps.try_lock().map_err(|_| refuse("signed extent maps unavailable"))?;
+    if live_maps.len() != signed_maps.len() || live_maps.len() > 8
+        || live_maps.iter().any(|(id, live)| {
+            let Some(signed) = signed_maps.get(id) else { return true; };
+            live.inner().entry_count() > 32 || signed.inner().entry_count() > 32
+                || match (live.lookup_range(0, u64::MAX), signed.lookup_range(0, u64::MAX)) {
+                    (Ok(live), Ok(signed)) => live != signed,
+                    _ => true,
+                }
+        })
+        || state.last_extent_map_write_tx != next.last_extent_map_write_tx
+    {
+        return Err(refuse("rebake must preserve live extent maps"));
+    }
+    drop(signed_maps);
+    drop(live_maps);
+    let replacement = next.inodes.get(&inode).ok_or_else(|| refuse("missing successor inode"))?.clone();
+    let key = *next.committed_inode_keys.get(&inode).ok_or_else(|| refuse("missing signed inode key"))?;
+    let records = Arc::get_mut(&mut state.inodes).ok_or_else(|| refuse("rebake inode map is shared"))?;
+    let record = records.get_mut(&inode).ok_or_else(|| refuse("missing live inode slot"))?;
+    let mut same_file = record.clone();
+    same_file.data_version = replacement.data_version;
+    if record.kind() != NodeKind::File || record.data_version >= replacement.data_version || same_file != replacement {
+        return Err(refuse("rebake must preserve the live file attributes"));
+    }
+    let committed_key = state.committed_inode_keys.get_mut(&inode).ok_or_else(|| refuse("missing live inode key slot"))?;
+    let mut cache = fs.inode_cache.try_borrow_mut().map_err(|_| refuse("rebake inode cache is borrowed"))?;
+
+    // Close only this inode's admission. Existing detached readers retain
+    // custody; no new view can publish while this owner borrow remains live.
+    if !shared.supports_open_read() {
+        return Err(refuse("rebake read view scope unavailable"));
+    }
+    {
+        let mut views = shared.open_file_reads.lock().map_err(|_| refuse("rebake read views unavailable"))?;
+        for slot in &mut views[shared.open_read_slots()] {
+            if slot.as_ref().is_some_and(|view| view.dataset == shared.dataset && view.read.record.inode_id == inode) {
+                *slot = None;
+            }
+        }
+    }
+    let outcome = validated.select(&mut owner.store, commit)?;
+    if outcome == FilesystemReplacementOutcome::Selected {
+        *record = replacement;
+        *committed_key = key;
+        state.generation = successor.semantic_generation;
+        cache.invalidate(inode);
+    }
+    Ok(outcome)
+}
+
 fn content_rows(
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,

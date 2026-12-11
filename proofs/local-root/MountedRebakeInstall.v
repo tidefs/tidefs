@@ -129,3 +129,21 @@ Proof. simpl. intros [= <- <- <-]. now repeat split. Qed.
 
 Print Assumptions live_session_stays_in_custody.
 Print Assumptions collection_keeps_identity_and_skips_clean_close.
+
+(* The small live update is admitted under the same owner borrow that
+   selects and seals. Failure to acquire existing slots is pre-selection. *)
+Definition prepared_install (slots_ready selected sealed : bool) :=
+  if slots_ready then install (seal (if selected then Selected else Staging) sealed) true
+  else Ready.
+
+Theorem unprepared_slots_refuse_before_selection selected sealed :
+  prepared_install false selected sealed = Ready.
+Proof. reflexivity. Qed.
+
+Theorem prepared_ack_requires_slots_selection_and_seal ready selected sealed :
+  acknowledges (prepared_install ready selected sealed) = true ->
+  ready = true /\ selected = true /\ sealed = true.
+Proof. destruct ready, selected, sealed; simpl; intuition discriminate. Qed.
+
+Print Assumptions unprepared_slots_refuse_before_selection.
+Print Assumptions prepared_ack_requires_slots_selection_and_seal.

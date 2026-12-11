@@ -2212,7 +2212,7 @@ mod prior_manifest_tests {
         use std::os::unix::fs::FileExt;
 
         use crate::content::MountedContentReadAuthority;
-        use crate::recovery::bounded_rebake::{Grant, Validated, ValidationSlot};
+        use crate::recovery::bounded_rebake::{select_and_install_file, Grant, Validated, ValidationSlot};
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
         use crate::recovery::{
@@ -2836,43 +2836,50 @@ mod prior_manifest_tests {
             assert_eq!(balance, ReplacementReadCredit::default());
         }
         let (inherited, old) = inherited;
-        let late_damage = child
-            .scoped_file_change(false, |owner| {
-                assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
-                let runtime = owner.pool_runtime_mut("select off-owner signed rebake")?;
-                let member = std::fs::OpenOptions::new().write(true).open(&devices[0]).unwrap();
-                let late_damage = if damage_after_validation {
-                    let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk);
-                    assert!(birth.is_some());
-                    member.write_all_at(&[old[0] ^ 1], inherited.payload_offset).unwrap();
-                    member.sync_data().unwrap();
-                    assert_eq!(runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk), birth);
-                    Some((inherited.payload_offset, old))
-                } else {
-                    None
-                };
-                eprintln!("signed-funded-rebake: commit begin");
-                let outcome = validated.select(runtime, &mut commit)?;
-                eprintln!("signed-funded-rebake: commit end {commit:?}");
-                assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
-                assert_eq!(commit.writes, 0);
-                assert_eq!(commit.data_barriers, 0);
-                assert_eq!(runtime.dataset_root(id), Some(&staged));
-                // Install only this fixture's inode, generation, and exact new
-                // metadata writes. Leave lifecycle, accounting, and sibling state alone.
-                owner.filesystem.state.generation = next.generation;
-                std::sync::Arc::make_mut(&mut owner.filesystem.state.inodes)
-                    .insert(inode, new_inode.clone());
-                owner.filesystem.inode_cache.borrow_mut().invalidate(inode);
-                owner.mark_metalogue_committed(
-                    next.transaction_id,
-                    &prepared.writes.inodes,
-                    &prepared.writes.directories,
-                    &prepared.writes.extent_maps,
-                )?;
-                Ok(late_damage)
-            })
-            .unwrap();
+        // The foreground guard append uses the broad mutating borrow, so
+        // publish an exact old view again before testing scoped withdrawal.
+        child.publish_open_read(inode, 9, 1);
+        assert!(has_view());
+        let shared_inodes = std::sync::Arc::clone(&child.borrow().filesystem.state.inodes);
+        let before = child.borrow().pool_runtime().pool().stats();
+        let commit_before = commit;
+        let final_before = validated.remaining_final_read();
+        eprintln!("signed-rebake-install: shared map refusal begin");
+        let refusal = select_and_install_file(&child, &mut validated, old_reference, inode, &mut commit);
+        assert!(matches!(refusal, Err(FileSystemError::CorruptState { reason: "rebake inode map is shared" })), "{refusal:?}");
+        eprintln!("signed-rebake-install: shared map refusal end");
+        {
+            let owner = child.borrow();
+            let runtime = owner.pool_runtime();
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
+        }
+        assert!(has_view());
+        assert_eq!(commit, commit_before);
+        assert_eq!(validated.remaining_final_read(), final_before);
+        drop(shared_inodes);
+
+        let late_damage = if damage_after_validation {
+            let owner = child.borrow();
+            let pool = owner.pool_runtime().pool();
+            let birth = pool.raw_receipt_identity(DeviceIoClass::Data, inherited_chunk);
+            assert!(birth.is_some());
+            let member = std::fs::OpenOptions::new().write(true).open(&devices[0]).unwrap();
+            member.write_all_at(&[old[0] ^ 1], inherited.payload_offset).unwrap();
+            member.sync_data().unwrap();
+            assert_eq!(pool.raw_receipt_identity(DeviceIoClass::Data, inherited_chunk), birth);
+            Some((inherited.payload_offset, old))
+        } else {
+            None
+        };
+        eprintln!("signed-funded-rebake: commit begin");
+        let outcome = select_and_install_file(&child, &mut validated, old_reference, inode, &mut commit).unwrap();
+        eprintln!("signed-funded-rebake: commit end {commit:?}");
+        assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
+        assert_eq!(commit.writes, 0);
+        assert_eq!(commit.data_barriers, 0);
+        assert_eq!(child.borrow().pool_runtime().dataset_root(id), Some(&staged));
         assert!(child
             .read_open_range(inode, 9, 1, offset, len)
             .unwrap()
