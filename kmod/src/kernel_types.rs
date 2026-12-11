@@ -3623,6 +3623,45 @@ pub mod blake3 {
         }
     }
 
+    /// Hash a full unkeyed sector, substituting a chaining value only for
+    /// a complete all-zero chunk at the same chunk counter. Other lengths
+    /// use the original sector entry point. See ZeroChunkDigest.exact_sector.
+    pub(crate) fn hash_sector_with_zero_chunks(data: &[u8]) -> Hash {
+        let (chunks, rest) = data.as_chunks::<CHUNK_LEN>();
+        let ([a, b, c, d], []) = (chunks, rest) else {
+            return hash_sector(data);
+        };
+        const ZERO: [u8; CHUNK_LEN] = [0; CHUNK_LEN];
+        const CV: [[u32; 8]; 4] = [zero_cv(0), zero_cv(1), zero_cv(2), zero_cv(3)];
+        let cv = |bytes: &[u8; CHUNK_LEN], i: usize| {
+            if bytes == &ZERO {
+                CV[i]
+            } else {
+                chunk_output(bytes, i as u64, IV, 0).chaining_value()
+            }
+        };
+        let left = parent_output(cv(a, 0), cv(b, 1), IV, 0).chaining_value();
+        let right = parent_output(cv(c, 2), cv(d, 3), IV, 0).chaining_value();
+        Hash(parent_output(left, right, IV, 0).root_hash())
+    }
+
+    const fn zero_cv(counter: u64) -> [u32; 8] {
+        let mut cv = IV;
+        let mut block = 0;
+        while block < CHUNK_LEN / BLOCK_LEN {
+            let flags = if block == 0 {
+                CHUNK_START
+            } else if block + 1 == CHUNK_LEN / BLOCK_LEN {
+                CHUNK_END
+            } else {
+                0
+            };
+            cv = first_8_words(compress(cv, [0; 16], counter, BLOCK_LEN as u32, flags));
+            block += 1;
+        }
+        cv
+    }
+
     /// One canonical sector contains at most four BLAKE3 chunks. The stack
     /// represents the first three chunks, so at most two subtrees are live.
     /// Keep a full-width fallback for any other caller input.
@@ -3754,7 +3793,7 @@ pub mod blake3 {
         bytes_to_words_32(hash_with_key(context, IV, DERIVE_KEY_CONTEXT))
     }
 
-    fn compress(
+    const fn compress(
         cv: [u32; 8],
         block_words: [u32; 16],
         counter: u64,
@@ -3781,22 +3820,26 @@ pub mod blake3 {
         ];
         let mut msg = block_words;
 
-        for round_index in 0..7 {
+        let mut round_index = 0;
+        while round_index < 7 {
             round(&mut state, &msg);
             if round_index != 6 {
                 msg = permute(msg);
             }
+            round_index += 1;
         }
 
-        for i in 0..8 {
+        let mut i = 0;
+        while i < 8 {
             state[i] ^= state[i + 8];
             state[i + 8] ^= cv[i];
+            i += 1;
         }
 
         state
     }
 
-    fn round(state: &mut [u32; 16], msg: &[u32; 16]) {
+    const fn round(state: &mut [u32; 16], msg: &[u32; 16]) {
         g(state, 0, 4, 8, 12, msg[0], msg[1]);
         g(state, 1, 5, 9, 13, msg[2], msg[3]);
         g(state, 2, 6, 10, 14, msg[4], msg[5]);
@@ -3807,7 +3850,7 @@ pub mod blake3 {
         g(state, 3, 4, 9, 14, msg[14], msg[15]);
     }
 
-    fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+    const fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
         state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
         state[d] = (state[d] ^ state[a]).rotate_right(16);
         state[c] = state[c].wrapping_add(state[d]);
@@ -3818,10 +3861,12 @@ pub mod blake3 {
         state[b] = (state[b] ^ state[c]).rotate_right(7);
     }
 
-    fn permute(words: [u32; 16]) -> [u32; 16] {
+    const fn permute(words: [u32; 16]) -> [u32; 16] {
         let mut out = [0u32; 16];
-        for i in 0..16 {
+        let mut i = 0;
+        while i < 16 {
             out[i] = words[MSG_PERMUTATION[i]];
+            i += 1;
         }
         out
     }
@@ -3839,7 +3884,7 @@ pub mod blake3 {
         words
     }
 
-    fn first_8_words(words: [u32; 16]) -> [u32; 8] {
+    const fn first_8_words(words: [u32; 16]) -> [u32; 8] {
         [
             words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7],
         ]
@@ -3860,5 +3905,31 @@ pub mod blake3 {
             words[i] = u32::from_le_bytes([bytes[j], bytes[j + 1], bytes[j + 2], bytes[j + 3]]);
         }
         words
+    }
+    #[cfg(test)]
+    mod zero_challenge {
+        #[test]
+        fn exact_zero_positions_and_partial_tails() {
+            use super::{hash_sector, hash_sector_with_zero_chunks as fast};
+            let mut sector = [0; 4096];
+            assert_eq!(fast(&sector).as_bytes(), hash_sector(&sector).as_bytes());
+            for i in 0..sector.len() {
+                sector[i] = 1;
+                assert_eq!(fast(&sector).as_bytes(), hash_sector(&sector).as_bytes(), "byte {i}");
+                sector[i] = 0;
+            }
+            for mask in 0..16 {
+                for (i, b) in sector.iter_mut().enumerate() {
+                    *b = if mask & (1 << (i / 1024)) == 0 {
+                        0
+                    } else {
+                        (i ^ (i >> 7)) as u8
+                    };
+                }
+                for n in [0, 64, 1023, 1024, 2048, 3072, 4032, 4064, 4095, 4096] {
+                    assert_eq!(fast(&sector[..n]).as_bytes(), hash_sector(&sector[..n]).as_bytes());
+                }
+            }
+        }
     }
 }
