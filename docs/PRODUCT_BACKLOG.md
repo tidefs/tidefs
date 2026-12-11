@@ -27632,6 +27632,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, detach one level-zero standalone volume map read.**
+Use an exact published read pin and verify fresh bytes. Preserve the old
+read on refusal; validate sibling progress for data and holes on Linux.
+
 **Standalone named ublk holds the Pool while it reads the volume map.**
 On Linux `7.0.0-44-generic`, a sibling read waited while the primary read
 held the exact map node. This happened for a 32 KiB populated read and
