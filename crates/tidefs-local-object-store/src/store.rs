@@ -12351,6 +12351,10 @@ impl LocalObjectStore {
             .then_some((payload, receipt))
     }
 
+    pub(crate) fn raw_replacement_selection_digest(&self) -> Option<[u8; 32]> {
+        self.raw_receipt_selection?.receipt().map(|birth| birth.digest)
+    }
+
     /// Read only the chosen receipt's exact frame, including its selector link.
     pub(crate) fn read_raw_replacement_receipt_once(&self, location: ObjectLocation) -> Result<Vec<u8>> {
         let record = self.read_indexed_raw_frame_once(location)?;

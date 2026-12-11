@@ -27,7 +27,7 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    ObservedMemberNode, PreparedMemberNodeWalk, PreparedMemberReads, RawReceiptIdentity,
+    ObservedMemberNode, PreparedMemberNodeWalk, PreparedMemberReads, RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
@@ -487,7 +487,7 @@ pub struct FilesystemRootReplacement {
     generation: u64,
     placement_epoch: u64,
     source: DatasetRootRef,
-    receipt: PlacementReceipt,
+    selection: RawCanonicalSelection,
 }
 
 /// A durable but unselected typed root, bound to its capture and staged batch.
@@ -496,6 +496,7 @@ pub struct StagedFilesystemReplacement {
     attempt: Arc<()>,
     reference: DatasetRootRef,
     receipt: PlacementReceipt,
+    predecessor: PlacementReceipt,
     records: Vec<(ObjectKey, RawReceiptIdentity)>,
 }
 
@@ -691,6 +692,7 @@ pub struct PoolRuntime {
     volume_read_pins: Arc<Mutex<VolumeReadPins>>,
     pending_payload: Arc<PendingPayload>,
     canonical_root_len: u64,
+    raw_canonical_selection: Option<RawCanonicalSelection>,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
@@ -727,6 +729,7 @@ impl PoolRuntime {
         let mut runtime = Self {
             committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
+            raw_canonical_selection: pool.raw_canonical_selection(),
             pool,
             root,
             pending_metadata: None,
@@ -1326,33 +1329,28 @@ impl PoolRuntime {
         id: DatasetId,
     ) -> Result<FilesystemRootReplacement> {
         self.ensure_publishable()?;
-        if self.pool.is_read_only() || self.protected_ordinary_root_bytes()?.is_none() {
+        if self.pool.is_read_only() || !self.can_protect_ordinary_root() {
             return Err(PoolRuntimeError::InvalidFilesystem(
                 "serial replacement requires a local writable raw singleton",
             ));
         }
-        validate_catalog_dataset_type(&self.root.catalog, id, DatasetRootKind::Filesystem)?;
-        let source = *self
-            .root
-            .dataset_roots
-            .get(&id)
-            .ok_or(PoolRuntimeError::MissingRoot(id))?;
-        let (bytes, receipt) = self
-            .pool
-            .get_with_current_receipt(DeviceIoClass::Data, canonical_pool_root_key())?
-            .ok_or(PoolRuntimeError::CorruptRoot("missing selected Pool root"))?;
-        if bytes != encode_pool_root(&self.root) {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "Pool owner differs from selected root",
-            ));
+        // Published and opened roots already validate catalog/type equality.
+        let source = *self.root.dataset_roots.get(&id).ok_or(PoolRuntimeError::MissingRoot(id))?;
+        if source.kind != DatasetRootKind::Filesystem {
+            return Err(PoolRuntimeError::WrongRootType {
+                dataset_id: id, expected: DatasetRootKind::Filesystem, actual: source.kind,
+            });
         }
+        let selection = self.raw_canonical_selection
+            .filter(|&selection| self.pool.raw_canonical_selection() == Some(selection))
+            .ok_or(PoolRuntimeError::InvalidFilesystem("no exact settled canonical selection for rebake"))?;
         Ok(FilesystemRootReplacement {
             owner: Arc::clone(&self.pending_payload),
             attempt: Arc::new(()),
             generation: self.root.generation,
             placement_epoch: self.pool.placement_epoch(),
             source,
-            receipt,
+            selection,
         })
     }
 
@@ -1361,6 +1359,8 @@ impl PoolRuntime {
             && captured.generation == self.root.generation
             && captured.placement_epoch == self.pool.placement_epoch()
             && self.dataset_root(captured.source.dataset_id) == Some(&captured.source)
+            && self.raw_canonical_selection == Some(captured.selection)
+            && self.pool.raw_canonical_selection() == Some(captured.selection)
     }
 
     /// Return the exact predecessor of a still-current replacement capture.
@@ -1382,6 +1382,14 @@ impl PoolRuntime {
         captured: &FilesystemRootReplacement,
         entries: &[(ObjectKey, &[u8])],
     ) -> Result<Option<Vec<PlacementReceipt>>> {
+        Ok(self.seal_filesystem_replacement_dependencies(captured, entries)?.map(|seal| seal.placements))
+    }
+
+    fn seal_filesystem_replacement_dependencies(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        entries: &[(ObjectKey, &[u8])],
+    ) -> Result<Option<tidefs_local_object_store::pool::SealedReplacementDependencies>> {
         self.ensure_publishable()?;
         if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
             return Ok(None);
@@ -1389,7 +1397,7 @@ impl PoolRuntime {
         let protected = self.protected_ordinary_root_bytes()?.ok_or(
             PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
         )?;
-        Ok(self.pool.stage_canonical_replacement_dependencies(&captured.receipt, entries, protected)?)
+        Ok(self.pool.stage_canonical_replacement_dependencies(captured.selection, entries, protected)?)
     }
 
     /// Seal a leaf and the immutable object that names its exact receipt.
@@ -1408,7 +1416,7 @@ impl PoolRuntime {
         let protected = self.protected_ordinary_root_bytes()?.ok_or(
             PoolRuntimeError::InvalidFilesystem("serial replacement requires a local raw singleton"),
         )?;
-        Ok(self.pool.stage_canonical_replacement_with_parent(&captured.receipt, leaf, parent, protected, encode)?)
+        Ok(self.pool.stage_canonical_replacement_with_parent(captured.selection, leaf, parent, protected, encode)?.map(|seal| seal.placements))
     }
 
     /// Seal authenticated filesystem transaction objects and the corresponding
@@ -1443,10 +1451,10 @@ impl PoolRuntime {
         let mut entries = Vec::with_capacity(metadata.len() + 1);
         entries.extend_from_slice(metadata);
         entries.push((reference.object_key, bytes));
-        let Some(mut receipts) = self.stage_filesystem_replacement_dependencies(captured, &entries)? else {
+        let Some(mut seal) = self.seal_filesystem_replacement_dependencies(captured, &entries)? else {
             return Ok(None);
         };
-        let receipt = receipts.pop().ok_or(PoolRuntimeError::CorruptRoot(
+        let receipt = seal.placements.pop().ok_or(PoolRuntimeError::CorruptRoot(
             "staged filesystem root lacks placement receipt",
         ))?;
         let mut records = Vec::with_capacity(entries.len());
@@ -1465,6 +1473,7 @@ impl PoolRuntime {
             attempt: Arc::clone(&captured.attempt),
             reference,
             receipt,
+            predecessor: seal.predecessor,
             records,
         }))
     }
@@ -1573,7 +1582,7 @@ impl PoolRuntime {
             let mut next = self.next_dataset_root(replacement)?;
             self.validate_root_publication(&next)?;
             let len = self.quote_dataset_root_replacement(&mut next);
-            let commit = match self.pool.reserve_canonical_replacement(&captured.receipt, len, protected, credit)? {
+            let commit = match self.pool.reserve_canonical_replacement(&staged.predecessor, len, protected, credit)? {
                 ReplacementCommitAdmission::Reserved(commit) => commit,
                 ReplacementCommitAdmission::Deferred(CanonicalRootReplacement::CommitNotFunded) => return Ok(CommitNotFunded),
                 ReplacementCommitAdmission::Deferred(CanonicalRootReplacement::PredecessorNotAdmitted) => return Ok(CommitNotAdmitted),
@@ -1599,7 +1608,7 @@ impl PoolRuntime {
             self.validate_root_publication(&next)?;
             let len = self.quote_dataset_root_replacement(&mut next);
             let result = self.pool.replace_canonical_root_if_current(
-                &captured.receipt, len, protected, &mut started, |frontiers| {
+                &staged.predecessor, len, protected, &mut started, |frontiers| {
                     next.member_next_records = frontiers;
                     encode_pool_root(&next)
                 },
@@ -3371,6 +3380,7 @@ impl PoolRuntime {
             return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
         }
         self.canonical_root_len = encoded_len as u64;
+        self.raw_canonical_selection = self.pool.raw_canonical_selection();
         if !Arc::ptr_eq(&self.root.catalog, &next.catalog) {
             let old = std::mem::replace(
                 &mut *self.committed_catalog.0.write().unwrap_or_else(|e| e.into_inner()),

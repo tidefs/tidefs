@@ -752,6 +752,21 @@ pub struct RawReceiptIdentity {
     receipt: ObjectLocation,
 }
 
+/// Live-process identity of the selected canonical pair, not a durable
+/// receipt. Capture is local; staging must freshly check the selector and
+/// exact member frames before using the pair.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RawCanonicalSelection {
+    records: RawReceiptIdentity,
+    selection_digest: [u8; 32],
+}
+
+/// The exact predecessor receipt checked before a protected staging seal.
+pub struct SealedReplacementDependencies {
+    pub predecessor: PlacementReceipt,
+    pub placements: Vec<PlacementReceipt>,
+}
+
 /// Positioned requests and framed bytes for the final staged-root read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplacementReadCredit {
@@ -10059,10 +10074,10 @@ impl Pool {
     /// pending deletion authority.
     pub fn stage_canonical_replacement_dependencies(
         &mut self,
-        expected: &PlacementReceipt,
+        expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         protected_data: u64,
-    ) -> Result<Option<Vec<PlacementReceipt>>> {
+    ) -> Result<Option<SealedReplacementDependencies>> {
         if entries.is_empty()
             || entries.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS
             || entries.iter().any(|(key, _)| *key == Self::canonical_root_key())
@@ -10081,12 +10096,12 @@ impl Pool {
     /// the complete seal, in leaf-then-parent order.
     pub fn stage_canonical_replacement_with_parent(
         &mut self,
-        expected: &PlacementReceipt,
+        expected: RawCanonicalSelection,
         leaf: (ObjectKey, &[u8]),
         parent: ObjectKey,
         protected_data: u64,
         mut encode: impl FnMut(PrepublicationLeaf) -> Vec<u8>,
-    ) -> Result<Option<Vec<PlacementReceipt>>> {
+    ) -> Result<Option<SealedReplacementDependencies>> {
         let canonical = Self::canonical_root_key();
         if leaf.0 == canonical || parent == canonical || parent == leaf.0
             || leaf.1.len() > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
@@ -10109,18 +10124,18 @@ impl Pool {
 
     fn seal_canonical_replacement_batch(
         &mut self,
-        expected: &PlacementReceipt,
+        expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         parent: BatchParent<'_>,
-    ) -> Result<Option<Vec<PlacementReceipt>>> {
+    ) -> Result<Option<SealedReplacementDependencies>> {
         // The replacement checks a bounded batch of live records. Defer
         // rather than scan pending deletion authority for each staged row.
         if !self.pending_deletions.is_empty() {
             return Ok(None);
         }
-        if self.verify_serial_replacement_root(expected)?.is_none() {
+        let Some(predecessor) = self.verify_replacement_selection(expected)? else {
             return Ok(None);
-        }
+        };
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
@@ -10131,7 +10146,10 @@ impl Pool {
         if batch.direct_member_frontier.is_none() {
             self.sync_prepublication_batch(&[0])?;
         }
-        Ok(Some(batch.placements.into_iter().map(|(receipt, _)| receipt).collect()))
+        Ok(Some(SealedReplacementDependencies {
+            predecessor,
+            placements: batch.placements.into_iter().map(|(receipt, _)| receipt).collect(),
+        }))
     }
 
     fn has_complete_raw_canonical_roster(&self, class: IoClass, key: ObjectKey, indices: &[usize]) -> bool {
@@ -10885,9 +10903,49 @@ impl Pool {
         result
     }
 
-    fn verify_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<Option<PlacementReceipt>> {
-        self.check_serial_replacement_root(expected)?;
-        Ok(self.load_current_placement_receipt_strict(&[0], expected.object_key)?.filter(|receipt| receipt == expected))
+    /// Bind an already imported or just installed root to its exact settled
+    /// selector and adjacent indexed pair. No member I/O or history search.
+    pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
+        let key = Self::canonical_root_key();
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            || !self.devices[0].is_online_direct_member()
+            || self.mutation_requires_reopen()
+        {
+            return None;
+        }
+        let store = self.raw_primary_store();
+        let (payload, receipt) = store.raw_replacement_predecessor_locations(key)?;
+        if payload.payload_len > 64 * 1024 || receipt.payload_len > 4096 {
+            return None;
+        }
+        Some(RawCanonicalSelection {
+            records: RawReceiptIdentity {
+                member: self.device_guids[0], topology: self.placement_epoch, payload, receipt,
+            },
+            selection_digest: store.raw_replacement_selection_digest()?,
+        })
+    }
+
+    fn verify_replacement_selection(&mut self, expected: RawCanonicalSelection) -> Result<Option<PlacementReceipt>> {
+        if self.raw_canonical_selection() != Some(expected) {
+            return Ok(None);
+        }
+        let Device::Single(device) = &mut self.devices[0] else { unreachable!("checked raw singleton") };
+        let accounting = device.read_accounting();
+        device.store_mut().verify_live_checkpoint_receipt_selector()?;
+        let store = self.raw_primary_store();
+        let wire = accounting.observe(store.read_raw_replacement_receipt_once(expected.records.receipt))?;
+        let predecessor = decode_strict_receipt(&wire, Self::canonical_root_key())?;
+        if !self.raw_replacement_predecessor_matches_roster(&predecessor) {
+            return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
+        }
+        // Unlike the ordinary reader, this path never searches history.
+        let Some(bytes) = accounting.observe(store.read_raw_plain_frame_once(expected.records.payload))? else {
+            return Ok(None);
+        };
+        verify_detached_payload(&bytes, &predecessor)?;
+        Ok(Some(predecessor))
     }
 
     fn check_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<()> {
