@@ -1310,6 +1310,30 @@ and recover its successor. Preserve the metadata and recovery reserve. The
 acceptance test is an immediate write through the mount and full conversion
 of the grant, not a positive aggregate free-space counter or an extra user sync.
 
+#### Scattered staging paid for one page, not two grants
+
+The mounted `fuse-reservation-spend --split` case alternates synced writes
+between two 8 MiB grants beside a synced 64 MiB sibling on one 96 MiB member.
+At the first 4 KiB refusal, one captured layout had 117 predecessor-free gaps.
+A legal 12,869,632-byte successor window could be cleared by copying 945,272
+bytes of complete records into disjoint staging space. Counting the 258,048-byte
+checkpoint, the plan used 25 gaps. These are measurements of one frontier,
+not a bound on all possible placements.
+
+A separate mounted trial selected a 12,877,824-byte window by relocating 224
+records without spending the peer grant. The next 4 KiB write synced. That
+one sync appended 185,629 bytes in 32 records, including a 131,340-byte data
+record, a 23,492-byte filesystem plan and 16 placement receipts. The other
+file's next write still got `ENOSPC`. Read-only import after owner loss
+verified prefixes of 217,088 and 212,992 bytes, both zero tails, the sibling
+and exactly 16,347,136 bytes still reserved.
+
+Keep the scattered planner out of the product. A window that covers the
+next claim is not backing for a sequence of conversions. Test a bounded
+update to the changed data range and its mapping, with the space needed to
+publish and recover that update charged separately from the other file's
+remaining grant. Use both complete files, not a successful retry, as the gate.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
