@@ -4060,6 +4060,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded primary FUSE append admission manifest (snajpagent):**
+allow the primary Pool-root mount to fetch the existing aligned-EOF append
+manifest outside the Pool owner. Keep live EOF selection and admission
+guarded. Hold the member fetch and check attached sync, unaligned fallback
+and exact reopen. This does not change writeback or member placement.
+
 **Bounded attached FUSE append admission manifest:** on Linux, a root
 writer synced while the attached file's 32 KiB `O_APPEND` write was held
 at its manifest read. The `7cd346915` baseline and the unaligned-EOF
