@@ -26637,12 +26637,27 @@ not physical media. Neither the format nor the performance gates changed.
 Console archive SHA-256:
 `bae113c60a8ae62ade8b5ee1d06af263ae853e4d6c25048e0054fac9d2bbe902`.
 
-**Taken — live-packs delivery, native replayable intent prefix admission.**
-On a continuously open native block device, lose one copy of a previously
-acknowledged intent and test whether a second write makes progress. Require
-refusal without another store, then exact replay in a fresh guest through
-ublk. This covers the portable native replay writer and native block test,
-not ordinary Pool admission or userspace rework.
+**Native replayable block writes refuse a damaged pending intent window.**
+Runtime `b00924bc25`, exercised on Linux `7.0.0-44-generic`. The old
+module (`308a20a88`) acknowledged a second direct write on the open
+`/dev/tidefs` after one copy of the first acknowledged intent was erased.
+The fixed writer checks every held pair before another append, using the
+same verification as its checkpoint. The next two writes returned `EIO`;
+the member was byte-for-byte unchanged after the injected damage.
+
+A separate QEMU boot refused dirty native admission without modifying the
+member. ublk replayed from the intact mirror at the exact pinned root,
+verified all 128 sectors including holes, wrote new data, and handed the
+member back to native read-only with exact bytes. Both existing native
+replay cuts (one intent and full-window rotation) also passed. Rocq checked
+`IntentWindow.live_append_checks_entire_prefix` and
+`lost_prefix_copy_refuses_before_store` under the exact-read and exclusive
+owner assumptions. QA archive `40df3934af7c` (only later backlog text differs)
+and logs: `~/qa-bootstrap/named-mounted-prefix/native-prefix-land-40df3934af7c/evidence.tar.gz`,
+SHA-256 `0f540abb251a77ae8b1afa5106cc44de6a157b593cfef63e06a2379bca8d92da`.
+This tests one readable, damaged image and a guest cut on the existing
+snapshot-free native profile; it does not change the format or qualify
+performance, native pack placement, or physical power loss.
 
 **Replayable ublk refuses to extend a damaged pending intent window.**
 The old build acknowledged a second 4 KiB direct write after the first
