@@ -19341,6 +19341,11 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
+**Taken — Pool cache delivery:** compare the existing replayable local ublk
+writer with append-only and OpenZFS under the same packed read load.
+Check the exposed Linux cache mode, the caller's `fdatasync`, exact bytes
+after reopen, and final drain. Do not change formats or durability rules.
+
 The [canonical ublk write phase trace](../validation/auxiliary-pack-zvol/README.md#attribute-time-inside-the-canonical-write-backend)
 put more than 98% of the client `pwritev` time inside the backend, with
 or without a paced packed reader. Each batch of 128 direct 4 KiB writes
