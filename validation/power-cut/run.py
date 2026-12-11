@@ -264,8 +264,8 @@ def ordinary_ublk_receipt_witness(opts):
         boot(opts, f'volume-fence-witness-cold-{name}', arm, expect=(
             'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
 
-    def refuse(mode, arm, content, expect):
-        boot(opts, mode, arm, expect=(expect,))
+    def refuse(mode, arm, content, expect, extra_cmdline=''):
+        boot(opts, mode, arm, expect=(expect,), extra_cmdline=extra_cmdline)
         if arm.read_bytes() != content:
             raise RuntimeError(f'{mode}: refused standalone attach changed the member')
 
@@ -290,9 +290,11 @@ def ordinary_ublk_receipt_witness(opts):
     if len(positions) != 1:
         raise RuntimeError('could not locate one exact selected receipt frame from the first cut')
     damaged = bytearray(interrupted)
-    damaged[positions[0] + 96 + 76] ^= 0x80
+    payload_offset = positions[0] + 96
+    damaged[payload_offset + 76] ^= 0x80
     refuse('volume-fence-witness-refuse-body', write_arm('split-damaged-body', damaged),
-           damaged, 'M2:ublk-selected-body-damage-refused')
+           damaged, 'M2:ublk-selected-body-damage-refused',
+           f'tidefs_bad_receipt_offset={payload_offset}')
 
     for name, erased in [('intact', ()), ('first', offsets[:1]),
                          ('second', offsets[1:]), ('witness-only', offsets),

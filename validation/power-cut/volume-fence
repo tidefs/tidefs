@@ -325,12 +325,19 @@ witness-cold-*)
     exit 0
     ;;
 witness-refuse|witness-refuse-body)
+    if [ "$phase" = witness-refuse-body ]; then
+        bad_offset=
+        for arg in $($bb cat /proc/cmdline); do
+            case "$arg" in tidefs_bad_receipt_offset=*) bad_offset=${arg#*=};; esac
+        done
+        case "$bad_offset" in ''|*[!0-9]*) exit 1;; esac
+    fi
     for attempt in 1 2; do
         if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >"/owner.log" 2>&1; then
             exit 1
         fi
         if [ "$phase" = witness-refuse-body ]; then
-            $bb grep -F 'Pool storage error: checksum mismatch at segment 0, offset ' /owner.log
+            $bb grep -F "checksum mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null
         else
             $bb grep -F 'no authenticated raw receipt selector' /owner.log
         fi
