@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -466,11 +466,27 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
-    if [ "$mode" = read-idle-return ]; then
-        if wait "$pid"; then cat /holder.log; fail 'reader without a source attached'; fi
+    if [ "$mode" = read-idle-return ] || [ "$mode" = read-start-stop ]; then
+        refusal='permission denied'
+        if [ "$mode" = read-start-stop ]; then
+            IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-READER ] || fail 'missing reader stop command'
+            [ ! -e /sys/class/block/ublkb0 ] || fail 'reader started a disk before source check'
+            kill -TERM "$pid" || fail 'signal starting reader'
+            i=0
+            until grep -Fq 'received signal 15, initiating graceful shutdown' /holder.log; do
+                if ! kill -0 "$pid" || [ "$i" = 100 ]; then cat /holder.log; fail 'reader did not record shutdown'; fi
+                i=$((i+1))
+                sleep .02
+            done
+            echo 'CUT-READER-SIGNAL'
+            refusal='reader stopped before device admission'
+        fi
+        status=0
+        wait "$pid" || status=$?
         cat /holder.log
         ! grep -Fq 'cluster block attach-reader: cache host admission ' /holder.log || fail 'idle reader attempted host RAM admission'
-        grep -Fxq 'tidefsctl block attach-reader: permission denied' /holder.log || fail 'missing pre-device source refusal'
+        [ "$status" = 1 ] && grep -Fxq "tidefsctl block attach-reader: $refusal" /holder.log ||
+            fail 'missing pre-device reader refusal'
         check_reader_return
         ! grep -Eq 'managed block endpoint serving|ublk carrier: serving' /holder.log || fail 'idle reader served a device'
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'idle reader left a disk or socket'

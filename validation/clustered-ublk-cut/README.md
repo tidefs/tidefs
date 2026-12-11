@@ -623,6 +623,13 @@ verifies both existing blocks, writes and flushes one more, and verifies
 all three. This tests a missing source grant, not a TLS failure or a
 cluster-wide cache quota.
 
+Use `--reader-start-stop` in place of `--idle-reader-return` to stop the
+reader while its first source-pair check is pending. The switch restores
+the check only after the reader records `SIGTERM`. The reader must return
+its unused grant without requesting host RAM, starting ublk, or serving
+its socket. After the source returns its own grant, the same writer check
+verifies that both grants are gone.
+
 With `--rxe-root`, add `--rxe-cut` to drop only peer RoCEv2 datagrams once
 the sink is live, just before an uncached read. The fixture still allows
 Raft and TLS control traffic. It requires a bounded refusal with no payload,

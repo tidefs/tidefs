@@ -110,13 +110,22 @@ Proof. rewrite complete_block_exact. intros [N [W P]]. repeat split; auto.
  apply Nat.eqb_eq in Hx; subst x. eauto. Qed.
 (* A managed reader can ask the host for cache space only after the
    initial source check. This check is not authority for any future fetch. *)
-Definition requests_host_slot source_ready cache_enabled :=
-  andb source_ready cache_enabled.
+Definition admits_device source_ready stopping :=
+  andb source_ready (negb stopping).
 
-Theorem host_slot_needs_ready_source source_ready cache_enabled :
-  requests_host_slot source_ready cache_enabled = true <->
-  source_ready = true /\ cache_enabled = true.
-Proof. apply andb_true_iff. Qed.
+Definition requests_host_slot source_ready stopping cache_enabled :=
+  andb (admits_device source_ready stopping) cache_enabled.
+
+Theorem host_slot_needs_ready_source source_ready stopping cache_enabled :
+  requests_host_slot source_ready stopping cache_enabled = true <->
+  source_ready = true /\ stopping = false /\ cache_enabled = true.
+Proof. destruct source_ready, stopping, cache_enabled; simpl; intuition discriminate. Qed.
+
+Theorem stopped_before_device_admits_nothing ready cache_enabled :
+  admits_device ready true = false /\ requests_host_slot ready true cache_enabled = false.
+Proof. destruct ready; reflexivity || (split; reflexivity). Qed.
+Print Assumptions host_slot_needs_ready_source.
+Print Assumptions stopped_before_device_admits_nothing.
 
 Theorem single_slot_snapshots_suffice h g root view a b : publishable h g root view=true ->
  complete_block h g root view (Some [a;b]) (captured [[a];[b]])=Some [a;b].

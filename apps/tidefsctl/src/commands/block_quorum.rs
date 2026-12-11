@@ -9,7 +9,7 @@ use serde::Deserialize;
 use std::{
     io,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tidefs_block_volume_adapter_daemon::{
@@ -173,8 +173,17 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 local_identity: &identity,
             },
         )?;
-        let source_ready = rt.block_on(sink.check_source()).map(|_| ());
-        if source_ready.is_ok() {
+        let admission = rt.block_on(sink.check_source()).and_then(|_| {
+            if stop.load(Ordering::Acquire) {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "reader stopped before device admission",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        if admission.is_ok() {
             reservation = (config.cache_frames != Some(0))
                 .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
             if let Some(admission) = &reservation {
@@ -199,8 +208,8 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 stop,
             )?;
         } else {
-            // No device or receive has been admitted. An unavailable source
-            // does not prevent returning the otherwise idle grant.
+            // No device or receive has been admitted. Return the idle
+            // grant even if the source is unavailable or shutdown was requested.
             reservation = None;
             drop(sink);
         }
@@ -214,7 +223,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         eprintln!(
             "cluster block attach-reader: reader grant returned at committed index {committed}"
         );
-        source_ready
+        admission
     })();
     signal.finish();
     result
