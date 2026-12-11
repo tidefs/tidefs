@@ -21429,6 +21429,51 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_file_write_withdraws_only_the_edited_inode_read_view() {
+        use tidefs_inode_attributes::timestamp::TimestampPolicy;
+
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.create_filesystem_dataset(
+            "child", DatasetId::from_bytes([0x42; 16]), Vec::new(),
+            DatasetFlags::default_create(), SyncGuarantee::Local,
+        ).unwrap();
+        let primary = SharedPoolDatasetOwner::new(fs);
+        let child = primary.attach_filesystem("child", false).unwrap();
+        let span = 256 << 10;
+        let original = vec![0x31; 2 * span];
+        let (edited, kept) = {
+            let mut attached = child.borrow_mut();
+            let edited = attached.create_file("/edited", 0o644).unwrap().inode_id;
+            let kept = attached.create_file("/kept", 0o644).unwrap().inode_id;
+            for inode in [edited, kept] {
+                attached.write_file_by_inode(inode, 0, &original).unwrap();
+            }
+            attached.sync_all().unwrap();
+            (edited, kept)
+        };
+        child.publish_open_read(edited, 1, 1);
+        child.publish_open_read(edited, 2, 1);
+        child.publish_open_read(kept, 3, 1);
+        let read = |inode, handle| child.read_open_range(inode, handle, 1, span as u64, span).unwrap();
+        assert_eq!(read(edited, 1).as_deref(), Some(&original[span..]));
+        assert_eq!(read(edited, 2).as_deref(), Some(&original[span..]));
+        let replacement = vec![0x62; span];
+        child.write_open_handle(edited, &mut (span as u64), false, &replacement, TimestampPolicy::Noatime).unwrap();
+        assert!(read(edited, 1).is_none() && read(edited, 2).is_none());
+        assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
+        child.flush_open_handle(edited).unwrap();
+        child.sync_open_handle(edited, false).unwrap();
+        assert_eq!(read(kept, 3).as_deref(), Some(&original[span..]));
+        assert_eq!(&child.borrow().read_file("/edited").unwrap()[span..], replacement);
+    }
+
+    #[test]
     fn mounted_idle_reclaim_preserves_open_read_until_mutating_handoff() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");

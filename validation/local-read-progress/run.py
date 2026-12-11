@@ -471,7 +471,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if require_overlap and not (replace_child or dual_cut or punch_mode == "reader"):
             assert completed, f"independent {observer} did not complete before member release"
         if file_reader:
-            want_overlap = second_file == "overlap" and not replace_child
+            want_overlap = second_file == "overlap"
             assert file_completed == want_overlap, "wrong admission for the second file"
             print(f"second file: read {'completed during stall' if file_completed else 'blocked until release'}")
         if expect_wait:
