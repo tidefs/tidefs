@@ -62,6 +62,10 @@ reopen. Use `--expect-wait` instead for the old binary. Add
 `--replace-child-before-write` without `--require-overlap` to verify that
 the old handle waits and returns only the replacement bytes.
 
+Run `child --nonzero-offset --sparse-all-hole --require-overlap` to check a
+window containing no data chunks. It must return exact zeros while the
+writer's barrier is held. The same baseline and rewrite controls apply.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add

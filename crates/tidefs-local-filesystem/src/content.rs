@@ -1382,7 +1382,7 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 
 pub(crate) struct MemberReadPlan {
     manifest: ContentManifestObject,
-    read: tidefs_local_object_store::pool::PreparedMemberReads,
+    read: Option<tidefs_local_object_store::pool::PreparedMemberReads>,
     offset: u64,
     len: usize,
 }
@@ -1478,11 +1478,13 @@ impl MemberReadPlan {
                 (keyspace.scope(key), chunk.placement_receipt_generation, plain_content_frame_len(chunk))
             })
             .collect();
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        let Some(read) = prepare(&keys)? else {
-            return Ok(None);
+        // The entire manifest was validated before projecting this window.
+        // With no materialized rows, there is nothing left to pin or read.
+        let read = if keys.is_empty() {
+            None
+        } else {
+            let Some(read) = prepare(&keys)? else { return Ok(None); };
+            Some(read)
         };
         Ok(Some(Self { manifest, read, offset, len }))
     }
@@ -1493,6 +1495,7 @@ impl MemberReadPlan {
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
         let Self { manifest, read, offset, len } = self;
+        let Some(read) = read else { return Ok(Some(vec![0; len])); };
         let Some(output) = read.read(workers) else {
             return Ok(None);
         };

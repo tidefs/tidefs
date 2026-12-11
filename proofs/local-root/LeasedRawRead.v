@@ -67,6 +67,22 @@ Section Lease.
   Qed.
 End Lease.
 
+(* Absence of rows means zero only in a verified manifest window. The
+   returned length is the request clipped to the selected inode's EOF. *)
+Definition hole_window (verified empty : bool) (eof offset requested : nat) :=
+  if verified && empty then Some (repeat 0 (Nat.min (eof - offset) requested)) else None.
+
+Theorem hole_window_requires_verified_absence verified empty eof offset requested bytes :
+  hole_window verified empty eof offset requested = Some bytes ->
+  verified = true /\ empty = true /\
+  length bytes = Nat.min (eof - offset) requested /\ Forall (eq 0) bytes.
+Proof.
+  destruct verified, empty; simpl; try discriminate.
+  intros E. inversion E; subst. repeat split; try reflexivity.
+  - apply repeat_length.
+  - clear E. induction (Nat.min (eof - offset) requested); simpl; constructor; auto.
+Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)
