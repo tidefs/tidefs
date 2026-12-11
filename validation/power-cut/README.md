@@ -327,25 +327,27 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 ```
 
 A standalone named ublk owner acknowledges two 4 KiB pages. A live resize of
-an unexported sibling volume enters that same Pool owner. After both copies of
-the new receipt selector complete their member sync, the hook fails only the
-final full member sync. The resize reports an uncertain outcome. Readback of
+an unexported sibling volume enters that same Pool owner. The hook lets the
+selecting sync complete, verifies both new selectors and their witness, and
+returns `EIO` instead of completion. The resize reports an uncertain outcome.
+Readback of
 the acknowledged bytes still works, but the clean flush and another 4 KiB
 write must both return `EIO` before the host kills the VM. Text and JSON
 status must report `ReopenRequired` without changing the owner state or member
 health. After recovery, the fresh owner reports `ReadWrite`.
 
-A separate KVM guest mounts ordinary FUSE and injects the same final-sync
-failure on a sibling resize. It reads the acknowledged files and checks
+A separate KVM guest mounts ordinary FUSE and injects the same lost sync
+completion on a sibling resize. It reads the acknowledged files and checks
 both status formats before the cut. A cold writable mount recovers exact
 bytes, writes a new file, exports, and reopens it byte-for-byte.
 
 A cold boot uses ordinary `block attach --devices` to recover the Pool and
 start a new disk, without mounting FUSE. The standalone attachment checks
 both pages, acknowledges a new write, and detaches cleanly. One more cold boot
-verifies the new bytes and the unchanged guard page. The test does not require
-a particular sibling resize outcome or claim to recover the previous kernel's
-ublk device across reboot.
+verifies the new bytes and the unchanged guard page. Because this fault
+preserves the selected successor on media, each recovery arm also attaches
+the sibling and checks its new 12 MiB size and zero-filled tail. The test
+does not claim to recover the previous kernel's ublk device across reboot.
 
 Add `--raw-inventory-fence` on a kernel with `TRY_STOP_DEV` to run a separate
 standalone fault on a 16 MiB member. The injector fails the first selector

@@ -848,9 +848,10 @@ def ordinary_ublk_fence(opts):
     with disk.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'volume-fence-inject', disk,
-         cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:ublk-owner-fence-refused'),
+         cut_when=('M2:resize-selection-sync-injected ', 'M2:ublk-owner-fence-refused'),
          forbid=('M2:owner-fence-unexpected-success',))
-    boot(opts, 'volume-fence-recover', disk, expect=('M2:ublk-owner-fence-recovered',))
+    boot(opts, 'volume-fence-recover', disk,
+         expect=('M2:ublk-owner-fence-recovered', 'M2:resize-selected-geometry-exact'))
     boot(opts, 'volume-fence-verify', disk, expect=('M2:ublk-owner-fence-reopened',))
     boot(opts, 'volume-fence-same-boot', disk,
          expect=('M2:ublk-orphan-mount-refused', 'M2:ublk-orphan-recovered-and-exported'),
@@ -859,10 +860,10 @@ def ordinary_ublk_fence(opts):
     with fs_disk.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'volume-fence-fuse-inject', fs_disk,
-         cut_when=('M2:ublk-final-pool-sync-injected ', 'M2:fuse-owner-status-fenced'),
+         cut_when=('M2:resize-selection-sync-injected ', 'M2:fuse-owner-status-fenced'),
          forbid=('M2:owner-fence-unexpected-success',))
     boot(opts, 'volume-fence-fuse-recover', fs_disk,
-         expect=('M2:fuse-owner-status-reopened-exact',))
+         expect=('M2:fuse-owner-status-reopened-exact', 'M2:resize-selected-geometry-exact'))
     if opts.standalone_export == 'busy':
         boot(opts, 'volume-fence-busy-export', disk,
              expect=('M2:ublk-busy-export-refused', 'M2:ublk-busy-export-closed'),

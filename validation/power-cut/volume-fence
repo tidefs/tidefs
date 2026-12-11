@@ -53,10 +53,12 @@ wait_for_inventory_status() {
     done
 }
 fail_sibling_resize() {
-    : > /fail-named-final-sync
+    : > /fail-resize-selection-sync
     if tidefsctl volume resize "$pool/sibling" --size 12582912 >/resize.log 2>&1; then
         echo M2:owner-fence-unexpected-success; exit 1
     fi
+    [ ! -e /fail-resize-selection-sync ]
+    $bb grep -Fq 'Input/output error' /resize.log
     case "$phase" in
         fuse-inject) $bb grep -Fq 'publish outcome is uncertain after root commit written before root commit sync' /resize.log;;
         inject) $bb grep -Fq 'canonical Pool publication outcome is uncertain; reopen' /resize.log;;
@@ -66,6 +68,15 @@ fail_sibling_resize() {
 close_disk() {
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
+}
+check_resized_sibling() {
+    volume="$pool/sibling" attach
+    [ "$($bb cat /sys/class/block/ublkb0/size)" = 24576 ]
+    $bb dd if=/dev/ublkb0 of=/resized-tail bs=4096 skip=3071 count=1 iflag=direct 2>/dev/null
+    $bb dd if=/dev/zero of=/zero-page bs=4096 count=1 2>/dev/null
+    $bb cmp -s /resized-tail /zero-page
+    close_disk
+    echo M2:resize-selected-geometry-exact
 }
 case "$phase" in
 fuse-inject)
@@ -89,6 +100,7 @@ fuse-recover)
     m2-consumer fuse-reopen /mnt
     tidefsctl pool export "$pool"
     wait "$owner"
+    check_resized_sibling
     echo M2:fuse-owner-status-reopened-exact
     exit 0
     ;;
@@ -1109,6 +1121,7 @@ recover|verify)
     kill -TERM "$owner"; wait "$owner"
     [ ! -e /dev/ublkb0 ]
     if [ "$phase" = recover ]; then
+        check_resized_sibling
         echo M2:ublk-owner-fence-recovered
     else
         echo M2:ublk-owner-fence-reopened

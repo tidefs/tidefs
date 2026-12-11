@@ -351,12 +351,12 @@ static _Thread_local off_t selector_offset;
 static _Thread_local uint64_t selector_generation;
 static _Thread_local unsigned char selector_bytes[80];
 
-// Standalone named ublk: fail only the full member sync after two
-// independently synced copies of the same selected successor.
-static _Thread_local int final_fd = -1;
-static _Thread_local off64_t final_offset;
-static _Thread_local uint64_t final_generation;
-static _Thread_local unsigned int final_synced;
+// Lose completion of the resize's selecting barrier, not a trailing
+// full sync that the verified raw singleton can omit.
+static _Thread_local int resize_fd = -1;
+static _Thread_local off64_t resize_first_offset;
+static _Thread_local unsigned char resize_choice[80];
+static _Thread_local int resize_pair_written;
 
 // A real member I/O erases the first copy during the second selecting sync.
 // This is an injected media error, not a cut between the ordered writes.
@@ -397,12 +397,6 @@ int fsync(int fd)
             errno = EIO;
             return -1;
         }
-    }
-    if (fd == final_fd && final_synced == 2) {
-        final_fd = -1;
-        mark("ublk-final-pool-sync-injected", final_offset, final_generation);
-        errno = EIO;
-        return -1;
     }
     int rc = observe_mirror_sync(real, fd);
     if (rc == 0) {
@@ -756,19 +750,24 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         }
     }
     ssize_t n = real(fd, buf, count, offset);
-    if (n == 80 && count == 80 && (offset == 282624 || offset == 286720) &&
-        access("/fail-named-final-sync", F_OK) == 0) {
+    if (receipt && n == (ssize_t)sizeof(resize_choice) &&
+        access("/fail-resize-selection-sync", F_OK) == 0) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(44);
         if (opened.st_rdev == target.st_rdev) {
             uint64_t generation = le64_at(buf);
-            if (!generation || !le64_at((const unsigned char *)buf + 8) || final_synced > 1 ||
-                (final_synced == 1 && (final_fd != fd || final_offset == offset ||
-                                       final_generation != generation))) _exit(45);
-            final_fd = fd;
-            final_offset = offset;
-            final_generation = generation;
+            if (!generation || !le64_at((const unsigned char *)buf + 8)) _exit(45);
+            if (resize_fd < 0) {
+                if (offset != 282624 + (off64_t)(generation & 1) * 4096) _exit(45);
+                resize_fd = fd;
+                resize_first_offset = offset;
+                memcpy(resize_choice, buf, sizeof(resize_choice));
+            } else {
+                if (resize_fd != fd || resize_pair_written || offset == resize_first_offset ||
+                    memcmp(buf, resize_choice, sizeof(resize_choice))) _exit(45);
+                resize_pair_written = 1;
+            }
         }
     }
     if (repair && n == (ssize_t)count) {
@@ -854,10 +853,19 @@ int fdatasync(int fd)
         lose_repair_survivor = 0;
         return 0;
     }
-    if (fd >= 0 && fd == final_fd) {
-        int rc = real(fd);
-        if (rc == 0) ++final_synced;
-        return rc;
+    if (fd == resize_fd && resize_pair_written) {
+        unsigned char observed[sizeof(resize_choice)];
+        resize_fd = -1;
+        resize_pair_written = 0;
+        if (unlink("/fail-resize-selection-sync") || real(fd)) _exit(45);
+        // Both normal copies and the witness must name this exact birth.
+        for (off64_t offset = 282624; offset <= 290816; offset += 4096) {
+            if (pread(fd, observed, sizeof(observed), offset) != sizeof(observed) ||
+                memcmp(observed, resize_choice, sizeof(observed))) _exit(45);
+        }
+        mark("resize-selection-sync-injected", resize_first_offset, le64_at(resize_choice));
+        errno = EIO;
+        return -1;
     }
     if (fd >= 0 && fd == selector_fd) {
         unsigned char selected[sizeof(selector_bytes)];
