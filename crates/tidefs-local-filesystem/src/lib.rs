@@ -11512,10 +11512,10 @@ impl PoolDatasetOwner {
         if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
             || record.size <= u64::from(grain)
-            // Policy-observed overwrites can prepare bytes without any
-            // ledger quote. Seal still authenticates old allocation and
-            // checks the live ledger, including when a patch fills a hole.
-            || (cfg!(feature = "policy-observation") && record.size != base.size)
+            // Policy-observed preparation for an existing file carries no
+            // ledger quote. Seal still authenticates the old allocation
+            // and checks the live ledger before materializing growth.
+            || (cfg!(feature = "policy-observation") && base.size == 0)
         {
             return None;
         }
