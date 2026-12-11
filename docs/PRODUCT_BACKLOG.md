@@ -2484,6 +2484,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — bounded multi-page FUSE predecessor manifests (snajpagent):**
+allow verified predecessor manifests up to 8 KiB through the existing
+detached write leases. Leave chunk credits and guarded fallback unchanged.
+
 **Detached two-chunk overwrite with one full side:** a bounded FUSE overwrite
 reads only the partially covered predecessor chunk and the manifest. The
 fully replaced chunk comes directly from the dirty extent. On Linux an
