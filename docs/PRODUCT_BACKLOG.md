@@ -6376,6 +6376,11 @@ write stale. See the [mounted Linux trial](../validation/performance/hosted-sing
 This covers one detached write, not two same-mount body writes or shared
 provider reads on the mounted path.
 
+**Taken — snajpagent, same-mount disjoint provider writes:** qualify two
+private ordinary FUSE writes on the same singleton member. Require a
+second file to sync and recover while the first is held before body
+completion. No shared mounted reads, refill, or product activation.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
