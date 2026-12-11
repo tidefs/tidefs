@@ -316,6 +316,59 @@ not isolate wakeup, cache locality, or host scheduling costs. It has no
 matched pinned OpenZFS arm or concurrent-client test. Do not turn the
 result into a default pinning policy or a cache qualification.
 
+### Check a paced reader alongside a busy peer
+
+Run the peer comparison with the same CLI and isolated Linux setup as
+the placement test:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/neighbors.py \
+  /absolute/path/to/tidefsctl \
+  d67f1e890cb6425a536f2515f5a8b770c28d625c1855cfe72ceeb8604f39b05a \
+  /absolute/path/to/new-scratch --cpus 2 4 --slots 4096
+```
+
+Use independent canonical pools, each with a separate carrier, or two
+independent OpenZFS pools with one zvol each. All use files on the same
+guest ext4 filesystem. Each reader is serial and checks every reply
+against its own seeded bytes. The foreground reader offers 4 KiB every
+500 µs; the busy peer offers 128 KiB every 1 ms. The peer attachment
+stays open and warm in the idle control. For TideFS, each client shares
+a vCPU with its own carrier. Compare putting both pairs on one vCPU with
+giving each pair a separate vCPU. For OpenZFS, pin only the clients; the
+fixture does not control kernel-worker affinity.
+
+On Linux `7.0.0-44-generic`, the pinned CLI at `tidefs/tidefs@98825692b`
+and OpenZFS (userspace `2.2.2`, module `2.4.1`) completed 368,640 exact
+measured reads across vCPU pairs 2/4 and 1/3. Every packed run met the
+frame-hit minimum with zero fallbacks. Guest CPU steal was 0.07–3.34%.
+The table gives median foreground p95, in milliseconds from the planned
+request slot to completion, across three batches per cell. Each pair of
+numbers is idle peer → busy peer.
+
+| vCPU pair | Source | One shared vCPU | Separate vCPUs |
+| --- | --- | ---: | ---: |
+| 2/4 | TideFS member | 0.260 → 0.687 | 0.265 → 0.279 |
+| 2/4 | TideFS pack | 0.296 → 0.706 | 0.263 → 0.303 |
+| 2/4 | OpenZFS zvol | 0.203 → 0.202 | 0.213 → 0.191 |
+| 1/3 | TideFS member | 0.319 → 0.667 | 0.316 → 0.296 |
+| 1/3 | TideFS pack | 0.370 → 7.549 | 0.327 → 0.374 |
+| 1/3 | OpenZFS zvol | 0.268 → 0.243 | 0.246 → 0.243 |
+
+The packed foreground on shared vCPU 1 had 7.067 ms median dispatch
+p95 and 0.736 ms service p95 with the peer running. Median missed
+500 µs slots rose from 17 to 2,106 of 4,096. On shared vCPU 2 the
+corresponding count rose from 8 to 2,030, though offered p95 was much
+lower. Dispatch here includes both scheduler delay and backlog from a
+prior overrun; separate p95 values do not add to the offered p95.
+
+Serial co-location gains do not justify putting two busy attachments on
+one vCPU. Separate vCPUs limited the foreground slowdown in this test
+but did not establish OpenZFS parity. This tests warm reads across
+independent pools, not shared Pool allocation, tenant quota enforcement,
+physical-media isolation, or cluster admission. No runtime policy changed.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel

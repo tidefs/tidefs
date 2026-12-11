@@ -40,12 +40,18 @@ def wait_for(predicate, detail):
 
 
 def ublk_present():
-    return any(Path('/sys/class/block').glob('ublkb*'))
+    return bool(ublk_devices())
+
+
+def ublk_devices():
+    return {p.name for p in Path('/sys/class/block').glob('ublkb*')}
 
 
 @contextlib.contextmanager
-def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False, with_pid=False):
-    assert not ublk_present()
+def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False, with_pid=False,
+           existing=()):
+    existing = {p.name for p in existing}
+    assert ublk_devices() == existing
     if packs is not None:
         args = [*args, '--pack-copy-dir', packs, '--pack-bytes', '65536', '--pack-follow']
     if trace is not None:
@@ -63,6 +69,7 @@ def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=
             return Path(match[1]) if match and Path(match[1]).is_block_device() else None
 
         disk = wait_for(serving, log.read_text)
+        assert disk.name not in existing and ublk_devices() == existing | {disk.name}
         yield (disk, child.pid) if with_pid else disk
         child.send_signal(signal.SIGTERM)
         status = child.wait(timeout=30)
@@ -72,7 +79,7 @@ def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=
             assert 'unclean ublk close: final writable backend flush did not complete' in report, report
         else:
             assert status == 0, log.read_text()
-        wait_for(lambda: not ublk_present(), log.read_text)
+        wait_for(lambda: ublk_devices() == existing, log.read_text)
     finally:
         if child.poll() is None:
             child.kill()
@@ -128,18 +135,18 @@ def measure(disk, data, size, offsets, *, warm_offsets=None):
                 'steal_pct': 100 * delta[7] / max(1, sum(delta)), 'exact': len(ns)}
 
 
-def fixture(cli, work, replayable, seed_bytes=SIZE):
+def fixture(cli, work, replayable, seed_bytes=SIZE, *, peer=False):
     member = work / 'member'
     packs = work / 'packs'
     packs.mkdir(mode=0o700)
-    pool, volume = '07' * 16, '04' * 16
+    pool, volume = ('17' * 16, '14' * 16) if peer else ('07' * 16, '04' * 16)
     target = f'{pool}/{volume}'
-    common = ['--canonical-member', '08' * 16, '--devices', member]
+    common = ['--canonical-member', ('18' if peer else '08') * 16, '--devices', member]
     profile = ['--replayable'] if replayable else []
     command(cli, 'pool', 'create', pool, '--file-devices', '--member-bytes', '33554432', *common, *profile)
     floor = json.loads(command(cli, 'volume', 'create', target, '--size', str(SIZE), '--json', *common))['generation']
     args = [cli, 'block', 'attach', target, '--minimum-generation', str(floor), '--queue-depth', '8', *common]
-    data = random.Random(20261209).randbytes(seed_bytes)
+    data = random.Random(20261209 + peer).randbytes(seed_bytes)
     with attach(args, work / 'seed.log') as disk:
         seed(disk, data)
     return member, packs, args, data.ljust(SIZE, b'\0')

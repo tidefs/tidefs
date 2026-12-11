@@ -18286,9 +18286,14 @@ This isolates a placement effect in one serial guest workload, not its
 mechanism, concurrency behavior, or parity with OpenZFS. No runtime or
 pinning policy changed.
 
-**Taken — Pool cache delivery:** compare a paced canonical ublk reader
-alone and alongside a busy independent reader, with the same guest CPU
-placement and an OpenZFS zvol control. No admission or scheduler change.
+The [paced canonical ublk peer comparison](../validation/auxiliary-pack-zvol/README.md#check-a-paced-reader-alongside-a-busy-peer)
+completed 368,640 exact reads. On one shared vCPU, the busy reader
+raised packed foreground p95 from 0.296 to 0.706 ms on one guest CPU
+and from 0.370 to 7.549 ms on the other. The slowdown was much smaller
+when each reader–carrier pair had a separate vCPU. The corresponding
+OpenZFS control did not show the same tail increase. Do not extrapolate
+the serial pinning gain to two busy attachments. No cache or CPU policy
+changed, and separate vCPUs did not establish parity.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
