@@ -1856,6 +1856,14 @@ physical power-loss or OpenZFS-class performance qualification.
 | Standalone ublk handoff and cold reopen | `b99027da4c10545efcd26ef54317a80d4876ff98c8497ae29773e47486b080eb`, `c95a83ad5a80d7867458be578dd74ba06c7488039272c32a5e4035a1206ae806` |
 | Mixed shutdown fault and cold recovery | `c541ffb450151e9375c6a9256b65238898ee8c7acc0d888d274a376c4ca08488`, `e2c3b674f76de9ef7c0a2e128393c9649f3890424175b2eb7a1860d7ea18c4f4` |
 
+**Taken — session six, mounted ublk serving loss during named detach.**
+Check the ordinary fresh mounted slot when the data queue fails while a
+safe stop is already in flight. If a dead slot remains, reuse exact guarded
+retirement without a second stop, a clean-close claim, or a relaxed Linux
+opener check. Exercise the real named detach, Pool export refusal, slot
+custody, and cold readback. This excludes standalone recovery, delegated
+slots, and normal busy detach.
+
 ### A failed serving ublk queue no longer hangs mounted Pool export
 
 The installed `6649670b` control waited in synchronous `DEL_DEV` after
