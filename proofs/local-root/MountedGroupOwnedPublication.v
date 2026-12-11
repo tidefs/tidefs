@@ -130,3 +130,35 @@ Proof. split; [apply Z.ltb_lt; reflexivity|split; [apply Z.leb_le; reflexivity|a
 Print Assumptions separate_recovery_cannot_pay_the_ordinary_quote.
 Print Assumptions selected_inventory_cannot_borrow_projected_capacity.
 Print Assumptions measured_second_cut_capacity.
+
+(* Same-owner post-turnover free bytes are not a write authorization.
+   Requote after selection; the root receipt and frontier of the grant must
+   match those of the new quote. Neither missing nor overlapping recovery
+   capacity may be used as ordinary credit. *)
+Close Scope Z_scope.
+Definition fresh_group_fits (at_same_cut same_receipt reserve_ready : bool)
+    (ordinary body control following peer : nat) : bool :=
+  at_same_cut && same_receipt && reserve_ready &&
+  Nat.leb (body + control + following + peer) ordinary.
+
+Theorem stale_group_cannot_spend same_receipt reserve_ready ordinary body control following peer :
+  fresh_group_fits false same_receipt reserve_ready ordinary body control following peer = false.
+Proof. reflexivity. Qed.
+
+Theorem fresh_group_preserves_reserve same_cut same_receipt reserve_ready ordinary body control following peer :
+  fresh_group_fits same_cut same_receipt reserve_ready ordinary body control following peer = true ->
+  same_cut = true /\ same_receipt = true /\ reserve_ready = true /\
+  following + peer <= ordinary - (body + control).
+Proof.
+  unfold fresh_group_fits; repeat rewrite Bool.andb_true_iff; rewrite Nat.leb_le.
+  intros [[[C R] M] F]. repeat split; try assumption; lia.
+Qed.
+
+Theorem fresh_group_one_byte_short body control following peer :
+  0 < body + control + following + peer ->
+  fresh_group_fits true true true (body + control + following + peer - 1) body control following peer = false.
+Proof. intros H. cbn. apply Nat.leb_gt; lia. Qed.
+
+Print Assumptions stale_group_cannot_spend.
+Print Assumptions fresh_group_preserves_reserve.
+Print Assumptions fresh_group_one_byte_short.

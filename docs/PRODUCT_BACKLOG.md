@@ -24236,6 +24236,25 @@ an online allocator, recovery-range consumption, or sustained reuse.
 Handoff: `linux-protected-maintenance-mounted.tar.gz`, SHA-256
 `d8a274d95fe796f0900ebb40a6835e7518ecb2ad545b0d5399bdea4c2d57a595`.
 
+A separate 256 MiB mounted comparison used the ordinary FUSE writer
+with the trial Store reader and pricing, but without preinstalling a
+recovery range. The first 128 KiB replacement passed and recovered in
+Strict and Writeback. The six-copy gate stopped at pass two in both:
+3,276,800 bytes copied, no complete files, and 62 files shorter than in
+pass one. The one-write recovery gate does not detect this failure.
+
+At the matched epoch-8 refusal, the largest aligned staging range is
+8,495,104 bytes. The separate recovery and ordinary windows need
+8,372,224 and 364,544 bytes respectively, including their stops. No
+side range can hold either window; splitting the largest range leaves
+241,664 bytes missing even after the priced retirement. An earlier
+epoch-2 trace has a 10,121,216-byte staging range and a side gap for a
+compact inventory, enough for the recovery range and one full signed
+write. It falls 16,384 bytes short of the larger request quoted at that
+cut. Test earlier placement or verified relocation; do not lower the
+reserve or infer sustained admission from geometry. A fresh mounted
+quote and its ordinary credit must name the same frontier and receipt.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
