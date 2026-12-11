@@ -61,6 +61,13 @@ guarded 2 KiB case. Both files are checked after reopen.
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 
+Use `--overwrite-admission overwrite-buffered` to stage a dirty overwrite
+before holding the partly overlapping 32 KiB overwrite at its manifest read.
+Use `--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`--overwrite-admission overwrite-buffered-small --expect-wait` checks the
+guarded 2 KiB case. Both second writes also touch committed bytes. Reopen
+checks the exact result of applying the two edits in order.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
