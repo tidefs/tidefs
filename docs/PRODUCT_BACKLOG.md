@@ -32576,6 +32576,12 @@ predecessor pages. Runtime `4e59ff7a5`, harness patch and consoles are
 bound by manifest SHA-256
 `9d16f169a84aa13e3b640f49cbd1927ca7f8d713c1a14488aa6e0753ccb55df1`.
 
+The exact published `349ce9aab` installed offline and repeated the
+single-write handback, post-acknowledgment VM cut, prepared and split
+selector checks, witness-write error, checkpoint reads, and canonical
+write control. Package manifest SHA-256:
+`5cc3f3f887ce5b603128f81c64e44669aa50b23b478041bc7343abacf760c533`.
+
 The writer still accepts only one aligned write per clean takeover.
 Repeated writes against the selected successor, space reuse, full
 property and shape coverage, physical power loss and performance remain
@@ -32590,6 +32596,19 @@ After a VM cut, all acknowledged bytes and old holes must survive through
 named ublk. Retain the witness-error fence and do not claim space reuse
 or performance parity. Scope: `tidefs-block-kmod`, the ordinary handback
 fixture, and the publication model.
+
+The `349ce9aab` package accepted the first overwrite but returned
+`ENOSPC` on the second 4 KiB write on the same attachment. The regression
+fixture archives and verifies the unchanged installed CLI, kernel and
+module separately from the workload patch. Baseline manifest SHA-256:
+`f2e299ce743694970d585249ad7a8bb98d7a314b6ad7452e30ff7f3b3cb17f42`.
+Coq checked 12 closed `NativeOrdinaryWrite` properties, including the
+successor becoming the next predecessor, preserving a previously written
+page, replacing the same page, and retaining the old view under a fence.
+Formal manifest SHA-256:
+`45dc757fa5eea9cbde325d15036118da865e939776e0fb88c4c1fc957a45c5c2`.
+The model assumes exact byte and durability observations, not that the
+carrier makes them correctly.
 
 **Taken — session b851, M3 mounted ext4 on ordinary native block:**
 Seed a journaled ext4 filesystem on an ordinary named raw Pool volume
