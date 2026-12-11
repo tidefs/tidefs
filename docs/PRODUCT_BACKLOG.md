@@ -22980,6 +22980,25 @@ recovery reserve; admission must not treat pooled free bytes as one run.
 Use the saved cuts before a mounted retry, then verify the unchanged six
 copies and cold reopen. Session five retains mounted demand and retry.
 
+**Private range handoff: ordered replay works; admission is still open.**
+On a 64 MiB Linux loop member, an exact marker moved the append frontier
+without relocating the retained guards. A missing marker, a wrong birth,
+and a damaged digest each stopped at the old frontier even with a complete
+frame in the target range. The exact marker recovered both prefixes, and
+another checkpoint plus cold reopen recovered the same bytes. All 38 raw
+checkpoint regressions passed. The private Rocq model checks publication
+order and range separation given exact link verification; it is not a
+proof of the Rust scanner or Linux I/O. Source patch and run logs are in
+`~/tidefs-session-handoffs/raw-release-sustained-20261211/linux-range-handoff.tar.gz`
+(SHA-256 `cfb9629586bbc0a9f1c77d2f936bd9874dec207e462742d211dbf8eb98466d1e`).
+
+Do not enable the marker on this evidence. The test funds its target
+explicitly and enforces the old contiguous reserve. At the saved first
+refusal the target cannot fund that reserve and the full mounted batch.
+The earlier split-control trials also ran short in later copies. Work on
+real publication and reclaim costs must preserve room for a later
+checkpoint, not just pay for the first handoff. No runtime change landed.
+
 **Prepared mounted demand at the saved refusal.** At epoch 5, head
 13,013,562, next member birth 4,822 and next receipt 2,308, both FUSE
 profiles encoded the same successor sizes from the refused write: a
