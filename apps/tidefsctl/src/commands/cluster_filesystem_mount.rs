@@ -170,6 +170,7 @@ pub(super) fn with_writer<T>(
         root: *cfg.root.as_bytes(),
         filesystem: true,
         volume_bytes: 0,
+        peer_cache_slots: None,
     };
     let c = Client::new(
         domain,
