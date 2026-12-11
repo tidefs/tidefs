@@ -1,4 +1,4 @@
-From Stdlib Require Import Arith Lia List.
+From Stdlib Require Import Arith Bool Lia List.
 Import ListNotations.
 
 (* The owner retains the old buffer and its exact claim until the selected
@@ -41,3 +41,57 @@ Theorem moved_frontier_requires_fresh_group_quote before after :
   before <> after -> at_fresh_frontier before after = false.
 Proof. apply Nat.eqb_neq. Qed.
 Print Assumptions moved_frontier_requires_fresh_group_quote.
+
+(* Same-namespace raw turnover does not publish the requested write. A
+   reported advance must move the selected epoch and preserve both high
+   waters. A quiet refusal is usable only at the identical frontier. *)
+Inductive turnover_report := NoAdvance | ReportsAdvance.
+Inductive mounted_retry := KeepOld | Reprepare | Fence.
+Record frontier := F { epoch : nat; head : nat; stop : nat;
+                       next_birth : nat; next_receipt : nat }.
+Definition frontier_eq (a b : frontier) : bool :=
+  Nat.eqb (epoch a) (epoch b) && Nat.eqb (head a) (head b) &&
+  Nat.eqb (stop a) (stop b) && Nat.eqb (next_birth a) (next_birth b) &&
+  Nat.eqb (next_receipt a) (next_receipt b).
+Definition classify_turnover report before after same_root :=
+  match report with
+  | NoAdvance => if frontier_eq before after then KeepOld else Fence
+  | ReportsAdvance =>
+      if same_root && Nat.ltb (epoch before) (epoch after) &&
+           Nat.leb (next_birth before) (next_birth after) &&
+           Nat.leb (next_receipt before) (next_receipt after)
+      then Reprepare else Fence
+  end.
+
+Theorem moved_refusal_fences before after same_root :
+  frontier_eq before after = false ->
+  classify_turnover NoAdvance before after same_root = Fence.
+Proof. cbn. now intros ->. Qed.
+
+Theorem reprepare_requires_same_root_and_fresh_epoch report before after same_root :
+  classify_turnover report before after same_root = Reprepare ->
+  report = ReportsAdvance /\ same_root = true /\ epoch before < epoch after /\
+  next_birth before <= next_birth after /\ next_receipt before <= next_receipt after.
+Proof.
+  unfold classify_turnover. destruct report.
+  - destruct (frontier_eq before after); discriminate.
+  - destruct (_ && _ && _ && _) eqn:C; [|discriminate]. intros _.
+    repeat rewrite Bool.andb_true_iff in C.
+    destruct C as [[[Hr He] Hb] Hc].
+    now rewrite Nat.ltb_lt in He; rewrite Nat.leb_le in Hb, Hc.
+Qed.
+
+Theorem no_stale_quote_after_raw_advance before after same_root :
+  classify_turnover ReportsAdvance before after same_root = Reprepare ->
+  frontier_eq before after = false.
+Proof.
+  intros Adv. apply reprepare_requires_same_root_and_fresh_epoch in Adv.
+  destruct Adv as [_ [_ [He _]]].
+  unfold frontier_eq.
+  destruct (Nat.eqb (epoch before) (epoch after)) eqn:E; [|reflexivity].
+  apply Nat.eqb_eq in E. rewrite E in He; lia.
+Qed.
+
+Print Assumptions moved_refusal_fences.
+Print Assumptions reprepare_requires_same_root_and_fresh_epoch.
+Print Assumptions no_stale_quote_after_raw_advance.

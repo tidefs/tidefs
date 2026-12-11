@@ -23966,6 +23966,39 @@ Next join this member path to the pending signed publication quote on the
 captured Strict and Writeback cuts. Keep the candidate private until the
 mounted retry and six-copy gates pass; a funded raw append is not enough.
 
+**Not shipped — a two-selection handoff funded one mounted grain.**
+The signed-group trial accepted the previously refused 128 KiB write at
+byte 3,932,160 on both saved 256 MiB Strict and Writeback members. It
+moved 30 framed records (244,957 bytes) only after the first selection.
+The second selection advanced the raw epoch from 6 to 8, preserving the
+same Pool receipt and the next record birth and receipt generation. The
+writer prepared the whole group again, then selected the append. Killing
+the FUSE owner after the reply and before close or `fsync` left exactly
+4,063,232 bytes in the file and unchanged sibling data, ownership, inode
+numbers, modes, ACLs and xattrs on both writable and read-only reopens.
+This was an owner kill, not media power loss.
+
+The first integration let a scalar buffered claim use the handoff for
+248,470 bytes. This was enough to buffer one grain, not to publish the next
+signed group. Restricting the handoff to the complete 360,768-byte quote
+let the same grain publish during the second live copy in both profiles.
+The very next grain refused: only 116,103 ordered bytes remained above the
+reserve and stop, against 361,360 (Strict) or 361,376 (Writeback) for the
+next group and following control. The new 30-record prefix needs 245,273
+bytes to move again; the old inventory bank now holds the first moved
+prefix and the selected compact inventory is only 28,672 bytes. Neither
+six-pass run advanced beyond pass two; both copied 252,575,744 bytes, with
+25 Strict and 15 Writeback files shorter than in pass one. Restarting at
+the same layout or changing only the trigger cannot provide a second
+move destination. Keep the trial private and account for the next exact
+placement without reducing the reserve.
+
+`MountedGroupOwnedPublication.v` checks when a raw transition invalidates
+its quote: an unchanged refusal can keep the old quote, while an advance
+needs the same canonical authority, a newer selected epoch and no
+regression in either high-water mark. This is a model of the retry guard,
+not verification of media writes or a proof of sustained reuse.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
