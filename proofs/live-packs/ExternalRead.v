@@ -41,3 +41,27 @@ Theorem carry_external_until_overwrite q atq before k fresh :
  read (update_map atq before q) k fresh None=None.
 Proof. intros N H. unfold update_map;apply Nat.eqb_neq in N;rewrite N,H.
  destruct (external_independent k fresh) as [A [B _]];auto. Qed.
+
+(* Shared admission of an authoritative volume at a pinned cold root. The
+   kernel export receives the read-only view only after existing member
+   selection verifies the retained graph through the held sealed inode.
+   These inputs abstract the two locks, root comparison and entire walk;
+   they do not prove Linux locking, fs-verity, or any disk-reading code. *)
+Definition shared_external_admission member_lock pack_lock exact_root verified_walk :=
+  member_lock && pack_lock && exact_root && verified_walk.
+Lemma shared_external_admission_exact m p r v :
+  shared_external_admission m p r v = true <->
+  m = true /\ p = true /\ r = true /\ v = true.
+Proof. unfold shared_external_admission; rewrite !andb_true_iff; tauto. Qed.
+
+Theorem admitted_external_read_is_bound m p r v k member pack :
+  shared_external_admission m p r v = true ->
+  read true k member pack = Some k ->
+  m = true /\ p = true /\ r = true /\ v = true /\ pack = Some k.
+Proof.
+  rewrite shared_external_admission_exact. intros [M [P [R V]]] H.
+  unfold read in H. destruct pack as [x|]; [|discriminate].
+  destruct (Nat.eqb x k) eqn:E; [|discriminate].
+  apply Nat.eqb_eq in E; subst. auto.
+Qed.
+Print Assumptions admitted_external_read_is_bound.

@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use tidefs_canonical_frame::DatasetId;
-use tidefs_local_member::{AttachedVolume, Error, MemberIdentity, ReadOnlyVolume, RootExpectation};
+use tidefs_local_member::{
+    AttachedVolume, Error, MemberIdentity, MemberReader, ReadOnlyVolume, RootExpectation,
+};
 const BLOCK: usize = 4096;
 enum Volume {
     Reader(Box<ReadOnlyVolume>),
@@ -58,14 +60,15 @@ impl CanonicalVolumeBackend {
         member: [u8; 16],
         id: [u8; 16],
         expectation: RootExpectation,
+        pack: Option<&Path>,
     ) -> Result<Self, BackendError> {
-        let v = ReadOnlyVolume::open(
-            path,
-            MemberIdentity { pool, member },
-            DatasetId(id),
-            expectation,
-        )
+        let identity = MemberIdentity { pool, member };
+        let reader = match pack {
+            Some(dir) => MemberReader::open_with_authoritative_pack(path, identity, dir),
+            None => MemberReader::open(path, identity),
+        }
         .map_err(map)?;
+        let v = ReadOnlyVolume::from_member(reader, DatasetId(id), expectation).map_err(map)?;
         let count = block_count(v.capacity()).map_err(map)?;
         Ok(Self::new(Volume::Reader(Box::new(v)), count))
     }

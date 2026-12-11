@@ -736,7 +736,7 @@ fn canonical_flush_borrows_a_writer_but_never_promotes_a_reader() {
     };
     let before = std::fs::read(&path).unwrap();
     let mut reader =
-        CanonicalVolumeBackend::open_read_only(&path, id.pool, id.member, vol.0, expectation)
+        CanonicalVolumeBackend::open_read_only(&path, id.pool, id.member, vol.0, expectation, None)
             .unwrap();
     assert!(matches!(reader.flush(), Err(BackendError::ReadOnly)));
     assert_eq!(
