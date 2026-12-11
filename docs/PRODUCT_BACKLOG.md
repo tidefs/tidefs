@@ -21495,6 +21495,15 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
+**Taken — session six, inventory-owned canonical predecessor on bounded direct mirrors.**
+Use the existing checked inventory to retire old canonical Pool root and
+receipt births rather than writing one reclaim handoff per member on each
+bounded shared ublk publication. Keep the two prepared members and both
+ordered selector copies; skip the final drain only if both selects cover
+all existing Store work. Check readmission, mixed FUSE/ublk and a matched
+mirrored OpenZFS bracket. This does not claim ordinary object retirement,
+checkpoint placement, or the general publication path.
+
 **One barrier for the final direct-mirror handoff.** `af7a68cbd` leaves
 both selector pairs, serial final drains, and post-barrier readback in
 place. On the bounded direct-mirror path, each Store can append one exact
