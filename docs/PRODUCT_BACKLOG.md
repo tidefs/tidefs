@@ -22033,11 +22033,35 @@ Rust, complete mounted demand, or I/O. Patches and Linux logs:
 `~/tidefs-session-handoffs/raw-joint-turnover-20261211/linux-joint-turnover.tar.gz`
 (SHA-256 `88382251b63383202c686d1c68d64d5f26cec254deb62b4efe5393fd2fa977af`).
 
-**Taken — session three, match durable 104 MiB repeated refill against
-OpenZFS.** Test the private verified-release turnover candidate's usable
-common workload. Alternate on the same VM and loop media with the same
-copy order and explicit sync boundaries; verify final data and metadata
-through read-only reopen. No archive, xfstests, or mounted admission claim.
+**Matched 104 MiB durable refill: the private turnover still misses the
+OpenZFS gate.** Three alternating pairs each performed six 104 MiB tree
+copies to a disposable, zeroed 256 MiB singleton loop member on Linux
+`7.0.0-44-generic`. Each timed pass included ordinary `cp -rf`, one
+`fsync` per output file, and three directory `fsync`s. OpenZFS 2.4.1
+used `sync=standard`, checksums on, compression and dedup off. All six
+arms reopened read-only with exact contents, inode metadata, ACLs and
+an unrelated guard. TideFS also recovered after owner loss; the OpenZFS
+arm used clean export/import, not a cut.
+
+| Arm | Run | Overall MiB/s | Refill MiB/s (passes 2–6) | Pass p95 (s) |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS Strict prototype | 1 | 67.135 | 65.391 | 1.831 |
+| TideFS Strict prototype | 2 | 67.269 | 65.897 | 1.793 |
+| TideFS Strict prototype | 3 | 67.057 | 64.730 | 1.899 |
+| OpenZFS | 1 | 74.822 | 64.545 | 1.736 |
+| OpenZFS | 2 | 74.572 | 64.403 | 1.749 |
+| OpenZFS | 3 | 70.981 | 61.003 | 1.888 |
+
+Overall median throughput was 67.135 vs. 74.572 MiB/s (10.0% lower),
+and median pass p95 was 1.831 vs. 1.749 s. Refill medians were close,
+but OpenZFS refill spread was 5.50% and pass p95 spread was 8.68%, above
+the gate's 5% cap; do not infer refill parity. OpenZFS's first copy was
+0.267–0.294 s vs. TideFS's 1.272–1.385 s. These results do not qualify
+stock near-full refill, timed xfstests, or physical durability.
+
+TideFS CLI SHA-256 `ebe95f9cbd9eba573c73db5f1efee0dc9bcf33f36b115b4208333f5d1e26cb9a`.
+Commands and logs: `~/tidefs-session-handoffs/matched-durable-refill-20261211/linux-durable-refill.tar.gz`
+(SHA-256 `d333b019ca8e1bed711a8fd013596fc940f82da13c1b992f406f02d8cf578522`).
 **Mounted retry must start before write acknowledgement.** On the private
 bounded-turnover layout, retrying at signed root publication did not help the
 first direct write after donor truncate: the buffered payload claim had already
