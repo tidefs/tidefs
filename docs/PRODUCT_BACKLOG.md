@@ -19595,6 +19595,14 @@ buffered TideFS still took about 22 times as long as on OpenZFS. The
 OpenZFS spread exceeded 5% for both that total and the warm pass; this is
 not a precise throughput ratio, a latency qualification, or a full-tree pass.
 
+**Taken — session four, strict mirror receipt observations:** compare
+reusing one sole-slot read per target per observation on a complete,
+unchanged two-member direct raw Data mirror. Keep independent before and
+after observations, both replica payload checks, and refusal of missing,
+changed or unreadable copies. Qualify through exact source-slice reads
+and mounted fault controls. Does not claim close batching, selector
+publication, degraded reads, or cache policy.
+
 **Buffered read attribution.** On installed `tidefs/tidefs@a2e486ead003`,
 both cache arms matched the oracle on both passes and exported cleanly.
 On the second content pass, each arm sent 4,828 `FUSE_READ` requests.
