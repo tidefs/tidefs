@@ -241,7 +241,8 @@ mod tests {
                 SyncGuarantee::Local).unwrap();
             let (root, geometry) = owner.verified_cluster_seed("vol").unwrap();
             let domain = Domain { pool: owner.pool().pool_guid(), dataset: *dataset.as_bytes(),
-                root: root.digest, filesystem: false, volume_bytes: geometry.capacity_bytes };
+                root: root.digest, filesystem: false, volume_bytes: geometry.capacity_bytes,
+                peer_cache_slots: None };
             Self { dir, member, domain }
         }
 

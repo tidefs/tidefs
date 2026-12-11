@@ -38,6 +38,10 @@ pub struct Domain {
     pub filesystem: bool,
     /// Nonzero only for a volume. A volume voter must match its seed geometry.
     pub volume_bytes: u64,
+    /// Immutable count of per-dataset 128 KiB managed-reader allowances.
+    /// Absent means no cluster budget; zero forbids retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_cache_slots: Option<u8>,
 }
 /// A control record binds its projection independently of voter-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +55,11 @@ impl Domain {
     }
 
     fn valid_mode(&self) -> bool {
+        if self.peer_cache_slots.is_some_and(|n| {
+            !self.canonical_volume() || usize::from(n) > tidefs_delegation_rpc::authority::MAX_HOLDERS
+        }) {
+            return false;
+        }
         if self.filesystem {
             self.volume_bytes == 0 && self.root != [0; 32]
         } else {
@@ -66,6 +75,9 @@ impl Domain {
         h.update(&self.volume_bytes.to_le_bytes());
         if self.filesystem {
             h.update(b"filesystem");
+        } else if let Some(slots) = self.peer_cache_slots {
+            h.update(b"peer-cache-slots\0");
+            h.update(&[slots]);
         }
         *h.finalize().as_bytes()
     }
@@ -96,13 +108,21 @@ impl Domain {
                     && e.log_id.leader_id.term != 0
                     && r.domain == *self
                     && r.payload.len() <= MAX_PAYLOAD
-                    && (ReservationCommand::valid_payload(self.pool, self.dataset, self.canonical_volume(), &r.payload)
+                    && (self.valid_reservation_payload(&r.payload)
                         || volume::Entry::decode(self, &r.payload).is_some()
                         || (self.canonical_volume() && block_replacement::Replacement::decode(&r.payload).is_ok())
                         || (self.filesystem && filesystem_apply::RecordEdit::decode(self, &r.payload).is_some()))
             }
         }
     }
+    fn valid_reservation_payload(&self, payload: &[u8]) -> bool {
+        if self.canonical_volume() && self.peer_cache_slots.is_some() {
+            ReservationCommand::valid_budgeted_payload(self.pool, self.dataset, payload)
+        } else {
+            ReservationCommand::valid_payload(self.pool, self.dataset, self.canonical_volume(), payload)
+        }
+    }
+
     fn record(&self, c: &ReservationCommand) -> Record {
         Record {
             domain: self.clone(),
@@ -130,5 +150,6 @@ fn test_volume_domain() -> Domain {
         root: [5; 32],
         filesystem: false,
         volume_bytes: 64 << 20,
+        peer_cache_slots: None,
     }
 }

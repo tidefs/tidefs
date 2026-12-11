@@ -98,7 +98,7 @@ impl LogStore {
     /// `dir` must not exist; its parent must be durable and privately owned.
     /// Never create in place of a forgotten or failed voter.
     pub fn create_node(dir: &Path, domain: Domain, node: u64) -> io::Result<Self> {
-        if domain.filesystem || domain.canonical_volume() {
+        if domain.filesystem || domain.canonical_volume() || !domain.valid_mode() {
             return Err(invalid());
         }
         Self::create(dir, domain, node, None)
@@ -208,6 +208,7 @@ impl LogStore {
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
         let boundary = Boundary::read(dir)?;
         if (!(1..=3).contains(&node) && !(domain.canonical_volume() && node == block_learner::LEARNER))
+            || !domain.valid_mode()
             || boundary.node != node
             || &boundary.domain != domain
             || boundary.filesystem_journal.is_some() != domain.filesystem
@@ -444,6 +445,60 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[tokio::test]
+    async fn budget_is_bound_to_the_volume_journal_and_restored_on_replay() {
+        use std::num::NonZeroU64 as Nz;
+        use tidefs_delegation_rpc::{authority::{EnrolledHolder, Reservations}, Access, Scope};
+
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("voter");
+        let old = crate::test_volume_domain();
+        assert!(serde_json::to_value(&old).unwrap().get("peer_cache_slots").is_none());
+        let mut old_wire = blake3::Hasher::new_derive_key("TideFS authenticated voter volume domain");
+        old_wire.update(&old.root);
+        old_wire.update(&old.volume_bytes.to_le_bytes());
+        assert_eq!(old.wire_root(), *old_wire.finalize().as_bytes());
+        let d = Domain { peer_cache_slots: Some(1), ..old.clone() };
+        let zero = Domain { peer_cache_slots: Some(0), ..old.clone() };
+        assert_ne!(d.wire_root(), old.wire_root());
+        assert_ne!(d.wire_root(), zero.wire_root());
+        assert!(!Domain { peer_cache_slots: Some(129), ..old.clone() }.valid_mode());
+        assert!(!Domain { filesystem: true, volume_bytes: 0, ..d.clone() }.valid_mode());
+        let make = |n, table: &Reservations| {
+            table.try_acquire_with_cache(EnrolledHolder {
+                scope: Scope { pool: d.pool, dataset: d.dataset, holder: [n; 16], incarnation: Nz::MIN },
+                leaf: vec![n].into(),
+            }, Access::Read, Nz::MIN, true).unwrap()
+        };
+        let table = Reservations::with_peer_cache_slots(d.pool, d.dataset, Some(1));
+        let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
+        let entry = |term, index, domain: &Domain, c: ReservationCommand| E {
+            log_id: id(term, index),
+            payload: EntryPayload::Normal(domain.record(&c)),
+        };
+        assert!(!old.valid_entry(&entry(1, 1, &old, make(1, &table))));
+        let (mut store, journal) = LogStore::create_volume(&dir, d.clone(), 1, [1; 32]).unwrap();
+        store.blocking_append([
+            E {
+                log_id: id(0, 0),
+                payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+            },
+            entry(1, 1, &d, make(1, &table)),
+        ]).await.unwrap();
+        store.save_committed(Some(id(1, 1))).await.unwrap();
+        drop(store);
+        assert!(LogStore::reopen_volume(&dir, &old, 1, [1; 32]).is_err());
+        assert!(LogStore::reopen_volume(&dir, &zero, 1, [1; 32]).is_err());
+        let (mut reopened, actual) = LogStore::reopen_volume(&dir, &d, 1, [1; 32]).unwrap();
+        assert_eq!(journal, actual);
+        let committed = reopened.read_committed().await.unwrap().unwrap();
+        let prefix = reopened.try_get_log_entries(..=committed.index).await.unwrap();
+        let machine = Machine::from_genesis(d.clone());
+        assert!(matches!(machine.project(prefix).unwrap()[..], [Decision::NoChange, Decision::OfferedCached(_)]));
+        let [next] = machine.project([entry(2, 2, &d, make(2, &table))]).unwrap().try_into().unwrap();
+        assert!(matches!(next, Decision::Offered(_)));
+    }
+
+    #[tokio::test]
     async fn unpublished_tail_never_replaces_published_prefix() {
         use std::io::Write;
         let t = tempfile::tempdir().unwrap();
@@ -515,6 +570,7 @@ mod tests {
             root: [3; 32],
             filesystem: false,
             volume_bytes: 0,
+            peer_cache_slots: None,
         };
         let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
         assert!(LogStore::reopen_node(&dir, &domain, 1).is_err());
