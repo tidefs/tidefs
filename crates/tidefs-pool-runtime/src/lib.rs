@@ -1622,13 +1622,20 @@ impl PoolRuntime {
     ) -> Result<()> {
         let has_reclaim = reclaim.is_some();
         let (next, mut encoded_updates) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
-        if let Some(transaction) = protected_transaction {
-            let protected = self.protected_coupled_raw_root_bytes()?.ok_or(
-                PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"),
-            )?;
+        let growing_grant = next.file_reservations.total > self.root.file_reservations.total;
+        if protected_transaction.is_some() && !self.can_protect_coupled_raw_root() {
+            return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
+        }
+        if protected_transaction.is_some() || (growing_grant && self.can_protect_coupled_raw_root()) {
+            // Selecting a larger grant costs append space itself. Protect the
+            // successor floor alongside the dependencies and selector on each copy.
+            let floor = next.file_reservations.total.max(self.root.file_reservations.total);
+            let protected = self.held_payload_with_grants(floor)?;
             // Both classes share this complete replica roster. Price the
             // whole transaction before staging any immutable dependencies.
-            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+            if let Some(transaction) = protected_transaction {
+                encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+            }
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
         } else {
@@ -3116,8 +3123,12 @@ impl PoolRuntime {
     }
 
     fn held_administrative_payload_bytes(&self) -> Result<u64> {
+        self.held_payload_with_grants(self.root.file_reservations.total)
+    }
+
+    fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {
         Ok(self.pending_payload.total()
-            .checked_add(self.file_append_floor(self.root.file_reservations.total)?)
+            .checked_add(self.file_append_floor(floor)?)
             .ok_or(StoreError::NoSpace)?)
     }
 
