@@ -264,7 +264,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
-                     else "read-writable" if primary_reader and read_first
+                     else "read-writable" if reader_manifest or (primary_reader and read_first)
                      else short_read if short_read in EOF_TAILS
                      else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
         reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
@@ -533,7 +533,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if punch_mode == "reader":
             assert not completed, "a punched child must not use its withdrawn view"
         verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
-                         or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest)
+                         or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest
+                         or reader_manifest)
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
@@ -597,7 +598,7 @@ if __name__ == "__main__":
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
-                            help="hold the writable primary reader's manifest instead of its payload")
+                            help="hold the writable reader's manifest instead of its payload")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
@@ -640,8 +641,9 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
-        if args.reader_manifest and not (args.primary_reader and args.read_first):
-            parser.error("--reader-manifest requires --primary-reader --read-first")
+        if args.reader_manifest and (args.mode != "child" or not args.nonzero_offset or not args.read_first
+                                     or args.second_child or args.sparse or args.active_worker_limit is not None):
+            parser.error("--reader-manifest requires a single nonzero-offset child or primary read, read first")
         if args.writer_manifest and (args.mode != "child" or not args.nonzero_offset
                                      or not (args.require_overlap or args.expect_wait) or any((
                 args.read_first, args.replace_child_before_write, args.active_worker_limit is not None,
@@ -709,7 +711,8 @@ if __name__ == "__main__":
         if args.primary_reader and args.read_first and (args.sparse or args.second_handle or args.active_worker_limit is not None):
             parser.error("--primary-reader --read-first requires one writable direct handle without sparse or worker-limit options")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
-                                     or args.second_handle or args.primary_reader or args.writer_manifest)
+                                     or args.second_handle or args.primary_reader or args.writer_manifest
+                                     or args.reader_manifest)
                                  or args.require_overlap):
             parser.error("--expect-wait needs a refusal control and cannot be combined with --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
