@@ -166,12 +166,7 @@ def check_allocation_damage(member, disk, allocation, receipt):
                 assert os.pwrite(backing.fileno(), byte, at) == 1
                 os.fsync(backing.fileno())
 
-            block_io(fd, 3 * BLOCK, expected)
-            try:
-                set_byte(receipt, b'!')
-                block_io(fd, 3 * BLOCK, expected)
-                print('unreadable allocation receipt: guarded range exact', flush=True)
-                set_byte(allocation, bytes([PREFIX[0] ^ 1]))
+            def rejects_damage():
                 sentinel = b'\xa7' * len(expected)
                 page[:] = sentinel
                 try:
@@ -179,7 +174,28 @@ def check_allocation_damage(member, disk, allocation, receipt):
                 except OSError as error:
                     assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
                 else:
-                    raise AssertionError('damage outside the requested slice returned data')
+                    raise AssertionError('damaged frame returned data')
+
+            block_io(fd, 3 * BLOCK, expected)
+            # Keep the receipt valid: the damaged bytes must reach the
+            # published allocation reader despite its previous good read.
+            trailer = allocation + len(PREFIX) + len(SPAN) + 16
+            for at in (allocation, allocation - 56, trailer):
+                original = os.pread(backing.fileno(), 1, at)
+                assert len(original) == 1
+                try:
+                    set_byte(at, bytes([original[0] ^ 1]))
+                    rejects_damage()
+                finally:
+                    set_byte(at, original)
+                block_io(fd, 3 * BLOCK, expected)
+            print('warm allocation rejected body, header and trailer damage with a valid receipt', flush=True)
+            try:
+                set_byte(receipt, b'!')
+                block_io(fd, 3 * BLOCK, expected)
+                print('unreadable allocation receipt: guarded range exact', flush=True)
+                set_byte(allocation, bytes([PREFIX[0] ^ 1]))
+                rejects_damage()
             finally:
                 set_byte(allocation, PREFIX[:1])
                 set_byte(receipt, b'T')
