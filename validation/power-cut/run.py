@@ -44,7 +44,8 @@ def elf_runtime_paths(cli):
 def mixed_guest(opts):
     return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
-            or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.owner_handoff
+            or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
+            or opts.joined_root_close or opts.owner_handoff
             or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
@@ -1071,6 +1072,8 @@ def main():
                        help='complete old owner exit while its successor serves ordinary FUSE and ublk')
     modes.add_argument('--mixed-shutdown', action='store_true',
                        help='shut down with a busy secondary and an injected ublk final flush error')
+    modes.add_argument('--joined-root-close', action='store_true',
+                       help='check the active block attachment after a joined root final flush fails')
     modes.add_argument('--secondary-close', action='store_true',
                        help='retain a detached secondary close error across a busy primary and export retry')
     modes.add_argument('--volume-fragment-reads', choices=('single', 'repeated'),
@@ -1423,6 +1426,26 @@ def main():
                      'M2:mixed-drain-label ACTIVE'))
         boot(opts, 'mixed-shutdown-recover:volume-first', disk,
              expect=('M2:mixed-secondary-exact', 'M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+        return
+    if opts.joined_root_close:
+        for fault in (False, True):
+            mode = 'failed' if fault else 'clean'
+            disk = dst / f'{mode}.raw'
+            with disk.open('xb') as image:
+                image.truncate(128 << 20)
+            if fault:
+                boot(opts, 'mixed-root-close-fail:volume-first', disk,
+                     expect=('M2:secondary-close-member-sync-injected ', 'M2:root-close-original-error',
+                             'M2:root-close-sibling-refused'),
+                     cut_when=('M2:root-close-ready-for-cut',),
+                     forbid=('M2:root-close-sibling-acked',))
+                boot(opts, 'mixed-drain-recover:volume-first', disk,
+                     expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+            else:
+                boot(opts, 'mixed-root-close-clean:volume-first', disk,
+                     expect=('M2:root-close-sibling-acked',), cut_when=('M2:root-close-ready-for-cut',))
+                boot(opts, 'mixed-root-close-recover:volume-first', disk,
+                     expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.secondary_close:
         disk = dst / 'singleton.raw'

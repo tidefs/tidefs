@@ -555,6 +555,28 @@ int main(int argc, char **argv) {
                 n, error, (unsigned long long)size);
         return 1;
     }
+    if (!strcmp(argv[1], "root-close-failed")) {
+        int flags = fcntl(9, F_GETFL);
+        if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");
+        verify_page(9, 1, 0, 3);
+        int flush = fsync(9);
+        int flush_error = errno;
+        fill(34);
+        ssize_t written = pwrite(9, expected, PAGE, 47 * PAGE);
+        int write_error = errno;
+        if (written == PAGE && fsync(9) == 0) {
+            puts("M2:root-close-sibling-acked");
+            return 1;
+        }
+        if (flush != -1 || flush_error != EIO || written != -1 || write_error != EIO) {
+            fprintf(stderr, "held block flush=%d errno=%d write=%zd errno=%d\n",
+                    flush, flush_error, written, write_error);
+            return 1;
+        }
+        verify_page(9, 1, 0, 47);
+        puts("M2:root-close-sibling-refused");
+        return 0;
+    }
     if (!strcmp(argv[1], "shutdown-held")) {
         int flags = fcntl(9, F_GETFL);
         if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");

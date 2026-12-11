@@ -288,6 +288,24 @@ remain `ACTIVE`. A fresh guest verifies the synced data from both filesystems
 and the volume and exports cleanly. This checks local shutdown after a
 signal, not ordinary busy export, clustered fencing, or unsynced data.
 
+## Joined root close: fence the attached volume after a failed final barrier
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --joined-root-close
+```
+
+In one KVM guest, sync both the mounted root and a named ublk volume, externally
+unmount the root, and close its joined carrier through `filesystem umount`.
+The clean control must keep the original ublk descriptor writable: a new direct
+write and flush must acknowledge and survive guest loss. Repeat from a fresh
+member, inject `EIO` into the root carrier's final member sync, and require the
+original close error. The same ublk descriptor must then refuse both flush and
+write with `EIO`, while pool status reports `ReopenRequired`. Kill the guest
+without clean shutdown. A fresh guest must recover the previously acknowledged
+file and volume bytes and export cleanly. This checks the process-local shared
+Pool fence after an uncertain local barrier, not clustered leases, physical
+power loss, or which candidate bytes reached media.
+
 ## FUSE-owned Pool: retain a detached secondary close error across export retries
 
 ```sh
