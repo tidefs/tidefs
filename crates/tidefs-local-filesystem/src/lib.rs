@@ -2584,7 +2584,7 @@ impl DetachedFileImage {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
             let prepared = if let Some(right) = right {
-                PreparedFileChunks::encode_pair(&self.record, first, right, self.extents.segments(), &self.policy)?
+                PreparedFileChunks::encode_pair(&self.record, self.base_size, first, right, self.extents.segments(), &self.policy)?
             } else {
                 PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
             };

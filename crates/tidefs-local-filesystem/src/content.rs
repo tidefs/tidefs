@@ -3126,6 +3126,7 @@ impl PreparedFileChunks {
 
     pub(crate) fn encode_pair<'a>(
         record: &InodeRecord,
+        base_size: u64,
         left: CapturedChunkPredecessor,
         right: CapturedChunkPredecessor,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
@@ -3165,6 +3166,17 @@ impl PreparedFileChunks {
         }
         if let Some(index) = replacement {
             if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
+                return Ok(None);
+            }
+        } else if record.size > base_size {
+            // Aligned growth permits one touched chunk beyond both seeds.
+            // Its unsupplied bytes are zero, not part of either predecessor.
+            let index = (record.size - 1) / u64::from(grain);
+            if content_chunk_start(grain, index)? < base_size {
+                return Ok(None);
+            }
+            let len = content_chunk_len(grain, record.size, index)? as usize;
+            if encode(CapturedChunkPredecessor::Hole { index, len })?.is_none() {
                 return Ok(None);
             }
         }
@@ -4079,7 +4091,7 @@ pub(crate) fn partial_existing_chunk(
 
 // Two touched chunks with at least one partial side, or three touched
 // chunks with exactly one full replacement. Aligned growth permits only
-// two partial old chunks followed by a fully supplied new chunk at EOF.
+// two partial old chunks followed by one touched new chunk at EOF.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
@@ -4109,10 +4121,11 @@ pub(crate) fn partial_chunk_pair(
     }
     if growing {
         return match &chunks[..count] {
-            &[(left, false), (right, false), (full, true)]
-                if right < eof / stride && full == (next - 1) / stride && full >= eof / stride =>
+            &[(left, false), (right, false), (new, _)]
+                if right < eof / stride && new == (next - 1) / stride && new >= eof / stride
+                    && previous_end == Some(next) =>
             {
-                Some((left, right, 2 * stride + chunk_bytes(full)))
+                Some((left, right, 2 * stride + chunk_bytes(new)))
             }
             _ => None,
         };

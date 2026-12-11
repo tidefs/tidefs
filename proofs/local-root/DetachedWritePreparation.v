@@ -1127,3 +1127,20 @@ Proof.
   - now apply (aligned_paired_growth_uses_new_bytes i eof left left_len right right_len start len old a b patch).
   - lia.
 Qed.
+
+(* The paired read is only for old chunks. An unwritten prefix of the
+   new final chunk stays zero even after the two old patches. *)
+Theorem aligned_paired_growth_unwritten_prefix_is_zero
+    i eof left left_len right right_len start len old a b patch :
+  left + left_len <= eof -> right + right_len <= eof -> eof <= i < start ->
+  partial_chunk_byte
+    (partial_chunk_byte
+      (partial_chunk_byte (mixed_growth_base eof old) a left left_len)
+      b right right_len) patch start len i = 0.
+Proof.
+  intros Left Right Gap.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+Qed.
