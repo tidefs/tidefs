@@ -2610,6 +2610,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached two-extent FUSE growth in one new chunk (snajpagent):**
+prepare a short old tail and two disjoint writes in one new chunk. Preserve
+the holes, preparation limits, and guarded fallback for other shapes.
+
 **Range-charged FUSE growth beyond a short tail:** charge the authenticated
 tail and new chunks, not the untouched gap. A 96 KiB write just beyond
 8 MiB let root fsync finish during the second held manifest receipt read.
