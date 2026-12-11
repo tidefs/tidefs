@@ -967,6 +967,15 @@ passed standalone ublk recovery but missed the FUSE elapsed-time limit.
 The [installed durability repeat](#installed-syncfs-replay-and-rxe)
 passed the final-barrier refusal and clustered ublk controls; near-full
 refill still failed on the preceding install.
+The [installed local block and FUSE cuts](#installed-local-block-and-fuse-cuts)
+also verified named volume zeroout and space reuse while a scrub held old data.
+
+**Taken — session four, joined root close.** Check whether a failed final
+member flush on `filesystem unmount` of the root leaves an already attached
+local ublk volume able to acknowledge new writes on the same Pool owner.
+Preserve the original refusal and acknowledged file and volume data on cold
+reopen. This does not cover secondary dataset close, clustered writer leases,
+physical power loss, or the mirrored refill work.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
@@ -974,6 +983,28 @@ refill still failed on the preceding install.
 | Local block volume | [Combined read-only and deferred retirement checks on `bad2b54e`](#installed-local-quota-readonly-and-release). Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only standalone attach leaves both members unchanged](#read-only-standalone-ublk-preserves-both-mirror-members). [Invalid queues leave Pool ownership unchanged](#invalid-named-ublk-queues-leave-pool-ownership-unchanged). [A removed queue mismatch allows mounted Pool export](#refusing-a-kernel-queue-mismatch-no-longer-blocks-mounted-pool-export) and [fresh standalone release for FUSE import](#fresh-standalone-queue-refusal-releases-the-pool-for-fuse-import). [An exiting owner leaves the successor reachable](#old-local-owners-leave-the-successors-control-endpoint-intact). [Failed export restores a short-written label](#failed-local-export-restores-an-attempted-label-copy). [An uncertain resize fences mutation and reopens exactly](#recover-an-uncertain-local-volume-resize-on-fuse-and-ublk). [Combined queue refusal and physical reuse on `2fd09178`](#installed-queue-refusal-and-named-volume-space-reuse). [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Installed `ea8bb283`: index growth and checkpoint retry](#installed-index-growth-checkpoint-retry-and-edit-reply-cuts). [Two guest cuts, sustained mirror recovery after readmission, and six quota and signed-S3 checks on `634bdb3d`](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. In a [later nine-arm run](#matched-ublk-mirror-prefix-comparison), the unchanged parent reached 141.688 writes/s and 9.991 ms p95 against OpenZFS at 294.970 writes/s and 5.137 ms. All arms reopened exactly, but the readback trial did not improve either median and did not land. These are separate comparisons on different builds and host loads. |
 | Clustered mounted filesystem | [Repeated minority and warm-reply recovery on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: warm reply withheld on the original connection](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [revised warm-cut fixture](#integrated-recovery-pass-and-open-transport-cases) verified the same connection across three runs on two installed builds; repeat on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
 | Clustered block volume | [Cold 1,024-block RXE repeat on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: two cold RXE runs and interrupted promoted-voter rebuild](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat sustained I/O and leader/route-loss tests on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) reproduced a cold RXE `EIO` after all voters restarted. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+
+### Installed local block and FUSE cuts
+
+The default Nix install from `tidefs/tidefs@2b8c8bf4` passed four KVM
+recovery checks on Linux `7.0.0-44-generic`. The named ublk volume grew
+across a mapping boundary, then accepted cross-leaf `BLKZEROOUT` and
+`fdatasync`. After a second guest cut, the zeroed mappings remained
+allocated, neighboring holes stayed holes, and the saved data reopened
+exactly. A two-member Pool recovered exact file and volume contents after
+cuts at mirror preparation and selection, including the exact prepared
+receipt readback on the selection arm.
+
+On one 16 MiB member, the same install completed 12,288 synced block
+and 1,536 synced file overwrites. It allocated and reread an unwritten
+block at write 8,192 on the original ublk descriptor while a scrub still
+held old data. The scrub was still held when QEMU was killed. A fresh
+boot verified the file, volume, clone and both snapshots exactly.
+These are local guest-loss checks, not physical power-loss, near-full
+refill, or throughput acceptance. CLI SHA-256:
+`a93a434982338621e890452652dc56bd5b455f2d7050fbf8fddea72e5f603739`.
+Result log SHA-256:
+`986a04ed1ab52eebb4ce5d19d171c5608a9987002fc91a2ed4a70c535a7ef1dc`.
 
 Across all rows, record installation, administration, data and error behavior,
 recovery cuts, and the applicable [performance results](TEST_SIGNAL_POLICY.md#performance-acceptance)
