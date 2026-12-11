@@ -10284,9 +10284,9 @@ impl Pool {
                 let store = self.devices[idx].store();
                 let (capacity, free) = store.pool_member_append_capacity().expect("direct raw append capacity");
                 let spent = free - credit[&idx];
-                // The quote includes both reclaim handoff records and final
-                // sync work. Do not share across a raw span boundary or
-                // borrow the ordinary Data space held by another writer.
+                // Keep the conservative credit for both handoff records and
+                // a full drain. Never share across a span boundary or borrow
+                // ordinary Data space held by another writer.
                 if !store.can_share_raw_checkpoint_prefix(spent)
                     || spent.checked_add(protected_data).is_none_or(|total| total > data_append_credit(capacity, free))
                 {
@@ -10303,8 +10303,12 @@ impl Pool {
         {
             return Ok(false);
         }
+        // The first publication after an administrative epoch change keeps
+        // the general handoff. Until then the named inventory cannot prune.
+        let inventory_owns_mirror_predecessor = mirror && inventory_owns_mirror_predecessor
+            && root.predecessor.as_ref().is_some_and(|receipt| receipt.epoch == self.placement_epoch);
         let mut attempt = SharedCheckpoint {
-            root, inventory_owns_mirror_predecessor: mirror && inventory_owns_mirror_predecessor,
+            root, inventory_owns_mirror_predecessor,
             encode: &mut encode, write_started, before_unscoped,
         };
         let result = self.put_prepublication_batch_and_dependent(
