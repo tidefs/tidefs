@@ -685,6 +685,31 @@ the managed reader returns its grant. With `--failed-drain`, the same check
 requires the reader to stay short of that boundary and the queued writer
 to withdraw while a Linux opener prevents clean teardown.
 
+### Refuse an incompatible reader host
+
+With `--rxe-root` and `--blocks 2`, add `--reader-host-refusal`. The
+disposable reader guest bind-mounts a regular file over `/dev/ublk-control`
+and checks that `block attach-reader` refuses before contacting a voter,
+binding its socket, creating a block device, or reserving host RAM. The
+guest restores the control path and checks that its RAM slot is free. A
+distinct writer reads the two existing blocks, writes and flushes a third,
+and reads back all three exactly.
+
+On Linux `7.0.0-44-generic`, the compatible-host regressions still acquired
+and returned an unused reader grant when the source was absent. The live
+reader reserved RAM, served a warm hit without RoCEv2 payload traffic,
+and refused that read after quorum loss. This test does not qualify
+recovery from a host failure after device startup.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Guest CLI | `6baab4e3dbc8b5c01e7699171f03b574dc892c18f0cad30240bcc35f595620c5` |
+| Incompatible host | `8036cd71c18f9cc19a33a412d2b92b4f6378244de2389169b2b8538be225383f` |
+| Compatible host with absent source | `64497d556676f9da0a2ab0b09358751ed9fef4325d7aea041c92318dfb5d9c99` |
+| Live reader and minority refusal | `1997136d91e830e75d925e6ac9c1a94f4c92b97dc3ac869451aaecbd9131ed43` |
+
+### Return an unused reader grant
+
 With `--rxe-root` and `--blocks 2`, use `--idle-reader-return` to leave
 the source grant absent after restarting the voter quorum. The reader
 must receive a quorum refusal without attempting host RAM admission,

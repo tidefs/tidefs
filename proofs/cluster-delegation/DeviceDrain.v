@@ -256,3 +256,14 @@ Theorem managed_reply_budget_starts_at_io_completion submitted completed budget 
  submitted <= completed -> 0 < budget ->
  managed_reply completed completed budget true false true = true.
 Proof. intros _ B. simpl. apply Nat.ltb_lt. lia. Qed.
+
+(* Startup preflight precedes the socket, acquire and cache steps. This
+   check does not supply a teardown receipt to any later failure. *)
+Definition reader_start host_ready grant source_ready :=
+  (host_ready, host_ready && grant, host_ready && grant && source_ready).
+
+Theorem reader_host_refusal_spends_no_grant_or_ram grant source_ready :
+  reader_start false grant source_ready = (false, false, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions reader_host_refusal_spends_no_grant_or_ram.

@@ -29791,9 +29791,14 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** check fixed ublk and safe-stop support
-before a managed cached reader requests a quorum grant. Exercise refusal
-on the local carrier without changing live drain or grant-return rules.
+**Managed reader host preflight.** `block attach-reader` checks the
+fixed ublk profile and safe-stop support before binding its socket or
+requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
+observed no voter traffic, device, or RAM reservation when the guest's
+control path was not a character device. A distinct writer recovered
+and extended the volume. A compatible reader still returned an unused
+grant when its source was absent, and the warm-cache and minority tests
+passed. The serving loop and grant-return rules are unchanged.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

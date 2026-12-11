@@ -140,6 +140,10 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     const {
         assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
     }
+    // Reject a known-incompatible host before binding a socket or ordering a
+    // reader grant. The serving loop still checks its actual control fd.
+    tidefs_block_volume_adapter_daemon::ublk_control_open::check_attached_export_host()
+        .map_err(io::Error::other)?;
     let endpoint = ManagedEndpoint::bind(socket)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

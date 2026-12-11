@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -341,6 +341,29 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    if [ "$mode" = read-host-refusal ]; then
+        [ -c /dev/ublk-control ] || fail 'valid control device required before masking'
+        mkdir -p /run/tidefs/cache-ram
+        printf '1\n' > /run/tidefs/cache-ram/limit
+        : > /run/tidefs/cache-ram/slot-0
+        : > /invalid-control
+        busybox mount --bind /invalid-control /dev/ublk-control || fail 'bind scratch control file'
+        [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'control still a character device'
+        status=0
+        (reader "$reader_2_holder" 2 /state/private "$source") >/holder.log 2>&1 || status=$?
+        cat /holder.log
+        busybox umount /dev/ublk-control || fail 'restore control path'
+        [ "$status" = 1 ] && grep -Fq 'ublk host preflight: UblkControlNotCharacterDevice' /holder.log ||
+            fail 'missing pre-grant host refusal'
+        ! grep -Eq 'cache host admission|grant returned|managed block endpoint serving|ublk carrier: serving' /holder.log ||
+            fail 'host refusal passed local admission'
+        [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'refusal left socket or device'
+        exec 4<>/run/tidefs/cache-ram/slot-0
+        consumer hold-cache-slot || fail 'host refusal left the only slot locked'
+        exec 4>&-
+        echo 'CUT-READER-HOST-REFUSED'
+        poweroff -f
+    fi
     if [ "$mode" = probe-lost-reader ]; then
         if (writer) >/probe.log 2>&1; then fail 'writer attached after unreturned reader loss'; fi
         cat /probe.log
