@@ -10899,9 +10899,17 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery:** test the ordered peer RAM allowance when
-an admitted reader drains but its return cannot reach quorum before an
-election. Keep the experiment separate from shipped cache policy.
+The ordered peer RAM prototype kept its one dataset allowance charged
+when a Linux ublk reader drained but its return could not reach a voter.
+After election, a competing reader still fetched exact blocks over
+software RoCE. The original holder rebooted on its saved state, renewed
+the recall, and confirmed the same committed return twice. Only a fresh
+reader admitted after the return could cache; its warm read sent no RoCE
+datagrams. In a separate cut with no drain checkpoint, the allowance
+survived full voter replay and the replacement reader still bypassed RAM.
+The code remains on `experiment/ordered-peer-ram-drained-return` at
+`tidefs/tidefs@dc7b0a637`; these are recovery checks, not performance or
+product qualification for cluster RAM limits.
 
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
