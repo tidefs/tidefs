@@ -20646,6 +20646,24 @@ Trace the raw disposition at both boundaries. This does not claim changes
 to the mounted retry, queue comparison, or complete publication charge
 owned by sessions five and eight.
 
+**Mounted `generic/077`: two distinct post-selection space refusals.**
+The shipped 256 MiB loop run produced 16 second-copy `EIO` errors in each
+profile. The same counts reproduce before compact inventory (`d2d4341e`).
+The first filesystem fence follows a selected truncate and a clean
+no-space refusal while forgetting completed paged reclaim entries. A
+private candidate retained the selected queue and removed that cascade;
+copy two still accepted zero bytes. Session eight's selected-page
+comparison and the required Store barrier remain separate.
+
+The pinned row on a regular-file member still produced 329 second-copy
+pathname `EIO` errors per profile. Its first fence is earlier: the required
+space accounting replacement returned `ENOSPC` after the truncate root
+was selected. Neither profile reached recovery checks. Session five is
+pricing required finish writes before root selection on the mounted path.
+Do not treat accounting as optional, hide actual I/O uncertainty, or use
+the harness's zero exit as a passing copy. Session three retains the raw
+refill placement and the first direct data-write refusal.
+
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
 historical nominations. The private mounted variant also tries the existing
