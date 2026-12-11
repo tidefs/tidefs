@@ -1,5 +1,11 @@
 # What still blocks file sync after a hosted append
 
+This report measures the pinned **pre-selected-ledger** private runtime.
+The [current native control and selector cuts](NATIVE-GROWTH-CURRENT-SELECTOR.md)
+show that TideFS no longer writes filesystem usage after selection on this
+workload. The final Store sync remains; there is no equivalent current
+hosted trace yet.
+
 Moving the ordinary body onto the host write lane did not remove any
 owner-side member sync in the single-client comparison. The four-client
 traces show why the remaining work cannot be reduced to the selector:
@@ -67,6 +73,9 @@ main *median post-readback* cost in these rows; it does not rule out
 provider overhead before readback or stalls in its tail.
 
 ## Next test
+
+The following was the next test on the old prototype. Use the current
+native control above to choose the next implementation.
 
 Start with the exact accounting and reclaim state that must survive a
 selected root but precede acknowledgement. Exercise ordinary growing
