@@ -19770,13 +19770,52 @@ buffered TideFS still took about 22 times as long as on OpenZFS. The
 OpenZFS spread exceeded 5% for both that total and the warm pass; this is
 not a precise throughput ratio, a latency qualification, or a full-tree pass.
 
-**Taken — session four, strict mirror receipt observations:** compare
-reusing one sole-slot read per target per observation on a complete,
-unchanged two-member direct raw Data mirror. Keep independent before and
-after observations, both replica payload checks, and refusal of missing,
-changed or unreadable copies. Qualify through exact source-slice reads
-and mounted fault controls. Does not claim close batching, selector
-publication, degraded reads, or cache policy.
+**Strict receipt reads on a complete direct mirror.** The Store reuses each
+member's verified receipt slot within one observation. It still checks both
+receipts before and after the payload and verifies both payload copies. It
+does not change canonical-root selection, publication, repair, degraded
+reads or cache policy. The Rocq model checks reuse of the exact slot on a
+complete roster with stable evidence within each observation. It does not
+establish Linux I/O results or physical-media durability.
+
+On Linux `7.0.0-44-generic`, installed TideFS trial `2592ef54a` and control
+`d034e7182` ran the same fixed source slice as OpenZFS (kernel 2.4.1) on two thick
+1 GiB loop members. All nine untraced arms exported, reopened and verified
+4,835 files and 25,128,021 bytes twice. With default TideFS cache admission:
+
+| Median seconds | TideFS control | TideFS trial | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Extract and sync | 26.655 | 26.171 | 1.125 |
+| First exact content read | 3.308 | 2.952 | 1.334 |
+| Second exact content read | 3.499 | 3.141 | 0.657 |
+
+Every trial read was faster than every control read in the corresponding
+pass. The control's second-pass spread was 8.11%; OpenZFS extract-and-sync
+spread was 7.57%, above the 5% acceptance limit. The trial remains slower
+than OpenZFS in all three operations. This is not a full-tree or release
+pass; healthy close batching and refill still need separate verification.
+
+In a separate cache-bypassed, lossless trace, both arms sent 4,828
+`FUSE_READ` requests per content pass. Member `pread64` calls fell from
+108,142 to 66,446 on the first pass and 108,844 to 76,234 on the second.
+Both installed packages returned `EIO` for damage to either member's
+receipt or payload, even when the changed payload byte lay outside the
+requested range. Changing the other receipt while the payload read was held
+after the first observation also returned `EIO`. Restoration gave exact
+bytes on the same mount and after a clean export and cold reopen.
+
+| Paired evidence | SHA-256 |
+| --- | --- |
+| Installed package log | `40f12507138d8b2ee9886874986e4ce7995f5777f02d6b7af280180a6d040147` |
+| Lossless read trace | `6b575e508f2c7cba17da2790d2051a2bc389fd3e3289b16e7e5b36fbe691c30b` |
+| Untraced comparison | `5ef4fd09e529ca580a8bdf57f334da66613a854440769493af55987eb1a1ba65` |
+| Mounted fault comparison | `a96baa1d64be48a70162e9b4ed1670da55e5f2403b3668da9925846ac598de11` |
+| Rocq check log | `4fd53b0d45f746931d4e97e4bd9ac8b0749addfc0555b95b88df8f0bddda78fd` |
+
+Rebased package `tidefs/tidefs@7136a30e8` repeated all five mounted fault
+cases and six byte-exact source-slice arms. Median extract and sync was
+27.032 s versus 1.185 s on OpenZFS. Integrated run SHA-256:
+`fc063e35f0f4c00d8c1126789c3a4e642754ed9983387c9b3e7c543c2ead2a0c`.
 
 **Buffered read attribution.** On installed `tidefs/tidefs@a2e486ead003`,
 both cache arms matched the oracle on both passes and exported cleanly.
