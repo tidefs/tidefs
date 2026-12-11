@@ -31342,11 +31342,16 @@ reacquire it. The no-policy regression and cluster-delegation checks
 passed. The separate pressure test above exhausts the capture limit.
 The OpenZFS reference above does not close the performance gate.
 
-**Taken — Pool cache delivery, compact clustered FUSE directory captures.**
-Bound the retained listing to one compact allocation per distinct capture.
-Exercise distinct and shared long-name captures across rename and voter
-restart. Preserve cookies, handle limits, and fresh quorum admission. No
-change to host/cluster quota policy or the wire format.
+**Experimental — compact clustered FUSE directory captures.** The
+candidate keeps each distinct, checked listing in one allocation. The
+14-entry maximum-length case retains 3,696 bytes of listing data before
+the reference-count header. Linux FUSE kept both old and renamed names
+and inode numbers exact across minority refusal and restart, retained
+the 64-handle limit, and committed grant return. The shared decoder also
+feeds virtiofs, which still materializes its existing vector. Its carrier
+and performance were not qualified. Keep the candidate off `master` at
+`tidefs/tidefs@27068c1a9` (`experiment/clustered-fuse-packed-captures`).
+No wire-format or configured cache-limit change landed.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
