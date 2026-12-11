@@ -34170,12 +34170,36 @@ same cold-boot checks; the performance gate remains unmet.
 | Instrumented lower I/O | `40162f77559b19a342e02c2fe4844eca5e001121fd9c0a8a28ebab90847859e8` |
 | Repeated OpenZFS comparison | `56d6ac1def06abda672823b354e628482c5f08297a1cfcbdf8242844e7ea0626` |
 
-**Taken — session b851, M3 ordinary native block append readback cost.**
-Compare the ordinary writer's entire confirmed append with its staged
-encoding in one bounded read, before changing the receipt selectors.
-Preserve exact bytes, all existing barriers, and independent validation
-on cold import. Measure sustained native block writes through rollover
-and verify that a failed lower append still fences the writer.
+The exact published package at `tidefs/tidefs@e00725db6` passed all
+11 targeted checks, including reservation-write failure. Manifest:
+`2c741e0faf48bffbdb1f4cfbe2fb2d7a71cb5fa87cb4b4118380c0b8f9d29f09`.
+
+**M3 ordinary native block append readback cost.**
+After the preparation sync, the native writer now reads the entire
+staged append once and checks exact bytes, including every authentication
+trailer and the zero stop header. It checks the witness before selecting
+the root. Cold import still validates frames independently. The 12,288
+write trace recorded 1,414,126 member-read calls, down from 2,095,667;
+lower reads, writes and flush counts were unchanged. The offline candidate
+at `tidefs/tidefs@51bcf9624` passed 12 targeted checks, including injected
+witness and reservation errors and exact cold ublk recovery.
+
+| Arm | Elapsed per trial (s) | p95 per trial (ms) | Median MiB/s | Median p95 (ms) |
+| --- | --- | --- | ---: | ---: |
+| Native | 10.841, 9.530, 9.590 | 0.818, 0.714, 0.726 | 5.005 | 0.726 |
+| OpenZFS | 4.271, 4.181, 5.084 | 0.401, 0.407, 0.386 | 11.239 | 0.401 |
+
+All six runs read every block exactly on the same cold-boot checks.
+Native throughput and p95 spread were 12.16% and 14.33%; OpenZFS spread
+was 18.16% and 5.07%. The medians remain below parity and the noise
+exceeds the qualification cap. The test did not remove physical power.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Readback model (three closed properties) | `80a846f02c481bc6fd7bd471ff179c90829640edc8ad9549d370a72545404ea3` |
+| Offline install and 12 native checks | `6039a4ecebf30c2570289f3d385f37688346cd01cd8e28d63b520cfe81c29747` |
+| Instrumented lower I/O | `988fda97833432321ee3168b48ad494f6d568e2cb0d3dd842f514117e8192960` |
+| Repeated OpenZFS comparison | `b1ea7aa71f969316d00ea43b2efaf6377ffd0ae18897a30ad688e626725fa735` |
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

@@ -383,7 +383,9 @@ pub(super) fn advance(
         *window_full = true;
         return Err(code::ENOSPC);
     }
-    let mut append = KVVec::from_elem(0, (end - frame_start) as usize, GFP_KERNEL)?;
+    let len = (end - frame_start) as usize;
+    let mut append = KVVec::from_elem(0, len, GFP_KERNEL)?;
+    let mut observed = KVVec::from_elem(0, len, GFP_KERNEL)?;
     let mut framed = KVVec::new();
     let mut cursor = frame_start;
     let mut seq = first;
@@ -455,9 +457,11 @@ pub(super) fn advance(
     member.write_exact(frame_start, append.as_slice())?;
     write_copy(member, WITNESS, base.id, successor)?;
     member.sync()?;
-    zero_tail(member, stop)?;
-    for frame in framed.iter() {
-        frame.verify(member, receipt_key)?;
+    // The staged image already contains the authenticated frames and the
+    // zero stop header. Confirm all of it before either normal selector.
+    member.read_exact(frame_start, observed.as_mut_slice())?;
+    if observed.as_slice() != append.as_slice() {
+        return Err(dirty());
     }
     for slot in 0..WITNESS {
         verify_copy(member, slot, base.id, base.choice)?;
