@@ -1615,12 +1615,34 @@ There were 32 unpaired records at phase boundaries, but neither kind of
 | Raw events | `9b96fc2b3378e3f230f71b42c0829237afea0b4b7ad8a14368503b0ff7e80d83` |
 | Joined requests | `af9d52f3fd97b452e569bbcec4da7548a4d33cc5a0775e9575a0f24712c7365e` |
 
-**Taken — session four: local FUSE lookup path copies.** Keep Strict name
-and inode revalidation, including faults and negative names. Check whether
-an already resolved parent and unchanged child path can avoid copying path
-strings and names under the local owner. Preserve alias, rename, and
-named-root behavior. This does not take daemon negative-cache admission,
-payload-read, or close-time publication work.
+**Local FUSE lookup retains an exact cached path.** The owner still
+validates the name and inode before replying. It borrows the parent path
+and keeps the selected child path only when the full path matches; a
+successful lookup through a different alias still selects that alias.
+The [Rocq model](../proofs/local-root/LookupPathRetention.v) checks reply
+and alias equivalence given the resolved result, and that refusal does
+not install a path. It does not model resolution or prove Rust or media
+behavior.
+
+The default Nix install from `tidefs/tidefs@2dd54591` passed 24 focused
+engine tests and three alternating cold FUSE pairs against `138f4a2b`.
+The FUSE runs checked missing names, rename, hard-link identity, and
+exact bytes after export and reopen. A separate named mount under a
+Strict Pool import also verified root isolation, alias deletion, and
+exact read-only reopen. The lookup timings went both ways.
+
+The same two builds and an OpenZFS mirror each ran three arms on Linux
+`7.0.0-44-generic` with fresh two-member loop mirrors and explicit file
+and directory syncs. All nine verified 5,198 paths and 25,128,021 file
+bytes twice after reopen. Extract plus sync medians were **31.497 s**
+with the candidate, **31.824 s** with its parent and **1.114 s** with
+OpenZFS. This does not establish a speedup, and the candidate took
+**28.27×** as long as OpenZFS. This slice does not qualify performance,
+the full archive, or physical durability.
+
+Log SHA-256: focused FUSE `be5ba1022a2f484091af016bf1712aa58accee99008f05186a21493d3306eb8d`,
+named mount `4cc147a7667fd7ec1613a627619a8cd0df82c1594cea5336924d3ae638c492aa`,
+archive `c71e2d39f49ddd46d1b90d2010660f53fec78d64019e97c3f3e51625e15829d0`.
 
 #### Extraction trace before selected accounting
 
