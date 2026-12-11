@@ -13,6 +13,7 @@ import struct
 import subprocess as sp
 import tempfile
 import time
+import uuid
 
 
 def elf_runtime_paths(cli):
@@ -58,6 +59,8 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
+        if opts.external_boot:
+            (out / 'external-boot').touch()
         if mixed_guest(opts):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
@@ -132,7 +135,7 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
     kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
@@ -143,6 +146,9 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode} {extra_cmdline}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
+    if opts.external_boot == 'rehearse':
+        # External boot must not depend on the normal QEMU serial sentinel.
+        argv[-1] = 'nvme,drive=a,serial=tidefs-m2-external'
     for name, path in zip('bcd', members):
         serial = 'tidefs-mirror-b' if name == 'b' else f'tidefs-ec-{name}'
         argv.extend(['-drive', f'if=none,id={name},format=raw,file={path},cache=none',
@@ -196,7 +202,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         raise RuntimeError(f'{mode}: unexpected guest shutdown at cut point')
     if cut_when and rc != -signal.SIGKILL:
         raise RuntimeError(f'{mode}: ended without observed crash, status={rc}')
-    if not cut_when and (rc != 0 or seen.count('M2:exit=0') != 1):
+    if not cut_when and (rc != 0 or seen.count(f'M2:exit={exit_status}') != 1):
         raise RuntimeError(f'{mode}: unsuccessful guest exit, status={rc}; check console')
     for line in seen:
         if line.startswith('M2:'):
@@ -866,6 +872,8 @@ def main():
                    help='jq executable for the mirror rebuild guest')
     modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
                        help='cut a Linux guest during a missing-member rebuild')
+    modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
+                       help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
@@ -1035,6 +1043,13 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
+    if opts.external_boot == 'stage':
+        with (dst / 'boot.sha256').open('x') as out:
+            for path in (opts.cli, opts.kernel, opts.busybox, dst / 'boot.cpio.gz', opts.ublk):
+                if isinstance(path, Path):
+                    with path.open('rb') as f:
+                        print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+        return
     if opts.mixed_sustained:
         mixed_sustained(opts)
         return
@@ -1511,6 +1526,24 @@ def main():
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
+    external = ''
+    selected = ()
+    if opts.external_boot == 'rehearse':
+        scratch_uuid = uuid.UUID(sp.check_output(
+            ['blkid', '-p', '-s', 'UUID', '-o', 'value', disk], text=True).strip())
+        external = f'tidefs_m2_device=/dev/nvme0n1 tidefs_m2_uuid={scratch_uuid}'
+        selected = (f'M2:scratch-selected /dev/nvme0n1 {scratch_uuid}',)
+        bad_uuid = uuid.UUID(int=scratch_uuid.int ^ 1)
+        with disk.open('rb') as f:
+            before = hashlib.file_digest(f, 'sha256').digest()
+        for name, device, supplied in (('wrong-uuid', '/dev/nvme0n1', bad_uuid),
+                                       ('wrong-device', '/dev/nvme0n2', scratch_uuid)):
+            boot(opts, 'write', disk, console=name, exit_status=3,
+                 extra_cmdline=f'tidefs_m2_device={device} tidefs_m2_uuid={supplied}',
+                 expect=('M2:scratch-refused',), forbid=('M2:scratch-selected', 'M2:rename-acked'))
+            with disk.open('rb') as f:
+                if hashlib.file_digest(f, 'sha256').digest() != before:
+                    raise RuntimeError(f'{name}: scratch media changed during refusal')
     if opts.owner_loss:
         boot(opts, 'owner-loss', disk, expect=(
             'M2:owner-loss-pending fuse', 'M2:owner-loss-client fuse result=-1 ', 'M2:owner-loss-recovered fuse',
@@ -1524,12 +1557,16 @@ def main():
                 with image.open('rb') as f:
                     print(hashlib.file_digest(f, 'sha256').hexdigest(), image, file=out)
         return
-    boot(opts, 'write', disk, cut_when=('M2:rename-acked', 'M2:flush-acked'))
+    boot(opts, 'write', disk, cut_when=('M2:rename-acked', 'M2:flush-acked'),
+         expect=selected, extra_cmdline=external)
     shutil.copyfile(disk, dst / 'after-ack-cut.raw')
-    boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '))
+    boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '),
+         expect=selected, extra_cmdline=external)
     shutil.copyfile(disk, dst / 'after-torn-cut.raw')
-    boot(opts, 'verify', disk, expect=('M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'))
-    boot(opts, 'corrupt', disk, expect=('M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied'))
+    boot(opts, 'verify', disk, expect=(*selected, 'M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'),
+         extra_cmdline=external)
+    boot(opts, 'corrupt', disk, expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied'),
+         extra_cmdline=external)
     with (dst / 'sha256.txt').open('x') as out:
         inputs = [opts.cli, opts.kernel, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']
         if isinstance(opts.ublk, Path):
