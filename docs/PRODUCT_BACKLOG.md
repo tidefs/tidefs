@@ -4371,6 +4371,30 @@ These timings qualify only the pinned revisions, not later checksum
 changes. Matched log SHA-256:
 `33f9969983c60bb1e4a61dd689a5aa4218e3655672d9e88bb6ed22f4cfc8f944`.
 
+**Taken — session eight, compare the already-selected reclaim queue without
+rebuilding it.** The post-commit drain must still check every selected page
+against fresh member bytes and keep its Store barrier. Compare the ordered
+live entries against those verified page bytes before allocating and hashing
+replacement pages. Preserve the format, page grouping, validation order,
+corruption errors, and every publication and flush boundary. Scope: filesystem
+queue comparison, not Pool read routing, provider I/O, inventory, or the
+selected debt/fold format.
+
+The first 1,024 Linux 7.0 files did not benefit from raising the tentative
+queue-copy cap from 64 to 320 KiB. It moved 796 transactions out of the separate
+metadata batch in a trace, but left strict page reads and Store flushes nearly
+unchanged. Six untraced owner-cut runs all recovered exactly twice; median time
+through the last sync was 42.34 s on the control and 48.05 s on the trial.
+One trial saw higher guest CPU steal. Leave the wider cap off `master`.
+Untraced comparison log SHA-256:
+`b96fb44acd43e1fb56cc5300de3df35095828dc06a7f438eb0e305127f2d53fc`.
+
+A follow-up trace with the shipped cap found 837 file-sync reclaim passes
+with no filesystem queue publication. Each still flushed lower Store state:
+three `fdatasync` calls, including dead-object entries and accounting, and
+one member `fsync`. Keep those writes and the barrier. Attribution log
+SHA-256: `4ffd088fe549b45cf3f99c34a61c9f43fa104da988d9e3e77f34a2505544be19`.
+
 **Current default-package source diagnostic (session eight).** On installed
 `57296bf2` and OpenZFS 2.2.2, three alternating pairs used the same warm
 4,096-file Linux 7.0 input, stock `tar`, a fresh sparse 12 GiB member per arm
