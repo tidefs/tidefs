@@ -26,7 +26,15 @@ HOLE = bytes(len(UPDATE))
 CHUNK = 128 << 10
 MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
-OVERWRITE_ADMISSION = {"overwrite-admission": MANIFEST_PATCH, "overwrite-small": MANIFEST_PATCH[:2048]}
+OVERWRITE_ADMISSION = {
+    "overwrite-admission": MANIFEST_PATCH,
+    "overwrite-small": MANIFEST_PATCH[:2048],
+    "overwrite-buffered": MANIFEST_PATCH,
+    "overwrite-buffered-small": MANIFEST_PATCH[:2048],
+}
+BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
+# Both second writes overlap this range and also reach committed bytes.
+FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
 APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
     "append-unaligned": MANIFEST_PATCH,
@@ -98,6 +106,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind in BUFFERED_APPEND:
                 assert sys.stdin.buffer.read(1) == b"g"
                 assert f.write(FIRST_APPEND) == len(FIRST_APPEND)
+                print("staged", flush=True)
+            elif kind in BUFFERED_OVERWRITE:
+                assert sys.stdin.buffer.read(1) == b"g"
+                assert os.pwrite(f.fileno(), FIRST_OVERWRITE, offset - 4096) == len(FIRST_OVERWRITE)
                 print("staged", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             if kind == "append":
@@ -376,7 +388,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
-        if overwrite_admission in BUFFERED_APPEND:
+        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE):
             reader.stdin.write(b"g")
             reader.stdin.flush()
             assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
@@ -645,8 +657,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         expected_read += FIRST_APPEND
                     expected_read += APPEND_ADMISSION[overwrite_admission]
                 elif overwrite_admission in OVERWRITE_ADMISSION:
+                    if overwrite_admission in BUFFERED_OVERWRITE:
+                        start = offset - 4096
+                        expected_read = expected_read[:start] + FIRST_OVERWRITE + expected_read[start + len(FIRST_OVERWRITE):]
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
-                    expected_read = readable[:offset] + patch + readable[offset + len(patch):]
+                    expected_read = expected_read[:offset] + patch + expected_read[offset + len(patch):]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
