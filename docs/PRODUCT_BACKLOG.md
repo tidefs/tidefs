@@ -18311,6 +18311,10 @@ installed a verified replacement without another write or quota change.
 Both members reopened exact. No runtime policy changed; ext4 did not
 evict existing bytes on contraction.
 
+**Taken — Pool cache delivery:** make clean canonical ublk detach stop
+auxiliary retirement on a missing or refused pack, as the live worker
+already does. Keep authoritative flush and recovery independent.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
