@@ -1305,6 +1305,13 @@ volumes exactly and exported cleanly.
 | Final-sync fault refuses clean export | `263de45160b30ab1baf94d605bea58e485c6e2b540ea752fb265db322763ea07` |
 | Exact cold reopen after final-sync fault | `8c3f6531de367df2b279752a8361c0f9819bd82f19fea54b330f4266e90f812c` |
 
+**Taken — session six, restore a short-written local export label.**
+Exercise a short label write followed by `EIO` after the named ublk disk
+drains. Under the existing import claim, restore all attempted label copies
+or report that rollback could not finish. Verify exact acknowledged bytes
+on reopen. Scope is the shared local Pool export label transaction, not
+carrier admission, membership changes, or the per-write durability path.
+
 ### Old local owners leave the successor's control endpoint intact
 
 On installed `7c0830da0`, a new FUSE owner mounted and read the synced
