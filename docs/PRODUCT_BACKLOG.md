@@ -22847,13 +22847,49 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, separately durable witness for bounded named ublk writes.**
-Check whether a disjoint receipt witness can join the existing prepare flush,
-so the two live selector writes can share the next flush. Keep the acknowledged
-predecessor when only the prepare phase ran. Fail closed if cold recovery cannot
-establish the exact new root and receipts, even with one member unavailable.
-Check the cut and damage cases before changing the layout or write path. This
-does not claim mounted refill, detached FUSE or canonical guest block replay.
+**Landed — separately durable witness for bounded named ublk writes.**
+`9b7de5fc6` puts the third receipt witness in its own sector. In the bounded
+healthy standalone two-member mirror, the witness shares the prepare flush;
+the two ordinary selectors share the next flush. Other paths refresh the same
+witness without changing their two ordered selector flushes. Existing ordinary
+selectors still decide whenever one authenticates. With neither present, the
+receipt and its Pool root must verify through the witness or recovery refuses.
+Pre-release raw-member media from before the layout change is refused; there is
+no alternate reader or migration. The Rocq `PreparedReceiptWitness` model checks
+this selection rule, not Rust correspondence or persistence on physical media.
+
+The installed integration preview `7a554c6f4` ran on Linux `7.0.0-44-generic`
+in KVM. A cut with both prepares durable and neither selector written kept the
+exact predecessor. Erasing both selector writes on one member and cutting the
+VM recovered the exact successor; damaging the other member's prepared receipt
+made cold attach refuse without changing either image. Restoring it recovered
+the full 64 MiB image. A separate cut after both selector writes shared one
+flush also recovered the exact successor. The singleton retained exact live and
+snapshot bytes with only the witness, refused with all three choices gone, and
+returned `EIO` and fenced the live descriptor after losing an ordinary selector.
+The mixed-inventory mirror passed FUSE readmission, clean export, cold ublk
+reopen and 4,096 synced overwrites plus allocation before a second cut and exact
+live and snapshot recovery. `cbd1d1ea1` updated the omission retry fixture to
+parse the compact inventory; the installed lane again proved exact retirement
+without changing the selected receipt and recovered live and snapshot bytes.
+
+The preview's 160 synced QD1 4 KiB overwrites used two 1 GiB raw backing members,
+a 64 MiB volume and 32 repeating addresses. All nine arms verified the complete
+volume after clean reopen. The candidate beat the control in every paired round,
+but wrote more backing sectors. The OpenZFS gate stays open.
+
+| Installed arm | Writes/s, three rounds | p95 ms, three rounds | Median writes/s / p95 ms | Backing flushes |
+| --- | --- | --- | --- | ---: |
+| TideFS control `acade8f3a` | 90.290; 105.277; 111.818 | 15.246; 12.265; 11.579 | 105.277 / 12.265 | 960 |
+| TideFS integration preview `7a554c6f4` | 102.763; 126.889; 127.837 | 14.088; 10.325; 10.511 | 126.889 / 10.511 | 640 |
+| OpenZFS 2.4.1-1 | 278.719; 291.347; 268.991 | 5.305; 5.570; 5.450 | 278.719 / 5.450 | 324 |
+
+Preview SHA-256: selector cuts `0549c52341d7a4aeac18d69789d63e52c587d99fa346d346ea2a26508e299000`,
+paired timing `cac8f6fe3fbee510b157eb4af4ea832b1049cac3d6ceb6a6867b84f0cd8185df`.
+The exact landed `0668cbfe5` install and rerun are in progress. Neither VM
+cuts nor injected writes qualify physical power loss or a device returning
+stale authenticated sectors. The witness test does not qualify missing-member
+or distributed recovery.
 
 **Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
