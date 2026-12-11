@@ -11044,10 +11044,14 @@ The code remains on `experiment/ordered-peer-ram-drained-return` at
 `tidefs/tidefs@dc7b0a637`; these are recovery checks, not performance or
 product qualification for cluster RAM limits.
 
-**Taken — Pool cache delivery:** preserve verified auxiliary packs when
-pure growth of a canonical ublk volume cannot fit its next pack. Test
-with a live sibling and exact project usage. Leave unlink retries and
-S3 retirement policy unchanged.
+Local canonical ublk follow now keeps its verified packs when an append
+cannot fit another pack and the current plan verifies every installed
+placement as an unchanged prefix. At a 16 KiB ext4 project limit, the
+old build withdrew the pack; the fix kept serving it through repeated
+quota refusals. The new range read from the member until a limit increase
+let the same attachment cache it. The sibling stayed cached, and both
+members reopened with exact bytes. This uses the kernel's existing
+quota; it does not add TideFS-native accounting or qualify physical NVMe.
 
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
