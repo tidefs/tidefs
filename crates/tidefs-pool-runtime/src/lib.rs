@@ -1441,9 +1441,12 @@ impl PoolRuntime {
         let mut next = self.next_dataset_root(reference)?;
         self.validate_root_publication(&next)?;
         let len = self.quote_dataset_root_replacement(&mut next);
+        // A local sibling of a quorum-bound volume can write without a
+        // per-volume quorum, but named retirement is disabled Pool-wide.
+        let inventory_owns_mirror_predecessor = standalone && self.root.replicated_volume.is_none();
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies, len, protected_data, standalone, &mut started, before_unscoped, |frontiers| {
+            dependencies, len, protected_data, inventory_owns_mirror_predecessor, &mut started, before_unscoped, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
             },
