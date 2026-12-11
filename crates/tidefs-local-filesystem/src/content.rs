@@ -1426,25 +1426,24 @@ impl MemberReadPlan {
     ) -> Result<Option<Self>> {
         let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
         let short = len == Self::MIN_DETACHED_BYTES;
-        if !Self::detached_request_size(len)
-            || (short && clipped != len)
-            || (!short && clipped < 256 * 1024)
-        {
+        // A shorter reply can still require two full payload reads. Keep
+        // at least half the request useful on the short path.
+        let min_reply = if short { Self::MIN_DETACHED_BYTES / 2 } else { 256 * 1024 };
+        if !Self::detached_request_size(len) || clipped < min_reply {
             return Ok(None);
         }
-        let len = clipped;
         let key = keyspace.scope(content_object_key_for_version(inode_id, record.data_version));
         let Some(bytes) = reader.read_metadata(key)? else {
             return Ok(None);
         };
-        let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, len)? else {
+        let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, clipped)? else {
             return Ok(None);
         };
         // A short request reads at most two payload rows, regardless of alignment.
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
         }
-        Self::prepare_window(manifest, keyspace, inode_id, offset, len, |keys| reader.prepare(keys))
+        Self::prepare_window(manifest, keyspace, inode_id, offset, clipped, |keys| reader.prepare(keys))
     }
 
     fn prepare_layout(
