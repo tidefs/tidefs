@@ -22397,11 +22397,30 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
-**Taken — session three, wide record integrity hashing.** Use the
-existing bounded Store checksum workers to test hashing the largest
-raw prepublication frames in parallel. Preserve every byte of both
-V2 digest inputs, the fallback when workers are busy, and independent
-post-barrier validation. Compare exact recovery and wall time.
+**Not shipped — bounded parallel hashing for wide raw records.** The
+private candidate used existing Store workers to compute the same V2
+digests on raw prepublication records of 1 MiB or more. It kept the
+inline fallback and independent post-barrier validation. Fifteen Store
+tests passed, including byte-identical frames at the tested sizes and
+serial refusal after a body bit flip. Rocq checked the transcript under
+an equivalent hash-update assumption; it did not verify BLAKE3 or Rust.
+
+Against `30989fcc8` in three rotating 104 MiB two-copy runs, median first
+copy was 0.550 s for TideFS, 0.535 s for the candidate and 0.267 s for
+OpenZFS. Median two-copy throughput was 139.1, 141.7 and 114.0 MiB/s;
+median refill was 0.945, 0.957 and 1.557 s. In three further alternating
+pairs with the same candidate executable, a four-worker limit gave
+0.501 s and 145.2 MiB/s versus 0.499 s and 147.8 MiB/s with a zero limit.
+The limit also controls existing Store workers; this measures the mounted
+result, not isolated hash time. Keep the runtime and dependency change
+off `master`: these tests do not establish a repeatable gain.
+
+All TideFS runs, including a separate Writeback run, recovered exact
+contents, metadata, ACLs and a guard after owner kill and reopen. OpenZFS
+used clean export and read-only import. No power cut or sustained near-full
+run. Logs, patch and scripts:
+`~/tidefs-session-handoffs/wide-record-integrity-20261211/linux-wide-record-integrity.tar.gz`
+(SHA-256 `2ce1f8ca7f8754e123746ebd6b20d332bfb3643905ca4f125b5454e5b7540fc3`).
 
 **Not shipped — initialized Store readback scratch.** The private
 candidate retained initialized storage but exposed only the prefix
