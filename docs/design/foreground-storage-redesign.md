@@ -1841,9 +1841,11 @@ checks the one-slot cancellation and collection rule, the fresh selection
 checks, and the optional capacity bound. It assumes terminal completion
 and atomic worker admission; it does not prove either on a live mount.
 
-Give one move a cumulative source/validation read grant, separate final
-read credit, and a staging/commit allowance in addition to the live Pool
-space checks. Check physical append, receipt, tail, authority-reservation
+The signed fixture passes the remaining metadata, content, and control
+read credit from source copy into successor validation. Neither wave
+can borrow the final-read reserve. The mounted path also needs a staging
+allowance in addition to commit credit and the live Pool space checks.
+Check physical append, receipt, tail, authority-reservation
 and barrier costs before issuing work. Do not start a generation extension
 or raw window turnover to complete an optional move in this first lane;
 defer to ordinary authority maintenance instead. Staging may leave

@@ -11805,10 +11805,15 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, share one read budget across signed rebake preparation.**
-Carry the budget left by source copy into successor validation. Test a
-move that can copy but is one read short at validation. Keep the final
-read reserve separate and mounted dispatch off.
+**The signed rebake fixture shares one read budget across preparation.**
+Successor validation uses the read credit left by source copy, even
+across the fixture's reopen. The final read has a separate reserve. On a
+Linux loop member, an attempt one content read short completed the copy
+but produced no validation evidence. Validation wrote nothing, and cold
+reopen recovered the exact predecessor and snapshot. Staged records may
+still occupy space. Mounted dispatch remains disabled.
+Tested at `tidefs/tidefs@b8c200b30`; run log SHA-256:
+`5d9a4ea32c2bcebcf2813ed18d13fce913e47a1dd4eee67d593ac53ab9dc30ba`.
 
 **The signed rebake fixture reuses one preparation worker.**
 The same worker copies the source and validates the staged successor.
