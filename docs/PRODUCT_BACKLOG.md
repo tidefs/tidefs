@@ -1854,6 +1854,13 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
+**Taken — session four, mounted `syncfs` final-barrier refusal:** use
+Linux that forwards opcode 50 to check a member error after root
+publication. Keep the original error, refuse subsequent scoped sync and
+mutation on the same owner, and check exact data and inode identity after
+a fresh read-only mirror import. Scope is the mounted filesystem's
+acknowledgement; shared reclaim and canonical ublk are separate.
+
 With the same default CLI from `tidefs/tidefs@4f4bc3cb`, Linux
 `7.0.0-44-generic` returned success without forwarding `SYNCFS`. The
 `7.4.0-070400rc6-generic` diagnostic kernel sent opcode 50 to the owner
