@@ -594,6 +594,16 @@ Proof.
     now unfold overwrite_range_byte; rewrite Hit.
 Qed.
 
+(* A full-chunk patch does not need any predecessor bytes on that chunk. *)
+Theorem full_side_overlay_needs_no_predecessor base patch start stop offset :
+  start <= offset < stop ->
+  overwrite_range_byte start stop base patch offset = patch (offset - start).
+Proof.
+  intros [Left Right]. unfold overwrite_range_byte.
+  apply Nat.leb_le in Left. apply Nat.ltb_lt in Right.
+  now rewrite Left, Right.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.
