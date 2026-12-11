@@ -919,12 +919,33 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
-**Taken — live-packs delivery agent, clean ordinary ublk selected receipt body.**
-Test a clean flush on the same standalone raw singleton after the
-selected receipt body is damaged but all three selectors remain exact.
-Require the clean flush to agree with cold refusal for the selected
-record, without changing clean barriers, receipt format, or dirty
-publication. This does not cover detached preparation or strict reads.
+**Clean ordinary ublk flush refuses a damaged selected receipt body.**
+On Linux `7.0.0-44-generic`, release `105598a5b004` acknowledged
+`fdatasync` with a corrupt selected receipt body and three exact selectors.
+The Store now authenticates the exact selected frame after the existing
+barrier. The original ublk descriptor returned `EIO` and refused later
+mutations. The damage was detected without writing to the member. Two cold
+attaches refused without writing or creating a disk. A separate copy with
+the injected bit restored recovered all 8 MiB of live and snapshot bytes,
+including holes, and accepted another synced write. The healthy flush and
+the selector-loss and cold-repair controls passed.
+
+Release `28f9151fa24f` passed 30 guest boots, including 11 whole-VM cuts.
+Release `6d1b02e029d0` reran the receipt-witness suite after the concurrent
+FUSE admission change: 20 boots, including six whole-VM cuts. Subsequent
+integration changes were documentation and Linux test-only rebake code.
+Rocq checked the observation and fencing rule in `RawCheckpointReplayFence`,
+not the Linux I/O. No extra barrier, dirty publication change, or format
+change. These checks do not qualify mirror receipt bodies, physical power
+loss, or OpenZFS parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Old release fault console | `da676538b7cdde73759d953759d1172735b158820eb4345a064a6fa6a6776b11` |
+| Tested release CLI | `25a44338729893c9443c447f85f190441b64622a6e1086025dd442d4eab95525` |
+| Guest console manifest | `178eaa65a9a7ec004a7d6861ffe371fa789a0ea8605562775f79e5721c843ad3` |
+| Integrated release CLI | `a3a38a05f0dbe36a243c94a0da9d5de35931f0fdeb4de2126059992ea8a2a970` |
+| Integrated witness console manifest | `d8426aea6cf1b8e615b7c6c455b76a45c2e0e12a0103831c036405a6755cd2c1` |
 
 **Clean ordinary ublk flush rechecks both members of a complete raw mirror.**
 On Linux `7.0.0-44-generic`, the prior release acknowledged a clean
