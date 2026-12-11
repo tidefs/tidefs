@@ -196,3 +196,21 @@ Proof. reflexivity. Qed.
 
 Print Assumptions admitted_body_has_safe_idle_frontier.
 Print Assumptions stable_body_does_not_certify_an_open_store.
+
+(* Waiting file operations keep ingress order. Taking a sync names the
+   owner continuation, not a durability success. *)
+Inductive waiting_file_op := WaitBody | WaitFileSync.
+
+Definition next_file_op (f : frontier) (waiting : list waiting_file_op) :=
+  match f, waiting with Idle, cons head _ => Some head | _, _ => None end.
+
+Lemma later_body_cannot_overtake_file_sync tail :
+  next_file_op Idle (cons WaitFileSync (cons WaitBody tail)) = Some WaitFileSync.
+Proof. reflexivity. Qed.
+
+Lemma held_or_fenced_frontier_cannot_resume_file_sync f waiting :
+  next_file_op f waiting = Some WaitFileSync -> f = Idle.
+Proof. destruct f, waiting; simpl; intuition discriminate. Qed.
+
+Print Assumptions later_body_cannot_overtake_file_sync.
+Print Assumptions held_or_fenced_frontier_cannot_resume_file_sync.
