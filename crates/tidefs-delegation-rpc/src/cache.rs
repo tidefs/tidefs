@@ -201,6 +201,7 @@ impl VolumeCache {
         let mut missing = [false; 2];
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
+        let mut zero_tail = None;
         for (part, ((frame_ref, dst), fill)) in refs
             .into_iter()
             .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
@@ -220,7 +221,14 @@ impl VolumeCache {
             // Only consecutive hits share a guard. A peer fetch may wait or
             // change residency; the next fragment takes a fresh snapshot.
             drop(state);
-            if part == 0 && witnessed_zero_block(refs, &mut frame) {
+            // Check the short fragment first on a head miss, as for an
+            // all-zero block. Keep its exact verdict across the head fetch.
+            let tail_matches = *zero_tail.get_or_insert_with(|| witnessed_zero(refs[1], &mut frame));
+            if part == 1 && tail_matches {
+                // This slice is already zero. It needs no fetch or fill.
+                continue;
+            }
+            if part == 0 && tail_matches && witnessed_zero(frame_ref, &mut frame) {
                 // The result is already all zero. Neither a peer receive
                 // nor a cache insertion is needed; publication still uses
                 // the held read pin and rechecks the exact view.
@@ -242,16 +250,14 @@ impl VolumeCache {
     }
 }
 
-fn witnessed_zero_block(
-    refs: [FrameRef; 2],
+fn witnessed_zero(
+    reference: FrameRef,
     frame: &mut [u8; tidefs_canonical_frame::FRAME_BYTES],
 ) -> bool {
     const ZERO: [u8; MAX_PAYLOAD] = [0; MAX_PAYLOAD];
-    // Test the shorter fragment first. A mismatch is only a failed local
-    // candidate; the ordinary receive must still verify the exact frame.
-    refs.into_iter().rev().all(|r| {
-        tidefs_canonical_frame::encode_into(r.key, &ZERO[..r.payload_len as usize], frame) == Ok(r)
-    })
+    tidefs_canonical_frame::encode_into(
+        reference.key, &ZERO[..reference.payload_len as usize], frame,
+    ) == Ok(reference)
 }
 
 /// All media I/O has finished. The private bytes have not yet been published.

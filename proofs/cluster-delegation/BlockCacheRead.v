@@ -23,6 +23,20 @@ Theorem zero_reply_requires_both_references_and_gate h g root view witness :
 Proof. destruct witness as [[[|] [|]]|]; simpl; intuition congruence. Qed.
 Print Assumptions zero_reply_requires_both_references_and_gate.
 
+(* Synthesis supplies only the tail, never the head. An absent witness
+   supplies neither, and the complete read still needs its live grant. *)
+Definition mixed_zero_tail_reply h g root view (witness : option bool) head_verified :=
+  match witness with
+  | Some true => head_verified && publishable h g root view
+  | _ => false
+  end.
+
+Theorem zero_tail_reply_requires_exact_tail_and_verified_head h g root view witness head :
+  mixed_zero_tail_reply h g root view witness head = true <->
+  witness = Some true /\ head = true /\ publishable h g root view = true.
+Proof. destruct witness as [[|]|]; cbn; rewrite ?andb_true_iff; intuition congruence. Qed.
+Print Assumptions zero_tail_reply_requires_exact_tail_and_verified_head.
+
 (* Successful immutable payload verification is required for delivery even
    when no copy will be built for admission. Retention can only add a private
    candidate; it cannot change the delivery gate. *)

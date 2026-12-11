@@ -338,22 +338,23 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     // A zero tail does not authorize synthesizing a nonzero head.
     let mixed = [refs[0], zero[1]];
     let mut fetched = Vec::new();
-    let mixed_reply = VolumeCache::default()
+    let mixed_cache = VolumeCache::default();
+    let mixed_reply = mixed_cache
         .prepare_witnessed_block(&h, o, mixed, |r, dst| {
             fetched.push(r);
-            if r == zero[1] {
-                dst.fill(0);
-                Ok(())
-            } else {
-                fill(r, dst)
-            }
+            assert_ne!(r, zero[1], "verified zero tail reached the peer");
+            fill(r, dst)
         })
         .unwrap()
         .publish_owned()
         .unwrap();
-    assert_eq!(fetched, mixed);
+    assert_eq!(fetched, [refs[0]]);
     assert_eq!(mixed_reply[..MAX_PAYLOAD], block[..MAX_PAYLOAD]);
     assert_eq!(mixed_reply[MAX_PAYLOAD..], [0; 4096 - MAX_PAYLOAD]);
+    // The head is now resident; authenticating the short tail on its own
+    // must work without the zero-block check running on the head.
+    assert_eq!(mixed_cache.prepare_witnessed_block(&h, o, mixed, never_fetch)
+        .unwrap().publish_owned().unwrap(), mixed_reply);
 
     // At two slots the full block is resident. Shrink to one so only the
     // tail remains, then remove it while the head is fetched. The head's
