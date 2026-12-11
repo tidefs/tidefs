@@ -141,6 +141,54 @@ def check_volume_node(member, disk, at, node):
     print(f'warm reads rejected damage to the volume {node}; restored bytes exact', flush=True)
 
 
+def allocation_positions(image):
+    with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        # The seeding flush packs the prefix and span into one allocation.
+        body = PREFIX + SPAN
+        allocation = media.find(body)
+        assert allocation >= 96 and media.find(body, allocation + 1) == -1
+        header = media[allocation - 96:allocation]
+        assert header[:8] == b'VLOSREC1' and int.from_bytes(header[24:32], 'little') == len(body)
+        prefix = b'TFSPRC3\0' + header[56:88]
+        receipt = media.find(prefix)
+        assert receipt >= 96 and media.find(prefix, receipt + 1) == -1
+        assert media[receipt - 96:receipt - 88] == b'VLOSREC1'
+        assert int.from_bytes(media[receipt + 60:receipt + 68], 'little') == len(body)
+        return allocation, receipt
+
+
+def check_allocation_damage(member, disk, allocation, receipt):
+    expected = SPAN[BLOCK:5 * BLOCK]
+    fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+    try:
+        with open(member, 'r+b', buffering=0) as backing, mmap.mmap(-1, len(expected)) as page:
+            def set_byte(at, byte):
+                assert os.pwrite(backing.fileno(), byte, at) == 1
+                os.fsync(backing.fileno())
+
+            block_io(fd, 3 * BLOCK, expected)
+            try:
+                set_byte(receipt, b'!')
+                block_io(fd, 3 * BLOCK, expected)
+                print('unreadable allocation receipt: guarded range exact', flush=True)
+                set_byte(allocation, bytes([PREFIX[0] ^ 1]))
+                sentinel = b'\xa7' * len(expected)
+                page[:] = sentinel
+                try:
+                    os.preadv(fd, [page], 3 * BLOCK)
+                except OSError as error:
+                    assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                else:
+                    raise AssertionError('damage outside the requested slice returned data')
+            finally:
+                set_byte(allocation, PREFIX[:1])
+                set_byte(receipt, b'T')
+            block_io(fd, 3 * BLOCK, expected)
+    finally:
+        os.close(fd)
+    print('damaged allocation refused without changing the caller buffer; restored range exact', flush=True)
+
+
 def actor(kind, path):
     if kind in ('read-pending-cross', 'read-pending-cross-partial'):
         fd = os.open(path, os.O_RDWR | os.O_DIRECT)
@@ -369,6 +417,7 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
+    receipt_hold = mode.startswith('block-read-allocation-receipt-')
     pending_read = mode.startswith('block-read-pending-')
     pending_cross = mode.startswith('block-read-pending-cross-')
     dirty_read = mode.startswith('block-read-dirty')
@@ -491,6 +540,9 @@ def scenario(cli, work, mode):
                 if map_wait or node_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST=f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
+                if receipt_hold:
+                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
+                                       TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(row / 'receipt-offset'))
                 if clean_error:
                     mounted_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
                 if mixed_read:
@@ -640,6 +692,9 @@ def scenario(cli, work, mode):
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
                     assert media.find(prefix, at + 1) == -1
                 (row / 'map-offset').write_text(str(at))
+            if receipt_hold:
+                allocation, receipt = allocation_positions(image)
+                (row / 'receipt-offset').write_text(str(receipt))
             if saturated:
                 third = start('third', disks['third'])
             if dual:
@@ -805,6 +860,8 @@ def scenario(cli, work, mode):
                 done(fuse)
             if node_hold:
                 check_volume_node(member, disks['volume'], at, node_hold)
+            if receipt_hold:
+                check_allocation_damage(member, disks['volume'], allocation, receipt)
             export()
             mount('reopen')
             for volume, disk in disks.items():
@@ -849,7 +906,7 @@ def scenario(cli, work, mode):
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX) - BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX[:-BLOCK] + DIRTY_BLOCK
                                  + bytes(BLOCK) + SPAN[BLOCK:] + bytes(BLOCK))
-                    elif node_hold:
+                    elif node_hold or receipt_hold:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
                         block_io(fd, BOUNDARY, bytes(BLOCK))
                     elif leaf_read:
@@ -954,6 +1011,8 @@ if __name__ == '__main__':
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'block-read-node-map-serial', 'block-read-node-map-overlap',
                                              'block-read-node-leaf-serial', 'block-read-node-leaf-overlap',
+                                             'block-read-allocation-receipt-serial',
+                                             'block-read-allocation-receipt-overlap',
                                              'block-read-zero', 'block-read-disjoint-serial',
                                              'block-read-dirty-overlap', 'block-read-zero-overlap',
                                              'block-read-interior', 'block-read-dirty-plain',
