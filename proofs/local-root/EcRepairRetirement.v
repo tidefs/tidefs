@@ -184,3 +184,31 @@ Proof.
 Qed.
 
 Print Assumptions no_torn_refill_ack.
+
+(* One absent target, enough verified survivors, unchanged receipt. A
+   successful ordinary reconstruction is not strict proof of restoration. *)
+Inductive refill_body := Unwritten | BadFraming | BadDigest | VerifiedBody.
+
+Definition ordinary_readable (footer : bool) body :=
+  if footer then match body with BadFraming => false | _ => true end else true.
+
+Definition restore_verified (footer : bool) body :=
+  footer && match body with VerifiedBody => true | _ => false end.
+
+Example a_partly_written_trailer_can_break_a_degraded_read :
+  ordinary_readable false Unwritten = true /\
+  ordinary_readable true Unwritten = true /\
+  ordinary_readable true BadFraming = false /\
+  ordinary_readable true BadDigest = true /\
+  restore_verified true BadDigest = false.
+Proof. repeat split. Qed.
+
+(* A proposed footer-last append must arrange that a matching footer can
+   survive a cut only after the prepared body is durable. This assumes
+   exact body verification, stable survivors, and exclusion of matching
+   stale footers; it does not prove a record writer or a media guarantee. *)
+Theorem footer_last_preserves_degraded_read footer body :
+  (footer = true -> body = VerifiedBody) -> ordinary_readable footer body = true.
+Proof. destruct footer; simpl; auto. intros H. now rewrite (H eq_refl). Qed.
+
+Print Assumptions footer_last_preserves_degraded_read.

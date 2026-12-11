@@ -11503,10 +11503,16 @@ A bad footer or a nonzero malformed trailer still fails the ordinary read.
 The fixture covers both inline and split frame reads. Raw replay and
 selective refill admission are unchanged.
 
-**Taken — snajpagent, check EC refill cuts inside the integrity trailer.**
-Trace an actual written refill prefix across cold Pool replay. Account for
-the risk that a retry could make an ordinary degraded read fail, without
-changing repair, refill admission, or read error classification.
+**An interrupted EC refill can make a readable stripe refuse reads.**
+On Linux, replay of the actual refill frame indexed the shard after the
+footer, even with only the first byte of the integrity trailer present.
+At that cut, both ordinary and strict reads refused. With no trailer
+bytes, or with half the trailer present and a record digest mismatch,
+the ordinary read reconstructed exact bytes but strict reads still
+refused. These cases preserved the original receipt and both survivor
+locations on inline and split frame reads. Selective refill stays off:
+it must preserve degraded reads at every admitted cut, not only refuse
+to acknowledge incomplete restoration. Runtime behavior did not change.
 
 **Raw erasure refill replay distinguishes an indexed shard from a verified shard.**
 On Linux, replay of a real `2+1` refill frame stopped at a short footer.

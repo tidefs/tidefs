@@ -3493,6 +3493,39 @@ it does not revalidate the Pool's selected target list. Drain only made
 the acknowledged birth eligible for later omission, not physical reuse.
 Keep the guard, but do not spend queue capacity on retained records.
 
+Do not append another refill over an indexed but unverified birth.
+Raw replay indexes a PUT once it can verify the header and footer; it
+does not check the integrity trailer at that point. On Linux, copying
+the actual refill up to the first trailer byte made the previously
+readable stripe refuse an ordinary read. Copying half the trailer
+instead reached a different error (a record digest mismatch), and the
+ordinary read reconstructed from the two survivors. The strict read
+refused both cuts. The selected receipt and survivor births did not
+change. Neither the index nor a successful reconstruction establishes
+restored protection.
+
+For a future same-target refill from **absence**, keep the candidate
+invisible to replay until the complete body and trailer are durable. A
+footer written last is one option only if the owner can rule out a
+matching stale footer at that exact birth, keep later appends behind
+the candidate, and verify the selected record after sealing it. Price
+any stale-footer invalidation, preparation, and seal barriers before
+admission. This ordering does not clear an already indexed bad birth.
+Do not broaden ordinary read error handling as a shortcut: that would
+also change how unrelated malformed frames are treated. The model in
+[EcRepairRetirement.v](../../proofs/local-root/EcRepairRetirement.v)
+checks the visibility condition assuming stable survivors and an unchanged
+receipt; it does not prove that the writer or medium enforces it.
+
+**Is this good enough?** A smaller repair write can help a cheap device
+and reduce rebuild traffic, but extra serial barriers can erase that
+win on small shards. Test isolated repair latency and sustained rebuild
+under demand. At scale, batch only candidates whose preparation and
+selection order can be recovered independently; do not hold the Pool
+owner across a whole rebuild. Compare restored protection and the full
+rebuild cost, including space reuse, before claiming an advantage over
+OpenZFS or Ceph.
+
 [EcRepairRetirement.v](../../proofs/local-root/EcRepairRetirement.v)
 checks the retirement decision after verified selection: subtract the
 successor's exact births and every retained view's exact births from the
