@@ -608,6 +608,23 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Check the host peer RAM slot ceiling
+
+Run the RXE fixture with `--blocks 2 --warm-minority-read
+--reader-cache-frames 2 --reader-host-ram peer-last`. The fixture holds
+the first 319 cells with an open-file-description range lock. The managed
+reader must take the final cell and return exact bytes through Linux ublk.
+Use `--reader-host-ram peer-full` to hold all 320 cells. The reader must
+bypass retention and still return exact bytes. Both cases stop before the
+minority cut so the fixture can check cell release and committed reader
+and source returns.
+
+On Linux `7.0.0-44-generic`, the warm 4 KiB read sent no RoCEv2 payload
+datagrams with the last cell reserved. With all cells held, it sent
+32 forward and two reverse datagrams. Both reads contacted voters. The
+fixture substitutes kernel locks for other peer reservations; it does
+not run 320 readers or measure cluster-wide cache usage.
+
 ### Reuse local peer RAM after reader process loss
 
 Add `--peer-ram-process-loss` to `--same-dataset-peer-ram` instead of

@@ -13043,10 +13043,14 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
-**Taken — Pool cache delivery:** exercise the last peer RAM cell and the
-fully occupied peer slot on the real Linux ublk reader. Use kernel range
-locks to reserve other cells and distinguish retention from bypass by
-exact reads and RXE traffic. No admission or quorum change.
+**Verified — managed ublk respects the host peer RAM slot ceiling.** In the
+[Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-host-peer-ram-slot-ceiling),
+the reader took cell 320 when the first 319 were held by kernel range
+locks. A warm 4 KiB read returned exact bytes without RXE payload. With
+all 320 cells locked, the reader bypassed retention and fetched the same
+block over RXE. Both readers contacted voters, drained, and returned their
+grants. The fixture checks the slot boundary with real kernel locks, not
+320 live readers or a cluster-wide budget. No runtime policy changed.
 
 **Local peer RAM reuse does not return a lost reader's grant.** In the
 [Linux ublk/RXE regression](../validation/clustered-ublk-cut/README.md#reuse-local-peer-ram-after-reader-process-loss),
