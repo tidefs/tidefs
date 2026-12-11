@@ -43,7 +43,9 @@ pub struct CanonicalAttachOptions {
     /// Expose a read-only canonical device without repairing roots or taking writer ownership.
     #[arg(long, requires = "canonical_member")]
     read_only: bool,
-    /// Serve reclaim controls at a fresh socket in an operator-owned private directory.
+    /// Serve reclaim controls in an operator-owned private directory.
+    /// TideFS keeps a hidden per-name directory beside the socket to recover
+    /// the same path after owner loss. Keep that directory across restarts.
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "canonical_member", conflicts_with = "read_only")]
     job_socket: Option<PathBuf>,

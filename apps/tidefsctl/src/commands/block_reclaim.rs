@@ -3,6 +3,7 @@
 //! never carries member paths, placements, I/O payloads, or write grants.
 use rustix::{
     event::{poll, PollFd, PollFlags},
+    fs::{flock, FlockOperation, OFlags},
     net::sockopt::socket_peercred,
     process::geteuid,
 };
@@ -10,9 +11,12 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        net::{UnixListener, UnixStream},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+            net::{SocketAddr, UnixListener, UnixStream},
+        },
     },
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -73,35 +77,37 @@ fn bad(s: &'static str) -> io::Error {
 // Open the directory first and check the descriptor we actually use. Bind,
 // connect and cleanup cannot be redirected by a renamed ancestor. Linux only.
 struct SocketName {
-    _parent: fs::File,
+    parent: fs::File,
     path: PathBuf,
 }
 impl SocketName {
     fn open(socket: &Path) -> io::Result<Self> {
-        use std::{os::fd::AsRawFd, os::unix::fs::OpenOptionsExt};
         let parent = socket
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .ok_or(bad("specify a private socket directory"))?;
         let name = socket.file_name().ok_or(bad("invalid socket name"))?;
-        let dir = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
-            )
-            .open(parent)?;
-        let m = dir.metadata()?;
-        if m.uid() != geteuid().as_raw() || m.mode() & 0o077 != 0 {
-            return Err(bad(
-                "reclaim socket directory must be private and owned by the caller",
-            ));
-        }
-        Ok(Self {
-            path: PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name),
-            _parent: dir,
-        })
+        let dir = private_directory(parent)?;
+        let path = directory_entry(&dir).join(name);
+        SocketAddr::from_pathname(&path)?;
+        Ok(Self { path, parent: dir })
     }
 }
+fn directory_entry(dir: &fs::File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+}
+fn private_directory(path: &Path) -> io::Result<fs::File> {
+    let fd = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+        .open(path)?;
+    let m = fd.metadata()?;
+    if m.uid() != geteuid().as_raw() || m.mode() & 0o077 != 0 {
+        return Err(bad("reclaim socket directory must be private and owned by the caller"));
+    }
+    Ok(fd)
+}
+
 fn peer(s: &UnixStream) -> io::Result<()> {
     if socket_peercred(s)?.uid != geteuid() {
         return Err(bad("untrusted reclaim control peer"));
@@ -144,20 +150,79 @@ fn bounded<const N: usize>(mut s: &UnixStream) -> io::Result<([u8; N], usize)> {
 }
 struct FreshName {
     name: SocketName,
+    witness: PathBuf,
     identity: (u64, u64),
+    _guard: fs::File,
+}
+impl FreshName {
+    fn bind(name: SocketName) -> io::Result<(UnixListener, Self)> {
+        let base = name.path.file_name().ok_or(bad("invalid socket name"))?;
+        let key = blake3::hash(base.as_encoded_bytes()).to_hex();
+        let path = directory_entry(&name.parent).join(format!(".tidefs-job-{key}"));
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        // Keep this directory inode across launches. Never use a PID or a
+        // failed connect as evidence that the endpoint belongs to us.
+        let guard = private_directory(&path)?;
+        flock(&guard, FlockOperation::NonBlockingLockExclusive)?;
+        let witness = directory_entry(&guard).join("socket");
+        let prior = socket_identity(&witness)?;
+        match socket_identity(&name.path)? {
+            None => (),
+            Some(identity) if Some(identity) == prior => fs::remove_file(&name.path)?,
+            Some(_) => return Err(rustix::io::Errno::ADDRINUSE.into()),
+        }
+        if prior.is_some() {
+            fs::remove_file(&witness)?;
+        }
+        // Linux connects through either name for this inode. Keeping the
+        // bound name as a witness means there is no unattested public socket,
+        // even if the launcher dies during publication or cleanup.
+        let listener = UnixListener::bind(&witness)?;
+        let identity = socket_identity(&witness)?.ok_or(bad("lost reclaim socket"))?;
+        let bound = Self {
+            name,
+            witness,
+            identity,
+            _guard: guard,
+        };
+        fs::hard_link(&bound.witness, &bound.name.path)?;
+        Ok((listener, bound))
+    }
+}
+fn socket_identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_socket() && m.uid() == geteuid().as_raw() => {
+            Ok(Some((m.dev(), m.ino())))
+        }
+        Ok(_) => Err(rustix::io::Errno::ADDRINUSE.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 impl Drop for FreshName {
     fn drop(&mut self) {
-        if fs::symlink_metadata(&self.name.path)
-            .is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == self.identity)
-        {
-            let _ = fs::remove_file(&self.name.path);
+        match socket_identity(&self.name.path) {
+            Ok(Some(identity)) if identity == self.identity => {
+                if fs::remove_file(&self.name.path).is_err() {
+                    return; // Keep the witness if the public name may remain.
+                }
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse => (),
+            Err(_) => return,
+        }
+        if socket_identity(&self.witness).ok().flatten() == Some(self.identity) {
+            let _ = fs::remove_file(&self.witness);
         }
     }
 }
 pub(super) struct Endpoint {
     listener: UnixListener,
-    name: FreshName,
+    _name: FreshName,
     token: [u8; 16],
 }
 impl Endpoint {
@@ -168,16 +233,11 @@ impl Endpoint {
         if token == [0; 16] {
             return Err(bad("invalid attachment identity"));
         }
-        let listener = UnixListener::bind(&socket.path)?;
-        let m = fs::symlink_metadata(&socket.path)?;
-        let name = FreshName {
-            name: socket,
-            identity: (m.dev(), m.ino()),
-        };
+        let (listener, name) = FreshName::bind(socket)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
-            name,
+            _name: name,
             token,
         })
     }
@@ -190,11 +250,13 @@ impl Endpoint {
         let handle = thread::Builder::new()
             .name("tidefs-job-admin".into())
             .spawn(move || {
-                let _name = self.name;
+                // Keep the complete endpoint so the listener drops before
+                // the name and its exclusion guard.
+                let endpoint = self;
                 loop {
                     let mut fds = [
                         PollFd::new(&rx, PollFlags::IN),
-                        PollFd::new(&self.listener, PollFlags::IN),
+                        PollFd::new(&endpoint.listener, PollFlags::IN),
                     ];
                     match poll(&mut fds, None) {
                         Err(rustix::io::Errno::INTR) => continue,
@@ -204,11 +266,11 @@ impl Endpoint {
                     if !fds[0].revents().is_empty() {
                         break;
                     }
-                    if let Ok((mut s, _)) = self.listener.accept() {
+                    if let Ok((mut s, _)) = endpoint.listener.accept() {
                         // Close early connections without queuing a command
                         // for the eventual writer or issuing its instance ID.
                         if let Some(control) = control.get() {
-                            let _ = serve_one(&mut s, &self.token, &ids, control);
+                            let _ = serve_one(&mut s, &endpoint.token, &ids, control);
                         }
                     }
                 }

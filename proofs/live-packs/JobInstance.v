@@ -41,3 +41,26 @@ Proof. destruct stage; try reflexivity; contradiction. Qed.
 Theorem serving_uses_only_bound_control A B (control : A) (request : A -> B) :
   dispatch_request (binding Serving control) request = Some (request control).
 Proof. reflexivity. Qed.
+
+(* Linux cleanup is confined to the private socket parent. A stable per-name
+   guard must be held before inspecting, linking or removing names. The
+   witness is a second hard link to the same socket inode, never a PID or an
+   unverified pathname. All participating launchers hold the guard for their
+   listener's entire lifetime. Cooperating same-UID callers do not delete the
+   guard directory or replace paths while it is held. *)
+Inductive public_entry := Absent | ExactWitness | OtherEntry.
+Inductive action := Refuse | Bind | Replace.
+Definition choose (guard : bool) (entry : public_entry) : action :=
+  if guard then match entry with Absent => Bind | ExactWitness => Replace
+                                | OtherEntry => Refuse end
+  else Refuse.
+
+Theorem no_guard_no_replacement entry : choose false entry = Refuse.
+Proof. reflexivity. Qed.
+Theorem foreign_entry_is_never_replaced guard : choose guard OtherEntry = Refuse.
+Proof. destruct guard; reflexivity. Qed.
+Theorem replace_only_attested guard entry :
+  choose guard entry = Replace -> guard = true /\ entry = ExactWitness.
+Proof. destruct guard, entry; simpl; try discriminate; auto. Qed.
+Theorem dead_owner_allows_replacement : choose true ExactWitness = Replace.
+Proof. reflexivity. Qed.
