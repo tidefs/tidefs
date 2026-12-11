@@ -252,7 +252,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
         if second_file:
-            file_reader = start("read-second-file", read_dir / "second-file")
+            file_reader = start("read-second-file", read_dir / "second-file", keep_open=True)
             assert select([file_reader.stdout], [], [], 5)[0]
             assert file_reader.stdout.readline() == b"open\n"
         if second_child:
@@ -347,6 +347,18 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     pending_status.remove(process)
         if dual_cut:
             sync_arm.touch(exist_ok=False)
+        # A guarded read can occupy the child session's request loop. In
+        # the rewrite control, test the untouched inode before issuing it.
+        def probe_second_file():
+            file_reader.stdin.write(b"g")
+            file_reader.stdin.flush()
+            if not select([file_reader.stdout], [], [], 1.5)[0]:
+                return False
+            assert file_reader.stdout.readline() == b"verified\n"
+            return True
+
+        if file_reader and replace_child:
+            file_completed = probe_second_file()
         second.stdin.write(b"g")
         second.stdin.flush()
         if placement:
@@ -379,12 +391,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed:
             assert second.stdout.readline() == b"verified\n"
-        if file_reader:
-            file_reader.stdin.write(b"g")
-            file_reader.stdin.flush()
-            file_completed = bool(select([file_reader.stdout], [], [], 1.5)[0])
-            if file_completed:
-                assert file_reader.stdout.readline() == b"verified\n"
+        if file_reader and not replace_child:
+            file_completed = probe_second_file()
         if other_reader:
             other_reader.stdin.write(b"g")
             other_reader.stdin.flush()
@@ -401,10 +409,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             os.write(sync_gate, b"g")
         os.write(gate, b"g")
         if second_file:
-            # Do not let RELEASE take the child's request loop before its
-            # second READ has been tested against the held member barrier.
-            reader.stdin.write(b"x")
-            reader.stdin.flush()
+            # Neither reader should issue RELEASE during the barrier.
+            for process in (reader, file_reader):
+                process.stdin.write(b"x")
+                process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
         if punch_mode == "writer":
             assert writer.stdout.readline() == b"punched\n"
