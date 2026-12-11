@@ -86,3 +86,14 @@ and any time not assigned to a lower call. The outside-worker residual
 includes the application, VFS, and the separate file `fsync`; queue and
 wake times are broken out. Use the unmodified controls and the previous
 `--drain` comparison for throughput conclusions, not the trace alone.
+
+To separate graph inspection from the rest of the worker, generate the
+patch with `graph-module.py` instead of `profile-module.py`. The graph
+patch includes the worker probes; do not apply both patches. After the
+same comparison, run `python3 phases.py --graph <artifacts>`. The graph
+report separates the predecessor check, predicted inspection before
+publication, and fresh inspection after publication. `memo` includes the
+nested `digest` span on misses; subtract `digest` before estimating memo
+lookup and copying costs. `outside` counts reads and digest calls outside
+the three inspections. These are diagnostic wall times, not additive CPU
+or physical I/O measurements.

@@ -140,7 +140,7 @@ case "$cmdline" in
         t=/sys/kernel/tracing
         $bb mount -t tracefs tracefs "$t"
         echo 0 > "$t/tracing_on"
-        echo 128 > "$t/buffer_size_kb"
+        echo 1024 > "$t/buffer_size_kb"
         echo > "$t/trace"
         echo 1 > "$t/tracing_on"
         ;;
@@ -162,7 +162,7 @@ case "$cmdline" in
         case "$cmdline" in
             *' tidefs_nfw_profile=1 '*)
                 echo 0 > "$t/tracing_on"
-                $bb cat "$t/trace"
+                $bb grep -E 'NFW:(profile|graph) ' "$t/trace" | $bb sed 's/^.*NFW:/NFW:/'
                 ;;
         esac
         echo NFW:overwrite-fsynced
