@@ -11471,28 +11471,29 @@ impl PoolDatasetOwner {
         (bytes < PREPARATION_LIMIT).then_some(bytes)
     }
 
-    fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool, u64)> {
+    fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, Option<u64>, u64)> {
         let extents = || buffer.segments().map(|(start, bytes)| (start, bytes.len()));
         let grain = content_chunk_size();
         if next > eof {
             return short_tail_growth(grain, eof, next, extents())
-                .map(|(index, bytes)| (index, false, bytes));
+                .map(|(index, bytes)| (index, None, bytes));
         }
-        let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
+        let grain_bytes = u64::from(grain);
+        let charge = |index: u64| (next - index * grain_bytes).min(grain_bytes);
         let mut pair = extents();
-        let crossing = match pair.len() {
+        let indices = match pair.len() {
             1 => {
                 let (start, len) = pair.next()?;
-                partial_chunk_crossing(grain, eof, next, start, len)
+                partial_chunk_crossing(grain, eof, next, start, len).map(|left| (left, left + 1))
             }
-            2 => partial_adjacent_chunks(grain, eof, next, pair.next()?, pair.next()?),
+            2 => partial_separate_chunks(grain, eof, next, pair.next()?, pair.next()?),
             _ => None,
         };
-        if let Some(index) = crossing {
-            return Some((index, true, charge(index, 2)));
+        if let Some((left, right)) = indices {
+            return Some((left, Some(right), charge(left) + charge(right)));
         }
         partial_existing_chunk(grain, eof, next, extents())
-            .map(|index| (index, false, charge(index, 1)))
+            .map(|index| (index, None, charge(index)))
     }
 
     fn prepare_initial_detached_manifest(&self, inode: InodeId) -> Result<Option<InitialPatchManifestRead>> {
@@ -11516,20 +11517,20 @@ impl PoolDatasetOwner {
         }
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = self.filesystem.state.inodes[&inode].clone();
-        let (predecessors, replacement_manifest) = if let Some((index, crossing, _)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
+        let (predecessors, replacement_manifest) = if let Some((index, second, _)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
             // Choose the range again: the speculative read only proved the
             // immutable base, not the shape or contents of this dirty write.
             let mut segments = self.filesystem.write_buffers[&inode].segments();
-            let covered = if crossing && segments.len() == 1 {
+            let covered = if let Some(right) = second.filter(|_| segments.len() == 1) {
                 let (start, bytes) = segments.next().expect("one crossing extent");
-                [index, index + 1].into_iter().find(|&side| {
+                [index, right].into_iter().find(|&side| {
                     patch_covers_chunk(content_chunk_size(), base.size, side, start, bytes.len())
                 })
             } else {
                 None
             };
-            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, covered, initial)? else {
+            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, second, covered, initial)? else {
                 return Ok(None);
             };
             (Some(predecessors), None)

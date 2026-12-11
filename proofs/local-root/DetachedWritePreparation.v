@@ -565,6 +565,20 @@ Proof.
     now rewrite E, Bool.andb_false_r.
 Qed.
 
+(* An omitted intervening chunk can keep its old selected row. *)
+Theorem separated_overwrites_keep_intervening_chunk grain first last offset base p q a b c d :
+  0 < grain -> first < offset / grain -> offset / grain < last ->
+  b <= (first + 1) * grain -> last * grain <= c ->
+  overwrite_range_byte c d (overwrite_range_byte a b base p) q offset = base offset.
+Proof.
+  intros Positive Left Right First Last. unfold overwrite_range_byte.
+  pose proof (Nat.div_mod offset grain ltac:(lia)) as Eq.
+  pose proof (Nat.mod_upper_bound offset grain ltac:(lia)) as Rem.
+  assert ((c <=? offset) = false) as C by (apply Nat.leb_gt; nia).
+  assert ((offset <? b) = false) as B by (apply Nat.ltb_ge; nia).
+  now rewrite C, B, Bool.andb_false_r.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.
