@@ -25689,13 +25689,35 @@ throughput was 41.692 vs. 41.616 MiB/s (control vs. candidate); median p95
 was 63.888 vs. 63.132 ms. No material speed change or OpenZFS parity claim.
 The integrated release build reran the mounted owner-loss case successfully.
 
-**Taken — session three, fund one bounded foreground retirement slice.**
-Try the existing singleton close retirement and queue-successor admission
-on the bounded mounted commit path. Keep the current protection walk,
-predecessor queue, reserve, and member barriers. Leave pressured reclaim,
-mirrors, redirects, and idle scheduling unchanged. Compare the same 512
-synced overwrites with the current Linux FUSE path and OpenZFS; check cold
-file and snapshot bytes and both sides of queue selection before shipping.
+**Not shipped — fund one bounded foreground retirement slice.**
+The private trial reused the singleton close path for one bounded slice
+following file-root publication. It required the exact reclaim queue to
+be selected and left pressured reclaim, mirrors and member barriers
+unchanged. This timing run did not establish how often the trial branch
+was admitted.
+
+Three interleaved rounds wrote 512 deterministic 1 MiB overwrites with
+one `fsync` after each write. Strict FUSE at `825d9dbed`, the trial, and
+OpenZFS 2.4.1 used fresh 512 MiB loop members backed by the same Linux
+`7.0.0-44-generic` VM tmpfs. OpenZFS used standard sync, 128 KiB records,
+checksums on, compression and dedup off. All nine arms recovered the
+exact live file, guard and snapshot after clean export and reimport.
+
+| Arm | Median MiB/s | Median run p95 (ms) |
+| --- | ---: | ---: |
+| Strict FUSE control | 71.943 | 14.706 |
+| Strict FUSE trial | 72.291 | 14.776 |
+| OpenZFS | 1231.728 | 2.820 |
+
+The trial did not improve throughput beyond run-to-run variation or
+reduce p95. Every TideFS arm took 512–521 ms on overwrite 314. Attribute
+that repeatable stall under the exact build before changing the bounded
+path again. The absolute rates apply only to this loop/tmpfs comparison;
+this is not a crash, physical-power, or xfstests result. The performance
+gate remains unmet. The raw-release handoff archive
+`linux-fuse-funded-foreground-trial.tar.gz` has the patch, commands, and
+all nine latency vectors (SHA-256
+`b5764928e299f48a01d12da2e501943f0133c3f7b2db8edc4e5c547104a7be89`).
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
