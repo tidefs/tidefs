@@ -170,6 +170,27 @@ Print Assumptions clean_volume_ack_requires_barrier_and_exact_choice.
 Print Assumptions divergent_clean_volume_choice_fences.
 Print Assumptions unread_clean_volume_choice_refuses_without_fencing.
 
+(* The singleton's fixed selectors and the exact selected frame are distinct
+   observations. The latter is read only after the selectors match. *)
+Theorem clean_singleton_ack_requires_selected_frame barrier_ok selectors frame :
+  clean_volume_ack barrier_ok (exact_selected_receipt selectors frame) = true <->
+  barrier_ok = true /\ selectors = Exact /\ frame = Exact.
+Proof. destruct barrier_ok, selectors, frame; simpl; intuition discriminate. Qed.
+
+Theorem clean_singleton_bad_selected_frame_fences was_open :
+  clean_volume_ack true (exact_selected_receipt Exact Diverged) = false /\
+  writer_open was_open (inspect (exact_selected_receipt Exact Diverged)) = false.
+Proof. now split. Qed.
+
+Theorem clean_singleton_unread_selected_frame_refuses was_open :
+  clean_volume_ack true (exact_selected_receipt Exact ReadFailed) = false /\
+  writer_open was_open (inspect (exact_selected_receipt Exact ReadFailed)) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions clean_singleton_ack_requires_selected_frame.
+Print Assumptions clean_singleton_bad_selected_frame_fences.
+Print Assumptions clean_singleton_unread_selected_frame_refuses.
+
 (* Each held member supplies its own identity-bound comparison result.
    An unreadable member cannot hide divergence on the other member. *)
 Definition mirror_choice (a b : replay) : replay :=

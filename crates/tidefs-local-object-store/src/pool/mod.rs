@@ -13195,10 +13195,13 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
-    /// Recheck the live choices after a clean raw volume barrier on a
-    /// singleton or complete mirror. Do not repair or adopt a different choice.
+    /// Recheck the held raw receipt after a clean volume barrier. On a
+    /// singleton, also verify the exact selected record. Do not repair or
+    /// adopt a different choice.
     pub fn verify_clean_raw_volume_receipts(&mut self) -> Result<()> {
-        if self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror() {
+        if self.has_single_raw_checkpoint_inventory() {
+            self.devices[0].store_mut().verify_live_clean_receipt()?;
+        } else if self.has_complete_raw_protection_mirror() {
             self.verify_held_raw_receipt_roster()?;
         }
         Ok(())

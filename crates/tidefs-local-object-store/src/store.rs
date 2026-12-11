@@ -2021,15 +2021,26 @@ impl LocalObjectStore {
                 RawReceiptLocationCheck::Recover(_) => RawPositionedIo::Recovery,
                 RawReceiptLocationCheck::Expect(..) => RawPositionedIo::SingleAttempt,
             };
-            let frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
-            let (payload, _) = frame.verify(path, location)?;
-            let observed = Self::verified_raw_receipt_birth(frame.header, payload)?;
-            if observed != birth {
-                return Err(StoreError::InvalidOptions {
-                    reason: "selected raw canonical receipt digest differs",
-                });
-            }
+            Self::verify_selected_raw_receipt_frame(file, path, end, location, birth, read)?;
             index.insert(key, location);
+        }
+        Ok(())
+    }
+
+    fn verify_selected_raw_receipt_frame(
+        file: &File,
+        path: &Path,
+        end: u64,
+        location: ObjectLocation,
+        birth: raw_receipt_selection::ReceiptBirth,
+        read: RawPositionedIo,
+    ) -> Result<()> {
+        let frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
+        let (payload, _) = frame.verify(path, location)?;
+        if Self::verified_raw_receipt_birth(frame.header, payload)? != birth {
+            return Err(StoreError::InvalidOptions {
+                reason: "selected raw canonical receipt digest differs",
+            });
         }
         Ok(())
     }
@@ -10700,6 +10711,28 @@ impl LocalObjectStore {
             if matches!(error, StoreError::InvalidOptions {
                 reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
             }) {
+                self.fence_raw_checkpoint_predecessor();
+            }
+        })
+    }
+
+    // The fixed selectors alone do not authenticate the bytes they select.
+    // This is a read of the held birth, not replay or selector repair.
+    pub(crate) fn verify_live_clean_receipt(&mut self) -> Result<()> {
+        self.verify_live_checkpoint_receipt_selector()?;
+        let result = (|| {
+            let birth = self.raw_receipt_selection.and_then(|choice| choice.receipt())
+                .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt is absent" })?;
+            let location = self.index_location(&crate::pool::canonical_root_receipt_key())
+                .filter(|location| location.sequence == birth.sequence && !self.retired_raw_births.contains(&birth.sequence))
+                .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt birth is not live" })?;
+            Self::verify_selected_raw_receipt_frame(
+                &self.current_file, &self.root, self.capacity_bytes(), location, birth,
+                RawPositionedIo::SingleAttempt,
+            )
+        })();
+        result.inspect_err(|error| {
+            if !matches!(error, StoreError::Io { .. }) {
                 self.fence_raw_checkpoint_predecessor();
             }
         })
