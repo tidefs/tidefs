@@ -3979,6 +3979,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — primary-root FUSE direct reads without a retained view (snajpagent):**
+use the existing owner-selected payload lease for clean root reads on a
+writable handle. Hold the member payload read and check that an attached
+writer can sync, with strict fallback and exact reopen.
+
 **Two primary-root FUSE read views:** both clean root inodes returned
 exact bytes from nonzero offsets during a held attached writer's member
 barrier. On `df42a56ef`, the second read waited in three matched runs where
