@@ -2669,9 +2669,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached FUSE growth into two separate new chunks (snajpagent):**
-prepare the short predecessor tail and two buffered writes, each in one
-new chunk. Keep the existing credits and leave intervening holes untouched.
+**Detached FUSE growth into two separate new chunks:** prepare the short
+predecessor tail and two buffered writes, each contained in one new chunk.
+On Linux, root fsync finished during the held second manifest receipt read.
+The `f4b4debba` baseline and a write set spanning four prepared chunks
+waited. Exact bytes and intervening holes survived reopen.
 
 **Detached two-extent FUSE growth in one new chunk:** prepare a short old
 tail and two disjoint writes that share one new chunk. On Linux, root fsync
