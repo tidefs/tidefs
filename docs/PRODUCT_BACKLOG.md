@@ -34442,6 +34442,15 @@ No physical power cut was tested.
 | Stage timing | `816bdf1e0408d715a11e290c0b636166821588f7d75b2ed896c86fc704cf6e97` |
 | Repeated OpenZFS comparison | `11b82bfdcfeaf0c861b5d80cf77c28daa8e06a365730faa49bd6fd950d99ecc5` |
 
+**Taken — session b851, M3 ordinary native append sizing.**
+The foreground writer constructs each object frame to determine its end
+and discards that frame, including its payload checksum. It recomputes
+both during staging. Verify that using the same checked wire range with
+only length in the sizing pass preserves offsets, birth order, overflow
+and no-space refusal. Then measure the native workload without that
+duplicate checksum. Scope: native publication only, not the userspace
+raw store or read verification.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
