@@ -340,6 +340,23 @@ file and volume bytes and export cleanly. This checks the process-local shared
 Pool fence after an uncertain local barrier, not clustered leases, physical
 power loss, or which candidate bytes reached media.
 
+## Underwidth mirror: fence the shared owner after a failed joined root close
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --underwidth-root-close
+```
+
+This test takes one present member of a two-member mirror administratively
+`Offline`. The mounted filesystem rejects a new write, but both carriers
+return the exact acknowledged bytes. Close the joined root while holding the
+original ublk descriptor. If the member sync succeeds, readmission restores
+writes on that descriptor. If the member sync returns `EIO`, root close must
+return the original error, the owner must report `ReopenRequired`, and both
+readmission and ublk flush and write must fail. After a VM cut, recover the
+exact acknowledged bytes in both cases. In the error case, also verify the
+excluded member remains `Offline` and a fresh owner can readmit it. This
+checks administrative degradation, not missing-media rebuild or power loss.
+
 ## FUSE-owned Pool: retain a detached secondary close error across export retries
 
 ```sh

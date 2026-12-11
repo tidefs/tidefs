@@ -46,7 +46,8 @@ def mixed_guest(opts):
     return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
-            or opts.joined_root_close or opts.clean_ublk_flush or opts.owner_handoff
+            or opts.joined_root_close or opts.underwidth_root_close
+            or opts.clean_ublk_flush or opts.owner_handoff
             or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
@@ -69,7 +70,8 @@ def stage(opts, dst):
         if mixed_guest(opts):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
-            if not (opts.mixed_mirror or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror):
+            if not (opts.mixed_mirror or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
+                    or opts.underwidth_root_close):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             if opts.mixed_release_cursor or opts.mixed_release_reuse or opts.mixed_sustained_pinned:
@@ -1129,6 +1131,8 @@ def main():
                        help='shut down with a busy secondary and an injected ublk final flush error')
     modes.add_argument('--clean-ublk-flush', action='store_true',
                        help='check clean Linux ublk flush failure, owner fencing and cold recovery')
+    modes.add_argument('--underwidth-root-close', action='store_true',
+                       help='check clean and failed joined root close on an administratively degraded mirror')
     modes.add_argument('--joined-root-close', action='store_true',
                        help='check the active block attachment after a joined root final flush fails')
     modes.add_argument('--secondary-close', action='store_true',
@@ -1506,6 +1510,26 @@ def main():
             recovered = 'drain-recover' if fault else 'root-close-recover'
             boot(opts, f'mixed-{recovered}:volume-first', disk,
                  expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+        return
+    if opts.underwidth_root_close:
+        for fault in (False, True):
+            mode = 'fault' if fault else 'clean'
+            disks = [dst / f'{mode}-{name}.raw' for name in ('a', 'b')]
+            for disk in disks:
+                with disk.open('xb') as image:
+                    image.truncate(128 << 20)
+            observed = ('M2:root-close-member-sync-injected ', 'M2:root-close-original-error',
+                        'M2:underwidth-readmission-refused', 'M2:root-close-sibling-refused') if fault else (
+                            'M2:underwidth-readmission-live',)
+            boot(opts, f'mixed-underwidth-{mode}:volume-first', disks[0], members=disks[1:],
+                 expect=('M2:underwidth-reads-exact', *observed),
+                 cut_when=('M2:underwidth-ready-for-cut',),
+                 forbid=('M2:underwidth-readmission-live',) if fault else ('M2:root-close-member-sync-injected ',))
+            recovered = 'underwidth-recover' if fault else 'root-close-recover'
+            recovery = ('M2:mixed-successor-exact', 'M2:mixed-clean-export')
+            if fault:
+                recovery += ('M2:underwidth-readmission-cold',)
+            boot(opts, f'mixed-{recovered}:volume-first', disks[0], members=disks[1:], expect=recovery)
         return
     if opts.joined_root_close:
         for fault in (False, True):
