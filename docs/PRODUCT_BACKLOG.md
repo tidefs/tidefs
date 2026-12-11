@@ -2147,6 +2147,12 @@ Exact recovery SHA-256: `7d917f9142fede62c3fe9b759fe0e426d9ca4403a02f3446c7a2a2d
 Rollback and attach SHA-256: `000bda7589621dce7c1b187d40e296096be5c5d02c8dad7b6b39e0b872671586`.
 Refill SHA-256: `5822b41902a2c925606fe7a463976c78ca688e9838633760471008564b68c7fd`.
 
+**Taken — session six, clean mirrored FUSE export latency.** Attribute the
+separate close time after a durable FUSE workload, then remove work from
+shutdown only if exact acknowledged state, durable reclaim obligations,
+label export and fresh reopen still verify. This excludes the foreground
+copy, rename, shared reclaim algorithm, and block carrier.
+
 ### Verified FUSE drain and standalone ublk on `ed9dc5b4`
 
 The default package from `tidefs/tidefs@ed9dc5b444c26c8f8a99ce7fa1df32e2d14653bc`
