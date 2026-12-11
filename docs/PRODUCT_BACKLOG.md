@@ -33556,6 +33556,17 @@ Sustained native writes with snapshots, clones or mixed datasets, wide
 working sets, native performance parity and physical power-cut acceptance
 remain unqualified.
 
+**Taken — session b851, M3 native checkpoint with a retained volume snapshot and clone.**
+On a 64 MiB ordinary raw member, keep a captured volume and its clone
+independently readable while the native owner rewrites one live block
+past the retaining checkpoint's 5,935-write limit. Walk the selected and
+immediate predecessor volume roots, including the typed snapshot source
+and its shared clone data, before retiring any pair. Keep unsupported
+root kinds and pending reclaim state on the retaining path. Verify all
+live and retained bytes after a VM cut, and keep both selector fault arms.
+Scope: native checkpoint protection, the shared snapshot-root wire codec
+and the same-member native/ublk fixture; no userspace checkpoint policy.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
