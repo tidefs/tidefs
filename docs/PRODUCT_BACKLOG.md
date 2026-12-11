@@ -383,10 +383,33 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery agent, inherited bank stage and a free slot.**
-After owner loss, keep an unrelated inherited stage untouched while
-allowing a verified relocation into a different empty bank slot. Keep
-exact inherited promotion, current retained pins and the existing barriers.
+**An inherited pack stage no longer hides a free bank slot.**
+After a change of owner, a relocation can pass an incompatible inherited
+stage and use another vacant slot. The search is bounded by the bank size.
+It neither claims nor deletes the inherited inode. Matching inherited
+stages still go through full seal and byte verification, and an owned
+stage still uses the exact-inode retry path. No format or ordering change.
+
+On Linux `7.0.0-44-generic` and ext4 fs-verity, the old runtime left the
+replacement ublk owner stuck at generation 8 despite a free second slot.
+The optimized integrated `04248fb97165` moved the live page into a sealed
+12 KiB pack in that slot, leaving the inherited inode, bytes and verity
+state unchanged. Without reopening that attachment, 96 more writes
+allocated into a previously empty volume range and overwrote the freed
+member frame at offset 1105920. The original descriptor and disk sequence
+stayed valid through reuse. After SIGKILL a separate reader recovered exact
+live and snapshot bytes at generation 105. The full 15-case local carrier
+slice and six separate QEMU prepare/rename/published cuts passed. The checked
+Rocq predicate covers candidate admission, not filesystem persistence.
+This does not qualify named Pool parity or native, S3 or cluster authority.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive | `92d862de2e93680fe269aebc62813e413a58fed521937b7768790423ac74dca3` |
+| Optimized CLI | `14b8a5eefc2fb94d2244491bd9eb116afc72cfdccde0a75ffbd7c7baaeeeeec6` |
+| Red carrier | `602a55815338a49eddd231f2d3af8bf84b89abf692d204db6645ea575e43c19d` |
+| Fixed carrier | `6d08c919f27bcac6cbf29dfa6e58c539538968ad16c2fed866402091a1bebd36` |
+| QEMU cuts | `c713cf392f59801831bb6a07eed191104ea309512a41bdbc7862e3de986b8edb` |
 
 **An authoritative bank can retry a different pack width at the same root.**
 The writer compares the requested header with the one it prepared. An
