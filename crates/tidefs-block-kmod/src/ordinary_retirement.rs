@@ -32,6 +32,7 @@ const BYTE_LIMIT: usize = 64 * 1024 * 1024;
 struct Visit {
     digest: [u8; 32],
     item: Item,
+    birth: u64,
     protect: bool,
     frontier: u64,
 }
@@ -110,6 +111,7 @@ impl Seen {
         &mut self,
         r: Reference,
         item: Item,
+        birth: u64,
         protect: bool,
         frontier: u64,
     ) -> Result<Option<bool>> {
@@ -133,6 +135,7 @@ impl Seen {
             Visit {
                 digest: r.digest,
                 item,
+                birth,
                 protect,
                 frontier,
             },
@@ -182,7 +185,7 @@ fn walk(
             }
             continue;
         }
-        let Some(first) = graph.visit(r, item, protect, frontier)? else {
+        let Some(first) = graph.visit(r, item, row.sequence, protect, frontier)? else {
             return Ok(false);
         };
         if !first {
@@ -457,7 +460,8 @@ pub(super) fn project(
         {
             continue;
         }
-        // Verify even a retiring data body, not merely its indexed address.
+        // Keep the original combined verification budget, including bodies
+        // that the successful ancestry walk already verified.
         let Some(total) = usize::try_from(row.len)
             .ok()
             .and_then(|n| verified_bytes.checked_add(n))
@@ -468,13 +472,17 @@ pub(super) fn project(
             return Ok(None);
         }
         verified_bytes = total;
-        let bytes = src.read(
-            *row,
-            map::leaf_len(u64::from(volume::LEAF_BLOCKS)) as usize
-                + usize::from(volume::LEAF_BLOCKS) * volume::BLOCK as usize,
-        )?;
-        if *blake3::hash(bytes.as_slice()).as_bytes() != visit.digest {
-            return Ok(None);
+        // The successful walk checked every non-data body by key and birth
+        // in this same immutable inventory. Data visits checked length only.
+        if visit.birth != row.sequence || matches!(visit.item, Item::Data(_)) {
+            let bytes = src.read(
+                *row,
+                map::leaf_len(u64::from(volume::LEAF_BLOCKS)) as usize
+                    + usize::from(volume::LEAF_BLOCKS) * volume::BLOCK as usize,
+            )?;
+            if *blake3::hash(bytes.as_slice()).as_bytes() != visit.digest {
+                return Ok(None);
+            }
         }
         for k in [*key, placement] {
             drop(omitted.insert(RBTreeNode::new(k, (), GFP_KERNEL)?));

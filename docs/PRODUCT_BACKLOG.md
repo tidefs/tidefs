@@ -34408,7 +34408,7 @@ Install manifest:
 Comparison manifest:
 `256e2142d156d2885895842c28fb0e912e194fdb560557580a9abd45550c6282`.
 
-**Taken — session b851, M3 ordinary native checkpoint projection.**
+**M3 ordinary native checkpoint projection.**
 Across six rollovers in the 12,288-write run, root/receipt projection
 used 1.520 s of the total 1.858 s. Inventory reconstruction used 0.281 s;
 prepared I/O and selector activation together used 0.006 s. The diagnostic
@@ -34417,12 +34417,30 @@ and cold ublk each read all 2,048 blocks exactly after QEMU was killed.
 This was a diagnostic build, not a performance-gate arm. Manifest:
 `3962da8e27bcba068393e9126acab2f8148ace5325f273cafafb1edc2408d62c`.
 
-Test whether projection can reuse successful frame and digest verification
-of the exact same inventory row when both the ancestry walk and retirement
-check refer to it in one exclusive checkpoint. Verify candidate-only data
-frames even when the reachability walk did not read them. Retain the
-placement-receipt, protected-root, version, byte-budget, and crash checks.
-This claim is limited to the native block owner's checkpoint projection.
+The native block writer now reuses a successful body check when the
+ancestry walk and omission check name the same singleton inventory row
+by exact key and birth. It still verifies data bodies not read during the
+walk. The placement receipt, protected roots, byte budget and persistence
+checks are unchanged. The diagnostic replay reduced projection time to
+1.296 s (15% less), with both cold reads exact. The offline candidate
+`tidefs/tidefs@8fc296ca7` passed 12 targeted carrier checks, including
+selector failures, safe space refusal, and exact snapshot and clone reads.
+
+| Arm | Median MiB/s | Median p95 (ms) | Throughput spread | p95 spread |
+| --- | ---: | ---: | ---: | ---: |
+| Native | 5.055 | 0.736 | 1.05% | 6.29% |
+| OpenZFS | 11.441 | 0.385 | 4.58% | 2.82% |
+
+All six matched VM runs recovered exactly. The end-to-end native timing
+was not meaningfully faster and misses the parity and p95 noise gates.
+No physical power cut was tested.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Exact-row reuse model (four closed properties) | `d7abe050eb5d491861c1f0b6870a7ecc7fd4a3dd7ee8e8c18f97ebdf5a6bb64c` |
+| Offline install and 12 checks | `60000570f1e1a97119ddad1d0a51edc46cd7aa0d1b041e466e8c7683ffb41102` |
+| Stage timing | `816bdf1e0408d715a11e290c0b636166821588f7d75b2ed896c86fc704cf6e97` |
+| Repeated OpenZFS comparison | `11b82bfdcfeaf0c861b5d80cf77c28daa8e06a365730faa49bd6fd950d99ecc5` |
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
