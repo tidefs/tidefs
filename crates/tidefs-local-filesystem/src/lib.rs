@@ -19523,6 +19523,48 @@ mod mutation_reopen_fence_tests {
     }
 
     #[test]
+    fn mirrored_mounted_close_retains_the_exact_durable_reclaim_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let members = [root.path().join("member-a"), root.path().join("member-b")];
+        for member in &members {
+            std::fs::File::create(member).unwrap().set_len(64 << 20).unwrap();
+        }
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(), &members, "tidefs", PoolRedundancyPolicy::Replicated { copies: 2 },
+                StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.enable_idle_reclaim();
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.fsync_all().unwrap();
+        let keyspace = fs.object_keyspace();
+        // A retired object may already be absent at reopen. A full reclaim
+        // would forget this obligation; a retaining close must not select a queue.
+        let absent = ReclaimObjectKey([0xa3; 32]);
+        fs.reclaim_queue.lock().unwrap().insert(ReclaimQueueEntry::new(absent, -1, QueueFamily::Extent));
+        fs.persist_local_reclaim_queue(true).unwrap();
+        let previous = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
+        let frontier = fs.store.pool().raw_member_next_records();
+        assert!(previous.iter().any(|(key, _)| *key == absent));
+        assert!(fs.store.pool().has_complete_raw_protection_mirror());
+        assert!(fs.mounted_mutation_quiescence_failure().is_none());
+        assert!(fs.pending_reclaim_queue_publication().unwrap().is_none());
+        fs.close_mounted().unwrap();
+        assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+        assert!(fs.mutation_requires_reopen());
+        drop(fs);
+
+        let reopened = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(reclaim_persistence::load(&reopened.store, keyspace).unwrap().entries(), previous);
+        assert_eq!(reopened.read_file("/keep").unwrap(), &[0x35; 4096]);
+    }
+
+    #[test]
     fn refused_write_admission_commit_keeps_acknowledged_group() {
         let root = tempfile::tempdir().unwrap();
         let mut fs = LocalFileSystem::open(root.path()).unwrap();
