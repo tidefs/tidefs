@@ -34063,6 +34063,13 @@ same cold-boot checks; the performance gate remains unmet.
 | Instrumented lower I/O | `40162f77559b19a342e02c2fe4844eca5e001121fd9c0a8a28ebab90847859e8` |
 | Repeated OpenZFS comparison | `56d6ac1def06abda672823b354e628482c5f08297a1cfcbdf8242844e7ea0626` |
 
+**Taken — session b851, M3 ordinary native block append readback cost.**
+Compare the ordinary writer's entire confirmed append with its staged
+encoding in one bounded read, before changing the receipt selectors.
+Preserve exact bytes, all existing barriers, and independent validation
+on cold import. Measure sustained native block writes through rollover
+and verify that a failed lower append still fences the writer.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
