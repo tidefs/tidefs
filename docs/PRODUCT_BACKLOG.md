@@ -26190,6 +26190,15 @@ Rust refinement or real I/O. Paired and cut evidence archive
 `linux-fuse-snapshot-shared-prepare.tar.gz`, SHA-256
 `8e9add8fcdb476d19800e48b7da08e3f8fc638385ca2942b0b235bea7f1dbeda`.
 
+**Taken — session six, combined FUSE checkpoint on a complete raw mirror.**
+Try the existing bounded shared dependency and root prepare for an ordinary
+mounted filesystem on two healthy direct replica members. Price each copy,
+keep the selected queue and unchanged snapshots exact, and preserve the
+existing mirror handoff, final barrier and clean fallback. Check exact
+FUSE/ublk recovery on both sides of selection and matched synced overwrite
+cost. This does not claim singleton queue inheritance, grant admission,
+mirrored retirement, snapshot edits or a new format.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
