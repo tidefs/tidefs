@@ -2564,7 +2564,7 @@ impl DetachedFileImage {
             let prepared = if self.record.size == self.base_size {
                 PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
             } else {
-                PreparedFileChunks::encode_tail_append(&self.record, first, bytes, &self.policy)?
+                PreparedFileChunks::encode_tail_growth(&self.record, first, start, bytes, &self.policy)?
             };
             return Ok(prepared.map(|mut prepared| {
                 prepared.retained_manifest = retained_manifest;
@@ -11448,7 +11448,7 @@ impl PoolDatasetOwner {
             return None;
         }
         let grain = content_chunk_size();
-        short_tail_append(grain, eof, next, start, bytes.len())
+        short_tail_growth(grain, eof, next, start, bytes.len())
             .or_else(|| partial_existing_chunk(grain, eof, next, start, bytes.len()))
             .map(|index| (index, false))
             .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len()).map(|index| (index, true)))
