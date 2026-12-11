@@ -383,6 +383,11 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery agent, authoritative stage width on retry.**
+Retry a failed local bank stage with a different pack width at the same
+root. Reuse an exact stage; replace only an owned, proven unreachable
+stage with a different header. Test on the original canonical ublk device.
+
 **An authoritative stage no longer holds the tier writable after an inspection error.**
 Pin the anonymous inode read-only before linking it. An inspection error
 still preserves exact same-writer custody, but does not leave a writable
