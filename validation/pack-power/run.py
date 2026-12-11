@@ -46,7 +46,7 @@ def auxiliary_nvme(kernel, initrd, out, accel):
                 print(line, flush=True)
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_full_tail, reuse, nvme):
+def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_intent_read, replayable_full_tail, reuse, nvme):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     if nvme:
@@ -75,6 +75,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
             "wide-prior", "full-prior", "wide-healthy", "full-healthy"))
     if replayable_prefix:
         points = ("replayable-prefix",)
+    if replayable_intent_read:
+        points = tuple(f"replayable-intent-read-{side}" for side in ("primary", "backup", "healthy"))
     if replayable_primary_order:
         points = ("replayable-primary-order",)
     if replayable_full_tail:
@@ -193,6 +195,7 @@ if __name__ == "__main__":
     profiles.add_argument("--replayable-redo-flush", action="store_true", help="verify the held redo backup on final ublk flush, then cut and reboot")
     profiles.add_argument("--replayable-redo-fold", action="store_true", help="verify held redo before a wide write or full-window rotation, then cut and reboot")
     profiles.add_argument("--replayable-prefix", action="store_true", help="lose a live intent mirror before another write, then cut and cold-recover")
+    profiles.add_argument("--replayable-intent-read", action="store_true", help="read through a healthy or damaged intent prefix before a guest cut")
     profiles.add_argument("--replayable-primary-order", action="store_true", help="persist only an unacknowledged checkpoint primary, then cold-recover the acknowledged prefix")
     profiles.add_argument("--replayable-full-tail", action="store_true", help="cut a full replayable append tail before its checkpoint seal, then recover and reuse a free slot")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")

@@ -58,6 +58,7 @@ fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     let media = point.strip_prefix("replayable-media-");
     let redo = point.strip_prefix("replayable-redo-");
+    let intent_read = point.strip_prefix("replayable-intent-read-");
     let final_flush = redo.and_then(|fault| fault.strip_prefix("flush-"));
     let pending_flush = final_flush.and_then(|fault| fault.strip_prefix("pending-"));
     let fold = redo.and_then(|fault| fault.strip_prefix("fold-"));
@@ -72,19 +73,24 @@ fn acknowledged_block_write() {
     let pending = final_flush.is_some_and(|s| s.starts_with("pending-")) || fold.is_some();
     let needs_replay = pending_flush == Some("prior") || fold_fault;
     let retained_fault = matches!(final_flush, Some("tip" | "prior" | "pending-prior"));
-    assert!(media.is_some() || redo.is_some() || matches!(
-        point.as_str(),
-        "replayable"
-            | "replayable-native"
-            | "replayable-before"
-            | "replayable-partial"
-            | "replayable-store-error"
-            | "replayable-prefix"
-            | "replayable-checkpoint"
-            | "replayable-wide-checkpoint"
-            | "replayable-checkpoint-error"
-            | "replayable-primary-order"
-    ));
+    assert!(
+        media.is_some()
+            || redo.is_some()
+            || intent_read.is_some()
+            || matches!(
+                point.as_str(),
+                "replayable"
+                    | "replayable-native"
+                    | "replayable-before"
+                    | "replayable-partial"
+                    | "replayable-store-error"
+                    | "replayable-prefix"
+                    | "replayable-checkpoint"
+                    | "replayable-wide-checkpoint"
+                    | "replayable-checkpoint-error"
+                    | "replayable-primary-order"
+            )
+    );
     let store_error = point == "replayable-store-error";
     let prefix = point == "replayable-prefix";
     let native = point == "replayable-native";
@@ -508,7 +514,11 @@ fn acknowledged_block_write() {
                     .unwrap(),
                 old
             );
-            if redo == Some("expired") || final_flush.is_some() || fold.is_some() {
+            if redo == Some("expired")
+                || final_flush.is_some()
+                || fold.is_some()
+                || intent_read.is_some()
+            {
                 let mut exact = vec![0; 65536];
                 exact[..4096].copy_from_slice(&old);
                 assert_eq!(
@@ -517,7 +527,7 @@ fn acknowledged_block_write() {
                 );
                 exact[..4096].copy_from_slice(&want);
                 exact[4096..8192].copy_from_slice(&old);
-                if pending {
+                if pending || intent_read.is_some() {
                     exact[8192..12288].copy_from_slice(&pending_page);
                 }
                 if fold.is_some() && !fold_fault {
@@ -837,6 +847,70 @@ fn acknowledged_block_write() {
     }
     let base = exact(generation, 0);
     assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
+    if let Some(side) = intent_read {
+        assert_eq!(
+            dev.write_at(&Page(pending_page).0, 8192).unwrap(),
+            pending_page.len()
+        );
+        let sequence = fs::read_to_string(sys.join("diskseq")).unwrap();
+        let mut read = Page([0; 4096]);
+        dev.read_exact_at(&mut read.0, 8192).unwrap();
+        assert_eq!(read.0, pending_page);
+        let before = fs::read(member).unwrap();
+        let first = tidefs_canonical_frame::intent_wire::position(generation, 0) as usize;
+        let mirror = (MEMBER_BYTES - LABEL_AREA_BYTES) as usize;
+        for at in [first, first + 8192] {
+            assert_eq!(&before[at..at + 8], b"TIDEVINT");
+            assert_eq!(before[at..at + 8192], before[mirror + at..mirror + at + 8192]);
+        }
+        let mut expected = before;
+        let damage = match side {
+            "primary" => Some(first),
+            "backup" => Some(first + mirror),
+            "healthy" => None,
+            _ => panic!("unknown intent read fixture: {side}"),
+        };
+        if let Some(at) = damage {
+            // Damage only the first intent's body, not the requested slot or selector.
+            let at = at + 4096;
+            expected[at] ^= 0x80;
+            let raw = OpenOptions::new().write(true).open(member).unwrap();
+            raw.write_all_at(&expected[at..at + 1], at as u64).unwrap();
+            raw.sync_all().unwrap();
+        }
+        dev.read_exact_at(&mut read.0, 16384).unwrap();
+        assert_eq!(read.0, [0; 4096]);
+        let result = dev.read_exact_at(&mut read.0, 8192);
+        println!(
+            "\nLIVE-INTENT-READ {side} result={result:?} pending={}",
+            read.0 == pending_page
+        );
+        if damage.is_some() {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert_eq!(read.0, [0; 4096]);
+            assert_eq!(
+                dev.read_exact_at(&mut read.0, 16384)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+            assert_eq!(
+                dev.write_at(&Page(old).0, 4096)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(read.0, pending_page);
+        }
+        assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), sequence);
+        assert_eq!(fs::read(member).unwrap(), expected);
+        println!("POWER-CUT {point} {base}");
+        loop {
+            thread::park();
+        }
+    }
     if prefix {
         // Lose the primary redo copy while keeping the exact backup for
         // independent recovery after the guest is killed.
