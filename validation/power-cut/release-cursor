@@ -11,8 +11,19 @@ object_count() {
     done
     $bb sed -n 's/.*"object_count":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
 }
+inventory_generation() {
+    # The disposable guest is little-endian x86. Observe both fixed seats;
+    # a torn or split pair is not an indication of completed publication.
+    a=$($bb od -An -tu8 -N8 -j274440 /dev/vda)
+    b=$($bb od -An -tu8 -N8 -j278536 /dev/vda)
+    set -- $a $b
+    [ "$#" = 2 ] && [ "$1" = "$2" ] && echo "$1"
+}
 case "$1" in
 held)
+    if [ "${M2_RELEASE_PRESSURE:-}" = release ]; then
+        [ "$(inventory_generation)" = 2 ]
+    fi
     count=$(object_count)
     tidefsctl volume destroy "$pool/victim" > /destroy-release.log
     $bb cat /destroy-release.log
@@ -21,6 +32,18 @@ held)
     [ "$after" -ge "$count" ]
     echo "$after" >/release-before
     echo M2:mixed-release-held
+    ;;
+refill)
+    for i in $($bb seq 1 80); do
+        generation=$(inventory_generation) || generation=0
+        if [ "$generation" -gt 2 ]; then
+            echo "M2:mixed-release-inventory $generation"
+            exit 0
+        fi
+        $bb sleep 0.25
+    done
+    echo M2:mixed-release-inventory-stranded
+    exit 1
     ;;
 drain)
     before=$($bb cat /release-before)

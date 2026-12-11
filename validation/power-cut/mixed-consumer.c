@@ -331,6 +331,58 @@ static int sustained(int argc, char **argv) {
     return 2;
 }
 
+enum {
+    RELEASE_PAGES = 16, RELEASE_BYTES = RELEASE_PAGES * PAGE,
+    RELEASE_VICTIM_GROUPS = 120, RELEASE_SPLIT = 72, RELEASE_PREFILL = 97, RELEASE_BASE_PAGE = 320,
+};
+static unsigned char release_payload[RELEASE_BYTES] __attribute__((aligned(PAGE)));
+
+static void release_payload_for(unsigned key) {
+    for (unsigned p = 0; p < RELEASE_PAGES; ++p) {
+        fill(key + p);
+        memcpy(release_payload + p * PAGE, expected, PAGE);
+    }
+}
+
+static const char *release_write(int fd, unsigned page, unsigned key) {
+    release_payload_for(key);
+    const ssize_t n = pwrite(fd, release_payload, sizeof release_payload, (off_t)page * PAGE);
+    if (n == -1 && errno == ENOSPC) return "pwrite";
+    if (n != sizeof release_payload) fail("release pressure pwrite");
+    if (fsync(fd) == -1) {
+        if (errno == ENOSPC) return "fsync";
+        fail("release pressure fsync");
+    }
+    return NULL;
+}
+
+/* Record the actual victim lifetimes on this member before its release.
+ * These are observations only; the raw descriptor never writes the member. */
+static void record_victim_births(void) {
+    const size_t size = 16u << 20;
+    unsigned char *media = malloc(size);
+    if (!media) fail("allocate victim observation");
+    int fd = open("/dev/vda", O_RDONLY);
+    if (fd < 0 || pread(fd, media, size, 0) != (ssize_t)size || close(fd))
+        fail("read victim member");
+    int matches = 0;
+    for (unsigned group = 0; group < RELEASE_VICTIM_GROUPS; ++group) {
+        release_payload_for(0x81000 + RELEASE_PAGES * group);
+        const unsigned char *body = memmem(media, size, release_payload, RELEASE_BYTES);
+        if (!body || body - media < 96) fail("find exact victim payload");
+        const unsigned char *header = body - 96;
+        uint64_t birth, len;
+        memcpy(&birth, header + 16, sizeof birth);
+        memcpy(&len, header + 24, sizeof len);
+        if (memcmp(header, "VLOSREC1", 8) || header[15] != 0 || !birth || len != RELEASE_BYTES)
+            fail("find exact victim frame");
+        if (!matches++) fputs("M2:release-victim-births", stdout);
+        printf(" %td:%llu", header - media, (unsigned long long)birth);
+    }
+    putchar('\n'); fflush(stdout);
+    free(media);
+}
+
 static int release_cursor(const char *mode) {
     enum { HELD_PAGE = 47, NEW_PAGE = 500 };
     if (!strcmp(mode, "release-snapshot")) {
@@ -339,10 +391,23 @@ static int release_cursor(const char *mode) {
         verify(f, 0, 0);
         return close(f) != 0;
     }
+    const char *pressure = getenv("M2_RELEASE_PRESSURE");
+    const int retain = pressure && !strcmp(pressure, "retain");
     const int live = !strcmp(mode, "release-live");
     const int fill_victim = !strcmp(mode, "release-fill");
     int v = open(getenv("M2_MIXED_DISK"), (live || fill_victim ? O_RDWR : O_RDONLY) | O_DIRECT);
     if (v < 0) fail("open volume for released-volume test");
+    if (fill_victim && pressure) {
+        for (unsigned group = 0; group < RELEASE_VICTIM_GROUPS; ++group) {
+            if (release_write(v, RELEASE_PAGES * group, 0x81000 + RELEASE_PAGES * group)) {
+                fprintf(stderr, "M2:release-victim-refused %u\n", group);
+                return 1;
+            }
+        }
+        if (!retain) record_victim_births();
+        puts("M2:release-victim-synced"); fflush(stdout);
+        return close(v) != 0;
+    }
     if (fill_victim) {
         for (int p = 0; p < 16; ++p) {
             put(v, 64 * p, 0x8100 + p);
@@ -352,20 +417,49 @@ static int release_cursor(const char *mode) {
     }
     int f = open("/mnt/data", (live ? O_RDWR : O_RDONLY) | O_DIRECT);
     if (f < 0) fail("hold mounted file");
+    if (live && pressure) {
+        for (unsigned group = 0; group < RELEASE_SPLIT; ++group)
+            if (release_write(v, RELEASE_BASE_PAGE + RELEASE_PAGES * group, 0x92000 + RELEASE_PAGES * group))
+                fail("release pressure prefill");
+        puts("M2:release-prefill-synced"); fflush(stdout);
+    }
     if (live) {
         put(v, HELD_PAGE, 34);
-        if (system("/release-cursor held")) fail("destroy victim with outstanding ublk credit");
+        if (!retain && system("/release-cursor held"))
+            fail("destroy victim with outstanding ublk credit");
         barrier(v);
         puts("M2:mixed-release-synced"); fflush(stdout);
-        if (system("/release-cursor drain")) fail("idle volume-release handoff");
-        put(v, NEW_PAGE, 845);
+        if (!pressure) {
+            if (system("/release-cursor drain")) fail("idle volume-release handoff");
+            put(v, NEW_PAGE, 845);
+        } else {
+            if (!retain && system("/release-cursor refill"))
+                fail("mounted checkpoint did not activate released space");
+            for (unsigned group = RELEASE_SPLIT; group < RELEASE_PREFILL; ++group)
+                if (release_write(v, RELEASE_BASE_PAGE + RELEASE_PAGES * group, 0x92000 + RELEASE_PAGES * group))
+                    fail("release pressure tail");
+            const char *where = release_write(v, RELEASE_BASE_PAGE + RELEASE_PAGES * RELEASE_PREFILL, 0xa3000);
+            if (retain) {
+                if (!where || strcmp(where, "pwrite")) fail("retained victim must refuse new write at admission");
+                puts("M2:release-pressure-new ENOSPC"); fflush(stdout);
+                for (;;) pause();
+            }
+            if (where) fail("release pressure new allocation");
+            puts("M2:release-pressure-new synced"); fflush(stdout);
+        }
         put(f, HELD_PAGE, 14);
         barrier(v);
         barrier(f);
     }
     verify(f, 0, 1);
     for (int p = 0; p < VOLUME_PAGES; ++p) {
-        if (p != NEW_PAGE) verify_page(v, 1, 1, p);
+        if (pressure && p >= RELEASE_BASE_PAGE && p < RELEASE_BASE_PAGE + RELEASE_PAGES * (RELEASE_PREFILL + 1)) {
+            unsigned delta = p - RELEASE_BASE_PAGE;
+            unsigned key = delta < RELEASE_PAGES * RELEASE_PREFILL ? 0x92000 + delta : 0xa3000 + delta % RELEASE_PAGES;
+            fill(key);
+            if (pread(v, got, PAGE, (off_t)p * PAGE) != PAGE || memcmp(expected, got, PAGE))
+                fail("release pressure exact allocation");
+        } else if (p != NEW_PAGE || pressure) verify_page(v, 1, 1, p);
         else {
             fill(845);
             if (pread(v, got, PAGE, (off_t)p * PAGE) != PAGE || memcmp(expected, got, PAGE))

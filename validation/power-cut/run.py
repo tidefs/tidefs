@@ -46,7 +46,7 @@ def mixed_guest(opts):
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
             or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
-            or opts.mixed_release_cursor)
+            or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
 
 def stage(opts, dst):
@@ -68,7 +68,7 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
-            if opts.mixed_release_cursor:
+            if opts.mixed_release_cursor or opts.mixed_release_reuse:
                 files.append((here / 'release-cursor', 'release-cursor'))
             if opts.mixed_resize_pressure or opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
@@ -443,6 +443,60 @@ def verify_inventory_selectors(disk):
     if selected[0] != selected[1]:
         raise RuntimeError(f'online inventory copies disagree: {selected}')
     return selected[0]
+
+
+def mixed_release_reuse(opts):
+    def disposable(arm):
+        disk = opts.artifacts / f'{arm}.raw'
+        with disk.open('xb') as image:
+            image.truncate(16 << 20)
+        return disk
+
+    common = ('M2:release-victim-synced', 'M2:release-prefill-synced', 'M2:mixed-release-synced')
+    mode = 'mixed-release-live:volume-first'
+    control = disposable('retain')
+    boot(opts, mode, control, console='release-retain', extra_cmdline='tidefs_release_pressure=retain',
+         cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
+         forbid=('M2:mixed-release-held', 'M2:release-pressure-new synced'))
+    disk = disposable('release')
+    cmdline = 'tidefs_release_pressure=release'
+    births_marker = 'M2:release-victim-births '
+    seen = boot(opts, mode, disk, console='release-live', extra_cmdline=cmdline,
+                cut_when=('M2:mixed-release-live-exact',),
+                expect=common + (births_marker, 'M2:mixed-release-held', 'M2:mixed-release-inventory ',
+                                 'M2:release-pressure-new synced'))
+    verify_inventory_selectors(disk)
+    births = next(line for line in seen if line.startswith(births_marker)).split()[1:]
+    victims = [tuple(map(int, row.split(':'))) for row in births]
+    if len(set(victims)) != 120:
+        raise RuntimeError('did not observe 120 distinct live victim records before release')
+    # Match the entire new 64 KiB payload, not a magic prefix or object count.
+    needle = bytearray()
+    for x in range(0xa3000, 0xa3010):
+        for _ in range(4096):
+            x ^= (x << 13) & 0xffffffff
+            x ^= x >> 17
+            x ^= (x << 5) & 0xffffffff
+            needle.append(x & 0xff)
+    with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        body = media.find(needle)
+        if body < 96 or media.find(needle, body + 1) != -1:
+            raise RuntimeError('new payload did not land in exactly one raw frame')
+        offset = body - 96
+        birth, length = struct.unpack_from('<QQ', media, offset + 16)
+        if media[offset:offset+8] != b'VLOSREC1' or media[offset+15] != 0 or length != len(needle):
+            raise RuntimeError('new bytes lack the exact raw payload header')
+        for old, old_birth in victims:
+            start = max(body, old + 96)
+            end = min(body + length, old + 96 + length)
+            if start < end and old_birth < birth:
+                print(f'M2:release-physical-reuse victim={old}:{old_birth} new={offset}:{birth} '
+                      f'overwritten_payload_bytes={end-start}', flush=True)
+                break
+        else:
+            raise RuntimeError('new payload did not overwrite a previously observed victim payload')
+    boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
+         expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
 
 
 def mixed_sustained(opts):
@@ -909,6 +963,8 @@ def main():
                        help='cut named singleton ublk after its shared dependency prepare')
     modes.add_argument('--mixed-release-cursor', action='store_true',
                        help='drain a deferred volume release with FUSE and ublk held open')
+    modes.add_argument('--mixed-release-reuse', action='store_true',
+                       help='prove physical reuse after deferred release against a retained victim')
     modes.add_argument('--mixed-sustained', choices=('short', 'long'),
                        help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
@@ -1061,6 +1117,9 @@ def main():
                 if isinstance(path, Path):
                     with path.open('rb') as f:
                         print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+        return
+    if opts.mixed_release_reuse:
+        mixed_release_reuse(opts)
         return
     if opts.mixed_release_cursor:
         disk = dst / 'singleton.raw'

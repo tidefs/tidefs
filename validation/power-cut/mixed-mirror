@@ -191,7 +191,15 @@ if [ "$mode" = pressure-hold-resize ]; then
     detach
 fi
 attach
+case "$mode" in
+    release-live|release-cold)
+        for arg in $($bb cat /proc/cmdline); do
+            case "$arg" in tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};; esac
+        done
+        ;;
+esac
 if [ "$mode" = release-live ]; then
+    $bb dmesg -n 3
     m2-consumer busy-seed "$order"
     tidefsctl snapshot create "$pool@saved"
     tidefsctl volume create "$pool/victim" --size 8388608
