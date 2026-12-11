@@ -1229,6 +1229,16 @@ checks after clean export/reopen per arm; this is not the whole source tree
 or a forwarded kernel `syncfs` workload. Comparison SHA-256:
 `9f08f40e6b5326f8e488fb279bdfa0a7ac0aae5e92c782c5a131c5803a17ef3d`.
 
+On December 11, 2026 UTC, the same six arms reopened exactly on the
+installed integration candidate `f1d8278a`, which included the canonical
+slot fix and shared writeback descriptors. Extraction and explicit sync
+still took a median 34.297 s on TideFS and 1.625 s on OpenZFS (21.11×).
+TideFS spent 30.657 s in extraction and 3.640 s in explicit sync, by phase
+median. This is not an isolated comparison of the writeback change or a
+measurement of the shipping revision. It leaves the archive performance
+gate open. Comparison SHA-256:
+`6c1248159f57d0a555a1010670c3c213cb34f1724b120e018295bcfc593f27ba`.
+
 A separate kernel trace on `58c3fd46` recorded 30.51 s of
 extraction. The 4,864 `FLUSH` requests occupied 20.30 s of elapsed time
 and the 8,707 `WRITE` requests occupied 5.30 s. The longest write took
