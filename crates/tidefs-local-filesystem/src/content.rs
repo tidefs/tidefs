@@ -3045,7 +3045,7 @@ impl PreparedFileChunks {
         let mut descriptors = Vec::new();
         let mut zero_chunks = Vec::new();
         let mut extents = extents.peekable();
-        let (predecessor, mut scratch) = match tail {
+        let (predecessor, mut seed) = match tail {
             Some(CapturedChunkPredecessor::Replaced { .. }) => return Ok(None),
             Some(CapturedChunkPredecessor::Hole { index, .. }) => {
                 (Some(ChunkPredecessorProof { index, source: ChunkPredecessorSource::Hole }), Vec::new())
@@ -3059,13 +3059,14 @@ impl PreparedFileChunks {
             }
             None => (None, Vec::new()),
         };
-        let mut index = predecessor.as_ref().map_or(0, |tail| tail.index);
-        let mut tail_pending = predecessor.is_some();
+        let tail = predecessor.as_ref().map(|proof| proof.index);
+        let mut scratch = Vec::new();
+        let mut index = 0;
         while let Some(&(start, bytes)) = extents.peek() {
-            let is_tail = std::mem::take(&mut tail_pending);
-            if !is_tail {
-                index = index.max(start / chunk_size);
-            }
+            let dirty = index.max(start / chunk_size);
+            // Visit the captured chunk in order, even when no dirty extent touches it.
+            index = tail.filter(|&tail| index <= tail).map_or(dirty, |tail| dirty.min(tail));
+            let is_tail = tail == Some(index);
             let chunk_start = index * chunk_size;
             let chunk_len = content_chunk_len(grain, record.size, index)? as usize;
             let chunk_end = chunk_start + chunk_len as u64;
@@ -3076,7 +3077,9 @@ impl PreparedFileChunks {
             let chunk = if let Some(complete) = complete {
                 complete
             } else {
-                if !is_tail {
+                if is_tail {
+                    scratch = std::mem::take(&mut seed);
+                } else {
                     scratch.clear();
                 }
                 scratch.resize(chunk_len, 0);
@@ -3921,9 +3924,10 @@ pub(crate) fn short_tail_growth(
     }
     let index = eof / grain;
     let tail_start = index * grain;
-    let mut charged_end = tail_start.saturating_add(grain).min(next);
+    let tail_end = tail_start.saturating_add(grain).min(next);
+    let mut charged_end = tail_end;
     let mut charge = charged_end - tail_start;
-    let mut previous_end = tail_start;
+    let mut previous_end = 0;
     for (start, len) in extents {
         let end = start.checked_add(len as u64)?;
         if len == 0 || start < previous_end || end > next {
@@ -3931,17 +3935,23 @@ pub(crate) fn short_tail_growth(
         }
         // A patch covering the entire growing tail takes the replacement
         // path and must not require reading the old tail.
-        if start == tail_start && end >= tail_start.saturating_add(grain).min(next) {
+        if start == tail_start && end >= tail_end {
             return None;
         }
         let chunk_start = start - start % grain;
         let chunk_end = end.saturating_add((grain - end % grain) % grain).min(next);
-        if chunk_end > charged_end {
-            charge = charge.checked_add(chunk_end - chunk_start.max(charged_end))?;
-            if charge > 3 * grain {
+        if start < tail_start {
+            // Earlier extents need no read only if they fully replace existing chunks.
+            if start != chunk_start || end != chunk_end || end > tail_start {
                 return None;
             }
+            charge = charge.checked_add(end - start)?;
+        } else if chunk_end > charged_end {
+            charge = charge.checked_add(chunk_end - chunk_start.max(charged_end))?;
             charged_end = chunk_end;
+        }
+        if charge > 3 * grain {
+            return None;
         }
         previous_end = end;
     }
@@ -4046,14 +4056,27 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             ).map(|(index, _)| index);
             // Growth replaces the short tail even when the dirty range
             // doesn't touch it. Do not select any skipped chunk in between.
-            let mut covered_end = tail_growth.map_or(0, |index| index + 1);
-            let replaced = tail_growth.into_iter().chain(request.patches.iter().flat_map(|patch| {
+            let mut covered_end = 0;
+            let mut touched = request.patches.iter().flat_map(|patch| {
                 let first = patch.offset / grain_bytes;
                 let end = patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes);
                 let range = first.max(covered_end)..end;
                 covered_end = end;
                 range
-            }));
+            }).peekable();
+            let mut growing_tail = tail_growth;
+            let replaced = std::iter::from_fn(|| {
+                if let Some(tail) = growing_tail {
+                    if touched.peek().is_none_or(|&index| tail <= index) {
+                        growing_tail = None;
+                        if touched.peek() == Some(&tail) {
+                            touched.next();
+                        }
+                        return Some(tail);
+                    }
+                }
+                touched.next()
+            });
             let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
                 ChunkPredecessorSource::Replaced => request.patches.iter().any(|patch|
                     patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),

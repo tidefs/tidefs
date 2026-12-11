@@ -647,6 +647,8 @@ fn detached_tail_growth_charges_each_new_chunk_once() {
     assert_eq!(charge(next, [first, second]), Some((2, g + next - base)));
     let tail_patch = (2 * g + g / 8, (g / 8) as usize);
     assert_eq!(charge(next, [tail_patch, second]), Some((2, g + next - base)));
+    assert_eq!(charge(next, [(0, g as usize), second]), Some((2, 2 * g + next - base)));
+    assert_eq!(charge(next, [(0, (2 * g) as usize), second]), None);
     assert_eq!(charge(next, [(g + g / 8, tail_patch.1), second]), None);
     assert_eq!(charge(next, [(eof - 1, 2), second]), Some((2, g + next - base)));
     assert_eq!(charge(next, [(eof - 1, (g / 2 + 2) as usize), second]), Some((2, 2 * g + next - base)));
