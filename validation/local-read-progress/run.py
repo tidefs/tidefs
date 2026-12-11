@@ -44,12 +44,12 @@ def punch(fd, offset, length):
 
 
 def actor(kind, path, offset, keep_open, read_len, second_handle):
-    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", *EOF_TAILS):
-        expected = {"read": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
+    if kind in ("read", "read-writable", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", *EOF_TAILS):
+        expected = {"read": PAYLOAD, "read-writable": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
                     "read-punched": HOLE, "read-second-file": SECOND_FILE,
                     "read-sparse": SPARSE_PAYLOAD, "read-hole": HOLE,
                     **{name: PAYLOAD[:length] for name, length in EOF_TAILS.items()}}[kind][:read_len]
-        flags = os.O_RDONLY | os.O_DIRECT
+        flags = (os.O_RDWR if kind == "read-writable" else os.O_RDONLY) | os.O_DIRECT
         first = os.open(path, flags) if second_handle else None
         fd = os.open(path, flags)
         if second_handle == "close-first":
@@ -262,6 +262,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
+                     else "read-writable" if primary_reader and read_first
                      else short_read if short_read in EOF_TAILS
                      else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
         reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
@@ -663,7 +664,7 @@ if __name__ == "__main__":
             parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
         if args.second_file:
             if args.primary_reader:
-                if args.append_writer or args.directory_sync or args.file_sync or args.punch or args.sparse or args.short_read or args.second_handle:
+                if args.read_first or args.append_writer or args.directory_sync or args.file_sync or args.punch or args.sparse or args.short_read or args.second_handle:
                     parser.error("--second-file with --primary-reader requires ordinary file reads and a sibling overwrite")
             elif (not args.second_child or not args.require_overlap or args.read_first
                   or args.directory_sync or args.punch or args.sibling_writer):
@@ -697,8 +698,10 @@ if __name__ == "__main__":
                                    or args.read_first or args.file_sync or args.punch):
             parser.error("--second-handle requires a writer-first child --nonzero-offset without other readers")
         if args.primary_reader and (args.mode != "child" or not args.sibling_writer or not args.nonzero_offset
-                                    or args.read_first or args.second_child or args.catalog_during_barrier):
-            parser.error("--primary-reader requires child --sibling-writer --nonzero-offset with one reader, writer first")
+                                    or args.second_child or args.catalog_during_barrier):
+            parser.error("--primary-reader requires child --sibling-writer --nonzero-offset without --second-child or --catalog-during-barrier")
+        if args.primary_reader and args.read_first and (args.sparse or args.second_handle or args.active_worker_limit is not None):
+            parser.error("--primary-reader --read-first requires one writable direct handle without sparse or worker-limit options")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
                                      or args.second_handle or args.primary_reader or args.writer_manifest)
                                  or args.require_overlap):
