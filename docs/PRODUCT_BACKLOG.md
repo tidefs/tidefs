@@ -13238,6 +13238,11 @@ FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
+**Taken — Pool cache delivery:** start each host peer RAM cell scan from a
+dataset-specific offset instead of retrying the same occupied prefix. Retain
+the exact dataset lock, complete bounded scan, and slot ordering. Compare
+real kernel lock attempts and check last-cell and full bypass through ublk.
+
 **Verified — managed ublk respects the host peer RAM slot ceiling.** In the
 [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-host-peer-ram-slot-ceiling),
 the reader took cell 320 when the first 319 were held by kernel range
