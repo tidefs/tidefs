@@ -14604,11 +14604,18 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
-**Taken — Pool cache delivery, current kernel RBD reference.** Retest the
-shipped managed Linux ublk cache hit and eviction-miss workload against
-an independently booted kernel RBD reference on the same QA guest, with
-equal member/OSD image sizes and the same exact direct-read consumer.
-Keep the ordered cluster cap experimental; no transport or policy edits.
+**Not qualified — current managed ublk cache against kernel RBD.** Three
+alternating pairs completed on the same nested Linux host with the same
+4 KiB QD1 direct-read consumer and equal 2 GiB member/OSD images. In
+repeated/alternating order, TideFS median batch p95 was 10.1/195.5 ms
+versus RBD's 2.8/2.9 ms. Effective throughput including conditioning was
+66.5/3.1 measured reads/s versus 235.0/221.5. TideFS retained reads sent
+no RXE payload and still required voter responses; all three runs refused
+reads in minority. Both RBD patterns carried payload and neither forced an
+OSD cache miss. RBD run-to-run variation exceeded the 5% gate. Equal disk
+sizes do not imply equal persistence semantics. Keep the ordered cluster
+cap experimental. Reproduce with `tidefs/tidefs@6fc291839` on
+`experiment/current-paired-rbd-cache`. No runtime changed.
 
 The alternating kernel block comparison (`experiment/paired-kernel-block`,
 `7df635322`) did not qualify the ordered RAM candidate. The same 4 KiB QD1
