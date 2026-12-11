@@ -178,6 +178,9 @@ the old short tail. Compare `serial` on the baseline with `overlap` on the
 candidate. Reopen checks the old tail, the unwritten zeros between the
 old EOF and the new patch, and the exact new EOF. Adding another partial
 old chunk (`extend-tail-pair-within-three`) still takes the guarded path.
+Replacing that entire earlier chunk (`extend-tail-pair-within-full-old`)
+needs no third read. Use `serial` on the baseline and `overlap` on the
+candidate, with the same exact reopen checks.
 `extend-tail-mixed-earlier` patches an earlier chunk and writes across a
 sparse gap without touching the old short tail. Compare `serial` on the
 baseline with `overlap` on the candidate. `extend-tail-mixed-earlier-wide`

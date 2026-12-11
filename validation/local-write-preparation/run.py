@@ -82,7 +82,7 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-paired-full-old", "extend-tail-paired-full-old-untouched",
                      "extend-tail-paired-full-old-third-partial",
                      "extend-tail-pair-within",
-                     "extend-tail-pair-within-three")
+                     "extend-tail-pair-within-full-old", "extend-tail-pair-within-three")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *MIXED_NEW_EXTENTS, *ALIGNED_CROSSINGS, *ALIGNED_CROSSING_GAPS,
@@ -200,7 +200,10 @@ def overwrite(shape):
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
     if shape.startswith("extend-tail-pair-within"):
-        earlier = [(16 << 10, CHILD[16 << 10:32 << 10])] if shape.endswith("-three") else []
+        earlier = {
+            "extend-tail-pair-within-full-old": [(0, CHILD[:128 << 10])],
+            "extend-tail-pair-within-three": [(16 << 10, CHILD[16 << 10:32 << 10])],
+        }.get(shape, [])
         return [*earlier, (160 << 10, CHILD[160 << 10:176 << 10]),
                 (336 << 10, CHILD[336 << 10:352 << 10])]
     if shape.startswith("extend-tail-paired-full-old"):
