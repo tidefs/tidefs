@@ -231,3 +231,21 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions projected_repair_keeps_survivors_and_replaces_exact_missing_indices.
 Print Assumptions qualified_repair_survives_every_required_loss_on_the_projection.
+
+(* The current transport chooses one source per copy command. A receipt
+   for an erasure stripe cannot authorize a command in this carrier. *)
+Inductive copy_policy := FullReplica | ErasureStripe.
+
+Definition replica_copy_supported policy :=
+  match policy with FullReplica => true | ErasureStripe => false end.
+
+Definition replica_copy_plan_supported := forallb replica_copy_supported.
+
+Theorem no_stripe_in_admitted_copy_plan work :
+  replica_copy_plan_supported work = true -> ~ In ErasureStripe work.
+Proof.
+  unfold replica_copy_plan_supported. intros Accepted Stripe.
+  apply forallb_forall with (x := ErasureStripe) in Accepted; [discriminate | exact Stripe].
+Qed.
+
+Print Assumptions no_stripe_in_admitted_copy_plan.

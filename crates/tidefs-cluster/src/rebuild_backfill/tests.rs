@@ -755,6 +755,19 @@ fn preview_batches() {
 }
 
 #[test]
+fn preview_batches_rejects_erasure_receipts() {
+    let mut task = make_task(7, vec![10, 20], vec![30], 0);
+    let receipt = &mut task.placement_receipt_ref;
+    receipt.redundancy_policy = ReceiptRedundancyPolicy::Erasure { data_shards: 2, parity_shards: 1 };
+    receipt.target_count = 3;
+    let plan = make_plan(100, vec![task]);
+    assert_eq!(
+        RebuildBackfillInitiator::preview_batches(&plan, eid(1), 65536).unwrap_err(),
+        BackfillError::ErasureRequiresShardRebuild { object_id: 7 },
+    );
+}
+
+#[test]
 fn preview_batches_rejects_no_source_tasks() {
     let plan = make_plan(
         100,

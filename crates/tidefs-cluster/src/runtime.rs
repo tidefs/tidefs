@@ -1506,6 +1506,73 @@ mod tests {
     }
 
     #[test]
+    fn replica_copy_runtime_refuses_ec_without_queueing_a_batch() {
+        let base = receipt_ref(1);
+        let ec = PlacementReceiptRef::erasure(
+            base.object_id, base.object_key, base.receipt_epoch, base.receipt_generation,
+            4, 2, base.payload_len, base.payload_digest,
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut rt = ClusterLeaseRuntime::new(1, EpochId(1), ClusterLeaseConfig::default(), tx);
+        let task = crate::rebuild_backfill::ReconstructionTask::new_full_with_receipt(
+            1, ec, vec![30, 40, 50, 60], vec![70, 80], 0,
+        );
+        let mixed = make_plan(100, vec![make_task(2, vec![30], vec![70]), task]);
+        assert_eq!(rt.on_member_departure(mixed, EpochId(1)),
+            Err(BackfillError::ErasureRequiresShardRebuild { object_id: 1 }));
+        assert_eq!(rt.active_backfill_count(), 0);
+        assert_eq!(rt.backfill_state(1), None);
+        assert!(rx.try_recv().is_err());
+
+        let replica_copy = make_plan(101, vec![make_task(2, vec![30], vec![70])]);
+        assert_eq!(rt.on_member_departure(replica_copy, EpochId(1)), Ok(1));
+        let MessageDirection::BackfillOutgoing { target_peer, batch } = rx.try_recv().unwrap() else {
+            panic!("expected replica-copy batch");
+        };
+        assert_eq!(target_peer, 70);
+        assert_eq!(batch.commands.len(), 1);
+        assert_eq!(batch.commands[0].source_node, 30);
+    }
+
+    #[test]
+    fn member_loss_refuses_ec_policy_or_receipt_without_sending() {
+        let base = receipt_ref(1);
+        let ec = PlacementReceiptRef::erasure(
+            base.object_id, base.object_key, base.receipt_epoch, base.receipt_generation,
+            4, 2, base.payload_len, base.payload_digest,
+        );
+        let erasure = ClusterPlacementPolicy::ErasureCoded { data: 4, parity: 2 };
+        let mirror = ClusterPlacementPolicy::MirrorAcrossNodes { copies: 6 };
+        // A replica policy that considers four survivors sufficient must
+        // not treat that count as successful EC restoration either.
+        for (policy, receipt) in [
+            (erasure, ec),
+            (erasure, base),
+            (mirror, ec),
+            (ClusterPlacementPolicy::Stripe, ec),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut rt = ClusterLeaseRuntime::new(1, EpochId(1), ClusterLeaseConfig::default(), tx)
+                .with_placement_policy(policy);
+            let placement = rt.heal_coordinator.placement_mut();
+            for member in [10, 20, 30, 40, 50, 60] {
+                placement.insert(1, member);
+            }
+            placement.record_placement_receipt_ref(1, receipt);
+
+            let lost = [10, 20].into_iter().collect();
+            let available = [30, 40, 50, 60, 70, 80].into_iter()
+                .map(|node| (node, HealthClass::Healthy)).collect();
+            assert_eq!(rt.detect_member_loss(lost, available, 1_000_000_000), None);
+            assert_eq!(rt.heal_state(), HealState::Aborted);
+            assert_eq!(rt.heal_stats().objects_affected, 1);
+            assert_eq!(rt.heal_stats().backfill_id, None);
+            assert_eq!(rt.active_backfill_count(), 0);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn detect_member_loss_without_receipts_refuses_backfill() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut rt = ClusterLeaseRuntime::new(1, EpochId(1), ClusterLeaseConfig::default(), tx)
