@@ -15330,6 +15330,11 @@ produced the documented owner-local or bypass behavior. This is a fixed
 reservation for participating local FUSE Pools, not a node RSS limit, block
 or clustered admission, or a performance result.
 
+**Taken — Pool cache delivery, mounted inode ARC refill accounting.**
+Reserve the net growth of a clean replacement before dropping resident
+inodes. Check refusal under Linux FUSE pressure without altering inode
+identity, eviction order for funded fills, or the configured byte limits.
+
 The mounted inode ARC maintains each eviction-history weight as entries
 change. Admission no longer sums both lists, and adding a history entry
 no longer shifts the queue. The replacement inputs and resident budget
