@@ -3590,6 +3590,25 @@ storage. It closes the 2 GiB crash-comparison run, not the throughput gate
 or the physical power-loss check. Run log SHA-256:
 `35814c1c1516f742a4886bcbf8a365c91d0649cc332c670ac6de36218ddc117e`.
 
+**Matched 2 GiB crash rerun with the shipped read checksum reuse.**
+All four arms recovered 208,192 exact names and 2 GiB after QEMU kills
+at the same final sync marker. Guest kernel, block geometry, mount
+settings and consumer were unchanged. The TideFS comparison used the
+shipped `be280ce0f` path with its focused tests and a nearby pre-change
+control; the paired 64 MiB warm test above isolates the checksum change.
+
+| Measured step | OpenZFS 2.4.1 before / after | TideFS prior checksum / shipped |
+| --- | ---: | ---: |
+| Write and sync 2 GiB | 2.21 / 2.22 s | 34.73 / 35.82 s |
+| Create and sync 208,192 names | 8.98 / 6.29 s | 78.28 / 77.46 s |
+| Fresh guest launch to writable mount | 6.35 / 6.63 s | 16.87 / 18.47 s |
+| Read and verify 2 GiB | 1.48 / 1.45 s | 12.42 / 8.85 s |
+
+Readback was 29% shorter in this run and still took about six times as
+long as OpenZFS. This matched memory-backed guest crash test neither
+establishes parity nor tests physical power loss. Run log SHA-256:
+`e1e53b582d8ae727066d11848785a6c5c6d1f7228776d85d8bc93f2ba390afea`.
+
 **Taken — session three, replace the shared serial payload checksum.**
 Test replacing the per-byte payload checksum with a domain-separated
 64-bit projection of BLAKE3 using the existing shared checksum entry
