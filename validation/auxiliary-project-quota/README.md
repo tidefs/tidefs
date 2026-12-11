@@ -375,8 +375,10 @@ other live attachment and on both read-only reopens.
 
 Run `mirror-stop-put` and `mirror-stop-get`. The loopback server holds the
 response to a real curl request after receiving the signed pack body or
-its subsequent GET. The original ublk descriptor still accepts a synced
-write. Clean shutdown must reap the curl child within three seconds,
+its subsequent GET. Before the response is released, the original ublk
+descriptor must read exact bytes from the verified local pack, not just
+find the pack's name. It must still accept a synced write. Clean shutdown
+must reap the curl child within three seconds,
 without crediting an unverified object. Stopping during PUT must not
 start a GET. With the endpoint stopped, separate cold attaches verify
 the live and snapshot bytes while the sibling remains open.
