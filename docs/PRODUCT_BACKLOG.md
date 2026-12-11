@@ -18955,6 +18955,11 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
+**Taken — session three, snapshot retirement verification:** recheck the
+three snapshot reclaim failures against the actual selected queue and the
+released object's exact placement. Keep snapshot protection and the raw
+checkpoint rules unchanged unless the carrier exposes a runtime defect.
+
 The December 9, 2026 filesystem unit run on unchanged `61f09acaf` passed
 53 snapshot tests and failed three: neither
 `snapshot_deadlist_snapshot_delete_enqueues_candidates_and_persists_work`
