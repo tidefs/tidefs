@@ -18755,6 +18755,11 @@ did not close the gap to the zvol, and the same-device busy-peer results
 varied widely. Keep `experiment/ublk-owned-read-payload` unmerged. No
 verification, queue, or cache policy changed on `master`.
 
+**Taken — Pool cache delivery:** stop a managed clustered reader after its
+source check if shutdown arrived before Linux device admission. Return the
+unused grant only after local cache and pin teardown; expose no socket or
+ublk device. Exercise the real voter and RXE carrier.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
