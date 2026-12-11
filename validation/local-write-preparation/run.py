@@ -40,6 +40,7 @@ MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-rig
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
                        "overwrite-three-partials", "overwrite-four-on-two",
+                       "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
                        *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
 TWO_HOLES = ("overwrite-two-holes", "overwrite-two-holes-zero", "overwrite-two-holes-zero-left")
@@ -77,6 +78,10 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in ("overwrite-crossing-with-patches", "overwrite-crossing-with-third"):
+        first = (16 if shape.endswith("third") else 144) << 10
+        return [(first, CHILD[:16 << 10]), (240 << 10, CHILD[240 << 10:272 << 10]),
+                (304 << 10, CHILD[304 << 10:320 << 10])]
     if shape == "overwrite-mixed-full-left":
         return [(0, CHILD[:128 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
                 (320 << 10, CHILD[320 << 10:336 << 10])]

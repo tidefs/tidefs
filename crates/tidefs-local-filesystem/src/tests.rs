@@ -427,12 +427,18 @@ fn detached_aligned_overwrite_retains_only_a_current_manifest() {
 fn detached_crossing_with_one_full_side_stays_within_two_chunks() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
-    let crossing = |eof, start, end| partial_chunk_crossing(grain, eof, eof, start, (end - start) as usize);
-    assert_eq!(crossing(3 * g, g, 2 * g + g / 4), Some(1));
-    assert_eq!(crossing(3 * g, g / 2, 2 * g), Some(0));
-    assert_eq!(crossing(2 * g + g / 2, g + g / 2, 2 * g + g / 2), Some(1));
+    let crossing = |eof, start, end| {
+        partial_chunk_pair(grain, eof, eof, std::iter::once((start, (end - start) as usize)))
+    };
+    assert_eq!(crossing(3 * g, g, 2 * g + g / 4), Some((1, 2)));
+    assert_eq!(crossing(3 * g, g / 2, 2 * g), Some((0, 1)));
+    assert_eq!(crossing(2 * g + g / 2, g + g / 2, 2 * g + g / 2), Some((1, 2)));
     assert_eq!(crossing(3 * g, g, 3 * g), None); // Two full replacements.
     assert_eq!(crossing(3 * g, g / 2, 2 * g + g / 2), None); // Three touched chunks.
+    let crossing_and_patch = [(g + g / 4, (g / 8) as usize), (2 * g - g / 8, (g / 4) as usize)];
+    assert_eq!(partial_chunk_pair(grain, 3 * g, 3 * g, crossing_and_patch.into_iter()), Some((1, 2)));
+    assert_eq!(partial_chunk_pair(grain, 4 * g, 4 * g,
+        crossing_and_patch.into_iter().chain([(3 * g + g / 8, 1)])), None);
 }
 
 #[test]
@@ -676,7 +682,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     let grain = content_chunk_size();
     let patches = || extents.iter().map(|&(start, len)| (start as u64, len));
     let chunk_bytes = |index| u64::from(grain).min(size as u64 - index * u64::from(grain));
-    let prepared_bytes = if let Some((left, right)) = partial_separate_chunks(grain, size as u64, size as u64, patches()) {
+    let prepared_bytes = if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
         chunk_bytes(left) + chunk_bytes(right)
     } else if let Some(index) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
         chunk_bytes(index)
@@ -689,7 +695,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert!(initial.is_some());
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
-    if let Some((left, right)) = partial_separate_chunks(grain, size as u64, size as u64, patches()) {
+    if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
         if let Some(full) = [left, right].into_iter().find(|&index| {
             patches().any(|(start, len)| patch_covers_chunk(grain, size as u64, index, start, len))
         }) {
@@ -744,6 +750,18 @@ fn detached_mixed_pair_skips_the_replaced_predecessor_and_refuses_a_stale_image(
     );
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
         3 * g + g / 2, &[(g + g / 8, g / 8), (3 * g, g / 2)],
+    );
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_crossing_and_patch_refuse_stale_image() {
+    let g = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * g, &[(g + g / 4, g / 8), (2 * g - g / 8, g / 4), (2 * g + g / 2, g / 8)],
+    );
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * g, &[(0, g + g / 8), (g + g / 2, g / 8)],
     );
 }
 
