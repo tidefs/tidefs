@@ -22496,13 +22496,34 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
-**Taken — session three, bind raw record framing to one body hash.**
-Test deriving the framing digest from the independently computed
-payload digest, exact header and footer. Change the unreleased
-object-store transcript in place; keep the version, magic, segment
-chain, endian encoding and post-barrier validation. Test both
-corruption fields, reject the prior record digest, and compare the
-ordinary mounted path on fresh carriers.
+**Not shipped — compose raw record framing from one body hash.** A
+private candidate on `7631a9e8e` bound independently recomputed payload
+digests to the exact header and footer under a separate framing domain.
+It kept both digest comparisons, fresh post-barrier readback, and the
+segment chain. The Rocq model checks that acceptance requires both digest
+matches; it does not prove BLAKE3 or Rust refinement. The independent Rust
+transcript test passed for Put, Delete, and Retire and rejected altered
+payload, header, footer, and the superseded record digest. A synced
+parent-format pool was refused before exposing a read-only mount. Both
+full Store suites had 1,365 passes and the same three known failures.
+
+Three rotating STRICT trials copied 26 × 4 MiB twice on fresh 256 MiB
+loop members with matched OpenZFS 2.4.1 on Linux `7.0.0-44-generic`.
+First-pass medians (parent, candidate, ZFS) were 0.545, 0.513, and
+0.268 s; refill medians were 0.944, 0.875, and 1.572 s; two-pass medians
+were 139.8, 149.2, and 113.3 MiB/s. Three additional alternating TideFS
+pairs measured 0.518→0.499 s first pass, 0.945→0.858 s refill, and
+141.6→153.4 MiB/s overall. First-pass spread remained above 5% in both
+rounds. Every STRICT run and a candidate Writeback run verified exact
+data and metadata after owner SIGKILL, read-write recovery, and a
+read-only reopen. ZFS used clean export and read-only import. No power
+cut or near-full gate ran.
+
+The repeat supports a 7–9% refill improvement, but the first copy still
+takes about twice as long as ZFS. Leave the format change off `master`:
+the measured gain does not justify invalidating existing development
+pools. Handoff `composed-frame-20261211/linux-composed-frame.tar.gz`,
+SHA-256 `aeb41e7e22447ecf786cc21e07cb1574b893c40507dd23dc7d1233db68799849`.
 
 **Not shipped — bounded parallel hashing for wide raw records.** The
 private candidate used existing Store workers to compute the same V2
