@@ -6874,10 +6874,12 @@ WRITE returned success. The fault and both pre-fsync owner cuts reopened
 the exact predecessor; acknowledged fsync reopened the exact successor.
 See the [mounted cut results](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#readback-and-publication-cuts).
 
-**Taken — snajpagent, one mounted ordinary append successor:** hold one
-same-Pool FUSE write outside the owner while its predecessor reserves the
-raw append position. Test exact redispatch and refusal after a failed
-predecessor. Keep product runtime and allocator changes out of this slice.
+**One mounted ordinary append successor, private:** a second FUSE WRITE
+waited outside the Pool owner while a guard read completed. It reached the
+shared worker at the next append position without a caller retry. A third
+write received `EAGAIN`; failure or interruption discarded the parked
+request before it could write. See the [Linux result](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#one-same-pool-successor).
+This does not make same-member writes parallel.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
