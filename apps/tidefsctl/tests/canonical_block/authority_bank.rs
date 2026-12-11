@@ -239,8 +239,77 @@ fn owned_stage_survives_first_post_link_identity_error() {
     retry_owned_stage(Some("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT"))
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and permission to mount a private ext4 tier"]
+fn owned_stage_does_not_hold_tier_writable_after_identity_error() {
+    exercise_stage_retry(Some("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT"), true)
+}
+
+struct SeparateTier(PathBuf);
+
+impl SeparateTier {
+    fn mount(f: &Fixture) -> Self {
+        assert_ne!(
+            fs::read_link("/proc/self/ns/mnt").unwrap(),
+            fs::read_link("/proc/1/ns/mnt").unwrap()
+        );
+        let image = f._dir.path().join("tier.img");
+        File::create_new(&image).unwrap().set_len(64 << 20).unwrap();
+        assert!(Command::new("mkfs.ext4")
+            .args(["-q", "-b", "4096", "-O", "verity"])
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("mount")
+            .args(["-o", "loop"])
+            .arg(&image)
+            .arg(&f.tier)
+            .status()
+            .unwrap()
+            .success());
+        let tier = Self(f.tier.clone());
+        fs::set_permissions(&tier.0, fs::Permissions::from_mode(0o700)).unwrap();
+        tier
+    }
+
+    fn remount(&self, read_only: bool) -> std::io::Result<()> {
+        let target = std::ffi::CString::new(self.0.as_os_str().as_encoded_bytes()).unwrap();
+        let flags = libc::MS_REMOUNT | if read_only { libc::MS_RDONLY } else { 0 };
+        // This is the root of the fixture's private loop mount, not a bind.
+        let rc = unsafe {
+            libc::mount(
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                flags,
+                std::ptr::null(),
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for SeparateTier {
+    fn drop(&mut self) {
+        let status = Command::new("umount").arg(&self.0).status().unwrap();
+        if !thread::panicking() {
+            assert!(status.success());
+        }
+    }
+}
+
 fn retry_owned_stage(fault: Option<&str>) {
+    exercise_stage_retry(fault, false)
+}
+
+fn exercise_stage_retry(fault: Option<&str>, remount: bool) {
     let (f, vol) = Fixture::with_slots(192, Some(2));
+    let tier = remount.then(|| SeparateTier::mount(&f));
     let stage = f.tier.join(".tidefs-bank-stage-1");
     let notice = f._dir.path().join("stage-sync-eio");
     let (mut srv, dev, fd) = f.attach_with(
@@ -278,6 +347,22 @@ fn retry_owned_stage(fault: Option<&str>) {
     }
     let cut = recycle("failed");
     assert_eq!(cut, captured + 2);
+    if let Some(tier) = &tier {
+        assert!(notice.exists() && stage.exists() && !one.exists());
+        tier.remount(true).expect("owned stage blocked read-only tier remount");
+        assert_eq!(
+            File::create_new(f.tier.join("readonly-probe"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EROFS)
+        );
+        let mut current = Page([0; 4096]);
+        fd.read_exact_at(&mut current.0, 0).unwrap();
+        assert_eq!(current.0, [0x22; 4096]);
+        fd.sync_data().unwrap();
+        tier.remount(false).unwrap();
+        eprintln!("separate ext4 tier remounted read-only and back on the original device");
+    }
     if fault.is_some() {
         assert!(notice.exists() && !one.exists());
         fs::write(&one, b"foreign destination").unwrap();
