@@ -32439,6 +32439,16 @@ named ublk. Retain the witness-error fence and do not claim space reuse
 or performance parity. Scope: `tidefs-block-kmod`, the ordinary handback
 fixture, and the publication model.
 
+**Taken — session b851, M3 mounted ext4 on ordinary native block:**
+Seed a journaled ext4 filesystem on an ordinary named raw Pool volume
+through ublk and export it. Use the same member through native block to
+replace and sync a file, cut QEMU without unmounting, then let a fresh
+ublk boot recover the inner journal. Require a clean `e2fsck`, exact
+files, and the still-open predecessor inode across the rename. Do not
+use the separate replayable member as the ordinary test. Reproduce
+and record the first real failure before choosing a carrier fix. Scope:
+`validation/ublk-to-native` and the ordinary native block write path.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
