@@ -1949,6 +1949,32 @@ Combined log SHA-256: `4771c1bee431367eef77e6bb6eceb77cf2dad2c8033930851debd9bc2
 These are singleton checks, not sustained near-full refill, physical
 power-loss, or performance qualification.
 
+### Four carriers on one shipped lookup build
+
+A clean default Nix install from `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
+passed these focused checks on Linux `7.0.0-44-generic`. Each used the
+same installed `tidefsctl` and a fresh test fixture.
+
+| Carrier | What the installed build did |
+| --- | --- |
+| Local FUSE | With a strict root import, tested hard-link identity, rename and unlink through a separate named mount. After export, a read-only named mount retained the surviving alias and exact bytes. Cold direct reads of a hole and of short materialized spans within one chunk and across two chunks completed during a held unrelated write. A same-file rewrite made the reader wait and return replacement bytes. Reopen matched bytes and sparse boundaries. |
+| Local ublk and mixed FUSE/ublk | Standalone and mounted kernel queue-shape refusals removed the disk before START; a valid attachment then synced and reopened exact bytes. With both carriers open, the oversized-release and scrub-pinned cases reduced the live object counts by 12 each. After separate whole-VM cuts, fresh owners verified live and snapshot data and exported. |
+| Clustered FUSE | With only one of three voters alive, Linux refused read, write, `fsync` and `fdatasync`. After cuts, a fresh owner read exact data and committed the grant return. A separate warm edit run withheld the second durable reply on the same connection; the replacement recovered the committed edits and returned authority. |
+| Clustered ublk over RXE | Two cold runs with fresh media cut all three voter kernels. Each run refused a lone voter, recovered 1,024 written blocks exactly, and returned the grant at committed index 1,034. Each read saw 32,768 RoCEv2 packets from the source and 2,048 in the reverse direction. In a separate two-block run, eight all-zero requests opened no remote source and caused no RXE packets. A retired source refused cold data, the sink drained and returned its grant, and a replacement writer verified exact data. |
+
+The 1,024-block cold reads took 164.844 s and 153.576 s. Neither
+reproduced the previously reported read `EIO`; two clean runs do not
+explain or close it. The VMs shared one physical host. These checks do
+not establish physical power-loss behavior, sustained near-full refill,
+performance acceptance, or a supported mode.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `6ff2a43a93b1f855732ba23f684f6406d1393521206cb8f3b6721f224efc0c1c` |
+| Default install | `2bb1a1a1c1ea6c3755410d2340fb6f0b6f230d3b6cf8a9974836b59ecf36d575` |
+| Local runs | `141982bb09fc48af3066ec813b92c27668716c9cf98c03edc6b225938820f312` |
+| Clustered runs | `d65096cedf2131fe78252a88a578c890a2142e21c27572239f1412c4e8b3d219` |
+
 ### Installed filesystem quota and nonvoting block learner
 
 The default Nix install from `3034212aba40967e2edc74b302cfe4c29c922bef`
