@@ -2449,17 +2449,20 @@ impl DerefMut for PoolDatasetOwner {
 pub type LocalFileSystem = PoolDatasetOwner;
 
 struct OpenFileRead {
-    dataset: [u8; 16],
-    inode: InodeId,
-    handle: u64,
-    generation: u64,
     record: InodeRecord,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
 }
 
+#[derive(Clone)]
+struct OpenReadView {
+    dataset: [u8; 16],
+    bindings: [Option<(u64, u64)>; 2],
+    read: Arc<OpenFileRead>,
+}
+
 const OPEN_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
-type OpenReadViews = [Option<Arc<OpenFileRead>>; OPEN_READ_VIEWS];
+type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
@@ -2763,10 +2766,19 @@ impl SharedPoolDatasetOwner {
         }
         let owner = self.borrow();
         {
-            let views = self.open_file_reads.lock().unwrap();
-            let selected = views.iter().flatten().filter(|view| view.dataset == self.dataset);
-            if views.iter().all(Option::is_some) || selected.clone().any(|view| view.inode == inode)
-                || selected.count() >= OPEN_READ_VIEWS_PER_DATASET {
+            let mut views = self.open_file_reads.lock().unwrap();
+            if let Some(view) = views.iter_mut().flatten().find(|view| {
+                view.dataset == self.dataset && view.read.record.inode_id == inode
+            }) {
+                if !view.bindings.iter().flatten().any(|&(id, _)| id == handle) {
+                    if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_none()) {
+                        *binding = Some((handle, generation));
+                    }
+                }
+                return;
+            }
+            if views.iter().all(Option::is_some) || views.iter().flatten()
+                .filter(|view| view.dataset == self.dataset).count() >= OPEN_READ_VIEWS_PER_DATASET {
                 return;
             }
         }
@@ -2778,23 +2790,25 @@ impl SharedPoolDatasetOwner {
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
         let slot = views.iter_mut().find(|view| view.is_none()).expect("reserved read view capacity");
-        *slot = Some(Arc::new(OpenFileRead {
+        *slot = Some(OpenReadView {
             dataset: self.dataset,
-            inode,
-            handle,
-            generation,
-            record,
-            source: Arc::new(source),
-        }));
+            bindings: [Some((handle, generation)), None],
+            read: Arc::new(OpenFileRead { record, source: Arc::new(source) }),
+        });
     }
 
     fn discard_open_read(&self, handle: u64) {
         if self.attached {
             let mut views = self.open_file_reads.lock().unwrap();
-            if let Some(slot) = views.iter_mut().find(|view| {
-                view.as_ref().is_some_and(|view| view.dataset == self.dataset && view.handle == handle)
-            }) {
-                *slot = None;
+            for slot in views.iter_mut() {
+                let Some(view) = slot.as_mut().filter(|view| view.dataset == self.dataset) else { continue; };
+                if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_some_and(|(id, _)| id == handle)) {
+                    *binding = None;
+                    if view.bindings.iter().all(Option::is_none) {
+                        *slot = None;
+                    }
+                    break;
+                }
             }
         }
     }
@@ -2813,14 +2827,14 @@ impl SharedPoolDatasetOwner {
         let (view, reader) = {
             let views = self.open_file_reads.lock().unwrap();
             let Some(view) = views.iter().flatten().find(|view| {
-                view.dataset == self.dataset && view.inode == inode && view.handle == handle
-                    && view.generation == generation
+                view.dataset == self.dataset && view.read.record.inode_id == inode
+                    && view.bindings.contains(&Some((handle, generation)))
             }) else {
                 return Ok(None);
             };
             // Withdrawal serializes with admission, not with disk reads.
-            let Some(reader) = view.source.pin() else { return Ok(None); };
-            (Arc::clone(view), reader)
+            let Some(reader) = view.read.source.pin() else { return Ok(None); };
+            (Arc::clone(&view.read), reader)
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
         let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, inode, &view.record, offset, len)? else {
@@ -21272,7 +21286,12 @@ mod orphan_index_integration_tests {
         child.publish_open_read(inode, 9, 1);
         assert!(child.open_file_reads.lock().unwrap().iter().any(Option::is_some));
         child.publish_open_read(inode, 10, 1);
+        child.publish_open_read(inode, 11, 1);
         assert_eq!(child.open_file_reads.lock().unwrap().iter().flatten().count(), 1);
+        assert!(child.read_open_range(inode, 11, 1, 0, len).unwrap().is_none());
+        assert!(child.read_open_range(inode, 10, 2, 0, len).unwrap().is_none());
+        child.discard_open_read(9);
+        assert!(child.read_open_range(inode, 9, 1, 0, len).unwrap().is_none());
         let planning = primary
             .try_borrow_mut().unwrap()
             .idle_reclaim_slice(16, 1, Duration::MAX)
@@ -21280,7 +21299,7 @@ mod orphan_index_integration_tests {
         assert!(planning.preparing);
         for offset in [0, len] {
             assert_eq!(
-                child.read_open_range(inode, 9, 1, offset as u64, len).unwrap().unwrap(),
+                child.read_open_range(inode, 10, 1, offset as u64, len).unwrap().unwrap(),
                 &bytes[offset..offset + len],
             );
         }

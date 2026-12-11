@@ -72,6 +72,12 @@ read across two chunks with the same bound. `--short-read eof` checks a
 128 KiB request that returns exactly 64 KiB; `--short-read tiny-eof
 --expect-wait` checks that a 32 KiB reply still uses the guarded path.
 
+Run `child --nonzero-offset --second-handle keep-first --require-overlap`
+to read through a second direct handle to the same inode during the writer's
+barrier. Use `--second-handle close-first` to close the first handle before
+the barrier. With `--replace-child-before-write --expect-wait`, the second
+handle must wait and return only the replacement bytes.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add

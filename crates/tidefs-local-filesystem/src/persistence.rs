@@ -2478,12 +2478,12 @@ mod prior_manifest_tests {
                 .flatten()
                 .next()
                 .expect("attached detached view");
-            assert_eq!(view.record, old_inode);
+            assert_eq!(view.read.record, old_inode);
             // Admit under the same lock as read_open_range, but defer the
             // receipt and payload lookups until after root selection.
             (
-                view.source.pin().expect("pin old raw generation"),
-                view.record.clone(),
+                view.read.source.pin().expect("pin old raw generation"),
+                view.read.record.clone(),
             )
         };
         let has_view = || {
@@ -2669,6 +2669,7 @@ mod prior_manifest_tests {
                     .flatten()
                     .next()
                     .unwrap()
+                    .read
                     .record,
                 new_inode
             );

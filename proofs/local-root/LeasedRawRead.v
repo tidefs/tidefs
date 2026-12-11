@@ -119,6 +119,26 @@ Proof.
   split; [lia|]. apply short_read_touches_at_most_two_chunks with (width := requested); lia.
 Qed.
 
+(* Bindings pair a handle with its exact live generation. Only releasing
+   the last binding removes the view; withdrawal removes every binding. *)
+Definition live_read_handle := (nat * nat)%type.
+
+Definition close_read_handle (handle : nat) (bindings : list live_read_handle) :=
+  filter (fun binding => negb (Nat.eqb (fst binding) handle)) bindings.
+
+Theorem close_read_handle_preserves_other_binding handle other generation bindings :
+  other <> handle ->
+  In (other, generation) bindings ->
+  In (other, generation) (close_read_handle handle bindings).
+Proof.
+  intros Different Live. apply filter_In. split; [exact Live|].
+  simpl. now rewrite (proj2 (Nat.eqb_neq _ _) Different).
+Qed.
+
+Theorem close_read_handle_removes_all_generations handle generation bindings :
+  ~ In (handle, generation) (close_read_handle handle bindings).
+Proof. intro H. apply filter_In in H as [_ H]. now simpl in H; rewrite Nat.eqb_refl in H. Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)
