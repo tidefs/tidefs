@@ -15644,6 +15644,50 @@ impl Pool {
         })
     }
 
+    /// Strictly reread one staged replacement on the same raw Pool owner.
+    /// Check the exact indexed receipt on both sides of the payload read.
+    /// Never search history or retry an issued transfer. This does not
+    /// validate filesystem semantics.
+    pub fn reread_raw_replacement(
+        &self,
+        expected: &PlacementReceipt,
+        birth: RawReceiptIdentity,
+    ) -> Result<Option<Vec<u8>>> {
+        if !self.visit_raw_replacement_records(std::iter::once(expected.object_key), |_, current| current == birth)
+            || birth.payload.payload_len != expected.payload_len
+            || birth.payload.payload_len > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
+            || birth.receipt.payload_len > 4096
+        {
+            return Ok(None);
+        }
+        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
+        let accounting = device.read_accounting();
+        let read = |location| {
+            accounting.observe(self.raw_primary_store().read_raw_plain_frame_once(location))
+        };
+        let Some(first) = read(birth.receipt)? else { return Ok(None); };
+        let receipt = decode_strict_receipt(&first, expected.object_key)?;
+        if &receipt != expected {
+            return Ok(None);
+        }
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        if receipt.policy != self.properties.redundancy_policy
+            || receipt.epoch > self.placement_epoch
+            || receipt.generation > self.reserved_placement_receipt_generation_through
+            || target.device_guid != birth.member
+        {
+            return Ok(None);
+        }
+        let Some(payload) = read(birth.payload)? else { return Ok(None); };
+        verify_detached_payload(&payload, &receipt)?;
+        if read(birth.receipt)?.as_ref() != Some(&first) {
+            return Err(StoreError::InvalidOptions {
+                reason: "staged placement receipt changed during final read",
+            });
+        }
+        Ok(Some(payload))
+    }
+
     /// Visit each indexed pair in a bounded serial replacement batch under
     /// the same owner. No media read. A false result invalidates the entire
     /// observation; the caller must separately verify signed content.
