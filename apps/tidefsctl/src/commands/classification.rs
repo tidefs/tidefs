@@ -577,6 +577,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "attach a read-only clustered volume with quorum authority and RDMA payloads",
     },
+    #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "block recover-reader-return",
+        class: CommandClass::DevelopmentDiagnostic,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "recover one exact drained peer reader grant on the RAM prototype",
+    },
     #[cfg(all(feature = "block-volume", feature = "cluster", target_os = "linux", target_endian = "little"))]
     CommandSurface {
         path: "block cluster-guest",
