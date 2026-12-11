@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Direct I/O to two canonical block carriers sharing one quota-backed tier."""
 import contextlib
+import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
 import fcntl
@@ -21,7 +22,9 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
-GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal']
+GROWTH_STALE = sys.argv[4:] == ['growth-retry-stale']
+GROWTH_RETRY = sys.argv[4:] == ['growth-retry'] or GROWTH_STALE
+GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal'] or GROWTH_RETRY
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
@@ -212,7 +215,6 @@ def installed(volume, disk, value, old=None):
 def assert_pack_reads(p, disk, value, offset=0):
     # A name alone precedes verified readback. The worker's own verification
     # can open the file once; observe repeated opens through direct reads.
-    import ctypes
     api = ctypes.CDLL(None, use_errno=True)
     watch = api.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
     assert watch >= 0
@@ -235,10 +237,40 @@ def assert_pack_reads(p, disk, value, offset=0):
         os.close(watch)
 
 
+@contextlib.contextmanager
+def pack_open_count(path):
+    api = ctypes.CDLL(None, use_errno=True)
+    watch = api.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    assert watch >= 0
+    try:
+        # Alternate IN_OPEN and IN_CLOSE_NOWRITE to prevent open events
+        # from coalescing. A file watch carries no name in its records.
+        assert api.inotify_add_watch(watch, os.fsencode(path), 0x20 | 0x10) >= 0
+        opens = 0
+
+        def count():
+            nonlocal opens
+            while True:
+                try:
+                    events = os.read(watch, 4096)
+                except BlockingIOError:
+                    return opens
+                assert len(events) % 16 == 0
+                for i in range(0, len(events), 16):
+                    mask = int.from_bytes(events[i+4:i+8], sys.byteorder)
+                    assert not mask & (0x4000 | 0x8000), 'pack watch overflowed or was lost'
+                    opens += mask == 0x20
+
+        yield count
+    finally:
+        os.close(watch)
+
+
 def growth_refusal(left, right):
     gate = ROOT / 'edquot'
     gate.mkdir()
     tail = 2 * BLOCK
+    tail_value = 0x78
     with left.attached('growth', follow=True, gate=gate) as (a, alog), \
             right.attached('growth', follow=True) as (b, blog):
         head = installed(left, a, 0x21)
@@ -248,21 +280,36 @@ def growth_refusal(left, right):
         seq = left.diskseq, right.diskseq
         assert (quota(21), quota(22)) == (4 * BLOCK, 4 * BLOCK)
         write(a, 0x78, tail)
-        try:
-            until((gate / 'refused').exists, alog.read_text)
-            assert left.packs() == {head} and quota(21) == 4 * BLOCK
-            exact(a, 0x78, tail)
-        finally:
-            (gate / 'release').touch()
-
         def retry_refused():
             assert left.packs() == {head}, 'quota refusal withdrew the verified growth prefix'
             return (gate / 'retry-refused').exists()
 
+        try:
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {head} and quota(21) == 4 * BLOCK
+            exact(a, tail_value, tail)
+            if GROWTH_RETRY:
+                # The worker has verified the prefix and is stopped in the
+                # first failed allocation. Do not send reads of the head
+                # until the second refusal; any open is from the worker.
+                with pack_open_count(head) as opens:
+                    (gate / 'release').touch()
+                    until(retry_refused, alog.read_text)
+                    rereads = opens()
+                    print(f'same-root quota retry: {rereads} prefix opens', flush=True)
+                    assert rereads == 0, 'same-root retry reopened the verified prefix'
+                    if GROWTH_STALE:
+                        tail_value = 0x63
+                        write(a, tail_value, tail)
+                        until(opens, lambda: 'new root did not reverify the old prefix')
+                        print('new root reverified the prefix before retrying', flush=True)
+        finally:
+            (gate / 'release').touch()
+
         until(retry_refused, alog.read_text)
         assert head.stat().st_ino == head_inode and quota(21) == 4 * BLOCK
         assert_pack_reads(head, a, 0x21)
-        exact(a, 0x78, tail)
+        exact(a, tail_value, tail)
         assert_pack_reads(sibling, b, 0x32)
         assert sibling.stat().st_ino == sibling_inode and quota(22) == 4 * BLOCK
         # Make room without another member write or attachment. The old
@@ -275,7 +322,7 @@ def growth_refusal(left, right):
 
         (new,) = until(extended, alog.read_text)
         assert new.stat().st_size == 3 * BLOCK
-        assert_pack_reads(new, a, 0x78, tail)
+        assert_pack_reads(new, a, tail_value, tail)
         assert_pack_reads(head, a, 0x21)
         assert_pack_reads(sibling, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq
@@ -285,7 +332,7 @@ def growth_refusal(left, right):
     with left.attached('growth-reopen', readonly=True) as (a, _):
         exact(a, 0x21)
         exact(a, 0, BLOCK)
-        exact(a, 0x78, tail)
+        exact(a, tail_value, tail)
     with right.attached('growth-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
     print(alog.read_text(), blog.read_text(), sep='', end='', flush=True)
