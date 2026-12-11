@@ -23161,6 +23161,19 @@ shorter than on copy one. Keep this trial off `master`. A mounted claim
 needs separately funded body placement and ordered publication before it
 acknowledges bytes. Keep exact inode, ACL and xattr checks on the copy gate.
 
+In a later 256 MiB Writeback trial, the planner found room in detached
+body gaps for all 11 frames. The ordered range had 6,817 bytes above
+reserve. Twelve receipts left only 901 bytes, but 11 references needed
+1,056 bytes before the content parent or signed root. The batch refused
+before I/O, at the same frontier. At the earlier epoch-5 cut, the largest
+body gap was only 73,580 bytes for a 131,340-byte framed leaf. The private
+range link excludes the old append window and needs the full reserve in
+its new range; the detached gaps at these cuts cannot fund it.
+[MountedHandoffPlacement.v](../proofs/local-root/MountedHandoffPlacement.v)
+checks the geometry and receipt arithmetic, not the allocator or replay.
+One placement must fund bodies, ordered publication, and a later checkpoint
+without counting any range twice. No runtime change landed.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
