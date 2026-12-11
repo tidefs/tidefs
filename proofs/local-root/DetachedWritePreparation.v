@@ -579,6 +579,21 @@ Proof.
   now rewrite C, B, Bool.andb_false_r.
 Qed.
 
+(* The per-chunk encoder may omit all patches which do not cover the
+   byte it is computing. Folding the remaining patches is equivalent. *)
+Theorem bounded_overlay_projection base patches offset :
+  overlay_buffered_growth base patches offset =
+  overlay_buffered_growth base
+    (filter (fun '(start, stop, _) => (start <=? offset) && (offset <? stop)) patches) offset.
+Proof.
+  revert base. induction patches as [|[[start stop] patch] rest IH]; simpl; auto.
+  intros base. destruct ((start <=? offset) && (offset <? stop)) eqn:Hit; simpl.
+  - apply IH.
+  - rewrite (IH (overwrite_range_byte start stop base patch)).
+    apply bounded_growth_overlays_agree.
+    now unfold overwrite_range_byte; rewrite Hit.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

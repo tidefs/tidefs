@@ -11480,14 +11480,12 @@ impl PoolDatasetOwner {
         }
         let grain_bytes = u64::from(grain);
         let charge = |index: u64| (next - index * grain_bytes).min(grain_bytes);
-        let mut pair = extents();
-        let indices = match pair.len() {
-            1 => {
-                let (start, len) = pair.next()?;
-                partial_chunk_crossing(grain, eof, next, start, len).map(|left| (left, left + 1))
-            }
-            2 => partial_separate_chunks(grain, eof, next, pair.next()?, pair.next()?),
-            _ => None,
+        let mut patches = extents();
+        let indices = if patches.len() == 1 {
+            let (start, len) = patches.next()?;
+            partial_chunk_crossing(grain, eof, next, start, len).map(|left| (left, left + 1))
+        } else {
+            partial_separate_chunks(grain, eof, next, patches)
         };
         if let Some((left, right)) = indices {
             return Some((left, Some(right), charge(left) + charge(right)));
