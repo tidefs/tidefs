@@ -634,6 +634,16 @@ Proof.
   rewrite Empty. simpl. apply Nat.ltb_ge in Eof. now rewrite Eof.
 Qed.
 
+(* An earlier replacement cannot affect any byte of the captured tail. *)
+Theorem earlier_replacement_preserves_tail_seed prior patch start stop tail offset :
+  stop <= tail -> tail <= offset ->
+  overwrite_range_byte start stop prior patch offset = prior offset.
+Proof.
+  intros End Tail. unfold overwrite_range_byte.
+  assert ((offset <? stop) = false) as E by (apply Nat.ltb_ge; lia).
+  now rewrite E, Bool.andb_false_r.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.
