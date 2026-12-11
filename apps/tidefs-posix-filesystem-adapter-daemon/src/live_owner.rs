@@ -30,7 +30,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
-    StandaloneExportRequest,
+    AttachedUblkError, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -2197,26 +2197,21 @@ fn block_attach(
     if let Some(join) = disconnect_join {
         let _ = join.join();
     }
-    let completion = result.as_ref().map(|_| ()).map_err(|error| {
-        format!(
-            "block export failed for {}/{}: {error}",
-            manifest.pool_name, volume
-        )
-    });
-    clear_block_export(
-        block_export,
-        volume,
-        &export_shutdown,
-        Some(completion.clone()),
-    );
-
-    match completion {
-        Ok(()) => LivePoolAdminResponse::ok_text(format!(
+    let (completion, response) = match result {
+        Ok(_) => (Some(Ok(())), LivePoolAdminResponse::ok_text(format!(
             "block export stopped: {}/{}",
             manifest.pool_name, volume
+        ))),
+        Err(AttachedUblkError::QueueShapeRefused(error)) => (None, LivePoolAdminResponse::error(
+            1, format!("block attach for {}/{}: {error}", manifest.pool_name, volume),
         )),
-        Err(error) => LivePoolAdminResponse::error(1, error),
-    }
+        Err(AttachedUblkError::Carrier(error)) => {
+            let message = format!("block export failed for {}/{}: {error}", manifest.pool_name, volume);
+            (Some(Err(message.clone())), LivePoolAdminResponse::error(1, message))
+        }
+    };
+    clear_block_export(block_export, volume, &export_shutdown, completion);
+    response
 }
 
 #[cfg(feature = "block-volume")]

@@ -172,7 +172,17 @@ pub struct UblkDataQueueIoLoopReport {
     pub(crate) started_export_admission_artifact_written: bool,
 }
 
+fn queue_shape_refusal((q, d): (u16, u16), (aq, ad): (u16, u16)) -> String {
+    format!("requested {q} queues of depth {d}, kernel granted {aq} queues of depth {ad}; refusing to start")
+}
+
 impl UblkDataQueueIoLoopReport {
+    fn require_clean_close(self, read_only: bool) -> Result<Self, AppError> {
+        self.clean_close_result(read_only)
+            .map_err(|error| AppError::new(format!("unclean ublk close: {error}")))?;
+        Ok(self)
+    }
+
     fn clean_close_result(&self, read_only: bool) -> Result<(), String> {
         let mut failures = Vec::new();
 
@@ -185,8 +195,8 @@ impl UblkDataQueueIoLoopReport {
         if self.io_loop_failure_class != UblkDataQueueIoLoopFailureClass::None {
             failures.push(match self.io_loop_failure_class {
                 UblkDataQueueIoLoopFailureClass::QueueShapeMismatch {
-                    requested: (q, d), granted: (aq, ad),
-                } => format!("requested {q} queues of depth {d}, kernel granted {aq} queues of depth {ad}; refusing to start"),
+                    requested, granted,
+                } => queue_shape_refusal(requested, granted),
                 other => format!("I/O loop failed with class {}", other.as_str()),
             });
         }
@@ -329,7 +339,8 @@ pub(crate) use data_queue_io_loop::inspect_read_only_image;
 pub(crate) use data_queue_io_loop::run_delegated_ublk_device;
 pub use data_queue_io_loop::{
     run_attached_ublk_device, run_canonical_ublk_device, run_standalone_ublk_device,
-    run_ublk_data_queue_io_loop_boundary, run_ublk_live_device, PoolUblkDisk, PublishUblkDisk,
+    run_ublk_data_queue_io_loop_boundary, run_ublk_live_device, AttachedUblkError, PoolUblkDisk,
+    PublishUblkDisk,
     StandaloneExportRequest,
 };
 pub use data_queue_open::run_ublk_data_queue_open_boundary;

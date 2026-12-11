@@ -323,7 +323,8 @@ pub fn run_ublk_live_device(
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
-    )
+    )?
+    .require_clean_close(backend.is_read_only())
 }
 
 /// Serve a canonical member on a new disk; reopen it from media after owner loss.
@@ -346,7 +347,16 @@ pub fn run_canonical_ublk_device(
         1,
         queue_depth,
         drain_deadline_secs,
-    )
+    )?
+    .require_clean_close(backend.is_read_only())
+}
+
+/// Failure to attach, distinguished by whether the Pool owes a carrier drain.
+pub enum AttachedUblkError {
+    /// Linux granted a different geometry, and the fresh disk was removed before starting.
+    QueueShapeRefused(AppError),
+    /// A carrier failed, or startup did not prove that the slot was safely removed.
+    Carrier(AppError),
 }
 
 /// A named volume attached to an existing owner has no same-disk recovery route.
@@ -360,8 +370,8 @@ pub fn run_attached_ublk_device(
     queue_depth: u16,
     drain_deadline_secs: u64,
     serving: &mut dyn FnMut(u32),
-) -> Result<UblkDataQueueIoLoopReport, AppError> {
-    run_serving_ublk_device(
+) -> Result<UblkDataQueueIoLoopReport, AttachedUblkError> {
+    let report = run_serving_ublk_device(
         None,
         true,
         backend,
@@ -375,6 +385,21 @@ pub fn run_attached_ublk_device(
         queue_depth,
         drain_deadline_secs,
     )
+    .map_err(AttachedUblkError::Carrier)?;
+    if report.ublk_device_pair_created
+        && !report.start_dev_uring_cmd_completed
+        && report.ublk_device_pair_deleted
+    {
+        // A shape mismatch bypasses SET_PARAMS and START entirely.
+        if let UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =
+            report.io_loop_failure_class
+        {
+            return Err(AttachedUblkError::QueueShapeRefused(AppError::new(
+                queue_shape_refusal(requested, granted),
+            )));
+        }
+    }
+    report.require_clean_close(backend.is_read_only()).map_err(AttachedUblkError::Carrier)
 }
 
 pub fn run_standalone_ublk_device<'a>(
@@ -401,7 +426,8 @@ pub fn run_standalone_ublk_device<'a>(
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
-    )
+    )?
+    .require_clean_close(backend.is_read_only())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -424,7 +450,7 @@ fn run_serving_ublk_device<'a>(
         Some(PoolUblkDisk::Publish(publish)) => (None, Some(publish)),
         None => (None, None),
     };
-    let report = run_ublk_data_queue_io_loop_impl(
+    run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
             ready: None,
@@ -444,11 +470,7 @@ fn run_serving_ublk_device<'a>(
             queue_depth,
             drain_deadline_secs,
         },
-    )?;
-    report
-        .clean_close_result(backend.is_read_only())
-        .map_err(|error| AppError::new(format!("unclean ublk close: {error}")))?;
-    Ok(report)
+    )
 }
 
 /// Serve a fresh delegated disk; a successful close requires no retained Linux openers.
