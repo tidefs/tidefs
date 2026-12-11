@@ -1676,11 +1676,31 @@ sources in `b021804a9ae5` on Linux `7.0.0-44-generic`. It requests raw CLI
 units and checks 49,152 verified bytes. Release CLI SHA-256:
 `a71f7af2477aa1de5b552735a4cf1e99e05bbc775ac787bbe4bbb3ffee682d6e`.
 
-**Taken — live-packs delivery agent, an interrupted ublk data-queue poll.**
-Attribute the read failure while S3 verification runs. Test whether a
-live Linux data-queue wait interrupted without a completion can drain
-real CQEs and continue on the same descriptor. No change to write or
-selector barriers, mirror dispatch, or request replay.
+**An interrupted Linux ublk wait no longer tears down the live queue.**
+Kernel tracing found `io_uring_enter` returning `EINTR` on the serving
+thread before the traced read-only-tier reproducer returned `EIO` on the
+original block descriptor. A separate regression uses a caught signal
+without ptrace and reproduces the same failure on the old release. The
+fixed loop drains actual CQEs after `EINTR`. The interruption still spends
+an attempt, but cannot count as a completed poll in a bounded idle probe.
+Other wait errors still stop the queue. `PollBudget` models and emits the
+classification used by the running loop; no write barrier changed.
+
+On Linux `7.0.0-44-generic`, the fixed release passed three observed kernel
+interruptions per run with both local-only follow and signed VersityGW
+`1.12.0`. The original direct descriptor stayed exact, accepted a synced
+replacement write, and used a new pack within the unchanged 16 KiB ext4
+project quota. An independent sibling kept its pack and attachment. Cold
+live and snapshot checks passed after owner `SIGKILL`, with the gateway
+stopped. The read-only tier and incomplete mirror controls also passed.
+This does not attribute the earlier untraced held-mirror read failure or
+qualify throughput.
+
+Optimized source `445f89021de1`; CLI SHA-256
+`2abf947e10cbf936a064ebcd8b6a86f1d78ece018719f04f3fae182dc47b818c`.
+Control and fixed log SHA-256:
+`0f1f00cb3dc12490d91c4019ab18536b4dee837a9c528c37bbf4597ef2b06d0e` and
+`cd246d3dc2fc656530f9bd81e4db6d965e62691bc9c03f69291c76db311125c1`.
 
 **Optional S3 mirror and local pack installation.** On isolated Linux
 ublk (`7.0.0-44-generic`), a signed loopback endpoint held the second full
