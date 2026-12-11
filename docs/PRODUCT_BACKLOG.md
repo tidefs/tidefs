@@ -32160,7 +32160,7 @@ member; ublk reopen still verified all 2,048 blocks of the seed.
 127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
 SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
 
-**Taken — session b851, M3 ordinary native singleton write handback:**
+**Landed — M3 ordinary native singleton write handback:**
 start with one aligned native write and a flush, then reopen the same
 exported Pool through named ublk. Reuse shared volume graph encoding and
 Store receipt publication rules; do not route native I/O to userspace.
@@ -32224,6 +32224,16 @@ The writer still accepts only one aligned write per clean takeover.
 Repeated writes against the selected successor, space reuse, full
 property and shape coverage, physical power loss and performance remain
 unverified.
+
+**Taken — session b851, M3 repeated ordinary native writes:** Keep the
+Linux whole-device claim and the same ordinary Store format. After an
+exactly verified publication, advance the in-memory writer baseline to
+the selected successor. Require several overwrites on one attachment,
+including a second write within the same span and one to another leaf.
+After a VM cut, all acknowledged bytes and old holes must survive through
+named ublk. Retain the witness-error fence and do not claim space reuse
+or performance parity. Scope: `tidefs-block-kmod`, the ordinary handback
+fixture, and the publication model.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
