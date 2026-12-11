@@ -133,3 +133,14 @@ Print Assumptions failed_root_requests_shutdown_even_without_unmount_option.
 Print Assumptions normal_unmount_respects_owner_lifetime.
 Print Assumptions failed_fuse_join_cannot_export.
 Print Assumptions failed_managed_fuse_close_stays_failed.
+
+(* On the managed path, a finished thread is not proof of unmount.
+   Check the visible mount identity before removing an attached carrier. *)
+Definition must_check_unmount thread_finished path_mounted :=
+  negb thread_finished || path_mounted.
+Theorem finished_but_attached_requires_unmount : must_check_unmount true true = true.
+Proof. reflexivity. Qed.
+Theorem finished_and_detached_needs_only_join : must_check_unmount true false = false.
+Proof. reflexivity. Qed.
+Print Assumptions finished_but_attached_requires_unmount.
+Print Assumptions finished_and_detached_needs_only_join.
