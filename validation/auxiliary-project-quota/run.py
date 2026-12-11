@@ -135,7 +135,7 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None, reuse_span_error=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -160,6 +160,9 @@ class Volume:
         if pack_trace is not None:
             args = ['strace', '-D', '-ff', '-qq', '-yy', '-s', '0', '-e', 'trace=pread64', '-o', pack_trace, *args]
         env = None
+        if reuse_span_error:
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'short-root.so'),
+                       TIDEFS_FAIL_PACK_SPAN=str(self.directory))
         if gate is not None:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-edquot.so'),
                        TIDEFS_TEST_EDQUOT_DIRECTORY=str(self.directory),
@@ -1629,7 +1632,11 @@ def unlink_refusal_detach(left, right):
 def follow_reuse(left, right):
     tail = 2 * BLOCK
     failure = None
-    with left.attached('reuse', follow=True) as (a, alog), \
+    trace = ROOT / 'reuse-preads' if os.environ.get('TIDEFS_TEST_TRACE_REUSE') == '1' else None
+    inject = os.environ.get('TIDEFS_TEST_REUSE_SPAN_ERROR') == '1'
+    control = os.environ.get('TIDEFS_TEST_SECTOR_REUSE') == '1'
+    assert not inject or (trace and not control)
+    with left.attached('reuse', follow=True, pack_trace=trace, reuse_span_error=inject) as (a, alog), \
             right.attached('reuse', follow=True) as (b, blog):
         before = pack_at(left, 0x21)
         assert_pack_reads(before, a, 0x21)
@@ -1644,6 +1651,9 @@ def follow_reuse(left, right):
                 byte = os.pread(f.fileno(), 1, at)
                 assert os.pwrite(f.fileno(), bytes([byte[0] ^ 1]), at) == 1
             exact(a, 0x21)
+        start = {}
+        if trace:
+            start = {p: p.stat().st_size for p in ROOT.glob(trace.name + '.*')}
         write(a, 0x78, tail)
         exact(a, 0x78, tail)
         exact(b, 0x32)
@@ -1680,6 +1690,24 @@ def follow_reuse(left, right):
         raise failure
     retired = 4 if DAMAGE else 3
     assert f' retired={retired} ' in report and ' quota_bypasses=0 error=None' in report, report
+    if trace:
+        calls = []
+        for path in ROOT.glob(trace.name + '.*'):
+            with path.open('rb') as f:
+                f.seek(start.get(path, 0))
+                lines = [line for line in f.read().decode().splitlines() if f'<{before}>' in line]
+            # The reuse worker checks the header in a separate call. The
+            # foreground begins at offset zero with a paired read instead.
+            if any(', 4096, 0) = 4096' in line for line in lines):
+                calls.extend(lines)
+        offsets = [(int(m[1]), int(m[2])) for line in calls
+                   if (m := re.search(r', (\d+), (\d+)\) = \d+$', line))]
+        expected = [(BLOCK, 0), (BLOCK, BLOCK), (BLOCK, 2 * BLOCK)] if control or inject else [
+            (BLOCK, 0), (2 * BLOCK, BLOCK)]
+        assert offsets == expected, calls
+        if inject:
+            assert 'injected pack span EIO' in report, report
+        print(f'reuse reads (length, offset): {offsets}', flush=True)
     if DAMAGE:
         assert re.search(r' fallbacks=[1-9]\d* ', report), report
     outcome = 'damaged pack rebuilt' if DAMAGE else 'unchanged inode kept and only one pack replaced'

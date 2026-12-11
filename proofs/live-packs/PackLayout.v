@@ -298,3 +298,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions admitted_marker_change_prevents_link.
 Print Assumptions unmarked_owner_check_is_compatible.
+
+(* Complete reuse still requires every row in each batch. A failed transfer
+   contributes only the results of fresh individual-sector verification. *)
+Definition reused_chunk (complete : bool) (batch sectors : list bool) :=
+  forallb id (if complete then batch else sectors).
+
+Theorem complete_reuse_chunk_checks_each_row batch sectors :
+  reused_chunk true batch sectors = true -> Forall (fun row => row = true) batch.
+Proof. unfold reused_chunk; simpl. rewrite forallb_forall, Forall_forall. auto. Qed.
+
+Theorem failed_reuse_chunk_cannot_supply_a_row batch sectors :
+  reused_chunk false batch sectors = true -> Forall (fun row => row = true) sectors.
+Proof. unfold reused_chunk; simpl. rewrite forallb_forall, Forall_forall. auto. Qed.
+
+Print Assumptions complete_reuse_chunk_checks_each_row.
+Print Assumptions failed_reuse_chunk_cannot_supply_a_row.

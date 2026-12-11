@@ -614,11 +614,24 @@ impl PackDirectory {
         if first.slot != 0 || count as usize != places.len() {
             return Err(Error::InvalidPack);
         }
-        for (i, p) in places.iter().enumerate() {
-            if !first.adjacent_at(p, i as u32) {
-                return Err(Error::InvalidPack);
+        if !places.iter().enumerate().all(|(i, p)| first.adjacent_at(p, i as u32)) {
+            return Err(Error::InvalidPack);
+        }
+        let mut batch = [0; PACK_READ_SPAN as usize * FRAME_BYTES];
+        for rows in places.chunks(PACK_READ_SPAN as usize) {
+            let bytes = &mut batch[..rows.len() * FRAME_BYTES];
+            if rows.len() > 1 && matches!(file.read_at(bytes, (u64::from(rows[0].slot) + 1) * BLOCK),
+                Ok(n) if n == bytes.len())
+            {
+                for (p, frame) in rows.iter().zip(bytes.chunks_exact(FRAME_BYTES)) {
+                    verify(&p.frame, frame)?;
+                }
+            } else {
+                // Discard a short or failed batch and verify the exact sectors.
+                for p in rows {
+                    Self::raw(&file, count, p)?;
+                }
             }
-            Self::raw(&file, count, p)?;
         }
         Ok(())
     }

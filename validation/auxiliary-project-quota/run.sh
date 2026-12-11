@@ -102,6 +102,10 @@ esac
 if [ "${3-}" = anonymous-stage ] || [ "${3-}" = quota-identity ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = live-quota-owner ]; then
     cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-stage-sync.so" "$here/hold-stage-sync.c" -ldl
 fi
+if [ "${TIDEFS_TEST_REUSE_SPAN_ERROR-}" = 1 ]; then
+    test "${3-}" = reuse
+    cc -Wall -Wextra -Werror -fPIC -shared -o "$root/short-root.so" "$here/../auxiliary-pack-zvol/short-root.c" -ldl
+fi
 if [ "$#" -eq 3 ]; then
     python3 -I "$here/run.py" "$1" "$root" "$dev" "$3"
 else
