@@ -24447,6 +24447,38 @@ window. Qualify those placements and the caller on the saturated mounts
 before shipping. Handoff: `linux-protected-maintenance-reconcile.tar.gz`,
 SHA-256 `aeab4663e5b853e0fc2cc295b6066e36d39c835d63c688227108fc7ad79a1ada`.
 
+**Not shipped — select the protected run from verified mounted cleanup.**
+An independent source build at `83f6647cb` with its checked-in lockfile
+matched the installed single-member control: 257,687,552 bytes and 61
+full files on copy one; 3,145,728 bytes and no full file on copy two in
+both FUSE profiles. Each second copy reported 72 `ENOSPC` errors, and
+neither proceeded to cold verification. The isolated file-grant recovery
+on this revision is not the ordinary-copy path. Handoff:
+`linux-83f6647cb-six-copy-control.tar.gz`, SHA-256
+`6772481b275bd2240b841d755ff157a932686bbcbe99f96e944ba75cbc954fae`.
+
+The private trial could split an aligned ordinary window to park its
+full recovery allowance. Before entering maintenance it required a
+verified retirement nomination and disjoint space to return even if
+that retirement did not commit. The interrupted cleanup loop test and
+40 raw checkpoint tests passed. The interval proof did not show that a
+usable placement or nomination exists on a near-full mount.
+
+Both fresh private mounts still stopped on copy two at 3,276,800 bytes,
+no whole file, and a metadata mismatch on `blob-001`. This private tree
+is not a same-revision comparison. On matched disposable images with a
+reserve selected offline, Strict refused the next direct write after
+2,228,224 synced bytes. Writeback acknowledged that write to 2,359,296
+bytes but refused its `fsync`. After killing the owner, cold read-only
+FUSE verified the exact 2,228,224-byte synced prefix, siblings, and guard
+for both profiles. Reserve bytes did not change; this did not exercise
+mounted maintenance entry. Do not ship this trial or treat the Writeback
+reply as a durable publication. The remaining repair must tie exact
+retirement to actual mounted progress without exhausting the next signed
+group or changing existing file metadata. Handoff:
+`linux-protected-maintenance-entry.tar.gz`, SHA-256
+`a7fcb3f292d5bacadb9914d1d9a7ca9c76673b306348c8d760d97bfec2b27a2e`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
