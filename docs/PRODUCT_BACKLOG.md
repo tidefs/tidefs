@@ -23217,6 +23217,20 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
+**Taken — session six, sector-sized updates to bounded standalone mirror selectors.**
+An installed `c435bf889` Linux KVM trace of 160 synced QD1 4 KiB ublk
+writes closed and reopened the entire volume exactly. Each member wrote
+one contiguous prepared prefix and three 80-byte updates in separate 4 KiB
+pages per commit. The trace's page rounding accounts for all 17,072 sectors:
+9,392 for the prefixes and 7,680 for the witness and two selectors. Neither
+trial timing nor an IOPS claim follows from the instrumented run. Trace
+SHA-256 `0c28668d61699f53e08a6d06975322072a5d2a44d555c6f1df19c94ee5943bd3`.
+Test aligned writes at the member's admitted direct-I/O geometry to those
+same three slots, with the same predecessor, barriers, readbacks and recovery
+rules. A failed submitted write must not retry buffered. Do not pack the live
+selectors into a shared failure unit. This does not claim changes to media
+layout, regular-file I/O, mounted publication, or singleton admission.
+
 **Not landed — reuse the bounded mirror prefix for prepared receipt readback.**
 On default Nix installs in Linux `7.0.0-44-generic` KVM, `23b2a0889` removed
 both separate prepared-receipt reads on each member before either selector
