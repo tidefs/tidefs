@@ -13173,6 +13173,11 @@ p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
 The reference did not meet the 5% allowance, so no paired TideFS timings
 were taken. This does not qualify new cache policy or change the runtime.
 
+**Taken — Pool cache delivery:** read the exact adjacent payload and
+receipt together under a raw singleton pin. Exercise eligible one-block
+and two-allocation reads on standalone named ublk; keep the established
+fallback and each record's verifier. No mounted or clustered change.
+
 The [allocation-size comparison](../validation/standalone-zvol-read/#compare-allocation-sizes)
 used the existing standalone ublk writer to create separate 4 KiB
 allocations or packed 64 KiB allocations. Separate allocations cut member
