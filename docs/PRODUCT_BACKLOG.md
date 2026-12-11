@@ -3994,11 +3994,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded attached FUSE direct-read manifest fetch (snajpagent):**
-use the existing off-owner manifest read for an attached file without a
-retained view, keeping strict receipt confirmation and dataset, inode,
-EOF and birth rechecks. Hold the member read and verify root sync and exact
-reopen on Linux.
+**Bounded attached FUSE direct-read manifest fetch:** on Linux, the root
+writer synced while the attached file's nonzero-offset `O_RDWR | O_DIRECT`
+read was held at the member manifest. The `0176c2c80` baseline and the
+128 KiB control waited. All three reopened exactly. Attached reads share
+the primary path's receipt confirmation and guarded dataset, inode, EOF
+and record-identity checks; publication order is unchanged.
 
 **Bounded primary FUSE direct-read manifest fetch:** on Linux, an attached
 writer synced while the primary file's manifest read was held on an
