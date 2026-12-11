@@ -23,12 +23,45 @@ use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
 
+// Experimental holder-side trace only. Buffer records and write them after
+// the FUSE session exits so a measurement cannot delay the next request.
+struct DirectoryTrace {
+    records: Vec<(&'static str, u64, i64, u128, u128)>,
+}
+
+impl DirectoryTrace {
+    fn from_env() -> Option<Self> {
+        (std::env::var_os("TIDEFS_TEST_DIRECTORY_TRACE").as_deref() == Some(OsStr::new("1")))
+            .then(|| Self { records: Vec::with_capacity(512) })
+    }
+
+    fn record(&mut self, phase: &'static str, fh: u64, offset: i64,
+              start: std::time::Instant, admitted: std::time::Instant) {
+        if self.records.len() < self.records.capacity() {
+            self.records.push((phase, fh, offset, (admitted - start).as_nanos(), admitted.elapsed().as_nanos()));
+        }
+    }
+}
+
+impl Drop for DirectoryTrace {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let mut out = io::BufWriter::new(io::stderr().lock());
+        for (phase, fh, offset, confirm, reply) in &self.records {
+            if writeln!(out, "directory-trace {phase} {fh} {offset} {confirm} {reply}").is_err() {
+                break;
+            }
+        }
+    }
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
     directories: DirectoryCaptures,
+    dir_trace: Option<DirectoryTrace>,
     last: u64,
     atomic_trunc: bool,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
@@ -446,8 +479,10 @@ impl Filesystem for Adapter<'_, '_> {
         let Some(fh) = self.last.checked_add(1) else {
             return reply.error(libc::EMFILE);
         };
+        let start = self.dir_trace.as_ref().map(|_| std::time::Instant::now());
         match self.confirmed(Observe::Directory) {
             Ok(FilesystemResult::Directory(rows)) => {
+                let confirmed = start.map(|_| std::time::Instant::now());
                 // A failed reply drops a tentative cell and rows without
                 // inserting a handle. Existing handles are untouched.
                 let (rows, weight, slot) = match self.directories.prepare(rows, self.queue.dataset_identity()) {
@@ -457,6 +492,9 @@ impl Filesystem for Adapter<'_, '_> {
                 self.last = fh;
                 if reply.try_opened(fh, 0).is_ok() {
                     self.directories.insert(fh, rows, weight, slot);
+                    if let (Some(trace), Some(start), Some(confirmed)) = (&mut self.dir_trace, start, confirmed) {
+                        trace.record("open", fh, 0, start, confirmed);
+                    }
                 }
             }
             _ => reply.error(libc::EIO),
@@ -468,10 +506,15 @@ impl Filesystem for Adapter<'_, '_> {
         }
         // An open handle preserves ordering and cookies, not authority to
         // respond from cached names after loss of the selected quorum view.
+        let start = self.dir_trace.as_ref().map(|_| std::time::Instant::now());
         if let Err(e) = self.barrier() {
             return reply.error(e);
         }
+        let confirmed = start.map(|_| std::time::Instant::now());
         super::canonical_mount::directory_page(&self.directories.handles[&fh], offset, reply);
+        if let (Some(trace), Some(start), Some(confirmed)) = (&mut self.dir_trace, start, confirmed) {
+            trace.record("read", fh, offset, start, confirmed);
+        }
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
         if node != ROOT || !self.directories.remove(fh) {
@@ -529,6 +572,7 @@ pub fn run_quorum_mount(
         ),
         handles: BTreeMap::new(),
         directories: DirectoryCaptures::default(),
+        dir_trace: DirectoryTrace::from_env(),
         last: 0,
         atomic_trunc: false,
         writes_need_remount: false,

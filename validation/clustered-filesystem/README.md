@@ -92,6 +92,47 @@ No xfstests rows or writes were timed.
 | Nine-run log | `a228eb6dfa9044ac4694c3630522c9b3911d22eea3567a83782f341895f6d07e` |
 | C consumer binary | `dd76b126e5d73af0e23f80707f4ce86a2a16dd0af701999e0940bad7fd745b6f` |
 
+### Attribute confirmation and reply time
+
+Build the experimental trace-enabled CLI and run this fixture as root
+on an isolated Linux guest. It uses the same warm consumer with the RAM
+policy enabled and runs the same binary with tracing off and on:
+
+```sh
+sudo sh validation/clustered-filesystem/directory-trace.sh CLI NEW_WORK_DIR
+```
+
+The holder stops each confirmation clock before local reply work and
+writes the bounded trace after unmount. The parser selects the 96 timed
+handles, excluding the anchor, warmups, and subsequent recovery checks.
+
+In both Linux `7.0.0-44-generic` trace runs, every timed handle fetched
+one page at offset zero and asked for another at offset 16 to establish
+end-of-directory. Both requests waited for fresh confirmation, as did
+the directory open.
+
+| Traced handler part | Run 1 median / p95 (ms) | Run 2 median / p95 (ms) |
+| --- | ---: | ---: |
+| Open confirmation | 1.659 / 1.817 | 1.564 / 1.715 |
+| First page confirmation | 1.612 / 3.944 | 1.538 / 3.676 |
+| End-of-directory confirmation | 1.594 / 1.719 | 1.471 / 1.637 |
+| Sum of confirmations per handle | 4.883 / 7.326 | 4.607 / 6.999 |
+| Sum of local work and replies per handle | 0.078 / 0.115 | 0.074 / 0.101 |
+
+Confirmation accounted for 98.4% of traced handler time in both runs.
+It includes the holder's full observation call; the trace does not
+separate transport, voter work, or response verification. It also does
+not account for time outside those handlers. End-to-end p95 was
+9.512/9.523 ms with tracing off/on in the first pair and 9.129/9.178 ms
+in the second. Both pairs passed exact enumeration, minority refusal,
+all-voter restart, and authenticated writer handback.
+
+| Trace artifact | SHA-256 |
+| --- | --- |
+| Experimental trace CLI | `7e26738acb394d0e1e5a9bf9e6a1471ea791fabe250a8f6182f54331216cc0b3` |
+| First pair log | `9b557580a79c82e68c1f87586a80fde04fd0ba9e7bccd32a633f35ab0edf6019` |
+| Second pair log | `f2e72404860f05c59dbf58005a032a94d61a01ef0ae7125ee2befff32da5e082` |
+
 ## Run the seed fixture
 
 Run in an authorized Linux test guest with `/dev/fuse`, the cluster-enabled
