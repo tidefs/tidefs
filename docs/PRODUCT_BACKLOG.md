@@ -902,6 +902,13 @@ result, not a physical power-loss or throughput qualification. CLI SHA-256:
 Receipt repair log SHA-256:
 `41bf9164d0dd66dd956333ed2c7f29007143bf8b6cdf30e7081a5ddee5c52098`.
 
+**Taken — live-packs delivery agent, clean ordinary ublk receipt custody.**
+Exercise a clean flush on an ordinary standalone raw singleton after a
+previously confirmed receipt selector is erased under the live owner.
+Check refusal, preservation of the surviving choice, fencing, and exact
+cold live and snapshot recovery. Keep dirty publication and cold repair
+semantics, media layout, and the existing barriers.
+
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
 and rechecks the full predecessor pair before selecting a successor.
