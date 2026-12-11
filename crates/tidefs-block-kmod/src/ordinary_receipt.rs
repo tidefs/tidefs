@@ -177,7 +177,7 @@ pub(super) fn check(
         reserved: admitted.reserved,
     };
     let volume = admitted.volume;
-    let extents = super::ordinary_volume::inspect(&authority, &volume)?;
+    let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume)?;
     pr_info!(
         "ordinary named volume map verified: generation={} bytes={} extents={}\n",
         volume.generation,
@@ -202,7 +202,14 @@ pub(super) fn check(
         index: admitted.index,
         reserved: admitted.reserved,
     });
-    Ok((Verified { volume, extents }, base))
+    Ok((
+        Verified {
+            volume,
+            extents,
+            usage,
+        },
+        base,
+    ))
 }
 
 #[inline(never)]

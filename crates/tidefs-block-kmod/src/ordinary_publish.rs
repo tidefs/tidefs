@@ -11,7 +11,11 @@ use super::{
     volume_map_wire::Reference,
     Member,
 };
-use kernel::{error::code, prelude::*};
+use kernel::{
+    error::code,
+    prelude::*,
+    rbtree::{RBTree, RBTreeNode},
+};
 
 pub(super) struct Frame<'a> {
     pub(super) at: u64,
@@ -192,12 +196,12 @@ pub(super) fn write_copy(
 use super::{
     blake3,
     ordinary_receipt::WriteBase,
-    ordinary_volume::{Objects, MAX_RECORDS},
+    ordinary_volume::{Index, Object, Objects, Verified, MAX_RECORDS},
     ordinary_write_graph::{overwrite, NewObject},
     pool_root_wire::{self, Dataset},
     raw_receipt_wire::{ReceiptBirth, WITNESS},
     raw_span_wire,
-    volume_root_wire::{Volume, BLOCK},
+    volume_root_wire::BLOCK,
 };
 
 fn zero_tail(member: &Member, at: u64) -> Result<()> {
@@ -218,14 +222,15 @@ fn at_least_credit(base: &WriteBase, at: u64, end: u64) -> bool {
             )
 }
 
-/// One reserved native overwrite per takeover. Preparation can fail without
-/// touching media. After the first persistent attempt, the disk cannot write
-/// again, even if a lower failure left unknown durability.
+/// Prepare and confirm one native overwrite of the selected predecessor.
+/// Prepare all in-memory changes before touching media. An uncertain lower
+/// result fences the export instead of installing an unconfirmed successor.
 #[inline(never)]
 pub(super) fn advance(
     member: &mut Member,
-    base: &WriteBase,
-    volume: &Volume,
+    base: &mut WriteBase,
+    graph: &mut Verified,
+    pages: &mut RBTree<u64, Object>,
     at: u64,
     data: &[u8; BLOCK as usize],
     started: &mut bool,
@@ -241,7 +246,15 @@ pub(super) fn advance(
         epoch: base.placement_epoch,
         reserved: base.reserved,
     };
-    let objects = overwrite(&authority, volume, base.reference.id, at, data)?;
+    let edit = overwrite(
+        &authority,
+        &graph.volume,
+        base.reference.id,
+        at,
+        data,
+        graph.usage,
+    )?;
+    let objects = &edit.objects;
     let n = objects.len();
     // High-water marker, the dependencies and one placement receipt for
     // each, followed by canonical root and the independently selected receipt.
@@ -277,8 +290,9 @@ pub(super) fn advance(
     )?;
     let (frame_start, first) = (marker.range.end_offset, base.next + 1);
     let canonical_birth = end_birth - 2;
-    let mut root = next_pool_root(base, objects.last().ok_or(code::EINVAL)?, canonical_birth)?;
-    let root = root.as_mut_slice();
+    let (pool_root, reference) =
+        next_pool_root(base, objects.last().ok_or(code::EINVAL)?, canonical_birth)?;
+    let root = pool_root.as_slice();
     let root_ref = Reference {
         key: root_key,
         digest: *blake3::hash(root).as_bytes(),
@@ -390,6 +404,18 @@ pub(super) fn advance(
                 ..(frame.range.end_offset - frame_start) as usize],
         )?;
     }
+    let mut staged = KVVec::new();
+    staged.push(Index::stage(marker.header, marker.at)?, GFP_KERNEL)?;
+    for frame in framed.iter() {
+        staged.push(Index::stage(frame.header, frame.at)?, GFP_KERNEL)?;
+    }
+    let data_frame = framed.first().ok_or(code::EINVAL)?;
+    let data_object = objects.first().ok_or(code::EINVAL)?;
+    let page = RBTreeNode::new(
+        at,
+        Object::from_frame(data_frame, data_object.reference.digest),
+        GFP_KERNEL,
+    )?;
     let mut reserve = [0; 64 + wire::RECORD_OVERHEAD_BYTES as usize + wire::RECORD_HEADER_LEN];
     let marker_len = (marker.range.end_offset - marker.at) as usize;
     marker.copy(&mut reserve[..marker_len])?;
@@ -423,10 +449,28 @@ pub(super) fn advance(
     for slot in 0..raw_receipt_wire::OFFSETS.len() {
         verify_copy(member, slot, base.id, successor)?;
     }
+    drop(framed);
+    for node in staged.into_iter() {
+        base.index.install(node);
+    }
+    base.stop = stop;
+    base.next = end_birth;
+    base.records += appended;
+    base.choice = successor;
+    base.reserved = held_through;
+    base.reference = reference;
+    base.pool_root = pool_root;
+    graph.volume = edit.volume;
+    graph.usage = edit.usage;
+    drop(pages.insert(page));
     Ok(())
 }
 
-fn next_pool_root(base: &WriteBase, volume: &NewObject, frontier: u64) -> Result<KVVec<u8>> {
+fn next_pool_root(
+    base: &WriteBase,
+    volume: &NewObject,
+    frontier: u64,
+) -> Result<(KVVec<u8>, Dataset)> {
     let old = base.pool_root.as_slice();
     let decoded = pool_root_wire::Root::decode(old).map_err(|_| dirty())?;
     let generation = decoded.generation.checked_add(1).ok_or(code::EOVERFLOW)?;
@@ -434,20 +478,18 @@ fn next_pool_root(base: &WriteBase, volume: &NewObject, frontier: u64) -> Result
     out.as_mut_slice().copy_from_slice(old);
     let (body, checksum) = out.as_mut_slice().split_at_mut(old.len() - 32);
     body[10..18].copy_from_slice(&generation.to_le_bytes());
-    body[base.row..base.row + Dataset::LEN].copy_from_slice(
-        &Dataset {
-            key: volume.reference.key,
-            digest: volume.reference.digest,
-            generation: base
-                .reference
-                .generation
-                .checked_add(1)
-                .ok_or(code::EOVERFLOW)?,
-            ..base.reference
-        }
-        .encode(),
-    );
+    let reference = Dataset {
+        key: volume.reference.key,
+        digest: volume.reference.digest,
+        generation: base
+            .reference
+            .generation
+            .checked_add(1)
+            .ok_or(code::EOVERFLOW)?,
+        ..base.reference
+    };
+    body[base.row..base.row + Dataset::LEN].copy_from_slice(&reference.encode());
     body[base.frontier + 16..base.frontier + 24].copy_from_slice(&frontier.to_le_bytes());
     checksum.copy_from_slice(blake3::hash(body).as_bytes());
-    Ok(out)
+    Ok((out, reference))
 }

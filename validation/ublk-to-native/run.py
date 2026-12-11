@@ -119,7 +119,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-write-repeat-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -440,7 +440,7 @@ def exercise(opts, dst, profile):
         image.truncate(disk_mib * 1024 * 1024)
     if profile == 'ordinary-native-write-error':
         return ordinary_witness_error(opts, dst, disk)
-    if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut'):
+    if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-repeat-cut'):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
     if profile == 'ordinary-native-refusal':
@@ -450,6 +450,8 @@ def exercise(opts, dst, profile):
         ordinary_write_prefix_arms(opts, dst, disk)
     if profile in ('ordinary-native-write', 'ordinary-native-write-cut'):
         boot(opts, dst, disk, 'ordinary-native-write-reopen')
+    if profile == 'ordinary-native-write-repeat-cut':
+        boot(opts, dst, disk, 'ordinary-native-write-repeat-reopen')
     if profile in PENDING_HEIGHT_CUTS:
         recovery = profile.removesuffix('cut') + 'recovery'
         seed_generation = None
@@ -517,6 +519,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if cut:
         ack = {
             'ordinary-native-write-cut': b'M3B:ordinary-native-write-flush-acked',
+            'ordinary-native-write-repeat-cut': b'M3B:ordinary-native-write-flush-acked',
             'ordinary-native-write-error-cut': b'M3B:ordinary-native-witness-error-fenced',
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
@@ -552,7 +555,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         if (lines.count('M3B:ordinary-exact blocks=2048') != 19
                 or lines.count('M3B:ordinary-exact blocks=4096') != 1):
             raise SystemExit(f'ordinary ublk and native did not verify every block; see {console}')
-    if profile in ('ordinary-native-write', 'ordinary-native-write-cut'):
+    if profile in ('ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-repeat-cut'):
         markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:exit=0']
         if opts.expect_ordinary_native_write_refusal:
             markers += ['M3B:ordinary-native-write-refused-read-only',
@@ -560,12 +563,14 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         else:
             markers += ['M3B:ordinary-native-write-refused-live-owner',
                         'M3B:ordinary-native-write-flush-acked']
-        if profile == 'ordinary-native-write-cut':
+        if profile.endswith('-cut'):
             markers.remove('M3B:exit=0')
             markers.append('M3B-host: SIGKILL QEMU after block flush')
             if any(line.startswith('M3B:exit=') for line in lines):
                 raise SystemExit(f'ordinary writer exited before cut; see {console}')
-        reads = 2 if opts.expect_ordinary_native_write_refusal or profile.endswith('-cut') else 3
+        reads = 2 if opts.expect_ordinary_native_write_refusal or profile == 'ordinary-native-write-cut' else 3
+        if profile == 'ordinary-native-write-repeat-cut':
+            markers.append('M3B:ordinary-repeat-live-exact')
         if lines.count('M3B:ordinary-exact blocks=2048') != reads:
             raise SystemExit(f'ordinary predecessor or live readback incomplete; see {console}')
     if profile.startswith('ordinary-write-prefix-'):
@@ -573,6 +578,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         markers = ['M3B:ordinary-prefix-native-write-refused-member-unchanged',
                    f'M3B:ordinary-prefix-ublk-recovered-{which}',
                    'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
+    if profile == 'ordinary-native-write-repeat-reopen':
+        markers = ['M3B:ordinary-ublk-reopened-native-repeat', 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
     if profile == 'ordinary-native-write-reopen':
         marker = ('M3B:ordinary-ublk-reopened-predecessor' if opts.expect_ordinary_native_write_refusal
                   else 'M3B:ordinary-ublk-reopened-native-write')
@@ -584,7 +591,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut'):
+    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-write-repeat-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):

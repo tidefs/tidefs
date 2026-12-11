@@ -2,7 +2,7 @@
 //! Prepared immutable graph of a single aligned overwrite. No persistent I/O.
 use super::{
     blake3, dirty,
-    ordinary_volume::Objects,
+    ordinary_volume::{Objects, Usage},
     record_wire::name_key,
     volume_keys_wire as keys,
     volume_map_wire::{self as map, Leaf, Node, Reference, Span},
@@ -13,6 +13,12 @@ use kernel::{error::code, prelude::*};
 pub(super) struct NewObject {
     pub(super) reference: Reference,
     pub(super) bytes: KVVec<u8>,
+}
+
+pub(super) struct Edit {
+    pub(super) objects: KVVec<NewObject>,
+    pub(super) volume: Volume,
+    pub(super) usage: Usage,
 }
 
 fn remember(
@@ -41,6 +47,7 @@ fn edit_leaf(
     old: Option<Reference>,
     start: u16,
     edit: Reference,
+    usage: &mut Usage,
 ) -> Result<KVVec<u8>> {
     let mut spans = KVVec::new();
     let replacement = Span {
@@ -54,7 +61,13 @@ fn edit_leaf(
     if let Some(old) = old {
         let bytes = load(objects, old, map::leaf_len(u64::from(LEAF_BLOCKS)))?;
         let leaf = Leaf::decode(bytes.as_slice()).map_err(|_| dirty())?;
+        usage.bytes = usage.bytes.checked_sub(bytes.len()).ok_or_else(dirty)?;
         for span in leaf.spans() {
+            usage.extents = usage.extents.checked_sub(1).ok_or_else(dirty)?;
+            usage.bytes = usage
+                .bytes
+                .checked_sub(usize::from(span.object_blocks) * BLOCK as usize)
+                .ok_or_else(dirty)?;
             if span.end() <= start {
                 spans.push(span, GFP_KERNEL)?;
                 continue;
@@ -72,12 +85,20 @@ fn edit_leaf(
                 spans.push(span.slice(start + 1, span.end()), GFP_KERNEL)?;
             }
         }
+    } else {
+        usage.visits += 1;
     }
     if !placed {
         spans.push(replacement, GFP_KERNEL)?;
     }
     let mut out = KVVec::from_elem(0, map::leaf_len(spans.len() as u64) as usize, GFP_KERNEL)?;
     map::encode_leaf(out.as_mut_slice(), spans.iter().copied()).ok_or_else(dirty)?;
+    usage.extents += spans.len();
+    usage.bytes += out.len()
+        + spans
+            .iter()
+            .map(|span| usize::from(span.object_blocks) * BLOCK as usize)
+            .sum::<usize>();
     Ok(out)
 }
 
@@ -88,6 +109,7 @@ fn edit_node(
     digit: u8,
     level: u8,
     edit: Reference,
+    usage: &mut Usage,
 ) -> Result<KVVec<u8>> {
     let mut children = KVVec::from_elem(None, 256, GFP_KERNEL)?;
     if let Some(old) = old {
@@ -96,9 +118,12 @@ fn edit_node(
         if node.level != level {
             return Err(dirty());
         }
+        usage.bytes = usage.bytes.checked_sub(bytes.len()).ok_or_else(dirty)?;
         for (index, child) in node.children() {
             children[usize::from(index)] = Some(child);
         }
+    } else {
+        usage.visits += 1;
     }
     children[usize::from(digit)] = Some(edit);
     let mut rows = KVVec::new();
@@ -109,6 +134,7 @@ fn edit_node(
     }
     let mut bytes = KVVec::from_elem(0, map::map_len(rows.len() as u64) as usize, GFP_KERNEL)?;
     map::encode_node(bytes.as_mut_slice(), level, rows.iter().copied()).ok_or_else(dirty)?;
+    usage.bytes += bytes.len();
     Ok(bytes)
 }
 
@@ -121,7 +147,8 @@ pub(super) fn overwrite(
     id: [u8; 16],
     byte: u64,
     data: &[u8; BLOCK as usize],
-) -> Result<KVVec<NewObject>> {
+    mut usage: Usage,
+) -> Result<Edit> {
     let block = u64::from(BLOCK);
     if byte % block != 0
         || byte
@@ -155,22 +182,28 @@ pub(super) fn overwrite(
     let chunk = remember(&mut out, chunk, |digest| {
         keys::chunk(&id, leaf_index, generation, 0, digest, name_key)
     })?;
-    let leaf = edit_leaf(objects, next, part, chunk)?;
+    let leaf = edit_leaf(objects, next, part, chunk, &mut usage)?;
     let mut tip = remember(&mut out, leaf, |digest| keys::leaf(&id, digest, name_key))?;
     for (level, old) in parents.into_iter().enumerate().take(depth + 1) {
         let digit = (leaf_index >> (8 * level)) as u8;
-        let node = edit_node(objects, old, digit, level as u8, tip)?;
+        let node = edit_node(objects, old, digit, level as u8, tip, &mut usage)?;
         tip = remember(&mut out, node, |digest| {
             keys::node(&id, level as u8, digest, name_key)
         })?;
     }
-    let encoded = volume
-        .with_successor(generation, (tip.key, tip.digest))
-        .encode();
+    if !usage.within_budget() {
+        return Err(code::ENOSPC);
+    }
+    let volume = volume.with_successor(generation, (tip.key, tip.digest));
+    let encoded = volume.encode();
     let mut payload = KVVec::from_elem(0, encoded.len(), GFP_KERNEL)?;
     payload.as_mut_slice().copy_from_slice(&encoded);
     remember(&mut out, payload, |digest| {
         keys::semantic(&id, 2, generation, digest, name_key)
     })?;
-    Ok(out)
+    Ok(Edit {
+        objects: out,
+        volume,
+        usage,
+    })
 }

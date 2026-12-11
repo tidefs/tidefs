@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
+ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -159,6 +159,11 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ord
         echo M3B:ordinary-native-witness-error-fenced
         while :; do $bb sleep 60; done
     fi
+    if [ "$mode" = ordinary-native-write-repeat-reopen ]; then
+        ublk_check ordinary-verify-repeated
+        echo M3B:ordinary-ublk-reopened-native-repeat
+        exit 0
+    fi
     if [ "$mode" = ordinary-native-write-reopen ] || [ "$mode" = ordinary-native-write-error-reopen ]; then
         if [ -n "$ordinary_write_refusal" ] || [ "$mode" = ordinary-native-write-error-reopen ]; then
             ublk_check ordinary-verify
@@ -217,8 +222,14 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ord
         echo M3B:ordinary-native-write-refused-read-only
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
-        indexed-cost ordinary-overwrite /dev/tidefs
-        if [ "$mode" = ordinary-native-write-cut ]; then
+        if [ "$mode" = ordinary-native-write-repeat-cut ]; then
+            indexed-cost ordinary-overwrite-repeat /dev/tidefs
+            indexed-cost ordinary-verify-repeated /dev/tidefs
+            echo M3B:ordinary-repeat-live-exact
+        else
+            indexed-cost ordinary-overwrite /dev/tidefs
+        fi
+        if [ "$mode" = ordinary-native-write-cut ] || [ "$mode" = ordinary-native-write-repeat-cut ]; then
             echo M3B:ordinary-native-write-flush-acked
             while :; do $bb sleep 60; done
         fi

@@ -81,6 +81,53 @@ Theorem fenced_owner_cannot_publish_again a prepared selected :
   finish (fence a) prepared selected = Unchanged.
 Proof. reflexivity. Qed.
 
+(* In memory the selected head and sparse read view move together only after
+   all three confirmations. [edit] returns one page; the old view remains the
+   source for all other addresses. The carrier binds [next] to the exact
+   selector about to be written, not merely to a later epoch. *)
+From Coq Require Import Arith.PeanoNat.
+Record local_view := {
+  head : nat;
+  page_at : nat -> nat;
+  needs_reopen : bool;
+}.
+
+Definition update_view (state : local_view) (next block value : nat) observed :=
+  if needs_reopen state then state else
+  match observed with
+  | Unchanged => state
+  | ReopenRequired => {| head := head state; page_at := page_at state;
+                         needs_reopen := true |}
+  | Acknowledged => {| head := next;
+      page_at := fun address => if Nat.eqb address block then value else page_at state address;
+      needs_reopen := false |}
+  end.
+
+Theorem next_write_starts_from_selected_head s next block value :
+  needs_reopen s = false ->
+  head (update_view s next block value Acknowledged) = next.
+Proof. unfold update_view. now intros ->. Qed.
+
+Theorem second_write_retains_earlier_page s first second x y v w :
+  needs_reopen s = false -> x <> y ->
+  page_at (update_view (update_view s first x v Acknowledged) second y w Acknowledged) x = v.
+Proof.
+  unfold update_view. intros -> different. cbn.
+  apply Nat.eqb_neq in different. now rewrite different, Nat.eqb_refl.
+Qed.
+
+Theorem second_write_replaces_same_page s first second block v w :
+  needs_reopen s = false ->
+  page_at (update_view (update_view s first block v Acknowledged) second block w Acknowledged) block = w.
+Proof. unfold update_view. intros ->. cbn. now rewrite Nat.eqb_refl. Qed.
+
+Theorem failed_successor_keeps_prior_view_fenced s next block value :
+  needs_reopen s = false ->
+  let failed := update_view s next block value ReopenRequired in
+  head failed = head s /\ page_at failed = page_at s /\ needs_reopen failed = true /\
+  update_view failed next block value Acknowledged = failed.
+Proof. unfold update_view. now intros ->. Qed.
+
 Print Assumptions no_staging_without_held_exact_authority.
 Print Assumptions unconfirmed_dependencies_cannot_select.
 Print Assumptions successful_flush_requires_both_barriers.
@@ -89,3 +136,7 @@ Print Assumptions fenced_owner_cannot_publish_again.
 Print Assumptions unconfirmed_generation_burn_cannot_append.
 Print Assumptions successful_write_requires_generation_burn_and_publication.
 Print Assumptions failed_generation_burn_fences_the_owner.
+Print Assumptions next_write_starts_from_selected_head.
+Print Assumptions second_write_retains_earlier_page.
+Print Assumptions second_write_replaces_same_page.
+Print Assumptions failed_successor_keeps_prior_view_fenced.

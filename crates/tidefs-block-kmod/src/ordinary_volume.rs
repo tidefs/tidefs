@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Read-only export of a verified ordinary volume on one held raw member.
+//! Export of a verified ordinary volume on one held raw member.
 use super::{
     blake3, dirty, open,
     ordinary_receipt::{corrupt, read_plain},
@@ -15,6 +15,7 @@ use core::{ffi::c_void, ptr::NonNull};
 use kernel::{
     error::{code, from_err_ptr},
     prelude::*,
+    rbtree::{RBTree, RBTreeNode},
 };
 
 // Limits apply even to correctly authenticated graphs. A small raw prefix
@@ -50,7 +51,7 @@ pub(super) fn sort<T>(items: &mut [T], less: impl Fn(&T, &T) -> bool) {
     }
 }
 
-struct Entry {
+pub(super) struct Entry {
     key: [u8; 32],
     sequence: u64,
     at: u64,
@@ -59,27 +60,44 @@ struct Entry {
     live: bool,
 }
 
-pub(super) struct Index(KVVec<Entry>);
+type IndexNode = RBTreeNode<[u8; 32], Entry>;
+
+pub(super) struct Index(KVVec<Entry>, RBTree<[u8; 32], Entry>);
 impl Index {
     pub(super) fn new() -> Self {
-        Self(KVVec::new())
+        Self(KVVec::new(), RBTree::new())
     }
 
     pub(super) fn push(&mut self, record: Header, at: u64) -> Result<()> {
         if self.0.len() == MAX_RECORDS {
             return Err(unsupported());
         }
-        Ok(self.0.push(
-            Entry {
-                key: record.key,
-                sequence: record.sequence,
-                at,
-                len: record.payload_len,
-                checksum: record.payload_checksum,
-                live: record.kind == RecordKind::Put,
-            },
+        Ok(self.0.push(Self::entry(record, at), GFP_KERNEL)?)
+    }
+
+    fn entry(record: Header, at: u64) -> Entry {
+        Entry {
+            key: record.key,
+            sequence: record.sequence,
+            at,
+            len: record.payload_len,
+            checksum: record.payload_checksum,
+            live: record.kind == RecordKind::Put,
+        }
+    }
+
+    // Reserve all nodes before the first lower write. The ordered worker
+    // installs them without further I/O or allocation after confirmation.
+    pub(super) fn stage(record: Header, at: u64) -> Result<IndexNode> {
+        Ok(RBTreeNode::new(
+            record.key,
+            Self::entry(record, at),
             GFP_KERNEL,
         )?)
+    }
+
+    pub(super) fn install(&mut self, node: IndexNode) {
+        drop(self.1.insert(node));
     }
 
     pub(super) fn push_current(&mut self, row: &Row) -> Result<()> {
@@ -125,6 +143,9 @@ impl Index {
     }
 
     fn last(&self, key: [u8; 32]) -> Option<&Entry> {
+        if let Some(hit) = self.1.get(&key) {
+            return hit.live.then_some(hit);
+        }
         let n = self.0.partition_point(|entry| entry.key <= key);
         let hit = self.0.get(n.checked_sub(1)?)?;
         (hit.key == key && hit.live).then_some(hit)
@@ -178,6 +199,14 @@ pub(super) struct Object {
     digest: [u8; 32],
 }
 impl Object {
+    pub(super) fn from_frame(frame: &super::ordinary_publish::Frame<'_>, digest: [u8; 32]) -> Self {
+        Self {
+            record: frame.header,
+            range: frame.range,
+            digest,
+        }
+    }
+
     #[inline(never)]
     pub(super) fn read(&self, member: &Member, max: usize) -> Result<KVVec<u8>> {
         let bytes = read_plain(member, self.record, self.range, max)?;
@@ -258,13 +287,13 @@ fn budget(left: &mut usize, bytes: usize) -> Result<()> {
 }
 
 #[inline(never)]
-pub(super) fn inspect(objects: &Objects<'_>, volume: &Volume) -> Result<KVVec<Extent>> {
+pub(super) fn inspect(objects: &Objects<'_>, volume: &Volume) -> Result<(KVVec<Extent>, Usage)> {
     if volume.capacity > i64::MAX as u64 || !volume.physical.is_power_of_two() {
         return Err(unsupported());
     }
     let mut extents = KVVec::new();
     let Some((key, digest)) = volume.map else {
-        return Ok(extents);
+        return Ok((extents, Usage::default()));
     };
     let mut remaining = MAX_GRAPH_BYTES;
     let mut visits = 0;
@@ -342,12 +371,31 @@ pub(super) fn inspect(objects: &Objects<'_>, volume: &Volume) -> Result<KVVec<Ex
         }
     }
     sort(extents.as_mut_slice(), |a, b| a.start < b.start);
-    Ok(extents)
+    let usage = Usage {
+        extents: extents.len(),
+        bytes: MAX_GRAPH_BYTES - remaining,
+        visits,
+    };
+    Ok((extents, usage))
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Usage {
+    pub(super) extents: usize,
+    pub(super) bytes: usize,
+    pub(super) visits: usize,
+}
+
+impl Usage {
+    pub(super) fn within_budget(&self) -> bool {
+        self.extents <= MAX_EXTENTS && self.bytes <= MAX_GRAPH_BYTES && self.visits <= MAX_VISITS
+    }
 }
 
 pub(super) struct Verified {
     pub(super) volume: Volume,
     pub(super) extents: KVVec<Extent>,
+    pub(super) usage: Usage,
 }
 
 struct State {
@@ -358,8 +406,7 @@ struct State {
 
 struct Writer {
     base: super::ordinary_receipt::WriteBase,
-    written: Option<u64>,
-    shadow: KVVec<u8>,
+    pages: RBTree<u64, Object>,
     fenced: bool,
 }
 
@@ -383,14 +430,12 @@ impl State {
         if writer.fenced {
             return Err(code::EIO);
         }
-        if writer.written.is_some() {
-            return Err(code::ENOSPC);
-        }
         let mut started = false;
         let result = super::ordinary_publish::advance(
             &mut self.member,
-            &writer.base,
-            &self.graph.volume,
+            &mut writer.base,
+            &mut self.graph,
+            &mut writer.pages,
             byte,
             data,
             &mut started,
@@ -398,10 +443,7 @@ impl State {
         if result.is_err() && started {
             writer.fenced = true;
         }
-        result?;
-        writer.shadow.as_mut_slice().copy_from_slice(data);
-        writer.written = Some(byte);
-        Ok(())
+        result
     }
 
     fn flush(&self) -> Result<()> {
@@ -426,8 +468,8 @@ impl State {
             if writer.fenced {
                 return Err(code::EIO);
             }
-            if writer.written == Some(byte) {
-                out.copy_from_slice(writer.shadow.as_slice());
+            if let Some(object) = writer.pages.get(&byte) {
+                out.copy_from_slice(object.read(&self.member, BLOCK as usize)?.as_slice());
                 return Ok(());
             }
         }
@@ -496,8 +538,7 @@ impl Disk {
         let writer = match write_base {
             Some(base) => Some(Writer {
                 base,
-                written: None,
-                shadow: KVVec::from_elem(0, BLOCK as usize, GFP_KERNEL)?,
+                pages: RBTree::new(),
                 fenced: false,
             }),
             None if write => return Err(code::EIO),
