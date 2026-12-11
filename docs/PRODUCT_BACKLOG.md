@@ -27995,9 +27995,35 @@ use an approved sacrificial NVMe device, an independent console recorder,
 and an independent controller that can cut power to both machine and device.
 The circuit result is simulation, not M6 on-board acceptance.
 
-**Taken — session b851, M3 native block raw-export refusal:** verify whether
-an ordinary Pool member can be exposed through the unnamed native block
-bring-up path, and reject that attachment if reproduced. Cover primary and
-backup Pool labels, the native raw format veto, and same-module Linux
-registration controls. This does not implement native named-volume admission
-or change ordinary ublk ownership.
+### M3: refuse ordinary Pool members in the native raw exporter
+
+The installed baseline at `1d973380e43b67cfff74bad22f6bb4530491824d` registered `/dev/tidefs`
+for an ordinary Pool member, exposing the member rather than its named
+volume. The native raw adapter now vetoes the ordinary label at the start
+or backup offset, even when only the signature is readable. The label
+format and veto use the same signature and size constants. A negative probe
+still does not grant custody or prove the backing is safe to export.
+
+The offline package from `cb3524689471e76947f1d5ceee7ea4d851ebfa6d` passed
+`validation/ublk-to-native/run.py --accel kvm --profile ordinary-native-refusal`
+on pinned Linux 7.0. Blank media still registered. The ordinary Pool and
+fixtures with just one label sector each refused registration without
+changing the backing bytes. Real ublk reopened the same volume and read all
+2,048 blocks, including the holes. The separate `native-cut` run recovered
+an acknowledged canonical native write through ublk after QEMU SIGKILL.
+
+Coq 8.20.1 checked `RawAdmission.ordinary_pool_label_veto` and the existing
+recognized-copy and inconclusive-read properties with no open assumptions.
+Only the `Stdlib` import prefix was adapted in the scratch copy. The emitted
+guard matched the code used by the module.
+
+| Exact artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `90b707cc183a3443879e013d415c3c129cfff7140f27b1613131e4ffb73b8566` |
+| Linux 7.0 kernel | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Installed native block module | `46f9537fba932e724607781a39df41eabe9d701f5f5b67d77da643311fd12a11` |
+| Baseline and candidate evidence manifest | `ae31b216dd66620824ea60a2c3741494ebe7fae1da51f52eaa33a0c3f64f6595` |
+
+Ordinary named native volume admission still needs a verified selected root
+and exclusive Pool custody. This refusal does not implement that carrier
+or qualify M3 performance.
