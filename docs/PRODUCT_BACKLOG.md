@@ -22921,6 +22921,15 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
+**Taken — session six, exact prefix readback for bounded standalone mirror writes.**
+Use the already authenticated per-member prefix to prove the exact prepared
+root and receipt before selector activation, rather than materializing and
+rehashing the root and separately rereading its prepared receipt twice. Keep
+both durability barriers and independent post-selection receipt verification.
+Check the exact member, root and receipt births, parent, bytes, and fail-closed
+rules through named ublk. This does not claim reads, mounted retirement or
+publication, selector geometry, or the ordinary singleton dependency path.
+
 **Landed — separately durable witness for bounded named ublk writes.**
 `9b7de5fc6` puts the third receipt witness in its own sector. In the bounded
 healthy standalone two-member mirror, the witness shares the prepare flush;
