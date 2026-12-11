@@ -40,6 +40,7 @@ pub use retired_inventory::{PoolInventory, RetiredKind, Retirement};
 enum CatalogUse {
     Ordinary,
     VerifyRetirements,
+    PinReadOnlyCatalog,
     VerifyFilesystemBinding,
 }
 #[path = "volume_intent.rs"]
@@ -279,6 +280,7 @@ pub struct PoolView<'a> {
     root: RecoveredRoot,
     first_free: u64,
     catalog: Catalog,
+    read_only_catalog: Option<Vec<u8>>,
 }
 impl PoolView<'_> {
     // Selection in a verified mixed catalog is not writable admission.
@@ -561,7 +563,7 @@ impl Walk<'_> {
         &mut self,
         root: RecoveredRoot,
         usage: CatalogUse,
-    ) -> Result<(Catalog, Retirements), Error> {
+    ) -> Result<(Catalog, Retirements, Vec<u8>), Error> {
         for p in root.roots.refs() {
             self.live(p)?;
         }
@@ -603,7 +605,7 @@ impl Walk<'_> {
             };
             datasets.insert(id.0, dataset);
         }
-        Ok((datasets, records))
+        Ok((datasets, records, bytes))
     }
 }
 impl FreshMember {
@@ -697,7 +699,9 @@ impl MemberReader {
                 retained,
                 defer_data,
             };
-            let (catalog, mut records) = walk.catalog(root, usage)?;
+            let (catalog, mut records, bytes) = walk.catalog(root, usage)?;
+            let read_only_catalog = (matches!(usage, CatalogUse::PinReadOnlyCatalog)
+                && scanned.roots.last() == Some(&root)).then_some(bytes);
             if let Some(prior) = &view {
                 retired_inventory::check_successor(
                     prior,
@@ -744,6 +748,7 @@ impl MemberReader {
                 root,
                 first_free: start,
                 catalog,
+                read_only_catalog,
             });
         }
         let view = view.ok_or(Error::NoPublishedRoot)?;
@@ -1995,10 +2000,12 @@ impl ReadOnlyVolume {
         id: DatasetId,
         expectation: RootExpectation,
     ) -> Result<Self, Error> {
-        let (view, records) = reader.read_verified_catalog(expectation)?;
+        let (_, view, records) = reader.inspect_catalog(expectation, CatalogUse::PinReadOnlyCatalog)?;
         let volume = view.live_volume(id, &records)?.clone();
         let root = view.root;
-        let catalog_bytes = reader.read_frame(&root.roots.catalog)?;
+        // Keep the exact verified bytes that supplied the decoded catalog.
+        // Later requests still authenticate fresh bytes against this binding.
+        let catalog_bytes = view.read_only_catalog.ok_or(Error::InvalidVolume)?;
         Ok(Self {
             reader,
             root,

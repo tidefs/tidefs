@@ -382,6 +382,52 @@ def expect_io_error(fd, page, at=0):
     else:
         raise AssertionError('damaged or fenced binding still served bytes')
 
+def read_only_catalog_capture(cli, work, expected):
+    member, _, args, data = fixture(cli, work, False, seed_bytes=7 * BLOCK)
+    trace = work / 'readonly-catalog.trace'
+    with member.open('r+b', buffering=0) as backing:
+        # Locate the selected append-only catalog in the fixture, independent
+        # of the traced server. Both root copies must agree after clean close.
+        sectors = [os.pread(backing.fileno(), BLOCK, at) for at in (BLOCK, 2 * BLOCK)]
+        tip = max(sectors, key=lambda sector: struct.unpack_from('<Q', sector, 56)[0])
+        generation, = struct.unpack_from('<Q', tip, 56)
+        catalog, = struct.unpack_from('<Q', tip, 136)
+        backup = member.stat().st_size - (1 << 20)
+        assert tip[:8] == b'TIDEROOT' and tip == os.pread(
+            backing.fileno(), BLOCK, backup + (1 + generation % 2) * BLOCK)
+        assert (1 << 20) <= catalog < backup and catalog % BLOCK == 0
+        assert os.pread(backing.fileno(), 8, catalog + 64) == b'TIDELEAF'
+        args += ['--read-only', '--expected-root-digest', tip[-32:].hex()]
+        with attach(args, work / 'readonly-catalog.log', trace=trace) as disk:
+            ready = time.time_ns()
+            with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, BLOCK) as page:
+                assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+                hole = SIZE - BLOCK
+                assert os.preadv(fd, [page], hole) == BLOCK and page[:] == bytes(BLOCK)
+                at = catalog + 64
+                byte = os.pread(backing.fileno(), 1, at)
+                assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), at) == 1
+                try:
+                    expect_io_error(fd, page)
+                    expect_io_error(fd, page, hole)
+                finally:
+                    assert os.pwrite(backing.fileno(), byte, at) == 1
+                assert os.preadv(fd, [page], 0) == BLOCK and page[:] == data[:BLOCK]
+    selected = 0
+    for line in trace.read_text().splitlines():
+        event = TRACE_EVENT.fullmatch(line)
+        assert event, line
+        sec, frac, syscall = event.groups()
+        if int(sec) * 10**9 + int(frac.ljust(9, '0')) >= ready:
+            continue
+        match = PREAD.fullmatch(syscall)
+        if match and match.groups() == (str(member), str(BLOCK), str(catalog), str(BLOCK)):
+            selected += 1
+    print(f'selected catalog offset={catalog}: {selected} admission reads; exact data and hole, '
+          'both refused on catalog damage, exact data after restoration', flush=True)
+    assert selected == expected, (selected, expected)
+
+
 def flat_map_allocations(cli, work, probe):
     seed_bytes = 7 * BLOCK  # eight rows in a single flat volume manifest
     member, packs, args, data = fixture(cli, work, False, seed_bytes)
@@ -654,10 +700,16 @@ if __name__ == '__main__':
     parser.add_argument('--short-binding-pair', type=Path, help='shorten only the packed arm binding read with this shim')
     parser.add_argument('--frame-alloc-probe', type=Path, help='trace mallocs of one frame payload on glibc')
     parser.add_argument('--flat-map-alloc-probe', type=Path, help='trace the size of an eight-row flat manifest')
+    parser.add_argument('--readonly-catalog-reads', choices=(1, 2), type=int,
+                        help='count selected catalog reads before read-only ublk serves')
     parser.add_argument('--control', nargs=2, metavar=('CLI', 'SHA256'),
                         help='interleave a second pinned pack build with this build and the zvol')
     parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
     opts = parser.parse_args()
+    if opts.readonly_catalog_reads is not None and any(
+            value for name, value in vars(opts).items()
+            if name not in ('readonly_catalog_reads', 'cli', 'sha', 'scratch')):
+        parser.error('--readonly-catalog-reads requires a separate append-only run')
     if opts.missing_pack_opens is not None and (not opts.trace_reads or any((
             opts.replayable, opts.expect_combined, opts.expect_root_pairs, opts.expect_spans,
             opts.fail_pack_span, opts.short_root_read, opts.fail_first_pack_pair,
@@ -714,7 +766,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.missing_pack_opens is not None:
+    if opts.readonly_catalog_reads is not None:
+        read_only_catalog_capture(cli, work, opts.readonly_catalog_reads)
+    elif opts.missing_pack_opens is not None:
         missing_pack_opens(cli, work, opts.missing_pack_opens)
     elif opts.rejected_header_attempts is not None:
         rejected_headers(cli, work, opts.rejected_header_attempts)

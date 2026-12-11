@@ -18,6 +18,25 @@ Theorem hole_exact t c m d ok : read t c m d ok=Hole <-> t=true /\ c=true /\ m=t
 Proof. destruct t,c,m,d,ok;cbn;intuition congruence. Qed.
 Theorem data_exact t c m d ok : read t c m d ok=Data <-> t=true /\ c=true /\ m=true /\ d=true /\ ok=true.
 Proof. destruct t,c,m,d,ok;cbn;intuition congruence. Qed.
+
+(* Pin only the catalog used by a completed verification of the selected
+   root. This is the expected value, not the next read's observation. *)
+Definition pin_catalog {A} (selected verified : bool) (bytes : A) :=
+  if selected && verified then Some bytes else None.
+
+Theorem pinned_catalog_is_selected_verified {A} selected verified (bytes pinned : A) :
+  pin_catalog selected verified bytes = Some pinned ->
+  selected = true /\ verified = true /\ pinned = bytes.
+Proof. destruct selected, verified; cbn; intuition congruence. Qed.
+
+Theorem pinned_catalog_cannot_replace_fresh_observation {A}
+    (same : A -> A -> bool) expected fresh tip map mapped data :
+  same expected fresh = false ->
+  read tip (same expected fresh) map mapped data = Error.
+Proof. intro H. rewrite H. now destruct tip. Qed.
+
+Print Assumptions pinned_catalog_is_selected_verified.
+Print Assumptions pinned_catalog_cannot_replace_fresh_observation.
 (* Acquisition is not acceptance. Use a combined observation only after
    checking its catalog and manifest sectors independently. Otherwise run
    the original exact reads; partial observations do not reach the gate. *)
