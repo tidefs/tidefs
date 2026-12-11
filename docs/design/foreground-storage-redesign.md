@@ -1220,6 +1220,34 @@ allocation format. A 4 KiB change still replaces a data frame of up to
 128 KiB; the next comparison must change that payload cost as well as
 bound the mapping update, without losing the unchanged frame slices.
 
+#### Short frames preserved data but did not make the grant spendable
+
+A singleton trial based on `34eb39875` kept 128 KiB frames for dense data.
+An aligned 4 KiB overwrite selected a new short frame without rewriting the
+unchanged slices. The file and transaction manifests still listed each live
+frame individually. Reclaim and snapshot rollback preserved both file versions;
+full and incremental filesystem receive also preserved the bytes and the
+outstanding grant under the receiver's own root key. On a FUSE mount, six
+synced overwrites of four distinct pages in a dense file and a reserved file
+survived owner `SIGKILL`. Read-only import verified both files, hole boundaries
+and 385,024 unspent bytes. The member contained the four expected short frames.
+
+The [reservation-spend test](../../validation/fuse-reservation-spend/README.md)
+then ran with a 64 MiB sibling and a 16 MiB grant on fresh 96 MiB members:
+
+| Direct write and `fsync` size | Bytes synced | Still reserved on cold import | Result |
+| --- | ---: | ---: | --- |
+| 4 KiB | 7,663,616 | 9,113,600 | `ENOSPC` |
+| 1 MiB | 16,777,216 | 0 | Full grant spent |
+
+Both arms recovered the acknowledged prefix, zero tail and complete sibling.
+The 4 KiB arm reached 1,871 pages; its stopped member contained a 74,892-byte
+file manifest with 1,871 short-frame rows. That is one file's mapping, not a
+measurement of all writes or a matched comparison with the preceding trial.
+Keep this format off master. Bound both the file-mapping update and the
+transaction's description of its dependencies before repeating the spend test;
+smaller payloads alone do not satisfy the capacity contract.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
