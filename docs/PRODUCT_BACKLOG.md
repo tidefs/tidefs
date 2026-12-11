@@ -10310,6 +10310,13 @@ live owner without retry. Canonical receipt verification, mandatory selector
 repair, and cold recovery are unchanged. Trace and test report SHA-256:
 `074effe8c5321207cc208749a88ac4dbaa3b8ddd4897406adf310ca7572d4b19`.
 
+**Taken — session three, mounted raw checkpoint read retry.** An incomplete
+pre-selection read can leave the Pool writable, yet mounted maintenance
+currently fences it. Reuse the standalone retry classification and give the
+mounted path a bounded retry. Validate a one-shot failure on Linux FUSE
+with the original writer, exact cold data, and an unchanged fence for
+uncertain publication. No allocator, mounted admission, or wire changes.
+
 **An interrupted relocation source read no longer stalls raw reuse.**
 The Store restores only the current attempt. Earlier copies, if any, are
 still in unselected staging space. A fresh attempt replans every copy and
