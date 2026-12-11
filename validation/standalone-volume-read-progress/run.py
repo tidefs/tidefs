@@ -3,6 +3,7 @@
 """Hold one standalone volume member read and probe a sibling volume."""
 
 import argparse
+import errno
 import hashlib
 import json
 import mmap
@@ -62,7 +63,7 @@ def direct_check(path, data):
         os.close(fd)
 
 
-def allocation_receipt_offset(image, data):
+def allocation_positions(image, data):
     # Match the receipt to the exact seeded allocation's subject key.
     with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
         at = media.find(data)
@@ -74,10 +75,49 @@ def allocation_receipt_offset(image, data):
         assert receipt >= 96 and media.find(prefix, receipt + 1) == -1, receipt
         assert media[receipt - 96:receipt - 88] == b'VLOSREC1'
         assert int.from_bytes(media[receipt + 60:receipt + 68], 'little') == len(data)
-        return receipt
+        return at, receipt
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt):
+def check_range_fallback(member, disk, allocation, receipt, blocks):
+    length = blocks * BLOCK
+    expected = payload('primary')[OFFSET:OFFSET + length]
+    fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, length) as page:
+            def set_byte(at, byte):
+                assert os.pwrite(backing.fileno(), byte, at) == 1
+                os.fsync(backing.fileno())
+
+            original_receipt = os.pread(backing.fileno(), 1, receipt)
+            original_data = os.pread(backing.fileno(), 1, allocation)
+            assert original_receipt == b'T' and original_data == payload('primary')[:1]
+            try:
+                set_byte(receipt, b'!')
+                # The guarded range path can still verify the whole allocation
+                # against the authenticated leaf when the receipt is unreadable.
+                assert os.preadv(fd, [page], OFFSET) == length and page[:] == expected
+                print('unreadable receipt: guarded range exact', flush=True)
+                # Damage a byte outside the requested slice of that allocation.
+                set_byte(allocation, bytes([original_data[0] ^ 1]))
+                sentinel = b'\xa7' * length
+                page[:] = sentinel
+                try:
+                    os.preadv(fd, [page], OFFSET)
+                except OSError as error:
+                    assert error.errno in (errno.EIO, errno.EINVAL), error
+                    assert page[:] == sentinel
+                else:
+                    raise AssertionError('damaged allocation returned a range')
+            finally:
+                set_byte(allocation, original_data)
+                set_byte(receipt, original_receipt)
+            assert os.preadv(fd, [page], OFFSET) == length and page[:] == expected
+    finally:
+        os.close(fd)
+    print('damaged allocation refused without a reply; restored range exact', flush=True)
+
+
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -200,9 +240,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt):
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
+        if hold_receipt or check_receipt:
+            allocation, receipt = allocation_positions(image, payload('primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
-            receipt_offset.write_text(str(allocation_receipt_offset(image, payload('primary'))))
+            receipt_offset.write_text(str(receipt))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
@@ -238,6 +280,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt):
             assert second.stdout.readline() == b"verified\n"
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
+        if check_receipt:
+            check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -275,6 +319,9 @@ if __name__ == "__main__":
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         parser.add_argument("--hold-allocation-receipt", action="store_true",
                             help="hold the first read of the primary allocation's exact receipt")
+        parser.add_argument("--check-range-fallback", action="store_true",
+                            help="check the guarded range with an unreadable receipt and damaged data")
         args = parser.parse_args()
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, args.primary_blocks, args.hold_allocation_receipt)
+            args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
+            args.check_range_fallback)
