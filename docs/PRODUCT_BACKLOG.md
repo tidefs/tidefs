@@ -29215,6 +29215,23 @@ open assumptions after adapting the standard-library import prefix.
 Evidence manifest SHA-256:
 `bddca7a4564b32736d99e6bc9cedfcddb98bcc2ee31eb3bf43b10a38ebe8926b`.
 
+The Store now uses the same allocation-free raw span selector and descriptor
+walk intended for native admission. A split pair must be adjacent and its
+selected descriptor must name the exact predecessor. Callers must still
+verify any selected checkpoint inventory before replaying records. The
+layout, media writes, and repair policy did not change.
+
+The offline package from `6663207e6ac47329089510c3683a6bd27d2eb6f5` passed
+four Linux 7.0 KVM ublk fault runs. After losing a span selector, a cold
+attach recovered exact live and snapshot data from the surviving copy. If
+neither copy survived, attachment refused without changing the member.
+Damage to a selected descriptor or inventory fenced live flushes and
+writes with `EIO` and refused cold attachment without changing the member;
+restoring the damaged byte recovered exact data. Six focused Store tests
+passed, and Coq checked `RawCheckpointWindow` and `RawCheckpointActivation`.
+Evidence manifest SHA-256:
+`3670edd25f2d0c8a8f3dd8abcf8086a95b14c80add492c2956becb2297c0254e`.
+
 **Taken — session b851, M3 ordinary native block read authority:** bind the
 existing Pool root, catalog and named volume map to verified records on a
 clean, held singleton member. The native module must read the actual ublk
