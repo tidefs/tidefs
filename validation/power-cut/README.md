@@ -599,10 +599,12 @@ and reattach to verify the new pages.
 
 Use `--ordinary-ublk-startup queue-refused` to reject zero and out-of-range
 queue settings. A standalone refusal must not change the member, label,
-claim or startup record. The mounted owner also refuses eight queues when
-Linux grants only two, and removes that unstarted disk. After both kinds
-of refusal, a valid attach, synced write, detach and export must succeed.
-A new standalone owner must read the synced pages exactly.
+claim or startup record. Both standalone and mounted owners refuse
+when Linux grants only two of eight requested queues and remove the
+unstarted disk. The fresh standalone refusal must return the Pool to
+`EXPORTED` with no claim or startup record, so FUSE can import without
+first retrying the named volume. A valid mounted attach, synced write,
+detach, export and exact standalone reopen must then succeed.
 
 ## Standalone named ublk siblings
 
