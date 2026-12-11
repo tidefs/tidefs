@@ -11503,6 +11503,11 @@ A bad footer or a nonzero malformed trailer still fails the ordinary read.
 The fixture covers both inline and split frame reads. Raw replay and
 selective refill admission are unchanged.
 
+**Taken — snajpagent, check EC refill visibility at the raw footer.**
+Compare a prepared frame with an absent or stale footer on cold replay.
+Check whether the existing raw format can hide this candidate without
+changing the production writer, selectors, or repair API.
+
 **An interrupted EC refill can make a readable stripe refuse reads.**
 On Linux, replay of the actual refill frame indexed the shard after the
 footer, even with only the first byte of the integrity trailer present.
