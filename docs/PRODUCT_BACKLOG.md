@@ -1525,6 +1525,40 @@ changing a performance oracle to pass an acceptance gate.
 | Raw events | `6c203a6d7e1eb31d437841dbe7f7d7e1ca96b0bd03ead00e777134ab611ed517` |
 | Joined requests and device counters | `63678333ae6f643a3f443d4b8b13b9caba66701b70b62814c9af607409470899` |
 
+A second trace on `tidefs/tidefs@bad2b54e` kept Strict unchanged and
+varied only how the diagnostic passed paths to `lstat`. The same 5,198
+entries passed the metadata, mode, size, and symlink checks in each scan.
+The relative arm held one directory descriptor per parent for the scan,
+including open and close time. Unchanged absolute name and content checks
+bracketed the four scans and matched every path and file byte.
+
+| Scan order | Elapsed (s) | `LOOKUP` | `GETATTR` |
+| --- | ---: | ---: | ---: |
+| Absolute | 7.669 | 35,740 | 40,938 |
+| Directory-relative | 1.661 | 7,130 | 12,651 |
+| Directory-relative | 1.719 | 7,130 | 12,651 |
+| Absolute | 5.863 | 35,740 | 40,938 |
+
+Repeated traversal of parent paths accounted for most of these metadata
+requests. This is a fixed, immutable tree and a diagnostic caller change,
+not a TideFS speedup, an equivalence claim during rename, or a replacement
+for the absolute-path acceptance workload. No ring events were dropped.
+There were 32 unpaired records at phase boundaries, but neither kind of
+`lstat` phase had a request start without a matching completion.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic inputs | `5aba67e42b4bdd742c03175aae13e326db30e48a52dab25e551e23d23f3c3183` |
+| Raw events | `9b96fc2b3378e3f230f71b42c0829237afea0b4b7ad8a14368503b0ff7e80d83` |
+| Joined requests | `af9d52f3fd97b452e569bbcec4da7548a4d33cc5a0775e9575a0f24712c7365e` |
+
+**Taken — session four: local FUSE lookup path copies.** Keep Strict name
+and inode revalidation, including faults and negative names. Check whether
+an already resolved parent and unchanged child path can avoid copying path
+strings and names under the local owner. Preserve alias, rename, and
+named-root behavior. This does not take daemon negative-cache admission,
+payload-read, or close-time publication work.
+
 #### Extraction trace before selected accounting
 
 A separate kernel trace on `58c3fd46` recorded 30.51 s of
