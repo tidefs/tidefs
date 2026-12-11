@@ -46,12 +46,18 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
     if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
         return Ok(0);
     }
+    // The selected root bounds the cursor list. Skip bodies that cannot fit
+    // this turn without reading them or advancing their cursor. Completed
+    // cursors need no body read. Still fund at most one publication per turn.
+    let Some((index, cursor)) = runtime.root.volume_reclaim_cursors.iter().copied().enumerate()
+        .find(|(_, cursor)| cursor.next_index == cursor.candidate_count
+            || cursor.candidate_count <= MOUNTED_RELEASE_SCAN_LIMIT as u64)
+    else {
+        return Ok(0);
+    };
     let Some((protected, held)) = mounted_release_protection(runtime)? else {
         return Ok(0);
     };
-    // One plan read and one funded publication per turn. Polling a pinned
-    // head does not advance it; the synchronous owner can serve other plans.
-    let cursor = runtime.root.volume_reclaim_cursors[0];
     let complete = cursor.next_index == cursor.candidate_count;
     let mut keys = Vec::new();
     let mut next = runtime.root.clone();
@@ -59,12 +65,9 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
         // A completed cursor no longer depends on the plan body. Both its
         // deletion and the subsequent cursor removal are replayable.
         keys.push(cursor.plan.object_key);
-        next.volume_reclaim_cursors.remove(0);
+        next.volume_reclaim_cursors.remove(index);
         1
     } else {
-        if cursor.candidate_count > MOUNTED_RELEASE_SCAN_LIMIT as u64 {
-            return Ok(0);
-        }
         let plan = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
         if plan.len() as u64 != cursor.candidate_count {
             return Err(PoolRuntimeError::CorruptRoot("volume-reclaim plan count differs from its cursor"));
@@ -82,7 +85,7 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
         if advanced == 0 {
             return Ok(0);
         }
-        next.volume_reclaim_cursors[0].next_index += advanced as u64;
+        next.volume_reclaim_cursors[index].next_index += advanced as u64;
         advanced
     };
     next.generation = next_generation(next.generation)?;
