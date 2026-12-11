@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool.
+From Stdlib Require Import List Bool Arith.PeanoNat.
 Import ListNotations.
 
 Section Retirement.
@@ -145,3 +145,45 @@ Proof.
   now rewrite select_reaches_first_eligible.
 Qed.
 End IdlePlanSelection.
+
+Section IdlePlanBudget.
+Context {Cursor : Type}.
+Variable cost : Cursor -> nat.
+Variable can_advance : Cursor -> bool.
+
+(* Charge a whole authenticated plan read, even when its first key parks.
+   Skipping an ineligible plan costs nothing and changes no cursor. A
+   completed plan can advance cleanup without a body read (cost zero). *)
+Fixpoint first_progress (budget : nat) (cursors : list Cursor)
+    : option Cursor * nat :=
+  match cursors with
+  | [] => (None, budget)
+  | cursor :: rest =>
+      if Nat.leb (cost cursor) budget then
+        let left := budget - cost cursor in
+        if can_advance cursor then (Some cursor, left)
+        else first_progress left rest
+      else first_progress budget rest
+  end.
+
+Theorem first_progress_never_exceeds_budget cursors budget chosen left :
+  first_progress budget cursors = (chosen, left) -> left <= budget.
+Proof.
+  revert budget chosen left. induction cursors as [|c cursors IH];
+    intros budget chosen left Result; simpl in Result.
+  - now inversion Result.
+  - destruct (Nat.leb (cost c) budget).
+    + assert (Bound : budget - cost c <= budget) by apply Nat.le_sub_l.
+      destruct (can_advance c).
+      * now inversion Result; subst.
+      * apply (Nat.le_trans _ _ _ (IH _ _ _ Result) Bound).
+    + now apply IH in Result.
+Qed.
+
+Theorem parked_plan_allows_next_if_funded budget parked next rest :
+  Nat.leb (cost parked) budget = true -> can_advance parked = false ->
+  Nat.leb (cost next) (budget - cost parked) = true -> can_advance next = true ->
+  first_progress budget (parked :: next :: rest) =
+  (Some next, budget - cost parked - cost next).
+Proof. simpl. intros A B C D. now rewrite A, B, C, D. Qed.
+End IdlePlanBudget.

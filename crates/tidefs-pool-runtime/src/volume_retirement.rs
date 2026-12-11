@@ -46,75 +46,79 @@ pub(super) fn resume_mounted_release(runtime: &mut PoolRuntime, limit: usize) ->
     if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
         return Ok(0);
     }
-    // The selected root bounds the cursor list. Skip bodies that cannot fit
-    // this turn without reading them or advancing their cursor. Completed
-    // cursors need no body read. Still fund at most one publication per turn.
-    let Some((index, cursor)) = runtime.root.volume_reclaim_cursors.iter().copied().enumerate()
-        .find(|(_, cursor)| cursor.next_index == cursor.candidate_count
-            || cursor.candidate_count <= MOUNTED_RELEASE_SCAN_LIMIT as u64)
-    else {
-        return Ok(0);
-    };
     let Some((protected, held)) = mounted_release_protection(runtime)? else {
         return Ok(0);
     };
-    let complete = cursor.next_index == cursor.candidate_count;
-    let mut keys = Vec::new();
-    let mut next = runtime.root.clone();
-    let advanced = if complete {
-        // A completed cursor no longer depends on the plan body. Both its
-        // deletion and the subsequent cursor removal are replayable.
-        keys.push(cursor.plan.object_key);
-        next.volume_reclaim_cursors.remove(index);
-        1
-    } else {
-        let plan = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
-        if plan.len() as u64 != cursor.candidate_count {
-            return Err(PoolRuntimeError::CorruptRoot("volume-reclaim plan count differs from its cursor"));
-        }
-        let mut advanced = 0;
-        for &key in plan.iter().skip(cursor.next_index as usize).take(limit) {
-            if !protected.contains(&key) {
-                if held.contains(&key) {
-                    break;
-                }
-                keys.push(key);
+    // The selected root bounds the cursor list. Charge each full plan read,
+    // even if its first key parks. Finish at most one publication per turn.
+    let mut budget = MOUNTED_RELEASE_SCAN_LIMIT as u64;
+    for (index, cursor) in runtime.root.volume_reclaim_cursors.iter().copied().enumerate() {
+        let complete = cursor.next_index == cursor.candidate_count;
+        let mut keys = Vec::new();
+        let advanced = if complete {
+            // A completed cursor no longer depends on the plan body. Both its
+            // deletion and the subsequent cursor removal are replayable.
+            keys.push(cursor.plan.object_key);
+            1
+        } else {
+            let Some(left) = budget.checked_sub(cursor.candidate_count) else {
+                continue;
+            };
+            budget = left;
+            let plan = load_volume_reclaim_plan(&runtime.pool, cursor.plan)?;
+            if plan.len() as u64 != cursor.candidate_count {
+                return Err(PoolRuntimeError::CorruptRoot("volume-reclaim plan count differs from its cursor"));
             }
-            advanced += 1;
+            let mut advanced = 0;
+            for &key in plan.iter().skip(cursor.next_index as usize).take(limit) {
+                if !protected.contains(&key) {
+                    if held.contains(&key) {
+                        break;
+                    }
+                    keys.push(key);
+                }
+                advanced += 1;
+            }
+            if advanced == 0 {
+                continue;
+            }
+            advanced
+        };
+        let mut next = runtime.root.clone();
+        if complete {
+            next.volume_reclaim_cursors.remove(index);
+        } else {
+            next.volume_reclaim_cursors[index].next_index += advanced as u64;
         }
-        if advanced == 0 {
+        next.generation = next_generation(next.generation)?;
+        runtime.validate_root_publication(&next)?;
+        let credit = runtime.held_administrative_payload_bytes()?;
+        next.member_next_records = runtime.pool.raw_member_next_records();
+        let root_len = encode_pool_root(&next).len();
+        if !keys.is_empty()
+            && !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
+        {
             return Ok(0);
         }
-        next.volume_reclaim_cursors[index].next_index += advanced as u64;
-        advanced
-    };
-    next.generation = next_generation(next.generation)?;
-    runtime.validate_root_publication(&next)?;
-    let credit = runtime.held_administrative_payload_bytes()?;
-    next.member_next_records = runtime.pool.raw_member_next_records();
-    let root_len = encode_pool_root(&next).len();
-    if !keys.is_empty()
-        && !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
-    {
-        return Ok(0);
-    }
-    if let Err(error) = runtime.publish_root_with_required_dependencies(next, &[], Some(credit)) {
-        if keys.is_empty() && matches!(error, PoolRuntimeError::Store(StoreError::NoSpace)) {
-            return Ok(0);
+        if let Err(error) = runtime.publish_root_with_required_dependencies(next, &[], Some(credit)) {
+            if keys.is_empty() && matches!(error, PoolRuntimeError::Store(StoreError::NoSpace)) {
+                return Ok(0);
+            }
+            if !keys.is_empty() {
+                runtime.publication_requires_reopen = true;
+            }
+            return Err(error);
         }
-        if !keys.is_empty() {
-            runtime.publication_requires_reopen = true;
-        }
-        return Err(error);
+        runtime.last_volume_reclaim = VolumeReclaimOutcome {
+            candidate_objects: if complete { 0 } else { advanced as u64 },
+            handed_off_objects: if complete { 0 } else { keys.len() as u64 },
+            pending_objects: runtime.pending_volume_reclaim_objects(),
+            pending_plans: runtime.root.volume_reclaim_cursors.len() as u64,
+            handoff_error: None,
+        };
+        return Ok(advanced);
     }
-    runtime.last_volume_reclaim = VolumeReclaimOutcome {
-        candidate_objects: if complete { 0 } else { advanced as u64 },
-        handed_off_objects: if complete { 0 } else { keys.len() as u64 },
-        pending_objects: runtime.pending_volume_reclaim_objects(),
-        pending_plans: runtime.root.volume_reclaim_cursors.len() as u64,
-        handoff_error: None,
-    };
-    Ok(advanced)
+    Ok(0)
 }
 
 pub(super) fn checkpoint(
