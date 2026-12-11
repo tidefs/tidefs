@@ -52,7 +52,8 @@ TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
                      "extend-tail-gap-skip-far", "extend-tail-gap-skip-far-wide",
-                     "extend-tail-overlap", "extend-tail-overlap-earlier")
+                     "extend-tail-overlap", "extend-tail-overlap-earlier",
+                     "extend-tail-two-in-one", "extend-tail-two-in-separate")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
@@ -118,6 +119,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape in ("extend-tail-two-in-one", "extend-tail-two-in-separate"):
+        second = (8288 if shape == "extend-tail-two-in-one" else 8416) << 10
+        return [(8208 << 10, CHILD[:32 << 10]), (second, CHILD[96 << 10:128 << 10])]
     if shape in SHORT_TAIL_GROWTH:
         start = {"extend-tail-gap": 352, "extend-tail-gap-next-chunk": 400,
                  "extend-tail-gap-skip-chunk": 528, "extend-tail-gap-skip-two": 656,
@@ -538,12 +542,15 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         if shape == "append-sparse-tail-wide":
                             assert os.lseek(f.fileno(), 384 << 10, os.SEEK_HOLE) == 512 << 10
             elif shape in SHORT_TAIL_GROWTH:
-                (start, data), = extension(shape)
-                assert child_path.read_bytes() == previous[:start].ljust(start, b"\0") + data
-                if shape.startswith("extend-tail-gap-skip-"):
+                expected = previous
+                for start, data in extension(shape):
+                    expected = expected[:start].ljust(start, b"\0") + data
+                assert child_path.read_bytes() == expected
+                if shape.startswith(("extend-tail-gap-skip-", "extend-tail-two-")):
+                    first, _ = extension(shape)[0]
                     with child_path.open("rb", buffering=0) as f:
                         assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == 384 << 10
-                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == (start // (128 << 10)) * (128 << 10)
+                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == (first // (128 << 10)) * (128 << 10)
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
                 extents = extension(shape)

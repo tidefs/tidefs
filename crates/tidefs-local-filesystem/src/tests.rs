@@ -628,6 +628,19 @@ fn detached_partial_new_chunk_is_charged_once() {
     assert_eq!(detached_replacement_bytes(grain, chunk, chunk, extents), None);
 }
 
+#[test]
+fn detached_two_extent_tail_growth_charges_one_new_chunk() {
+    let grain = content_chunk_size();
+    let g = u64::from(grain);
+    let eof = 2 * g + g / 2;
+    let base = 64 * g;
+    let first = (base + g / 8, (g / 4) as usize);
+    let second = (base + g / 2, (g / 4) as usize);
+    let next = second.0 + second.1 as u64;
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next, first, second), Some((2, g + next - base)));
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next + g, first, (second.0 + g, second.1)), None);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
