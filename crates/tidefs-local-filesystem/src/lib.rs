@@ -2937,11 +2937,18 @@ impl SharedPoolDatasetOwner {
             owner.prepare_first_raw_file_write(inode)?;
         }
         let prepared = if (self.attached || self.dataset == ROOT_DATASET_ID)
-            && !append && (4096..=128 * 1024).contains(&bytes.len())
+            && (!append || self.attached) && (4096..=128 * 1024).contains(&bytes.len())
             && !owner.inode_has_pending_sync_work(inode)
         {
             Self::member_read_record(&owner, inode).ok().flatten()
-                .filter(|record| offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size))
+                .filter(|record| {
+                    if append {
+                        let grain = u64::from(content_chunk_size());
+                        record.size != 0 && record.size % grain == 0
+                    } else {
+                        offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size)
+                    }
+                })
                 .and_then(|record| owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten())
         } else {
             None
@@ -12701,10 +12708,17 @@ impl PoolDatasetOwner {
             // The admission loop can commit already accepted work. Never
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
-                if new_size != record.size || self.inode_has_pending_sync_work(inode_id) {
+                if self.inode_has_pending_sync_work(inode_id) {
                     return None;
                 }
-                self.mounted_content_reader().current_patch_layout(inode_id, &committed_record, manifest)
+                let layout = self.mounted_content_reader()
+                    .current_patch_layout(inode_id, &committed_record, manifest)?;
+                // Only aligned EOF growth can reuse the retained layout.
+                // The live manifest's grain can differ from the current default.
+                (new_size == record.size || (offset == record.size
+                    && matches!(layout, ContentLayout::Chunked(_))
+                    && record.size % u64::from(layout.write_chunk_size()) == 0))
+                    .then_some(layout)
             });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
                 inode_id,

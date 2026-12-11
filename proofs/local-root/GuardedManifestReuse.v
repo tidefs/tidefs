@@ -44,6 +44,16 @@ Section Write.
     admit fresh live_ranges live_space.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  (* An append captures a layout, not an offset. Only live EOF and live
+     space can price or place the request; stale speculation cannot move it. *)
+  Theorem append_admission_uses_live_eof
+      (append : Layout -> nat -> nat -> nat -> bool) live_eof request_len live_space
+      current_image version birth checked loaded fresh :
+    (current_image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    append (seal_predecessor current_image version birth checked loaded fresh)
+      live_eof request_len live_space = append fresh live_eof request_len live_space.
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   Theorem retired_write_layout_takes_guarded_read image version checked loaded fresh :
     seal_predecessor image version false checked loaded fresh = fresh.
   Proof. destruct image, version; reflexivity. Qed.
