@@ -68,6 +68,12 @@ Use `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 guarded 2 KiB case. Both second writes also touch committed bytes. Reopen
 checks the exact result of applying the two edits in order.
 
+Use `--overwrite-admission overwrite-eof` for a 32 KiB positioned write
+starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. The `overwrite-eof-gap` control
+starts 4 KiB past EOF and still uses `--expect-wait`. Reopen checks the
+exact prefix and suffix, including zero bytes in the gap control.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
