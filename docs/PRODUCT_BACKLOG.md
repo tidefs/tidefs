@@ -10733,11 +10733,26 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
-**Taken — session six, ordinary EC read with an unreadable shard.** On an
-ordinary named ublk volume on a local `2+1` Pool, a member I/O failure
-while fetching a receipted shard body must allow reconstruction from the
-remaining verified shards. Test exact and insufficient survivors, then
-clean reopen; keep receipt selection, strict reads, and repair unchanged.
+**Ordinary named ublk recovers when one raw erasure shard is unreadable.**
+`f48324e7b` lets ordinary noncanonical reads reconstruct around `EIO` on an
+indexed direct raw shard, using only verified survivors and checking the
+complete payload digest. Receipt selection, canonical checkpoint reads,
+strict reads, and repair are unchanged. The
+[model](../proofs/local-root/EcReadIntegrityErasure.v) checks the survivor
+rule and assumes correct classification of the media error.
+
+The [installed Linux gate](../validation/named-ec-media-read/README.md)
+synced a 64 KiB direct write on a local `2+1` Pool and reattached it. An
+injected `EIO` on one exact shard made the `53b8ddf6d` control refuse with
+`EINVAL`. The default Nix install of `55d383063` recovered all bytes with
+one unreadable shard and returned `EIO` without changing the caller's
+buffer with two unreadable shards. After removing the fault, the live
+read and clean reopen both returned exact bytes (Linux `7.0.0-44-generic`).
+This is not a physical power-cut or performance test. Installed CLI
+SHA-256: `ec2546f37e075f64ff2730fa1bbdbbcdfa27c53f36370152ed5f8a458a8f1ddc`.
+Control and landed log SHA-256, respectively:
+`058738b8394954c0fd94a6425be66771bae92167b0f0c54806d176554283c7de`,
+`911a6ffe8c375def3ea5b3e5d06b8b5c677c36feb677b0bcb7339eff9764a1f9`.
 
 **Ordinary EC reads recover around an unwritten integrity trailer.**
 On Linux, ordinary reads recovered the exact payload from the other two
