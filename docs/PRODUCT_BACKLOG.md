@@ -29724,6 +29724,10 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** check fixed ublk and safe-stop support
+before a managed cached reader requests a quorum grant. Exercise refusal
+on the local carrier without changing live drain or grant-return rules.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
