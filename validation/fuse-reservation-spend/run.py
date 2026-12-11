@@ -100,11 +100,20 @@ def run(cli, scratch, step, compare_cli, split):
             assert info.st_size == info.st_blocks * 512 == grant
         assert reserved() == GRANT
         prefixes = [0] * len(targets)
+
+        def close_writer(fd):
+            try:
+                os.close(fd)
+            except OSError as err:
+                # FUSE may report the deliberately disconnected owner on close.
+                if owner is not None or err.errno != errno.ENOTCONN:
+                    raise
+
         with ExitStack() as stack, mmap.mmap(-1, step) as aligned:
             fds = []
             for path, _ in targets:
                 fd = os.open(path, os.O_RDWR | os.O_DIRECT)
-                stack.callback(os.close, fd)
+                stack.callback(close_writer, fd)
                 fds.append(fd)
             for n in range(GRANT // step):
                 slot = n % len(targets)
@@ -121,12 +130,12 @@ def run(cli, scratch, step, compare_cli, split):
                 assert count == step, ('short direct write', slot, offset, count, step)
                 os.fsync(fds[slot])
                 prefixes[slot] += count
+            # Close can flush, and a directory sync can publish additional work.
+            # Cut while every writer is still open; only the file fsyncs count.
+            owner.kill()
+            assert owner.wait(timeout=15) == -signal.SIGKILL
+            owner = None
         synced = sum(prefixes)
-        assert reserved() == GRANT - synced
-        sync_dir()
-        owner.kill()
-        assert owner.wait(timeout=15) == -signal.SIGKILL
-        owner = None
         sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
         start('recover', read_only=True)
         assert reserved() == GRANT - synced

@@ -17,6 +17,8 @@ done
 Each arm syncs a 64 MiB sibling, exports and reopens, then uses
 `posix_fallocate` to reserve 16 MiB for a second file. After another clean
 reopen it spends the grant with aligned direct writes, syncing every write.
+It kills the mount owner with the writer descriptors still open, without a
+directory sync or a clean export after the final file sync.
 If a write returns `ENOSPC`, the test still kills its owner and checks the
 acknowledged prefix, zero suffix, remaining reservation and complete sibling
 on read-only import. Passing requires the **entire grant** and exact cold
