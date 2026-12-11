@@ -26588,6 +26588,11 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
+**Taken — Pool cache delivery, missing local pack opens:** count whether an
+exact missing-pack hint can avoid redundant local pack opens on canonical
+Linux ublk. Verify member bytes, continued rescue, and no effect on a
+different pack. No quorum, NVMe, or remote publication changes.
+
 **Shipped — prefer verified member data after a missing S3 pack.**
 An optional S3 range GET that returns HTTP 404 prefers verified member
 data for that exact pack, read view, and endpoint for up to five seconds.
