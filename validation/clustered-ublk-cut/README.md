@@ -608,6 +608,34 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Check the experimental cluster peer RAM limit across nodes
+
+On the `experiment/ordered-peer-ram-cross-node` branch, run the fixture
+with `--cluster-ram-contention --blocks 3 --rxe-root "$rxe"`. Add
+`--peer-cache-slots 1` for the one-slot test; omit it for the uncapped
+control. Use the same CLI and a fresh output directory for each arm.
+
+The fixture starts two readers in separate Linux guests with free host
+RAM slots and leaves both attachments in place through a voter election.
+With a single 128 KiB cluster allowance, the first reader retained the
+block and the second fetched it over RXE even on a repeated read. After
+the first reader drained and committed its return, a third reader took
+the allowance. The already attached second reader did not upgrade.
+Without a cluster limit, both original readers served warm hits.
+
+All probes checked exact bytes through direct ublk and required voter
+responses. A warm hit sent no RoCEv2 datagrams. Each fetch of the tested
+block sent 32 forward and two reverse datagrams. Both arms finished with
+committed returns from all three readers and frame sources. The guests
+ran on one QA host with software RXE; this is not a throughput or latency
+comparison, a physical-network test, or a voter replacement test.
+
+| Linux `7.0.0-44-generic` artifact | SHA-256 |
+| --- | --- |
+| Experimental CLI | `1e5a2075ca2fd2935a1582a4a3070f552efa5eb58ea99e6595bb1f26ed138a7c` |
+| One-slot run | `0711a955541d6bc318ab23057948ffa981e04121bc57009f82c36dfba815e093` |
+| Uncapped control | `7809d832ed115b24726df4679c7eb6f362bfa0fb8cc8194cf6597472ea704a95` |
+
 ### Check the host peer RAM slot ceiling
 
 Run the RXE fixture with `--blocks 2 --warm-minority-read

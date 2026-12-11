@@ -98,7 +98,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     rdma link add rxe0 type rxe netdev "$iface" || fail 'enable private RXE'
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
-    if [ "$mode" = source ]; then remote=6; else remote=$source; fi
+    if [ "$mode" = source ]; then remote=${source_target:-6}; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-cluster-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -516,7 +516,13 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
         esac
-        reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        if [ "$mode" = read-cluster-ram ]; then
+            (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'local cache slot not free before cluster acquisition'
+            echo 'CUT-CLUSTER-HOST-FREE'
+            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" >/holder.log 2>&1 &
+        else
+            reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        fi
     fi
     pid=$!
     if [ "$mode" = read-idle-return ] || [ "$mode" = read-start-stop ]; then
@@ -584,6 +590,46 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = read-cluster-ram ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        ram=/run/tidefs/cache-ram/slot-0
+        if [ "$peer_cache_slots" = 1 ] && [ "$slot" = 7 ]; then
+            disposition=bypassed
+            grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
+            ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
+            (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'contender held the local slot'
+        else
+            disposition=retained
+            if [ "$peer_cache_slots" = 1 ]; then
+                grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log || fail 'missing cluster allowance'
+            fi
+            grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'
+            (exec 4<>"$ram"; consumer check-cache-slot-held) || fail 'allowed reader did not lock host RAM'
+        fi
+        disk=$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)
+        endpoint=$(busybox stat -Lc '%d:%i' "$socket")
+        echo "CUT-CLUSTER-READY $disposition"
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN|READ-AFTER-REUSE)
+                    consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
+                    kill -0 "$pid" && [ "$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
+                        [ "$(busybox stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'attachment changed'
+                    echo "CUT-CLUSTER-EXACT $action";;
+                RETURN-READER)
+                    kill -TERM "$pid" || fail 'signal cluster reader'
+                    wait "$pid" || { cat /holder.log; fail 'cluster reader did not drain'; }
+                    cat /holder.log
+                    check_reader_return
+                    [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'cluster reader left a socket or device'
+                    (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'cluster reader kept host RAM after return'
+                    echo 'CUT-CLUSTER-RETURNED'
+                    poweroff -f;;
+                *) fail 'invalid cluster RAM command';;
+            esac
+        done
+        fail 'ended cluster RAM history without return'
     fi
     if [ "$mode" = read-same-dataset-ram ]; then
         second_socket=/state/reader4/block.sock

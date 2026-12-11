@@ -190,7 +190,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram or opts.cluster_ram_contention else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or learner
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
@@ -208,22 +208,26 @@ def stage(opts, report, tmp):
         source_ip = SOURCE_TEST_IP if opts.source_connect_cut else f'192.0.2.{SOURCE_SLOT}'
         readers = ''
         if opts.rxe_root:
-            routes = [(SOURCE_SLOT, source_ip, 1, 2)]
-            if opts.same_dataset_peer_ram:
-                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
-                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
-            for src, addr, sender, sink in routes:
+            routes = [(SOURCE_SLOT, source_ip, 1, 2, 6)]
+            if opts.same_dataset_peer_ram or opts.cluster_ram_contention:
+                second, successor = (7, 8) if opts.cluster_ram_contention else (6, 6)
+                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, second),
+                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, successor)))
+            for src, addr, sender, sink, target in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
                               'state_dir': '/state/private', 'sink': READERS[sink-1],
-                              'local_gid': gid(slot), 'sink_gid': gid(6), 'listen': f'{addr}:19203'}
+                              'local_gid': gid(slot), 'sink_gid': gid(target), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
-                if slot == 6:
+                    readers += f'source_target={target}\n'
+                if slot == target:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
                               'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
+                    if opts.cluster_ram_contention:
+                        readers += f'cluster_reader={READERS[sink-1]}\ncluster_reader_key={sink}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
@@ -268,8 +272,8 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
-                                      f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'host_ram={opts.reader_host_ram if slot == 6 or (opts.cluster_ram_contention and slot in (7, 8)) else "none"}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -415,7 +419,7 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-reply-cut', 'read-fragment-recall',
-                                    'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'read-cluster-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
@@ -1226,6 +1230,77 @@ def return_recovery(lab, original_leader):
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
+def cluster_ram_contention(lab):
+    owner, contender, successor = 6, 7, 8
+    votes = (1, 2, 3)
+    capped = lab.opts.peer_cache_slots == 1
+    heard = lambda s: lab.has(s, 'confirmed a fresh majority')
+
+    def send(slot, action):
+        serial = lab.vm[slot].stdin
+        serial.write(action.encode() + b'\n')
+        serial.flush()
+
+    def start(src, dst, retained):
+        lab.wait(f'source {src} grant', lambda: lab.has(src, 'cluster frame source: grant '), 90)
+        lab.spawn(dst, 'read-cluster-ram', src)
+        mode = 'retained' if retained else 'bypassed'
+        lab.wait(f'reader {dst} {mode}', lambda: lab.has(dst, f'CUT-CLUSTER-READY {mode}'), 90)
+        require(lab.has(dst, 'CUT-CLUSTER-HOST-FREE'), f'reader {dst} started without free host RAM')
+
+    def probe(src, dst, label, hit):
+        rx, tcp = lab.roce.copy(), lab.traffic.copy()
+        marker = f'CUT-CLUSTER-EXACT READ-{label}'
+        send(dst, f'READ-{label}')
+        lab.wait(f'reader {dst} {label}', lambda: lab.has(dst, marker), 90)
+        fwd = lab.roce[src, dst] - rx[src, dst]
+        rev = lab.roce[dst, src] - rx[dst, src]
+        require((lab.roce == rx) if hit else (fwd > 0 and rev > 0),
+                f'reader {dst} {label}: unexpected RXE traffic {fwd}/{rev}')
+        require(any(lab.traffic[s, dst] > tcp[s, dst] for s in votes), f'reader {dst}: no voter response')
+        print(f'Cluster RAM reader {dst} {label}: {fwd}/{rev} RXE datagrams', flush=True)
+
+    def finish(dst):
+        send(dst, 'RETURN-READER')
+        lab.wait(f'reader {dst} committed return', lambda: dst not in lab.vm, 90, holders=(dst,))
+        require(lab.has(dst, 'CUT-READER-CACHE-DRAINED') and lab.has(dst, 'CUT-CLUSTER-RETURNED'),
+                f'reader {dst} did not drain before its exact return')
+
+    start(SOURCE_SLOT, owner, True)
+    probe(SOURCE_SLOT, owner, 'COLD', False)
+    start(SECOND_SOURCE, contender, not capped)
+    probe(SECOND_SOURCE, contender, 'COLD', False)
+    probe(SOURCE_SLOT, owner, 'WARM', True)
+    probe(SECOND_SOURCE, contender, 'WARM', not capped)
+    require({s for s in votes if heard(s)} == {SUCCESSOR_SOURCE}, 'the elected voter is not independent of both sources')
+    lab.take_down(SUCCESSOR_SOURCE, cut=True)
+    lab.lines[SUCCESSOR_SOURCE] = []
+    lab.wait('new leader while both readers remain live', lambda: heard(SOURCE_SLOT) or heard(SECOND_SOURCE), 90)
+    probe(SOURCE_SLOT, owner, 'ELECTED', True)
+    probe(SECOND_SOURCE, contender, 'ELECTED', not capped)
+    finish(owner)
+    probe(SECOND_SOURCE, contender, 'AFTER-RETURN', not capped)
+    lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-election')
+    start(SUCCESSOR_SOURCE, successor, True)
+    probe(SUCCESSOR_SOURCE, successor, 'COLD', False)
+    probe(SUCCESSOR_SOURCE, successor, 'WARM', True)
+    probe(SECOND_SOURCE, contender, 'AFTER-REUSE', not capped)
+    finish(successor)
+    finish(contender)
+    for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
+        send(src, 'STOP-SOURCE')
+        lab.wait(f'source {src} committed return', lambda: src not in lab.vm, 90, holders=(src,))
+        require(lab.has(src, 'cluster frame source: grant returned at committed index') and
+                lab.has(src, 'CUT-SOURCE-DONE'), f'source {src} did not return')
+        if i < 2:
+            lab.lines[src] = []
+            lab.spawn(src, 'reopen', log_label='reopen-after-source')
+            lab.wait(f'reopened voter {src}', lambda: lab.has(src, 'holder service on'), 90)
+            lab.wait('majority before stopping the next source',
+                     lambda: any(s in lab.vm and heard(s) for s in votes), 90)
+    print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM, three independent readers, election and exact returns', flush=True)
+
+
 def same_dataset_peer_ram(lab, source):
     def command(text):
         serial = lab.vm[6].stdin
@@ -1510,7 +1585,7 @@ def run(opts, tmp):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and lab.lone_acquire_fin and
                 lab.traffic[first, 5], 'no completed acquisition send and refusal at the lone voter')
         source = SOURCE_SLOT
-        if opts.same_dataset_peer_ram:
+        if opts.same_dataset_peer_ram or opts.cluster_ram_contention:
             lab.spawn(source, 'reopen')
             lab.wait('majority before paired sources', lambda: leader() is not None, 90)
             lab.spawn(SECOND_SOURCE, 'source')
@@ -1531,6 +1606,9 @@ def run(opts, tmp):
                 if s != first:
                     lab.spawn(s, 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+        if opts.cluster_ram_contention:
+            cluster_ram_contention(lab)
+            return
         if opts.reader_host_refusal:
             lab.spawn(6, 'read-host-refusal', source)
             lab.wait('unsuitable reader host refusal', lambda: 6 not in lab.vm, 90, holders=(6,))
@@ -2248,6 +2326,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--cluster-ram-contention', action='store_true',
+                        help='exercise independent Linux readers through cache contention, election and reuse')
     parser.add_argument('--peer-cache-slots', type=int, choices=(0, 1),
                         help='compare zero and one committed slots on the same RXE reader workload')
     parser.add_argument('--reader-host-ram',
@@ -2407,7 +2487,15 @@ def main():
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
-    if opts.peer_cache_slots is not None:
+    if opts.cluster_ram_contention:
+        conflicts = {name for name, value in vars(opts).items()
+                     if type(value) is bool and value and name != "cluster_ram_contention"}
+        require(opts.rxe_root and opts.blocks == 3 and not conflicts and
+                opts.peer_cache_slots != 0 and opts.reader_host_ram == "none" and opts.reader_cache_frames is None,
+                "--cluster-ram-contention requires RXE and --blocks 3, optionally with --peer-cache-slots 1")
+        opts.reader_host_ram = "free"
+        opts.reader_cache_frames = 2
+    elif opts.peer_cache_slots is not None:
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free' and not opts.reader_control_cut and
                 not opts.read_probe_cut and opts.blocks >= 2,
@@ -2441,7 +2529,7 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain)),
             '--fragment-control-cut requires RXE and no simultaneous fault or handoff')
-    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or
+    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.cluster_ram_contention or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or
@@ -2492,7 +2580,7 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
     opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
-                   5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
+                   5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut or opts.cluster_ram_contention else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
