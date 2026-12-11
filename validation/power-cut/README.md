@@ -560,8 +560,9 @@ receipt body: the previous selector still authenticates, but TideFS must
 refuse rather than fall back to it.
 
 From the acknowledged member, check the exact live and snapshot bytes
-with either selector erased independently. With both erased, require an
-error that no selector authenticates. For both refusal cases, two
+with either selector erased independently, and then with both erased so
+only the disjoint witness remains. With all three erased, require an error
+that no receipt choice authenticates. For both refusal cases, two
 standalone attach attempts must publish no disk and leave the member
 byte-for-byte unchanged. A separate arm erases the live predecessor's mate that the next write
 would leave untouched. On the same ublk attachment the new flush and a
