@@ -257,22 +257,31 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
             }
             _ => false,
         };
-        let backup = secondary
-            .map(|(record, image)| {
-                if !reader.replay_frames || payload(&reader.file, &image, offsets[1])?.is_some() {
-                    Ok::<_, Error>(Some(Copy {
-                        record,
-                        image,
-                        offsets,
-                        present: [same, true],
-                    }))
-                } else {
-                    Ok(None)
+        let mut unreadable = None;
+        if let Some((record, image)) = secondary {
+            let complete = if reader.replay_frames {
+                match payload(&reader.file, &image, offsets[1]) {
+                    Ok(bytes) => bytes.is_some(),
+                    Err(Error::Io(error)) if same && error.raw_os_error() == Some(libc::EIO) => {
+                        // Both headers name the same exact batch. If neither
+                        // body can verify, the observation is uncertain, not
+                        // an absent candidate or permission to fall back.
+                        unreadable = Some(error);
+                        false
+                    }
+                    Err(error) => return Err(error),
                 }
-            })
-            .transpose()?
-            .flatten();
-        if let Some((record, image)) = primary.filter(|_| !(same && backup.is_some())) {
+            } else {
+                true
+            };
+            if complete {
+                copies.push(Copy { record, image, offsets, present: [same, true] });
+                if same {
+                    continue;
+                }
+            }
+        }
+        if let Some((record, image)) = primary {
             if !reader.replay_frames || arena(&reader.file, &image)?.is_some() {
                 copies.push(Copy {
                     record,
@@ -280,9 +289,12 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
                     offsets,
                     present: [true, false],
                 });
+                continue;
             }
         }
-        copies.extend(backup);
+        if let Some(error) = unreadable {
+            return Err(error.into());
+        }
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
     let top = copies.pop().ok_or(Error::NoPublishedRoot)?;

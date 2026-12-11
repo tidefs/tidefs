@@ -39,6 +39,41 @@ Theorem either_matching_seal_suffices g h d :
   select g true true h d = S g /\ select g h d true true = S g.
 Proof. now destruct h,d. Qed.
 
+(* An unreadable backup body is not evidence that a successor was never
+   committed. Its exact matching header lets the cold scanner use the
+   primary only if the entire primary body verifies. Otherwise refuse, not
+   select an older generation. A different or absent header cannot qualify. *)
+Definition cold_after_backup_eio same_header primary_exact :=
+  if andb same_header primary_exact then Some true else None.
+
+Theorem cold_after_backup_eio_requires_exact_primary same_header primary_exact :
+  cold_after_backup_eio same_header primary_exact = Some true <->
+  same_header = true /\ primary_exact = true.
+Proof. unfold cold_after_backup_eio; destruct same_header, primary_exact;
+  intuition discriminate. Qed.
+
+Theorem unreadable_payloads_never_select_an_older_root same_header :
+  cold_after_backup_eio same_header false = None.
+Proof. now destruct same_header. Qed.
+
+(* A cold arena read can use the existing redo lookup. Neither a matching
+   generation alone nor an exact row outside a verified package supplies
+   a frame. Restoring it before writable takeover still needs a stable
+   store and exact readback. A held writer does not take this path. *)
+Definition cold_arena_substitute cold generation row package :=
+  forallb (fun x => x) [cold; generation; row; package].
+Definition cold_arena_restored cold generation row package stable exact :=
+  cold_arena_substitute cold generation row package && stable && exact.
+
+Theorem cold_arena_io_fallback_needs_exact_binding cold generation row package :
+  cold_arena_substitute cold generation row package = true <->
+  cold = true /\ generation = true /\ row = true /\ package = true.
+Proof. unfold cold_arena_substitute; cbn. now rewrite !andb_true_iff. Qed.
+
+Theorem cold_arena_restore_requires_readback cold g row package stable :
+  cold_arena_restored cold g row package stable false = false.
+Proof. unfold cold_arena_restored; now rewrite andb_false_r. Qed.
+
 Local Open Scope string_scope.
 Definition rust_offset_with {A:Type} (place:A->A->A) start ring := place start ring.
 Definition rust_offset := rust_offset_with

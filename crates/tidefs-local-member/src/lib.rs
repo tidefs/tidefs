@@ -724,17 +724,24 @@ impl MemberReader {
         reference: &FramePlacement,
         bytes: &mut [u8; FRAME_BYTES],
     ) -> Result<(), Error> {
-        self.file.read_exact_at(bytes, reference.offset)?;
-        if let Err(damage) = verify(&reference.frame, bytes) {
-            if !self.replay_frames {
-                return Err(damage.into());
+        let damage = match self.file.read_exact_at(bytes, reference.offset) {
+            Ok(()) => match verify(&reference.frame, bytes) {
+                Ok(_) => return Ok(()),
+                Err(damage) => damage.into(),
+            },
+            Err(error) if self.replay_frames && error.raw_os_error() == Some(libc::EIO) => {
+                error.into()
             }
-            let Some(repaired) = root::read_repair(self, reference)? else {
-                return Err(damage.into());
-            };
-            verify(&reference.frame, &repaired)?;
-            *bytes = repaired;
+            Err(error) => return Err(error.into()),
+        };
+        if !self.replay_frames {
+            return Err(damage);
         }
+        let Some(repaired) = root::read_repair(self, reference)? else {
+            return Err(damage);
+        };
+        verify(&reference.frame, &repaired)?;
+        *bytes = repaired;
         Ok(())
     }
 }
