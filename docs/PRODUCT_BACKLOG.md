@@ -11977,6 +11977,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, defer signed rebake collection while the Pool owner is busy.**
+Use nonblocking acquisition at the acceptance boundary. Keep a ready
+result in its original slot until disposition, and refuse a busy view
+lock before selection. Do not register a mounted rebake service.
+
 **One live signed rebake attempt carries its credit through selection.**
 The Linux acceptance fixture keeps the same Pool capture from source
 copy through both staging seals, validation, and selection. Both seals
