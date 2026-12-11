@@ -4956,6 +4956,22 @@ quota. The candidate retained the live quota, refused the new request with
 The untraced source-prefix timing was mixed. The format is prerelease and
 requires fresh disposable media; do not convert an existing operator Pool.
 
+**Matched guest cuts on 1,024 Linux source files.** Installed TideFS
+`tidefs/tidefs@8c3bb534` and OpenZFS 2.2.2 ran three trials each on fresh,
+identical sparse carriers with Linux 6.8.0-147. Both used QEMU `cache=none`
+with flushes enabled. OpenZFS used `sync=standard`, checksums on, compression
+and atime off. The writer synced each file before close, then synced 40
+directories. The controller killed the writing guest without export, within
+21–39 ms of the final acknowledgement marker. Every fresh guest verified
+all 1,064 paths, including a symlink, and 6,195,882 file bytes twice.
+
+Through the final sync, TideFS took 95.96/103.90/60.81 s (median 95.96 s).
+OpenZFS took 9.12/147.83/6.19 s (median 9.12 s). The 147.83 s trial is
+included; the spread does not support a stable speedup or slowdown relative
+to an earlier TideFS build. Neither these guest cuts nor the two exact read
+passes establish full-archive parity. Comparison log SHA-256:
+`54fa6d549b1c80ff2a618f7214f3ab9148931bb545a289916e9742a3bc2b8ae4`.
+
 **Do not ship the singleton virtual-ring shortcut.** The Linux default
 candidate `9bd0335d` used the same placement eligibility, selected target,
 receipt, and member barrier as `01022d62`. In three alternating runs each
