@@ -33688,6 +33688,15 @@ for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
 kernel refinement. Sustained native writes in a mixed catalog, wide
 working sets, native performance parity and physical cuts remain open.
 
+**Taken — session b851, M3 ordinary native block steady-state parity.**
+Compare the ordinary native writer and an OpenZFS zvol under identical
+synced 4 KiB overwrites, including native span turnover before the final
+acknowledgment. Alternate at least three runs on the same Linux kernel,
+backing device class and capacity. Report throughput, p95, and cold
+whole-volume readback after each VM cut. Scope: the ordinary native
+block benchmark in `validation/ublk-to-native`; no new storage feature
+and no replayable-native or mounted filesystem performance claim.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
