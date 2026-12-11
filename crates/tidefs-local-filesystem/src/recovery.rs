@@ -5817,6 +5817,9 @@ pub(crate) fn reachable_inodes_from_root(
     Ok(reachable)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod bounded_rebake;
+
 #[cfg(test)]
 mod selection_authority_tests {
     use super::*;

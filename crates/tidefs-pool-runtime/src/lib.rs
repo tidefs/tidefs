@@ -1375,8 +1375,14 @@ impl PoolRuntime {
     /// canonical selector. Selection rechecks the exact pair and the cost.
     pub fn quote_filesystem_replacement_read(
         &self,
+        captured: &FilesystemRootReplacement,
         staged: &StagedFilesystemReplacement,
     ) -> Option<ReplacementReadCredit> {
+        if !self.is_current_filesystem_replacement(captured)
+            || !Arc::ptr_eq(&captured.attempt, &staged.attempt)
+        {
+            return None;
+        }
         let (_, birth) = staged.records.last()?;
         self.pool.raw_replacement_read_bound(&staged.receipt, *birth)
     }
@@ -8605,7 +8611,7 @@ mod tests {
         captured: &FilesystemRootReplacement,
         staged: &StagedFilesystemReplacement,
     ) -> Result<bool> {
-        let mut reserve = owner.quote_filesystem_replacement_read(staged).unwrap_or_default();
+        let mut reserve = owner.quote_filesystem_replacement_read(captured, staged).unwrap_or_default();
         owner.publish_filesystem_root_replacement(captured, staged, &mut reserve)
     }
 
@@ -8709,7 +8715,7 @@ mod tests {
         let guid = *frontier.keys().next().unwrap();
         let read_ops = |owner: &PoolRuntime| owner.pool.member_observations(&guid).unwrap().store.read_ops;
         let reads_before = read_ops(&owner);
-        let exact = owner.quote_filesystem_replacement_read(&staged).unwrap();
+        let exact = owner.quote_filesystem_replacement_read(&captured, &staged).unwrap();
         assert_eq!(exact.reads, 4, "two small receipts and one split body");
         assert!(exact.bytes > replacement_bytes.len() as u64);
         assert_eq!(read_ops(&owner), reads_before);

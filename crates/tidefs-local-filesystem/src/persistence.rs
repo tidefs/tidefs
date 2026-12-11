@@ -2177,6 +2177,8 @@ mod prior_manifest_tests {
         use std::os::unix::fs::FileExt;
 
         use crate::content::MountedContentReadAuthority;
+        use crate::recovery::bounded_rebake::{Grant, Validated};
+        use tidefs_pool_runtime::ReplacementReadCredit;
         use crate::recovery::{
             load_canonical_committed_state_for_dataset,
             load_state_from_transaction_pool_for_dataset,
@@ -2277,6 +2279,11 @@ mod prior_manifest_tests {
         else {
             panic!("expected a chunked fixture");
         };
+        let inherited_chunk = layout.chunks.iter().filter(|row| !row.is_hole()).nth(1)
+            .map(|row| keyspace.content_chunk(inode, row.data_version, row.chunk_index))
+            .expect("an inherited chunk");
+        let inherited_directory = *candidate.committed_directory_keys.values().next()
+            .expect("an inherited directory");
         let row = layout.chunks.iter_mut().find(|row| !row.is_hole()).unwrap();
         let old_key = keyspace.content_chunk(inode, row.data_version, row.chunk_index);
         let old_receipt = fs
@@ -2376,6 +2383,7 @@ mod prior_manifest_tests {
             .map(|(key, value)| (*key, value.as_slice()))
             .collect();
         assert!(!metadata.is_empty());
+        assert!(!metadata.iter().any(|(key, _)| *key == inherited_directory || *key == inherited_chunk));
         let frontier = runtime.pool().raw_member_next_records();
         let mut writer = runtime.payload_claim();
         let credit = runtime.physical_capacity().unwrap().available_bytes;
@@ -2506,7 +2514,7 @@ mod prior_manifest_tests {
 
                 // A stale capture must short-circuit even when its staged
                 // payload would fail strict verification under a live capture.
-                let exact = runtime.quote_filesystem_replacement_read(&ready).expect("staged root read bound");
+                let exact = runtime.quote_filesystem_replacement_read(&current, &ready).expect("staged root read bound");
                 assert_eq!(exact.reads, 3, "small receipt/body/receipt frames");
                 let mut reserve = exact;
                 assert!(!runtime.publish_filesystem_root_replacement(&before, &old_stage, &mut reserve)?);
@@ -2522,9 +2530,79 @@ mod prior_manifest_tests {
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
                 assert_eq!(reserve, Default::default());
-                let mut reserve = exact;
-                assert!(runtime.publish_filesystem_root_replacement(&current, &ready, &mut reserve)?);
-                assert_eq!(reserve, Default::default());
+                let funded = Grant {
+                    metadata: ReplacementReadCredit { reads: 32, bytes: 2 << 20 },
+                    content: ReplacementReadCredit { reads: 32, bytes: 2 << 20 },
+                    control: ReplacementReadCredit { reads: 192, bytes: 1 << 20 },
+                    final_read: exact,
+                };
+                let mut remaining = funded;
+                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                assert_eq!(validated.state.inodes.get(&inode), Some(&new_inode));
+                let spent = |before: ReplacementReadCredit, after: ReplacementReadCredit| ReplacementReadCredit {
+                    reads: before.reads - after.reads, bytes: before.bytes - after.bytes,
+                };
+                let exact_grant = Grant {
+                    metadata: spent(funded.metadata, remaining.metadata),
+                    content: spent(funded.content, remaining.content),
+                    control: spent(funded.control, remaining.control),
+                    final_read: exact,
+                };
+                let mut short = exact_grant;
+                short.content.bytes -= 1;
+                assert!(matches!(Validated::read(runtime, &current, &ready, auth, &mut short),
+                    Err(FileSystemError::CorruptState { reason: "dependency unavailable within rebake grant" })));
+
+                // Damage a dependency outside staging. Its birth is still
+                // current, but the charged verifier must fail on the bytes.
+                let inherited = runtime.pool().raw_primary_store().location_of(inherited_chunk).unwrap();
+                let mut old = [0];
+                member.read_exact_at(&mut old, inherited.payload_offset).unwrap();
+                member.write_all_at(&[old[0] ^ 1], inherited.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                let damaged = Validated::read(runtime, &current, &ready, auth, &mut { exact_grant });
+                assert!(matches!(damaged, Err(FileSystemError::Store(_))));
+                member.write_all_at(&old, inherited.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+
+                // A new physical birth for identical inherited metadata
+                // invalidates the completed check, not the signed manifest.
+                let (directory, old_receipt) = runtime.pool().get_with_current_receipt(
+                    DeviceIoClass::Metadata, inherited_directory,
+                )?.unwrap();
+                let (_, new_receipt) = runtime.pool_mut().put_with_receipt(
+                    DeviceIoClass::Metadata, inherited_directory, &directory,
+                )?;
+                assert_ne!(old_receipt.generation, new_receipt.generation);
+                let frontier = runtime.pool().raw_member_next_records();
+                let read_ops = runtime.pool().stats().total_read_ops;
+                assert!(!validated.select(runtime)?);
+                assert_eq!(runtime.pool().stats().total_read_ops, read_ops);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!runtime.publication_requires_reopen());
+
+                let mut remaining = exact_grant;
+                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                for left in [remaining.metadata, remaining.content, remaining.control, remaining.final_read] {
+                    assert_eq!(left, ReplacementReadCredit::default());
+                }
+                member.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                assert!(matches!(
+                    validated.select(runtime),
+                    Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(_))),
+                ));
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!runtime.publication_requires_reopen());
+                member.write_all_at(&byte, location.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                let mut remaining = exact_grant;
+                let validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                assert!(validated.select(runtime)?);
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
                 owner.filesystem.state.generation = next.generation;
