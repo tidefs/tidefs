@@ -12213,6 +12213,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS exact hash CPU reduction.**
+Stage the tested zero-chunk shortcut only in the existing native VFS edit
+path, with its Coq model and equivalence test. Recheck the packaged
+consumer against the old module and OpenZFS, with cold exact recovery and
+the post-publication fault before landing. Do not treat this bottleneck
+fix as parity or qualify additional native file functionality with it.
+
 ### M3/M7: mixed native VFS overwrites and post-publication corruption
 
 On `tidefs/tidefs@8e6957fd5`, the same isolated digest shortcut improved
