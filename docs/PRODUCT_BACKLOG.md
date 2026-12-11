@@ -25388,6 +25388,13 @@ mirror work behind. Keep owner checks, the accepted attach path and local
 pack retirement unchanged. This is separate from ordinary named Pool
 flushes and native admission.
 
+**Taken — session six, replayable ublk retained read windows.** Reduce
+member reads and per-frame work in the existing `Retained::verify_frames`
+path without substituting a cached read, trusting gaps, or changing the
+required frames, owner fence, intent barriers or recovery. Verify through
+the existing real Linux replayable device. Native admission, pack startup,
+ordinary named Pool placement, and ext4 semantics are separate.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
