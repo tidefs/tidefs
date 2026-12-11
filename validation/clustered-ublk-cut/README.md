@@ -670,6 +670,31 @@ must succeed on the candidate and return `EIO` on the control. Both
 builds must refuse cold nonzero data. The separate `--minority-read`
 scenario checks that the reader refuses zero data without quorum.
 
+### Check a mixed block with a zero tail
+
+With `--source-return --zero-blocks local`, add `--mixed-zero-tail local`
+for the candidate or `--mixed-zero-tail peer` for a control that already
+synthesizes all-zero blocks. The writer syncs a 4 KiB block containing a
+4,032-byte patterned head and a 64-byte zero tail. The reader verifies
+every byte cold and again on the same descriptor after the source returns
+its grant. Cold nonzero data without a resident copy must still fail.
+
+On Linux `7.0.0-44-generic` with software RXE, the
+`tidefs/tidefs@b09f0a852` control opened two peer connections and forwarded
+32/2 RoCEv2 packets (source to reader / reader to source) for the cold
+mixed read. The candidate built from `tidefs/tidefs@ec6a51a26` opened one
+connection and forwarded 16/1 packets. The separate `--minority-read`
+test refused reads without quorum, then recovered on the same device.
+These are request counts from a bounded carrier regression, not a
+throughput or latency qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI with guest library runpath | `7d42761c290e8ec960ccaa12215420f8a4098f56104140f1de00bde0840ce373` |
+| Control mixed-tail log | `133c41c7ab45ca824dfa6510839bb4ac8403326832ed0286029fbd302287cb6c` |
+| Candidate mixed-tail log | `a83fa27f20a17da8e4ad731a48eff7c2c8f7dac8b3925ffff5bdd05fd6e79f05` |
+| Candidate minority log | `4b9697bbbe2ebf30f4da5e4771b65217ff6e9fc77dbc61ff2ccfa37e2b1b6481` |
+
 ## Request an orderly writer handoff
 
 ```sh
