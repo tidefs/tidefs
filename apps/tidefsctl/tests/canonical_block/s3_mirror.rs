@@ -242,6 +242,12 @@ fn unavailable_range_prefers_member_but_rescues_damaged_data() {
 
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
+fn refused_connection_prefers_member_but_rescues_damaged_data() {
+    read_with_s3_reply(MirrorReadTrial::RefusedConnection);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
 fn held_full_mirror_readback_delays_local_pack_install_not_member_reads() {
     read_with_s3_reply(MirrorReadTrial::Full { hold: true });
 }
@@ -256,6 +262,7 @@ fn full_mirror_readback_without_a_hold() {
 enum MirrorReadTrial {
     HoldRange,
     UnavailableRange,
+    RefusedConnection,
     Full { hold: bool },
 }
 
@@ -305,7 +312,10 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     let (end, stopped) = std::sync::mpsc::channel::<()>();
     let (held, holding) = std::sync::mpsc::sync_channel(0);
     let (release, released) = std::sync::mpsc::sync_channel(0);
+    let (listen, listen_requests) = std::sync::mpsc::channel::<bool>();
+    let (changed, listen_changed) = std::sync::mpsc::channel::<()>();
     let proxy = thread::spawn(move || {
+        let mut listener = Some(listener);
         let mut objects = std::collections::BTreeMap::new();
         // Keep the first connection open without sending any response, even
         // while handling other connections. Only the client timeout ends it.
@@ -315,6 +325,20 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                 Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
+            if let Ok(serve) = listen_requests.try_recv() {
+                listener = if serve {
+                    let socket = TcpListener::bind(addr).unwrap();
+                    socket.set_nonblocking(true).unwrap();
+                    Some(socket)
+                } else {
+                    None
+                };
+                changed.send(()).unwrap();
+            }
+            let Some(listener) = &listener else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
             let (socket, _) = match listener.accept() {
                 Ok(pair) => pair,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -371,7 +395,9 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                 let bytes = &objects[&key];
                 let mut socket = reader.into_inner();
                 if let Some(range) = range {
-                    if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if counted.fetch_add(1, Ordering::SeqCst) == 0
+                        && !matches!(trial, MirrorReadTrial::RefusedConnection)
+                    {
                         if matches!(trial, MirrorReadTrial::UnavailableRange) {
                             socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                         } else {
@@ -386,7 +412,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                         .unwrap();
                     let (lo, hi) = (lo.parse::<usize>().unwrap(), hi.parse::<usize>().unwrap());
                     assert!(hi - lo + 1 == 4096);
-                    assert!(matches!(trial, MirrorReadTrial::UnavailableRange) || stalled.is_some());
+                    assert!(!matches!(trial, MirrorReadTrial::HoldRange) || stalled.is_some());
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     socket.write_all(&bytes[lo..=hi]).unwrap();
                 } else {
@@ -515,7 +541,8 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             direct.read_exact_at(&mut got.0, 0).unwrap();
             assert_eq!(got.0, expected[..4096]);
         };
-        let damaged_at = matches!(trial, MirrorReadTrial::UnavailableRange).then(|| {
+        let refused = matches!(trial, MirrorReadTrial::RefusedConnection);
+        let damaged_at = matches!(trial, MirrorReadTrial::UnavailableRange | MirrorReadTrial::RefusedConnection).then(|| {
             use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
             let frame = packs.iter().find_map(|p| {
                 let bytes = fs::read(p).unwrap();
@@ -533,19 +560,29 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         for path in packs {
             fs::remove_file(path).unwrap();
         }
+        if refused {
+            listen.send(false).unwrap();
+            listen_changed.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(TcpStream::connect(addr).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+        }
         let start = Instant::now();
         check();
         let first = start.elapsed();
         if matches!(trial, MirrorReadTrial::HoldRange) {
             assert!(first >= Duration::from_millis(1800), "first read: {first:?}");
         }
-        assert_eq!(ranges.load(Ordering::SeqCst), 1);
+        assert_eq!(ranges.load(Ordering::SeqCst), usize::from(!refused));
         let start = Instant::now();
         for _ in 0..3 {
             check();
         }
         let following = start.elapsed();
         let healthy_probes = ranges.load(Ordering::SeqCst);
+        if refused {
+            assert_eq!(healthy_probes, 0, "the endpoint was not listening");
+            listen.send(true).unwrap();
+            listen_changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
         if let Some(at) = damaged_at {
             let media = OpenOptions::new().write(true).open(&member).unwrap();
             media.write_all_at(&[expected[0] ^ 1], at).unwrap();
@@ -585,8 +622,13 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         expected
     );
     if let Some(probes) = healthy_range_count {
-        assert_eq!(probes, 1, "healthy member should avoid repeat probes; {text}");
-        let hits = usize::from(matches!(trial, MirrorReadTrial::UnavailableRange));
-        assert!(text.contains(&format!("s3_frame_reads={hits} s3_read_fallbacks=1")), "{text}");
+        let refused = matches!(trial, MirrorReadTrial::RefusedConnection);
+        assert_eq!(probes, usize::from(!refused), "healthy member should avoid repeat probes; {text}");
+        let hits = usize::from(!matches!(trial, MirrorReadTrial::HoldRange));
+        let attempts = text.lines().find(|line| line.starts_with("auxiliary pack reads=")).expect(&text);
+        eprintln!("{attempts}");
+        // A refused connection never reaches accept(), so use the owner's
+        // completed remote fallback count, not the listener's HTTP count.
+        assert!(attempts.contains(&format!("s3_frame_reads={hits} s3_read_fallbacks=1 ")), "{text}");
     }
 }
