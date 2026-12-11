@@ -2025,9 +2025,14 @@ type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> 
 
 enum BatchParent<'a> {
     Immutable(&'a [PrepublicationParent], &'a mut EncodeBatchParent<'a>),
-    Checkpoint(&'a mut RootAppendPlan),
+    Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
+}
+
+enum CanonicalWriteStart<'a> {
+    RootAppend(&'a mut bool),
+    SerialMember(&'a mut bool),
 }
 
 struct SharedCheckpoint<'a> {
@@ -9349,11 +9354,11 @@ impl Pool {
             self.ensure_receipt_generation_authority_converged()?;
         }
         let mut newly_staged = BTreeSet::new();
-        let (checkpoint, mut shared, protected_staging) = match parent {
-            Some(BatchParent::Checkpoint(plan)) => (Some(plan), None, None),
-            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None),
-            Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected)),
-            _ => (None, None, None),
+        let (checkpoint, mut shared, protected_staging, serial_member_write) = match parent {
+            Some(BatchParent::Checkpoint(plan, start)) => (Some(plan), None, None, start),
+            Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None),
+            Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
+            _ => (None, None, None, None),
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
@@ -9500,6 +9505,11 @@ impl Pool {
                     shared,
                 )?);
             } else {
+                let serial_replacement = serial_member_write.is_some();
+                if let Some(started) = serial_member_write {
+                    // Even an empty batch can write the terminator here.
+                    *started = true;
+                }
                 let mut tail_error = None;
                 for &idx in &authority_indices {
                     if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
@@ -9507,6 +9517,11 @@ impl Pool {
                     }
                 }
                 if let Some(error) = stage_error.or(tail_error) {
+                    if serial_replacement {
+                        // A failed terminator write or verification may have
+                        // changed the member. Recover instead of retrying it.
+                        return Err(error);
+                    }
                     return match self.sync_prepublication_batch(&authority_indices) {
                         Ok(()) => Err(error),
                         Err(sync_error) => Err(sync_error),
@@ -10216,7 +10231,7 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         let first_birth = self.put_canonical_root_after_dependencies(
-            entries, len, protected_data, None, root_write_started, encode,
+            entries, len, protected_data, None, CanonicalWriteStart::RootAppend(root_write_started), encode,
         )?;
         self.canonical_root_barrier_complete(first_birth)
     }
@@ -10241,7 +10256,7 @@ impl Pool {
         len: usize,
         protected_data: Option<u64>,
         verified_predecessor: Option<PlacementReceipt>,
-        root_write_started: &mut bool,
+        mut write_start: CanonicalWriteStart<'_>,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<Option<u64>> {
         if protected_data.is_some()
@@ -10274,10 +10289,14 @@ impl Pool {
             placement: None,
             protected_data,
         };
+        let serial_start = match &mut write_start {
+            CanonicalWriteStart::RootAppend(_) => None,
+            CanonicalWriteStart::SerialMember(started) => Some(&mut **started),
+        };
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             entries,
-            Some(BatchParent::Checkpoint(&mut plan)),
+            Some(BatchParent::Checkpoint(&mut plan, serial_start)),
         )?;
         self.finish_canonical_root_dependencies(batch)?;
         let bytes = encode(self.raw_member_next_records());
@@ -10290,7 +10309,10 @@ impl Pool {
             reason: "canonical root append plan lost its placement",
         })?;
         let first_birth = self.direct_raw_dependency_frontier();
-        *root_write_started = true;
+        match write_start {
+            CanonicalWriteStart::RootAppend(started) => *started = true,
+            CanonicalWriteStart::SerialMember(started) => debug_assert!(*started),
+        }
         self.put_planned_pool_wide(
             IoClass::Data,
             root,
@@ -10310,7 +10332,8 @@ impl Pool {
     /// Selection never extends the durable receipt-generation reservation.
     /// The first authority check admits only a bounded live raw pair.
     /// Later publication checks and ordinary recovery are unchanged.
-    /// Errors keep the ordinary publisher's `root_write_started` contract.
+    /// `member_write_started` marks the first possible member write, including
+    /// the dependency tail. Errors after that point require reopen.
     ///
     /// The caller verifies the source and staged dependencies under the Pool
     /// owner, and supplies the bytes reserved for other Data writers. This
@@ -10320,7 +10343,7 @@ impl Pool {
         expected: &PlacementReceipt,
         len: usize,
         protected_data: u64,
-        root_write_started: &mut bool,
+        member_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<CanonicalRootReplacement> {
         self.ensure_writable("prepare serial canonical root replacement")?;
@@ -10362,12 +10385,21 @@ impl Pool {
         // This call plans only one receipt and keeps the mutable Pool borrow
         // through its allocation. The ordinary planner still checks the live
         // ceiling; it cannot extend it for that one receipt.
-        let first_birth = self.put_canonical_root_after_dependencies(
-            &[], len, Some(protected_data), Some(predecessor), root_write_started, encode,
-        )?;
-        Ok(CanonicalRootReplacement::Selected {
-            pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,
-        })
+        let mut started = false;
+        let result = self.put_canonical_root_after_dependencies(
+            &[], len, Some(protected_data), Some(predecessor),
+            CanonicalWriteStart::SerialMember(&mut started), encode,
+        ).and_then(|first_birth| {
+            Ok(CanonicalRootReplacement::Selected {
+                pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,
+            })
+        });
+        *member_write_started |= started;
+        if started && result.is_err() {
+            self.canonical_root_selection_uncertain = true;
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
+        }
+        result
     }
 
     fn verify_raw_replacement_generation(
@@ -32646,6 +32678,43 @@ mod tests {
             assert_eq!(recovered.get_with_current_receipt(IoClass::Data, root).unwrap(),
                 Some((old.to_vec(), captured)));
         }
+    }
+
+    #[test]
+    fn serial_replacement_failure_after_dependency_tail_fences_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        let frontier = pool.raw_member_next_records();
+        let syncs = pool.raw_primary_store().full_sync_calls;
+        let mut started = false;
+        // A bad encoder result fails after the real dependency seal but
+        // before any successor frame or selector write.
+        assert!(matches!(
+            pool.replace_canonical_root_if_current(&prior.1, 3, 0, &mut started, |_| Vec::new()),
+            Err(StoreError::InvalidOptions {
+                reason: "encoded canonical root size differs from its append plan",
+            }),
+        ));
+        assert!(started);
+        assert_eq!(pool.raw_primary_store().full_sync_calls, syncs + 1);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.mutation_requires_reopen());
+        assert!(pool.sync_all().is_err());
+        let mut retry_started = false;
+        assert!(pool.replace_canonical_root_if_current(&prior.1, 3, 0, &mut retry_started, |_| {
+            panic!("a fenced owner cannot encode another replacement")
+        }).is_err());
+        assert!(!retry_started);
+        drop(pool);
+
+        let recovered = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(recovered.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(prior));
     }
 
     #[test]

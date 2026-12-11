@@ -129,3 +129,19 @@ Print Assumptions outstanding_or_uncertain_cannot_submit.
 Print Assumptions stopping_needs_collection_or_recovery.
 Print Assumptions failed_write_including_dependency_tail_requires_recovery.
 Print Assumptions failed_command_after_write_requires_recovery.
+
+(* The first serial member mutation can be the terminator, before the
+   canonical append. The ordinary publisher's root-only flag is distinct. *)
+Inductive publication_phase := ReadOnlyPlanning | DependencyTail | RootAppend.
+
+Definition may_have_issued_serial_write phase :=
+  match phase with ReadOnlyPlanning => false | _ => true end.
+
+Definition serial_failure phase :=
+  if may_have_issued_serial_write phase then RecoverSelection else ReadOnlyFailure.
+
+Theorem serial_failure_needs_reopen_at_or_after_tail phase :
+  serial_failure phase = RecoverSelection <-> phase <> ReadOnlyPlanning.
+Proof. destruct phase; simpl; intuition discriminate. Qed.
+
+Print Assumptions serial_failure_needs_reopen_at_or_after_tail.
