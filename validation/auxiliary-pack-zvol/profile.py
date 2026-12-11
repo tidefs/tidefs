@@ -19,20 +19,11 @@ HZ = 497
 
 
 @contextlib.contextmanager
-def sample(work, server):
+def trace(work, server, probes):
     script = work.with_suffix('.bt')
     raw, errors = work.with_suffix('.jsonl'), work.with_suffix('.stderr')
-    work.with_suffix('.maps').write_text(Path(f'/proc/{server}/maps').read_text())
-    script.write_text(f'''
-interval:ms:100 /!@ready/ {{ @ready = 1; printf("profile-ready\\n"); }}
-profile:hz:{HZ} /pid == {server} && @ready/ {{
-    $ip = (uint64)reg("ip");
-    if (tid != pid) {{ @other = count(); }}
-    else if ($ip >> 63) {{ @kernel[ksym($ip)] = count(); }}
-    else {{ @user[usym($ip)] = count(); }}
-}}
-END {{ clear(@ready); }}
-''')
+    script.write_text('interval:ms:100 /!@ready/ { @ready = 1; printf("profile-ready\\n"); }\n'
+                      + probes + 'END { clear(@ready); }\n')
     with raw.open('xb') as fd, errors.open('xb') as err:
         child = sp.Popen(['bpftrace', '-q', '-B', 'none', '-f', 'json', '-p', str(server), script],
                          stdin=sp.DEVNULL, stdout=fd, stderr=err)
@@ -51,6 +42,18 @@ END {{ clear(@ready); }}
         if child.poll() is None:
             child.kill()
             child.wait(timeout=10)
+
+
+def sample(work, server):
+    work.with_suffix('.maps').write_text(Path(f'/proc/{server}/maps').read_text())
+    return trace(work, server, f'''
+profile:hz:{HZ} /pid == {server} && @ready/ {{
+    $ip = (uint64)reg("ip");
+    if (tid != pid) {{ @other = count(); }}
+    else if ($ip >> 63) {{ @kernel[ksym($ip)] = count(); }}
+    else {{ @user[usym($ip)] = count(); }}
+}}
+''')
 
 
 def merge_symbols(pairs):
@@ -97,7 +100,7 @@ def symbolize_cli(cli, raw, user):
     return result
 
 
-def sampled_counts(cli, raw):
+def trace_maps(raw):
     maps = {}
     for line in raw.read_text().splitlines():
         if not line.strip():
@@ -106,6 +109,11 @@ def sampled_counts(cli, raw):
         if event['type'] == 'map':
             assert not (event['data'].keys() & maps.keys()), event
             maps.update(event['data'])
+    return maps
+
+
+def sampled_counts(cli, raw):
+    maps = trace_maps(raw)
     result = {key: maps[key] for key in ('@user', '@kernel')}
     assert min(sum(symbols.values()) for symbols in result.values()) >= 40, raw
     result['@user'] = symbolize_cli(cli, raw, result['@user'])
