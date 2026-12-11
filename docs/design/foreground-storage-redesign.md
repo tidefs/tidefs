@@ -2380,12 +2380,13 @@ Track the first possible **member write**, not just the first canonical
 root append. The ordinary path can write the 96-byte zero tail and sync
 the member before `root_write_started` becomes true. Once a write might
 have reached the member, preserve the issue state and require recovery
-on failure; do not report a clean refusal or reuse the range. The serial
-selector checks all three predecessor slots, writes the witness, writes
-and syncs the first normal copy, then reads both back. It writes and syncs
-the second normal copy and reads back all three slots. A read of the other
-slot or a sync of the wrong kind cannot satisfy the ticket, even if it
-costs the same.
+on failure; do not report a clean refusal or reuse the range. For a settled
+singleton serial rebake, the Store checks all three predecessor slots and
+seals the new witness with the successor records. It verifies the prepared
+records and rereads the activation authority before writing both normal
+copies, then seals them together and reads back all three slots. A read of
+the other slot or a sync of the wrong kind cannot satisfy the ticket, even
+if it costs the same.
 
 Do not use the serial publisher's error class to infer that a bounded
 attempt issued no writes. In the signed Linux singleton fixture, a
@@ -2455,11 +2456,14 @@ This is not a complete quote. The successful serial attempts also issued
 17 other reads and two geometry seeks; the projection did not reserve
 credit or run the commands. Resolve size at admission without a seek on
 the executor. Use exact indexed reads rather than an ordinary history
-walk. Do not retain both serial selector barriers by default: a witness
-sealed with prepare can support one activation barrier, but that path
-needs its own quote and recovery cuts. Saving a barrier matters on slow
-members and during checkpoint bursts; neither path has qualified against
-matched OpenZFS or Ceph workloads.
+walk. On eligible serial replacements, the prepare barrier now seals the
+witness as well as the records. The same loop-device fixture used one
+fewer `fdatasync` and two extra positioned reads, with no change in
+positioned write count. The dependency seal can still do ordinary work;
+the new check after that seal is not a pre-issue budget. The bounded
+executor must refuse dirty state before issue rather than rely on the
+serial fallback. Neither path has qualified against matched OpenZFS or
+Ceph workloads.
 
 [RebakeIssueCredit.v](../../proofs/local-root/RebakeIssueCredit.v) checks
 exact command matching and debit, prevents another issue before terminal

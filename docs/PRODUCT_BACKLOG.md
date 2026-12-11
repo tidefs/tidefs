@@ -10488,9 +10488,14 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, seal the singleton serial rebake witness with prepare.**
-Reuse the existing Store protocol for one activation barrier on a settled
-raw member. Keep ordinary checkpoints unchanged and check recovery cuts.
+**Serial rebake seals the singleton selector witness with prepare.**
+When the prepared pair fits the settled raw span, one barrier activates
+both normal copies. Two Linux loop runs used one fewer `fdatasync` and
+two extra positioned reads versus the same fixture on the older serial
+path. On a file-backed member, reopen found the predecessor when stopped
+before activation and the successor after activation with both normal
+slots zeroed. Ordinary checkpoints are unchanged. This is not a power-cut
+test, a performance qualification, or an async publication budget.
 
 **Rebake's quiet singleton projection includes the selector witness.**
 On `tidefs/tidefs@df94d5e95` plus a scratch probe, two Linux loop runs
