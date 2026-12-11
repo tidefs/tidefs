@@ -4431,14 +4431,22 @@ write. The run confirms a large remaining gap; it does not isolate a
 runtime change or qualify the full source archive. Matched log SHA-256:
 `ca33919eb5e2ba5ad0f8f1bb0d41342f7f5e80c173fa5190555ae74f71580580`.
 
-**Taken — session eight, compare the already-selected reclaim queue without
-rebuilding it.** The post-commit drain must still check every selected page
-against fresh member bytes and keep its Store barrier. Compare the ordered
-live entries against those verified page bytes before allocating and hashing
-replacement pages. Preserve the format, page grouping, validation order,
-corruption errors, and every publication and flush boundary. Scope: filesystem
-queue comparison, not Pool read routing, provider I/O, inventory, or the
-selected debt/fold format.
+**Tested and left off `master` — exact comparison of selected reclaim pages.**
+The candidate compared live entries against freshly verified selected bytes
+and skipped rebuilding and hashing replacement pages only on an exact
+canonical match. It retained every strict read, error, and Store barrier.
+Seven focused tests passed, including a noncanonical split and a missing
+later page after an earlier mismatch.
+
+Six untraced default FUSE owner cuts compared `tidefs/tidefs@7b594644` with
+its private candidate. All six recovered the first 1,024 Linux 7.0 files:
+1,064 paths and 6,195,882 bytes matched twice on a fresh mount after 1,024
+file and 40 directory `fsync`s. Time through the final sync was
+42.244/56.174/55.970 s on the control and 42.861/55.629/54.099 s on the
+candidate. The median fell from 55.970 to 54.099 s, while median file-sync
+p95 rose from 74.23 to 77.02 ms. The three pairs did not show a consistent
+latency improvement. No runtime change landed. Comparison SHA-256:
+`3396681e65a813f4db591c36eafe9108ce02478981a066b908413f56b34eac38`.
 
 The first 1,024 Linux 7.0 files did not benefit from raising the tentative
 queue-copy cap from 64 to 320 KiB. It moved 796 transactions out of the separate
