@@ -23858,6 +23858,23 @@ an inventory still depends on those bodies. Verify exact predecessor
 recovery across the two selections before returning durable ordered credit
 for repricing. Session five retains the mounted demand and admission.
 
+On a 64 MiB Linux loop fixture, the private successor test selected an
+independent inventory and closed the owner. Read-only reopen found all
+30 low records at their original locations with exact bytes and births.
+A fresh writable owner derived the second move from the selected inventory
+without the first owner's plan or the old bank address. It moved the
+246,720-byte prefix, preserved the existing recovery reserve, and exposed
+at least 360,768 bytes of ordered credit. A 128 KiB append and all prefix
+records and the high guard then reopened exactly. The focused case and
+all 39 raw checkpoint tests passed. This checks an owner close and reopen
+between completed selections, not torn selector writes, a mounted signed
+publication, or power loss. The interval model does not verify Rust or I/O.
+Handoff: `linux-two-selection-prefix-restart.tar.gz`, SHA-256
+`0eadc8c82d3f777435176f3291344ce5ec8a0b1a987e2122d9bc19ac97424373`.
+Next join this member path to the pending signed publication quote on the
+captured Strict and Writeback cuts. Keep the candidate private until the
+mounted retry and six-copy gates pass; a funded raw append is not enough.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
