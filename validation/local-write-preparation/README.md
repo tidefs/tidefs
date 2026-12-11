@@ -157,6 +157,10 @@ starting in the last full old chunk and ending past EOF. Use `serial` on
 the baseline and `overlap` on the candidate. `extend-aligned-crossing-earlier`
 starts one chunk earlier and must still wait. Reopen checks exact bytes and
 that neither write creates a hole.
+`extend-aligned-crossing-gap` adds a later extent beyond a hole. Use
+`serial` on the baseline and `overlap` on the candidate. The `-wide`
+variant exceeds the preparation limit and must still wait. Reopen checks
+the exact bytes and both ends of the hole.
 Use `--extents extend-tail` with `serial` on the baseline and `overlap` on
 the candidate to replace a short predecessor tail with a full chunk and
 add new data beyond a hole. `serial --extents extend-tail-partial` leaves
