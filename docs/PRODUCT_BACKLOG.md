@@ -4098,6 +4098,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded buffered overwrite admission on FUSE (snajpagent):**
+detach the committed manifest fetch before an in-place overwrite of an
+already buffered inode. Keep live dirty ranges, base identity, capacity
+and publication guarded. Test overlapping bytes and independent sync.
+
 **Bounded buffered append admission on primary FUSE:** on Linux, an
 attached writer synced while the primary file's second append held its
 manifest read. The `6d39a70a6` baseline and a 2 KiB second append waited.
