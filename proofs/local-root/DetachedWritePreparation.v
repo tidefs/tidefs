@@ -549,6 +549,22 @@ Proof.
   rewrite Right, Left, Bool.andb_false_r. reflexivity.
 Qed.
 
+(* Separate patches need not span the boundary to use both predecessors.
+   Projecting the edits onto their own chunks preserves the same image. *)
+Theorem adjacent_separated_overwrites_project base first second a b c d boundary offset :
+  b <= boundary -> boundary <= c ->
+  overwrite_range_byte c d (overwrite_range_byte a b base first) second offset =
+  (if offset <? boundary then overwrite_range_byte a b base first offset
+   else overwrite_range_byte c d base second offset).
+Proof.
+  intros Left Right. unfold overwrite_range_byte.
+  destruct (offset <? boundary) eqn:Side.
+  - apply Nat.ltb_lt in Side. assert ((c <=? offset) = false) as E by (apply Nat.leb_gt; lia).
+    now rewrite E.
+  - apply Nat.ltb_ge in Side. assert ((offset <? b) = false) as E by (apply Nat.ltb_ge; lia).
+    now rewrite E, Bool.andb_false_r.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

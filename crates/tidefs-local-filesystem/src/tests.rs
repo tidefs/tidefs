@@ -678,7 +678,15 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         extents.iter().map(|&(start, len)| (start as u64, len)),
     );
     let prepared_bytes = partial.map_or_else(
-        || extents.iter().map(|&(_, len)| len as u64).sum(),
+        || match extents {
+            &[first, second] if partial_adjacent_chunks(grain, size as u64, size as u64,
+                (first.0 as u64, first.1), (second.0 as u64, second.1),
+            ).is_some() => {
+                let start = (first.0 as u64 / u64::from(grain)) * u64::from(grain);
+                (size as u64 - start).min(2 * u64::from(grain))
+            }
+            _ => extents.iter().map(|&(_, len)| len as u64).sum(),
+        },
         |index| u64::from(grain).min(size as u64 - index * u64::from(grain)),
     );
     assert_eq!(fs.detached_file_image_size(inode), Some(prepared_bytes));
@@ -709,6 +717,17 @@ fn detached_same_chunk_overwrites_refuse_stale_image() {
     );
     assert_eq!(partial_existing_chunk(g as u32, (3 * g) as u64, (3 * g) as u64,
         [(g as u64, 4096), ((2 * g) as u64, 4096)].into_iter()), None);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_neighboring_overwrites_refuse_stale_image() {
+    let g = content_chunk_size() as usize;
+    let first = (g + g / 8, g / 8);
+    let second = (2 * g + g / 8, g / 8);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[first, second]);
+    assert_eq!(partial_adjacent_chunks(g as u32, (4 * g) as u64, (4 * g) as u64,
+        (first.0 as u64, first.1), ((second.0 + g) as u64, second.1)), None);
 }
 
 fn explicit_test_file_record(inode_id: InodeId, generation: Generation) -> InodeRecord {

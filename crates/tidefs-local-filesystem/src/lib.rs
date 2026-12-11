@@ -2581,8 +2581,7 @@ impl DetachedFileImage {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
             let prepared = if let Some(right) = right {
-                let (start, bytes) = self.extents.segments().next().expect("captured write extent");
-                PreparedFileChunks::encode_crossing(&self.record, first, right, start, bytes, &self.policy)?
+                PreparedFileChunks::encode_pair(&self.record, first, right, self.extents.segments(), &self.policy)?
             } else {
                 PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
             };
@@ -11482,12 +11481,17 @@ impl PoolDatasetOwner {
                 .map(|(index, bytes)| (index, false, bytes));
         }
         let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
-        let mut sole = extents();
-        if sole.len() == 1 {
-            let (start, len) = sole.next()?;
-            if let Some(index) = partial_chunk_crossing(grain, eof, next, start, len) {
-                return Some((index, true, charge(index, 2)));
+        let mut pair = extents();
+        let crossing = match pair.len() {
+            1 => {
+                let (start, len) = pair.next()?;
+                partial_chunk_crossing(grain, eof, next, start, len)
             }
+            2 => partial_adjacent_chunks(grain, eof, next, pair.next()?, pair.next()?),
+            _ => None,
+        };
+        if let Some(index) = crossing {
+            return Some((index, true, charge(index, 2)));
         }
         partial_existing_chunk(grain, eof, next, extents())
             .map(|index| (index, false, charge(index, 1)))
@@ -11518,8 +11522,9 @@ impl PoolDatasetOwner {
             self.ensure_mutation_allowed("flush inode write buffer")?;
             // Choose the range again: the speculative read only proved the
             // immutable base, not the shape or contents of this dirty write.
-            let covered = if crossing {
-                let (start, bytes) = self.filesystem.write_buffers[&inode].segments().next().expect("one crossing extent");
+            let mut segments = self.filesystem.write_buffers[&inode].segments();
+            let covered = if crossing && segments.len() == 1 {
+                let (start, bytes) = segments.next().expect("one crossing extent");
                 [index, index + 1].into_iter().find(|&side| {
                     patch_covers_chunk(content_chunk_size(), base.size, side, start, bytes.len())
                 })
