@@ -10,7 +10,7 @@ import secrets
 import select
 import subprocess as sp
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import runpy
 
@@ -64,17 +64,34 @@ def run(opts, scratch):
         return None
 
     @contextmanager
-    def ublk(label):
+    def ublk(label, swap_path=False):
         with child([opts.cli, 'block', 'attach', ds, '--queue-depth', '8', *devices],
                    dest / (label + '.log'), env=env) as owner:
             until(disk, owner)
             dev = disk()
             assert dev is not None
-            try:
-                yield dev
-            finally:
-                ctl('pool', 'export', pool)
-                assert owner.wait(timeout=20) == 0 and not dev.exists()
+            with ExitStack() as custody:
+                if swap_path:
+                    custody.enter_context(replaced_path(label))
+                try:
+                    yield dev
+                finally:
+                    ctl('pool', 'export', pool)
+                    assert owner.wait(timeout=20) == 0 and not dev.exists()
+
+    @contextmanager
+    def replaced_path(label):
+        held = member.with_suffix('.held')
+        member.rename(held)
+        poison = b'not the admitted member' * 4096
+        try:
+            member.write_bytes(poison)
+            yield
+            assert member.read_bytes() == poison, label
+            print('NAMED-BLOCK-HELD-EXPORT', label, flush=True)
+        finally:
+            member.unlink(missing_ok=True)
+            held.rename(member)
 
     def boot(sock, mode, qmp):
         qemu = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,memory-backend=ram',
@@ -116,10 +133,12 @@ def run(opts, scratch):
                 owner_env['TIDEFS_TEST_GUEST_FAIL_PAYLOAD_SYNC'] = '1'
         owner_log = dest / (label + '.log')
         console = dest / (label + '.console')
-        with child(serve(ds, sock), owner_log, env=owner_env) as owner:
+        with child(serve(ds, sock), owner_log, env=owner_env) as owner, ExitStack() as custody:
             until(sock.is_socket, owner)
             conflict = ctl(*serve(ds, other)[1:], expected=1)
             assert 'already imported' in conflict.stderr.lower() and not other.exists(), conflict
+            if opts.replace_member_path and not readonly:
+                custody.enter_context(replaced_path(label))
             mode = ('named-ro' if readonly else 'named-failed-barrier' if failure
                     else 'named-inflight' if held else 'named-rw')
             with child(boot(sock, mode, control), console) as guest:
@@ -190,7 +209,7 @@ def run(opts, scratch):
     ctl('pool', 'create', pool, '--no-mount', '--file-devices', *devices)
     ctl('filesystem', 'create', pool + '/parent', '--no-mount', *devices)
     ctl('volume', 'create', ds, '--size', str(8 << 20), *devices)
-    with ublk('host-seed') as dev, dev.open('r+b', buffering=0) as f:
+    with ublk('host-seed', opts.replace_member_path) as dev, dev.open('r+b', buffering=0) as f:
         assert os.pwrite(f.fileno(), b'A' * BLOCK, BLOCK) == BLOCK
         os.fsync(f.fileno())
     before = digest()
@@ -235,7 +254,11 @@ def main():
     faults.add_argument('--failed-barrier', action='store_true', help='fail the member sync after writing the second payload')
     faults.add_argument('--failed-selector', action='store_true',
                         help='fail the second receipt selector write after the first selector is durable')
+    parser.add_argument('--replace-member-path', action='store_true',
+                        help='replace the admitted path until each ordinary writer exports')
     opts = parser.parse_args()
+    if opts.replace_member_path and (opts.inflight or opts.failed_barrier or opts.failed_selector):
+        parser.error('--replace-member-path requires clean writer export')
     opts.artifacts.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='tfg-') as name:
         run(opts, Path(name))

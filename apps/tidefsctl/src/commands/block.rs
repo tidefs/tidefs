@@ -622,13 +622,13 @@ fn attach_canonical(
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn open_admitted_volume_read_view(
-    owner: &tidefs_pool_import::PoolImportOwner,
+fn open_admitted_volume(
+    owner: &mut tidefs_pool_import::PoolImportOwner,
     metadata_dir: &Path,
     options: &tidefs_local_object_store::StoreOptions,
-    view: tidefs_local_object_store::pool::AdmittedReadView,
+    view: tidefs_local_object_store::pool::AdmittedVolumeOpen,
 ) -> Result<tidefs_pool_runtime::PoolRuntime, String> {
-    let pool = owner.open_admitted_read_view(metadata_dir, options, view)
+    let pool = owner.open_admitted_volume(metadata_dir, options, view)
         .map_err(|error| error.to_string())?;
     tidefs_pool_runtime::PoolRuntime::open(pool).map_err(|error| error.to_string())
 }
@@ -755,7 +755,6 @@ fn handle_attach(
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
         run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk,
     };
-    use tidefs_pool_runtime::PoolRuntime;
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
 
     // Recovery can start checksum workers while opening the Pool. They must
@@ -785,16 +784,12 @@ fn handle_attach(
     )
     .map_err(|error| format!("import Pool: {error}"))?;
     let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
-    let redundancy_policy =
-        tidefs_local_object_store::PoolRedundancyPolicy::from_label_policy(
-            config.redundancy_policy,
-        );
     let store_options = tidefs_local_object_store::StoreOptions::default();
-    use tidefs_local_object_store::pool::AdmittedReadView;
+    use tidefs_local_object_store::pool::AdmittedVolumeOpen;
     // Resolve access under the import claim without another member path
     // lookup. An inadmissible target must not cause recovery or reclamation.
-    let admission = open_admitted_volume_read_view(
-        &import_owner, &metadata_dir, &store_options, AdmittedReadView::VolumeProbe,
+    let admission = open_admitted_volume(
+        &mut import_owner, &metadata_dir, &store_options, AdmittedVolumeOpen::VolumeProbe,
     )
     .and_then(|probe| {
         probe.open_volume_export(&target.dataset)
@@ -812,16 +807,12 @@ fn handle_attach(
         }
     };
 
-    let open = if read_only {
-        open_admitted_volume_read_view(
-            &import_owner, &metadata_dir, &store_options, AdmittedReadView::ReadOnly,
-        )
-    } else {
-        PoolRuntime::open_block_devices(
-            &metadata_dir, devices, &target.pool, redundancy_policy, &store_options,
-        )
-        .map_err(|error| error.to_string())
-    };
+    let open = open_admitted_volume(
+        &mut import_owner,
+        &metadata_dir,
+        &store_options,
+        if read_only { AdmittedVolumeOpen::ReadOnly } else { AdmittedVolumeOpen::Writable },
+    );
     let runtime = match open {
         Ok(runtime) => runtime,
         Err(error) => {

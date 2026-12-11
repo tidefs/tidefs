@@ -19,7 +19,7 @@ use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 
 use tidefs_local_object_store::device_layout::decode_device_layout_v1;
-use tidefs_local_object_store::pool::{AdmittedReadMember, AdmittedReadView};
+use tidefs_local_object_store::pool::{AdmittedVolumeMember, AdmittedVolumeOpen};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass as StoreDeviceClass, DeviceConfig, DeviceKind, DeviceMediaClass,
     Pool, PoolConfig as StorePoolConfig, PoolProperties, PoolRedundancyPolicy, StoreOptions,
@@ -356,8 +356,13 @@ enum OwnedLabels {
     PendingActivation {
         devices: Vec<DeviceHandle>,
         recovery_commit_group: u64,
+        held_writer_generation: Option<u64>,
     },
     Active,
+    ActiveOnAdmittedMembers {
+        devices: Vec<DeviceHandle>,
+        topology_generation: u64,
+    },
 }
 
 impl PoolImportOwner {
@@ -367,18 +372,18 @@ impl PoolImportOwner {
         &self.imported
     }
 
-    /// Open the read projection on the same members and selected label bytes
-    /// checked during carrier admission, without resolving member paths again.
-    /// Keep this owner until the caller has dropped the Pool and drained I/O.
-    pub fn open_admitted_read_view(
-        &self,
+    /// Open the requested view on the verified members, without resolving
+    /// their paths again. Drop the probe before opening the serving view and
+    /// drop the serving Pool before export. Writable serving has a fixed roster.
+    pub fn open_admitted_volume(
+        &mut self,
         metadata_dir: &Path,
         options: &StoreOptions,
-        view: AdmittedReadView,
+        view: AdmittedVolumeOpen,
     ) -> Result<Pool, ImportError> {
         let OwnedLabels::PendingActivation { devices, .. } = &self.labels else {
             return Err(ImportError::Assembly {
-                msg: "no pending carrier admission for the read view".into(),
+                msg: "no pending carrier admission for this volume open".into(),
             });
         };
         let _claim = self.retain_member_io()?;
@@ -404,7 +409,7 @@ impl PoolImportOwner {
                 msg: "missing verified carrier label".into(),
             })?;
             let file = device.file.try_clone().map_err(io)?;
-            members.insert(path.clone(), AdmittedReadMember { file, selected_label });
+            members.insert(path.clone(), AdmittedVolumeMember { file, selected_label });
             configs.push(DeviceConfig {
                 media_class: DeviceMediaClass::Ssd,
                 path: path.clone(),
@@ -416,7 +421,7 @@ impl PoolImportOwner {
             });
         }
         let config = &self.imported.config;
-        Pool::open_admitted_read_view(
+        let pool = Pool::open_admitted_volume(
             StorePoolConfig {
                 name: config.pool_name.clone(),
                 root_path: metadata_dir.to_path_buf(),
@@ -430,7 +435,16 @@ impl PoolImportOwner {
             view,
             members,
         )
-        .map_err(|error| ImportError::Assembly { msg: error.to_string() })
+        .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        if view == AdmittedVolumeOpen::Writable {
+            let OwnedLabels::PendingActivation { held_writer_generation, .. } = &mut self.labels else {
+                unreachable!("pending writer label activation");
+            };
+            // Writable bootstrap can add the initial roster and advance
+            // generation zero. This is not a mounted topology replacement.
+            *held_writer_generation = Some(pool.placement_epoch());
+        }
+        Ok(pool)
     }
 
     /// Activate writer labels while retaining the exact import claim.
@@ -441,18 +455,26 @@ impl PoolImportOwner {
             return Ok(());
         }
         let _claim = self.retain_member_io()?;
-        let OwnedLabels::PendingActivation { mut devices, recovery_commit_group } =
+        let OwnedLabels::PendingActivation { mut devices, recovery_commit_group, held_writer_generation } =
             std::mem::replace(&mut self.labels, OwnedLabels::Active)
         else {
             unreachable!("pending writer label activation");
         };
-        // If a write fails after partially activating the roster, startup
-        // unwind must still follow the active-label export path.
-        PoolImport::activate_admitted_labels(
-            &self.imported.config,
-            recovery_commit_group,
-            &mut devices,
-        )
+        // A partial activation still requires active-label unwind. Remember
+        // the exact members before returning any activation error.
+        if let Some(topology_generation) = held_writer_generation {
+            let mut config = self.imported.config.clone();
+            config.topology_generation = topology_generation;
+            let result = PoolImport::activate_admitted_labels(
+                &config, recovery_commit_group, &mut devices,
+            );
+            self.labels = OwnedLabels::ActiveOnAdmittedMembers { devices, topology_generation };
+            result
+        } else {
+            PoolImport::activate_admitted_labels(
+                &self.imported.config, recovery_commit_group, &mut devices,
+            )
+        }
     }
 
     /// Keep the exact local import record locked until a delegated member
@@ -501,6 +523,11 @@ impl PoolImportOwner {
     ) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
+        if matches!(self.labels, OwnedLabels::ActiveOnAdmittedMembers { .. }) {
+            return Err(ImportError::Assembly {
+                msg: "fixed-roster block owner must export its admitted members".into(),
+            });
+        }
         if !matches!(self.labels, OwnedLabels::Active) {
             // Without activation, export has no label write path to check the roster.
             let entries = tidefs_pool_scan::scan_labels(current_device_paths).map_err(|error| {
@@ -538,8 +565,26 @@ impl PoolImportOwner {
     pub fn export(self) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
-        if matches!(self.labels, OwnedLabels::Active) {
-            export_pool_labels(&self.device_paths, pool_uuid, false)?;
+        match self.labels {
+            OwnedLabels::Active => export_pool_labels(&self.device_paths, pool_uuid, false)?,
+            OwnedLabels::ActiveOnAdmittedMembers { mut devices, topology_generation } => {
+                let selected = tidefs_pool_scan::scan_open_labels_with_offsets(
+                    devices.iter_mut().map(|device| (device.device_path.as_path(), &mut device.file)),
+                ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+                let current = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+                    .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+                require_pool_identity(&current, pool_uuid)?;
+                for device in &mut devices {
+                    device.label_offset = *selected.offsets.get(&device.device_path).ok_or_else(||
+                        ImportError::Assembly { msg: "held member missing at export".into() }
+                    )?;
+                }
+                let mut expected = self.imported.config;
+                expected.topology_generation = topology_generation;
+                let admitted = read_admitted_admin_labels(&expected, devices)?;
+                export_admitted_labels(admitted, false)?;
+            }
+            OwnedLabels::Unchanged | OwnedLabels::PendingActivation { .. } => {}
         }
         release_import_lock(&self.lock_dir, &pool_uuid)
     }
@@ -790,6 +835,7 @@ fn pool_import_owned_inner(
         OwnedLabels::PendingActivation {
             devices: admission.devices,
             recovery_commit_group: admission.recovery_commit_group,
+            held_writer_generation: None,
         }
     } else {
         OwnedLabels::Active
@@ -1148,8 +1194,10 @@ fn export_pool_labels(
     pool_uuid: [u8; 16],
     force: bool,
 ) -> Result<(), ImportError> {
-    let admitted = open_label_admin_devices(device_paths, pool_uuid, false)?;
+    export_admitted_labels(open_label_admin_devices(device_paths, pool_uuid, false)?, force)
+}
 
+fn export_admitted_labels(admitted: Vec<AdmittedAdminLabel>, force: bool) -> Result<(), ImportError> {
     // Derive one Exported successor from each selected label. Include every
     // redundant copy whose encoded authority is byte-identical to the selected
     // authority. A completed mounted topology publication has matching primary
@@ -5632,7 +5680,7 @@ mod tests {
     }
 
     #[test]
-    fn admitted_block_read_views_keep_the_verified_member_after_path_replacement() {
+    fn admitted_block_views_keep_the_verified_member_after_path_replacement() {
         use tidefs_local_object_store::DeviceIoClass;
 
         let dir = tempfile::tempdir().unwrap();
@@ -5673,7 +5721,26 @@ mod tests {
         let replacement = b"replacement selected root";
         let guid = make_pool(&path, original);
         assert_ne!(make_pool(&replacement_path, replacement), guid);
-        let owner = pool_import_owned_for_carrier(
+        // Model the initial labels from pool create, which publish generation
+        // zero without the topology roster. Payload authority is unchanged.
+        use tidefs_types_pool_label_core as labels;
+        use std::os::unix::fs::FileExt;
+        let mut member = DeviceHandle::open_rw(&path, 0).unwrap();
+        let label_bytes = member.read_label_bytes().unwrap();
+        let mut label = labels::decode_label(&label_bytes).unwrap();
+        label.topology_generation = 0;
+        label.features_compat &= !labels::features::TOPOLOGY_ROSTER_V1;
+        let layout = labels::decode_device_layout_v1_bytes(&label_bytes).unwrap().unwrap();
+        let label = labels::seal_label_with_device_layout(label, Some(&layout)).unwrap();
+        let mut bytes = vec![0; labels::POOL_LABEL_SIZE];
+        labels::encode_label_with_device_layout(&label, Some(&layout), &mut bytes).unwrap();
+        let offsets = member.redundant_label_copy_offsets().unwrap();
+        for offset in [offsets.primary, offsets.backup.unwrap()] {
+            member.file.write_all_at(&bytes[..labels::POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE], offset).unwrap();
+        }
+        member.sync_label_writes().unwrap();
+        drop(member);
+        let mut owner = pool_import_owned_for_carrier(
             std::slice::from_ref(&path), &lock_dir, guid, None,
         ).unwrap();
 
@@ -5682,8 +5749,8 @@ mod tests {
         let before = |path| blake3::hash(&fs::read(path).unwrap());
         let original_digest = before(&held_path);
         let replacement_digest = before(&path);
-        for view in [AdmittedReadView::VolumeProbe, AdmittedReadView::ReadOnly] {
-            let pool = owner.open_admitted_read_view(&metadata_dir, &options, view).unwrap();
+        for view in [AdmittedVolumeOpen::VolumeProbe, AdmittedVolumeOpen::ReadOnly] {
+            let pool = owner.open_admitted_volume(&metadata_dir, &options, view).unwrap();
             assert!(pool.is_read_only());
             assert_eq!(pool.pool_guid(), guid);
             let (root, pending) = pool.read_canonical_root_for_open().unwrap();
@@ -5691,10 +5758,36 @@ mod tests {
             assert!(pending.is_none());
             assert_eq!(pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(original.as_slice()));
         }
-        owner.export().unwrap();
         assert_eq!(before(&held_path), original_digest);
         assert_eq!(before(&path), replacement_digest);
+
+        let mut pool = owner.open_admitted_volume(&metadata_dir, &options, AdmittedVolumeOpen::Writable).unwrap();
+        assert_eq!(pool.pool_guid(), guid);
+        assert!(!pool.is_read_only());
+        assert_eq!(owner.imported().config.topology_generation, 0);
+        assert_eq!(pool.placement_epoch(), 1);
+        assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(original.as_slice()));
+        owner.activate_admitted_labels().unwrap();
+        let new_root = b"new acknowledged root on admitted member";
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], new_root.len(), None, &mut started,
+            |_| new_root.to_vec()).unwrap();
+        pool.sync_all().unwrap();
+        drop(pool);
+        owner.export().unwrap();
+        assert_ne!(before(&held_path), original_digest);
+        assert_eq!(before(&path), replacement_digest);
         assert!(!lock_dir.join(hex_uuid(&guid)).exists());
+        let mut label = DeviceHandle::open_ro(&held_path, 0).unwrap();
+        assert_eq!(tidefs_types_pool_label_core::decode_label(&label.read_label_bytes().unwrap()).unwrap().pool_state,
+            tidefs_types_pool_label_core::PoolState::Exported);
+        let mut successor = pool_import_owned_for_carrier(
+            std::slice::from_ref(&held_path), &lock_dir, guid, None,
+        ).unwrap();
+        let pool = successor.open_admitted_volume(&metadata_dir, &options, AdmittedVolumeOpen::ReadOnly).unwrap();
+        assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(new_root.as_slice()));
+        drop(pool);
+        successor.export().unwrap();
     }
 
     #[test]

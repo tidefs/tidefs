@@ -11,8 +11,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 };
 use tidefs_guest_block::{check_writer_socket, serve_block_volume, StableIo};
 use tidefs_local_member::DatasetId;
-use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
-use tidefs_pool_runtime::PoolRuntime;
+use tidefs_local_object_store::StoreOptions;
 use tidefs_pool_scan::{scan_labels, PoolAssembler};
 
 const BLOCK: usize = 4096;
@@ -87,14 +86,13 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     )
     .map_err(|e| format!("import Pool: {e}"))?;
     let meta = super::super::offline_pool::metadata_dir("block", "guest", &config.pool_uuid);
-    let redundancy = PoolRedundancyPolicy::from_label_policy(config.redundancy_policy);
     let options = StoreOptions::default();
     let mut withhold_export = false;
-    use tidefs_local_object_store::pool::AdmittedReadView;
+    use tidefs_local_object_store::pool::AdmittedVolumeOpen;
     let served = (|| {
         let (id, readonly) = {
-            let probe = super::open_admitted_volume_read_view(
-                &owner, &meta, &options, AdmittedReadView::VolumeProbe,
+            let probe = super::open_admitted_volume(
+                &mut owner, &meta, &options, AdmittedVolumeOpen::VolumeProbe,
             )
             .map_err(|e| format!("inspect canonical Pool: {e}"))?;
             let volume = probe
@@ -102,14 +100,12 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
                 .map_err(|e| e.to_string())?;
             (volume.dataset_id(), volume.export_read_only())
         };
-        let runtime = if readonly {
-            super::open_admitted_volume_read_view(
-                &owner, &meta, &options, AdmittedReadView::ReadOnly,
-            )
-        } else {
-            PoolRuntime::open_block_devices(&meta, devices, &target.pool, redundancy, &options)
-                .map_err(|error| error.to_string())
-        }
+        let runtime = super::open_admitted_volume(
+            &mut owner,
+            &meta,
+            &options,
+            if readonly { AdmittedVolumeOpen::ReadOnly } else { AdmittedVolumeOpen::Writable },
+        )
         .map_err(|e| format!("open canonical Pool: {e}"))?;
         let backend = PoolVolumeBackend::open_standalone(runtime, &target.dataset, false)
             .map_err(|e| format!("open named volume: {e}"))?;
