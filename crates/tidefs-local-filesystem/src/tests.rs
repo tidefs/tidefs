@@ -508,26 +508,26 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     };
     assert!(find_chunk_in_manifest(&layout, 3).is_none());
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (5 * grain + 1) as u64,
-        eof as u64, 5 * grain / 2 + 1), None);
+        std::iter::once((eof as u64, 5 * grain / 2 + 1))), None);
     let start = (3 * grain - 1) as u64;
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (5 * grain) as u64,
-        start, 2 * grain + 1), Some((2, (3 * grain) as u64)));
+        std::iter::once((start, 2 * grain + 1))), Some((2, (3 * grain) as u64)));
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (5 * grain + 1) as u64,
-        start, 2 * grain + 2), None);
+        std::iter::once((start, 2 * grain + 2))), None);
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (3 * grain + 1) as u64,
-        (3 * grain) as u64, 1), Some((2, grain as u64 + 1)));
+        std::iter::once(((3 * grain) as u64, 1))), Some((2, grain as u64 + 1)));
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (4 * grain + 1) as u64,
-        (4 * grain) as u64, 1), Some((2, grain as u64 + 1)));
+        std::iter::once(((4 * grain) as u64, 1))), Some((2, grain as u64 + 1)));
     let remote = (1024 * grain) as u64;
     assert_eq!(short_tail_growth(grain as u32, eof as u64, remote + 4097,
-        remote + 4096, 1), Some((2, grain as u64 + 4097)));
+        std::iter::once((remote + 4096, 1))), Some((2, grain as u64 + 4097)));
     assert_eq!(short_tail_growth(grain as u32, eof as u64, remote + (2 * grain + 1) as u64,
-        remote + 4096, 2 * grain + 1 - 4096), None);
+        std::iter::once((remote + 4096, 2 * grain + 1 - 4096))), None);
     let start = eof - 4096;
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (eof + 4096) as u64,
-        start as u64, 8192), Some((2, (grain / 2 + 4096) as u64)));
+        std::iter::once((start as u64, 8192))), Some((2, (grain / 2 + 4096) as u64)));
     assert_eq!(short_tail_growth(grain as u32, eof as u64, eof as u64,
-        start as u64, 4096), None);
+        std::iter::once((start as u64, 4096))), None);
 }
 
 #[test]
@@ -629,7 +629,7 @@ fn detached_partial_new_chunk_is_charged_once() {
 }
 
 #[test]
-fn detached_two_extent_tail_growth_charges_each_new_chunk_once() {
+fn detached_tail_growth_charges_each_new_chunk_once() {
     let grain = content_chunk_size();
     let g = u64::from(grain);
     let eof = 2 * g + g / 2;
@@ -637,15 +637,18 @@ fn detached_two_extent_tail_growth_charges_each_new_chunk_once() {
     let first = (base + g / 8, (g / 4) as usize);
     let second = (base + g / 2, (g / 4) as usize);
     let next = second.0 + second.1 as u64;
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next, first, second), Some((2, g + next - base)));
+    let charge = |size, extents: [(u64, usize); 2]| short_tail_growth(grain, eof, size, extents.into_iter());
+    assert_eq!(charge(next, [first, second]), Some((2, g + next - base)));
     let tail_patch = (2 * g + g / 8, (g / 8) as usize);
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next, tail_patch, second), Some((2, g + next - base)));
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next, (g + g / 8, tail_patch.1), second), None);
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next, (eof - 1, 2), second), None);
+    assert_eq!(charge(next, [tail_patch, second]), Some((2, g + next - base)));
+    assert_eq!(charge(next, [(g + g / 8, tail_patch.1), second]), None);
+    assert_eq!(charge(next, [(eof - 1, 2), second]), None);
     let remote = 4 * g;
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next + remote, first, (second.0 + remote, second.1)),
-        Some((2, 2 * g + next - base)));
-    assert_eq!(short_tail_growth_two_extents(grain, eof, next + g, (first.0, g as usize), (second.0 + g, second.1)), None);
+    assert_eq!(charge(next + remote, [first, (second.0 + remote, second.1)]), Some((2, 2 * g + next - base)));
+    assert_eq!(charge(next + g, [(first.0, g as usize), (second.0 + g, second.1)]), Some((2, 2 * g + next - base)));
+    assert_eq!(charge(next + 2 * g, [(first.0, g as usize), (second.0 + 2 * g, second.1)]), None);
+    let four = [tail_patch, first, second, (second.0 + remote, second.1)];
+    assert_eq!(short_tail_growth(grain, eof, next + remote, four.into_iter()), Some((2, 2 * g + next - base)));
 }
 
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {

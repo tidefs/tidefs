@@ -2554,19 +2554,18 @@ impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
-            let mut segments = self.extents.segments();
-            let (start, bytes) = segments.next().expect("captured write extent");
             let prepared = if self.record.size == self.base_size {
+                let (start, bytes) = self.extents.segments().next().expect("captured write extent");
                 PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
             } else {
-                PreparedFileChunks::encode_tail_growth(&self.record, first, (start, bytes), segments.next(), &self.policy)?
+                PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
             };
             return Ok(prepared.map(|mut prepared| {
                 prepared.retained_manifest = retained_manifest;
                 prepared
             }));
         }
-        Ok(PreparedFileChunks::encode(&self.record, &self.extents, &self.policy, self.base_size != 0)?
+        Ok(PreparedFileChunks::encode(&self.record, self.extents.segments(), None, &self.policy, self.base_size != 0)?
             .map(|mut prepared| {
                 prepared.retained_manifest = self.replacement_manifest.take();
                 prepared
@@ -11431,19 +11430,18 @@ impl PoolDatasetOwner {
 
     fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool, u64)> {
         let mut segments = buffer.segments();
-        let (start, bytes) = segments.next()?;
         let grain = content_chunk_size();
-        if let Some((second, patch)) = segments.next() {
-            if segments.len() != 0 {
-                return None;
-            }
-            return short_tail_growth_two_extents(grain, eof, next, (start, bytes.len()), (second, patch.len()))
+        if next > eof {
+            return short_tail_growth(grain, eof, next, segments.map(|(start, bytes)| (start, bytes.len())))
                 .map(|(index, bytes)| (index, false, bytes));
         }
+        let (start, bytes) = segments.next()?;
+        if segments.len() != 0 {
+            return None;
+        }
         let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
-        short_tail_growth(grain, eof, next, start, bytes.len()).map(|(index, bytes)| (index, false, bytes))
-            .or_else(|| partial_existing_chunk(grain, eof, next, start, bytes.len())
-                .map(|index| (index, false, charge(index, 1))))
+        partial_existing_chunk(grain, eof, next, start, bytes.len())
+                .map(|index| (index, false, charge(index, 1)))
             .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len())
                 .map(|index| (index, true, charge(index, 2))))
     }

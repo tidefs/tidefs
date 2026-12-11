@@ -519,6 +519,25 @@ Proof.
   destruct (offset <? eof) eqn:E; [apply Nat.ltb_lt in E; auto|reflexivity].
 Qed.
 
+Fixpoint overlay_buffered_growth (base : nat -> nat)
+    (patches : list (nat * nat * (nat -> nat))) : nat -> nat :=
+  match patches with
+  | nil => base
+  | (start, stop, patch) :: rest =>
+      overlay_buffered_growth (overwrite_range_byte start stop base patch) rest
+  end.
+
+(* A retained tail plus zeros is the exact starting image. Subsequent
+   overlays need only the same predecessor byte at each unchanged offset. *)
+Theorem bounded_growth_overlays_agree base captured patches offset :
+  base offset = captured offset ->
+  overlay_buffered_growth base patches offset = overlay_buffered_growth captured patches offset.
+Proof.
+  revert base captured. induction patches as [|[[start stop] patch] rest IH]; simpl; auto.
+  intros base captured Equal. apply IH. unfold overwrite_range_byte.
+  destruct ((start <=? offset) && (offset <? stop)); auto.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.
