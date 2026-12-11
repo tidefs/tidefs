@@ -6866,6 +6866,12 @@ root dataset sender, not receiving, network transport, or power loss.
 | Media and stream digest manifest | `de83fd1638604378c894addac9f80ff15cb255d36fef57e131ee8b58dbdf9e9f` |
 | `IncrementalSendBase.v` compile and check log | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+**Taken — session six, storage-node incremental send base.** `Send` and
+`SendChunked` still use a detached raw recovery audit after opening their
+source filesystem. Switch both to the live Pool's exact base lookup and
+verify retained, mismatched and no-longer-retained keys over the existing
+transport. No change to receiver, transport admission, or raw diagnostics.
+
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
