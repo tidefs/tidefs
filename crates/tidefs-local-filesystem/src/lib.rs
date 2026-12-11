@@ -8113,7 +8113,20 @@ impl PoolDatasetOwner {
         } else if let Some(pending) =
             reclaim_persistence::pending(&self.store, keyspace, candidate)?
         {
-            pending.persist(&mut self.store, keyspace).map(|()| true)
+            let result = pending.persist(&mut self.store, keyspace);
+            if mounted && self.store.pool().has_single_raw_checkpoint_inventory()
+                && matches!(pending, reclaim_persistence::PendingQueue::Paged { .. })
+                && matches!(&result, Err(FileSystemError::PoolRuntime(
+                    tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace)
+                )))
+                && !self.store.publication_requires_reopen()
+            {
+                // The raw queue publisher reports a started publication as
+                // uncertain. Here the selected index and original replay
+                // entries still own the completed handoffs; retry later.
+                return Ok(false);
+            }
+            result.map(|()| true)
         } else {
             Ok(false)
         };
