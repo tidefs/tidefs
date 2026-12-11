@@ -21650,6 +21650,17 @@ quote from the actual prepared content and selecting records, and keep
 the next handoff separate. Do not retain a separate charge for the
 obsolete post-selection usage write.
 
+A private mounted build priced the prepared signed root, transaction objects,
+and paged reclaim state before using the existing selector. In both profiles,
+control demand was 112,831 bytes after staging 3 MiB and 110,503 bytes after
+staging 4 MiB with the extra diagnostic truncates. Observed control writes
+stayed below those bounds, but ordinary Data credit at those cuts was only
+99,226 and 72,338 bytes. The protected trial rejected both quotes before
+writing; the existing path then selected and recovered exactly. The quote
+alone does not fund progress. Bind the mounted quote to the parent and
+receipt identities in the detached-body plan, and require room for the
+next turnover independently of the current selection.
+
 **Extra virgin append headroom is not a refill fix.** On four fresh
 256 MiB Linux loop pairs with `e5330be5e`, both FUSE profiles filled the
 requested 244, 240, 232 and 216 MiB exactly, but copy two wrote only
