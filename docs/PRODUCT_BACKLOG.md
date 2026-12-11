@@ -1854,12 +1854,22 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
-**Taken — session four, mounted `syncfs` final-barrier refusal:** use
-Linux that forwards opcode 50 to check a member error after root
-publication. Keep the original error, refuse subsequent scoped sync and
-mutation on the same owner, and check exact data and inode identity after
-a fresh read-only mirror import. Scope is the mounted filesystem's
-acknowledgement; shared reclaim and canonical ublk are separate.
+**A failed final `syncfs` barrier now requires reopening the mount.**
+On the installed `tidefs/tidefs@81b9f7b1` reference, Linux forwarded
+opcode 50 and returned `EIO` for a failed member sync after root commit.
+The same mount nevertheless acknowledged directory and file `fsync` and
+file creation. The corrected owner uses the same fence as scoped sync.
+The [fault and clean controls](../validation/mounted-syncfs-final-barrier/README.md)
+on Linux `7.4.0-070400rc6-generic` used an installed package built from
+candidate source `46c523a2b8e4`. After the fault, directory sync,
+file sync, create, and a second mount-wide sync all returned `EIO`. The clean
+arm acknowledged `syncfs`. Fresh read-only mounts after both guest cuts
+recovered 393,235 exact bytes and the original inode, with no extra file.
+The same package passed the mounted rename fault and clean controls. The
+[model](../proofs/local-root/MountedWholeSync.v) checks the owner transition,
+not recovery or persistence. This is not a physical power cut or evidence
+for kernels that do not forward opcode 50. Candidate run SHA-256:
+`69aa10dc1c6474042496eb57cf9c603ded537f4c738e9a01acae3fb22018f505`.
 
 With the same default CLI from `tidefs/tidefs@4f4bc3cb`, Linux
 `7.0.0-44-generic` returned success without forwarding `SYNCFS`. The
