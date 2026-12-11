@@ -50,6 +50,48 @@ voters restarted, and handed off to a successor that read exact data.
 These tests do not measure process RSS, cluster-wide residency, or
 performance against OpenZFS. The runtime remains experimental.
 
+### Compare warm directory open and enumeration
+
+Run the timing fixture as root on an isolated Linux guest with `/dev/fuse`,
+OpenZFS, and a C compiler. It creates and destroys its own file-backed
+three-way OpenZFS mirror. Pass the experimental CLI and a new work
+directory on scratch storage:
+
+```sh
+sudo env TIDEFS_TEST_ISOLATED_ZFS=1 \
+  sh validation/clustered-filesystem/directory-timing.sh CLI NEW_WORK_DIR
+```
+
+The same consumer holds one directory handle open, warms the directory
+eight times, then times 96 open, `getdents64`, and close operations in
+sequence. Each operation checks all names and their inode numbers except
+the mount-root `..` inode. The clustered arms run three authenticated
+voters and keep their per-request quorum checks. The local mirror is a
+reference for the same operation, not a quorum-equivalent filesystem.
+
+All nine runs passed on Linux `7.0.0-44-generic` with ZFS tools `2.2.2`
+and module `2.4.1`. The clustered arms also passed minority refusal,
+all-voter restart, and authenticated handback after timing.
+
+| Round (execution order) | Configured ops/s / p95 ms | No policy ops/s / p95 ms | Local OpenZFS ops/s / p95 ms |
+| --- | ---: | ---: | ---: |
+| 1: configured, no policy, ZFS | 212.254 / 6.354 | 221.903 / 5.850 | 40,878.983 / 0.035720 |
+| 2: no policy, ZFS, configured | 218.439 / 6.160 | 222.384 / 5.985 | 38,452.634 / 0.039878 |
+| 3: ZFS, configured, no policy | 205.565 / 6.249 | 200.158 / 6.562 | 42,430.564 / 0.035205 |
+| Median | 212.254 / 6.249 | 221.903 / 5.985 | 40,878.983 / 0.035720 |
+
+The configured arm was slower in two rounds and faster in one. This
+does not isolate a policy cost or qualify clustered FUSE for release.
+The anchor keeps the RAM cell live; these timings do not measure the
+first cell reservation, pressure, or the last handle's release. The ZFS
+batches lasted about 2–3 ms, too short to establish host steal time.
+No xfstests rows or writes were timed.
+
+| Timing artifact | SHA-256 |
+| --- | --- |
+| Nine-run log | `a228eb6dfa9044ac4694c3630522c9b3911d22eea3567a83782f341895f6d07e` |
+| C consumer binary | `dd76b126e5d73af0e23f80707f4ce86a2a16dd0af701999e0940bad7fd745b6f` |
+
 ## Run the seed fixture
 
 Run in an authorized Linux test guest with `/dev/fuse`, the cluster-enabled

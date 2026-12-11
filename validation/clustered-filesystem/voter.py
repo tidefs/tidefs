@@ -157,6 +157,8 @@ def main():
                    help='exercise directory capture contention with an ordinary FUSE Pool')
     p.add_argument('--directory-capacity', choices=('configured', 'no-policy'),
                    help='measure how many distinct directory captures a reserved cell admits')
+    p.add_argument('--directory-timing', choices=('configured', 'no-policy'))
+    p.add_argument('--directory-probe', type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -193,11 +195,15 @@ def main():
         p.error('--shared-directories requires an ordinary mounted rename workload')
     if args.directory_host_ram and not args.shared_directories:
         p.error('--directory-host-ram requires --shared-directories')
-    if args.directory_capacity and (not args.mounted or any((args.directory_host_ram,
+    if bool(args.directory_timing) != bool(args.directory_probe):
+        p.error('--directory-timing requires --directory-probe and vice versa')
+    if (args.directory_capacity or args.directory_timing) and (not args.mounted or any((args.directory_host_ram,
             args.shared_directories, args.rename_preflight, args.overwrite, args.resize,
             args.reclaim_follower, args.exhaust_overwrite, args.measure_overwrite,
             args.interrupt_waiter, args.mount_refused, args.reply_cut, args.observe_stream))):
-        p.error('--directory-capacity requires its own mounted rename workload')
+        p.error('directory capacity and timing each require a mounted rename workload')
+    if args.directory_capacity and args.directory_timing:
+        p.error('run directory capacity and timing separately')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -232,7 +238,7 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
-            if args.directory_capacity:
+            if args.directory_capacity or args.directory_timing:
                 for name in CAPACITY_GUARDS:
                     durable(mount / name, b'')
             if args.rename_preflight:
@@ -403,7 +409,7 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
-        if args.directory_host_ram or args.directory_capacity:
+        if args.directory_host_ram or args.directory_capacity or args.directory_timing:
             ram = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission' / 'run.py'))
             runtime_mount = sp.check_output(['findmnt', '-rnf', '-T', '/run', '-o', 'TARGET,FSTYPE,PROPAGATION'],
                                             text=True, timeout=5).split()
@@ -412,7 +418,7 @@ def main():
                     'directory RAM fixture requires a fresh private tmpfs at /run')
             ram['RUNTIME'].mkdir(mode=0o755)
             ram['require_private_runtime']()
-            if args.directory_host_ram or args.directory_capacity == 'configured':
+            if args.directory_host_ram or 'configured' in (args.directory_capacity, args.directory_timing):
                 slot = ram['configure']('one') / 'slot-0'
             if args.directory_host_ram:
                 neighbor = ram['Pool'](args.cli, args.work / 'local-neighbor', b'R')
@@ -769,7 +775,11 @@ def main():
 
         if args.directory_capacity:
             check_directory_capacity(mount, args.directory_capacity, slot_is_free)
-        guards = CAPACITY_GUARDS if args.directory_capacity else (['alias', 'occupied'] if args.rename_preflight else [])
+        if args.directory_timing:
+            sp.run([args.directory_probe, mount], check=True, timeout=160)
+            if args.directory_timing == 'configured':
+                wait_for(slot_is_free, 'timed anchor release kept the host cell')
+        guards = CAPACITY_GUARDS if args.directory_capacity or args.directory_timing else (['alias', 'occupied'] if args.rename_preflight else [])
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
@@ -1026,7 +1036,7 @@ def main():
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
-        if args.directory_capacity:
+        if args.directory_capacity or args.directory_timing:
             require(os.listdir(mount2) == renamed, 'successor did not reopen the exact directory')
         if args.rename_preflight:
             require((mount2 / 'alias').stat().st_ino == (mount2 / dest).stat().st_ino
