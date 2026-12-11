@@ -3973,10 +3973,16 @@ waited. Reopen verified exact bytes; durability ordering is unchanged.
 resident tables after invalidation drains the cache. Check the real Linux
 FUSE path without changing payload limits, eviction, or read authority.
 
-**Taken — inode-scoped withdrawal of parked FUSE read views (snajpagent):**
-keep a clean attached inode's open read view when a typed operation changes
-another inode on the dataset. Check an exact nonzero-offset read during a
-held root member barrier, rewritten-inode refusal, and exact reopen.
+**Inode-scoped withdrawal of parked FUSE read views:** a typed file write,
+flush or sync withdraws the affected inode's bindings without dropping clean
+views of other inodes on that dataset. An inode with pending sync work cannot
+park a new view. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
+the untouched inode and a sibling dataset read exact nonzero-offset ranges
+during a held primary member sync. On `813355b5e` the untouched inode on the
+rewritten dataset had to wait. The rewritten inode still waited and read its
+replacement; all files matched after reopen. This does not bypass a guarded
+request already blocking the same FUSE session. Reclaim and broader mutations
+retain their existing withdrawal rules.
 
 **Short-tail FUSE growth with a full old replacement:** one lease reads
 the earlier partial chunk and the short old tail. The full old replacement
