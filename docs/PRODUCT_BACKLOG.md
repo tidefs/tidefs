@@ -1305,6 +1305,15 @@ volumes exactly and exported cleanly.
 | Final-sync fault refuses clean export | `263de45160b30ab1baf94d605bea58e485c6e2b540ea752fb265db322763ea07` |
 | Exact cold reopen after final-sync fault | `8c3f6531de367df2b279752a8361c0f9819bd82f19fea54b330f4266e90f812c` |
 
+**Taken — session six, release standalone custody after a removed queue mismatch.**
+On installed `dea779b74`, Linux removed the unstarted slot after granting
+2 of 8 requested queues, but the standalone owner left an `ACTIVE` Pool,
+claim and startup record. Ordinary FUSE import refused until the named
+volume was retried. Release custody only for the confirmed fresh pre-START
+removal. Preserve uncertain cleanup and same-disk recovery; the held-member
+writer-custody change remains separate. Control console SHA-256:
+`ed5fc50e0b07f03ea3f1f22cbd2c42fc22b6ae66cab6db3afc8f4feb0482a207`.
+
 ### Read-only standalone ublk preserves both mirror members
 
 The installed `c435bf889` owner presented a read-only Linux disk and
