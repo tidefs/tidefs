@@ -65,9 +65,10 @@ acknowledged range, accept a new write, and preserve the snapshot. Header
 recovery requires the exact pinned root. Stale and unpinned requests, an
 unreadable header in another slot, and errors on both copies must return
 `EIO` without changing the member.
-If both headers are intact but neither body verifies, writable and
-read-only attachment must refuse without falling back to an older root,
-even when the caller provides no minimum generation or exact digest.
+If the authenticated primary header survives but neither copy can recover
+the body, writable and read-only attachment must refuse without falling
+back to an older root, even without a minimum generation or exact digest.
+Exercise both an intact and a removed backup header.
 
 Pass `--replayable-full-tail` to cut after staging the last append slots
 but before publishing a checkpoint. Cold attach must recover the exact

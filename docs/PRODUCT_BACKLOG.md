@@ -27671,11 +27671,19 @@ format or live write change; losing both headers is not this case. Tested
 CLI SHA-256 `68ec44a7752d3403de7675211c0b568f7c5d127d6d6b927e09f1f760f4931222`;
 console SHA-256 `40411200b593fca73d47cf189daeae7f2ba306126241835ad5ef5f83f95a3fdc`.
 
-**Taken — live-packs delivery agent, cold replayable ublk lone primary seal.**
-After an acknowledged write, remove the backup header and damage the arena
-body. Refuse to attach behind an authenticated primary header that cannot
-recover its body, without changing the member. Preserve recovery of a torn
-backup-only write and expired-slot behavior. No writer or format change.
+**Replayable ublk also refuses rollback behind a lone primary redo header.**
+After a synced 8 KiB write and Linux guest kill, the old CLI served the
+predecessor when the arena catalog and backup header were missing. It
+republished a different root digest at the acknowledged generation. The
+fixed CLI refuses writable and read-only attach without changing the member.
+A torn backup-only store can still recover the predecessor, and expired
+slot damage does not veto a later complete pair. No writer or format change.
+
+Tested `8f5fb5e84027`, Linux `7.0.0-44-generic`: nine redo cold cases and the
+seven prior replay cuts passed. [`RedoSeal`](../proofs/local-root/RedoSeal.v)
+checks the refusal and the retained-window bound, not physical persistence.
+CLI SHA-256 `2df0605df1663b88f13a7e31458e976163465b3f4a277b1e03f46d936540b7c2`;
+console SHA-256 `6612c252152ebed62f0c469e7fbe2608e5ac20f66cf03a2f125710658a8d38e8`.
 
 **Replayable ublk can recover a full append tail with one missing redo header.**
 A Linux `7.0.0-44-generic` guest kill left 24 KiB of unsealed staging and
