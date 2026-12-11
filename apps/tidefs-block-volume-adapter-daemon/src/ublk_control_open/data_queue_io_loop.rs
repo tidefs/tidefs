@@ -129,6 +129,7 @@ fn dispatch_queued_request(
     scratch: &mut Vec<u8>,
 ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
     let op = desc.op();
+    let user_copy_read = dispatcher.is_none();
     let dispatch = |worker: &mut DataQueueWorker, read: Option<&mut [u8]>, write: Option<&[u8]>| {
         if let Some(dispatcher) = dispatcher {
             if matches!(
@@ -145,6 +146,14 @@ fn dispatch_queued_request(
         worker.process_one_with_buffers(backend, tag, desc, read, write)
     };
     match op {
+        UBLK_IO_OP_READ if user_copy_read => worker.process_user_copy_read(
+            backend, tag, desc, max_payload_bytes, |payload| {
+                match runtime.write_data_at(queue, tag, payload) {
+                    Ok(written) if written == payload.len() => Ok(()),
+                    Ok(_) | Err(_) => Err(DataQueueWorkerError::BackingStoreError(-libc::EIO)),
+                }
+            },
+        ),
         UBLK_IO_OP_READ => {
             let buf = transfer_scratch(scratch, worker, desc, max_payload_bytes)?;
             let entry = dispatch(worker, Some(buf), None)?;
@@ -2195,6 +2204,31 @@ mod tests {
         let payload = completed_read_payload(&read_buf, &entry).expect("read payload");
         assert_eq!(payload.len(), 512);
         assert!(payload.iter().all(|byte| *byte == 0x5a));
+    }
+
+    #[test]
+    fn owned_user_copy_requires_the_exact_kernel_transfer_before_completion() {
+        let (_dir, image) = test_image();
+        let mut worker = DataQueueWorker::new(0, test_geometry());
+        let desc = UblkSrvIoDesc {
+            op_flags: u32::from(UBLK_IO_OP_READ),
+            count_or_zones: 8,
+            start_sector: 0,
+            addr: 0,
+        };
+        assert!(matches!(worker.process_user_copy_read(&image, 7, &desc, 512, |_| panic!("over-limit transfer")),
+                         Err(DataQueueWorkerError::PayloadBufferTooShort)));
+        assert!(matches!(worker.process_user_copy_read(&image, 7, &desc, 4096, |payload| {
+            assert_eq!(payload, &[0; 4096]);
+            Err(DataQueueWorkerError::BackingStoreError(-libc::EIO))
+        }), Err(DataQueueWorkerError::BackingStoreError(_))));
+        assert_eq!((worker.read_ops, worker.bytes_read), (0, 0));
+        let result = worker.process_user_copy_read(&image, 7, &desc, 4096, |payload| {
+            assert_eq!(payload, &[0; 4096]);
+            Ok(())
+        }).unwrap();
+        assert_eq!((result.tag, result.byte_count, result.io_cmd.result), (7, 4096, 4096));
+        assert_eq!((worker.read_ops, worker.bytes_read), (1, 4096));
     }
 
     #[test]

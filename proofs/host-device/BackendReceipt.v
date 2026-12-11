@@ -21,3 +21,19 @@ Theorem wire_exact k want got after_ok n : reply k want got after_ok=Some n <->
 Proof. unfold reply,after_backend;destruct (accepted want got) eqn:A.
  - apply accepted_iff in A;destruct k,after_ok;intuition congruence.
  - assert (~(got=want /\ want<=limit)) by (rewrite <-accepted_iff;congruence);intuition congruence. Qed.
+
+(* Sending the owned backend payload removes the private staging copy, not
+   the kernel slot copy or its exact-count gate. *)
+Definition read_handoff want payload sent :=
+  if accepted want payload then reply Read want payload (accepted want sent) else None.
+
+Theorem read_handoff_exact want payload sent n :
+  read_handoff want payload sent = Some n <-> n = want /\ payload = want /\ sent = want /\ want <= limit.
+Proof.
+  unfold read_handoff. destruct (accepted want payload) eqn:E.
+  - rewrite wire_exact. split.
+    + intros [-> [P [L [D | S]]]]; [discriminate D|]. apply accepted_iff in S. intuition congruence.
+    + intros [-> [P [S L]]]. repeat split; auto. right. apply accepted_iff. auto.
+  - split; [discriminate|]. intros [_ [P [_ L]]]. assert (accepted want payload = true) by (apply accepted_iff; auto). congruence.
+Qed.
+Print Assumptions read_handoff_exact.

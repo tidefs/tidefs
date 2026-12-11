@@ -183,7 +183,14 @@ impl DataQueueWorker {
         }
 
         match op {
-            UBLK_IO_OP_READ => self.dispatch_read(backend, tag, desc, raw_flags, read_buffer),
+            UBLK_IO_OP_READ => self.dispatch_read(backend, tag, desc, raw_flags, |payload| {
+                if let Some(buffer) = read_buffer {
+                    buffer.get_mut(..payload.len())
+                        .ok_or(DataQueueWorkerError::PayloadBufferTooShort)?
+                        .copy_from_slice(payload);
+                }
+                Ok(())
+            }),
             UBLK_IO_OP_WRITE => self.dispatch_write(backend, tag, desc, raw_flags, write_payload),
             UBLK_IO_OP_FLUSH => self.dispatch_flush(backend, tag, desc, raw_flags),
             UBLK_IO_OP_DISCARD => self.dispatch_discard(backend, tag, desc, raw_flags),
@@ -552,13 +559,25 @@ impl DataQueueWorker {
         }
     }
 
+    pub(super) fn process_user_copy_read(
+        &mut self,
+        backend: &dyn BlockVolumeStorageBackend,
+        tag: u16,
+        desc: &UblkSrvIoDesc,
+        limit: u32,
+        publish: impl FnOnce(&[u8]) -> Result<(), DataQueueWorkerError>,
+    ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
+        self.transfer_buffer_len(desc, limit)?;
+        self.dispatch_read(backend, tag, desc, desc.op_flags & !0xff, publish)
+    }
+
     fn dispatch_read(
         &mut self,
-        backend: &mut dyn BlockVolumeStorageBackend,
+        backend: &dyn BlockVolumeStorageBackend,
         tag: u16,
         desc: &UblkSrvIoDesc,
         raw_flags: u32,
-        read_buffer: Option<&mut [u8]>,
+        publish: impl FnOnce(&[u8]) -> Result<(), DataQueueWorkerError>,
     ) -> Result<DataQueueWorkerResultEntry, DataQueueWorkerError> {
         // Accept all kernel raw flags; flags are advisory hints.
         let _ = raw_flags;
@@ -598,13 +617,7 @@ impl DataQueueWorker {
                             self.error_ops += 1;
                             DataQueueWorkerError::BackingStoreError(-libc::EIO)
                         })?;
-                    if let Some(buffer) = read_buffer {
-                        if buffer.len() < byte_count {
-                            self.error_ops += 1;
-                            return Err(DataQueueWorkerError::PayloadBufferTooShort);
-                        }
-                        buffer[..byte_count].copy_from_slice(&payload);
-                    }
+                    publish(&payload).inspect_err(|_| self.error_ops += 1)?;
                     self.bytes_read += byte_count as u64;
                     self.read_ops += 1;
                     self.completed_ops += 1;
