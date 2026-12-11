@@ -6112,10 +6112,13 @@ waited until the second copy was repaired. The [Linux fixture](../validation/per
 uses the actual Pool selector with test roots; ordinary FUSE and snapshot
 recovery do not yet supply these references.
 
-**Taken — snajpagent, mounted detached-body root census:** identify
-and verify the actual authenticated filesystem roots and chunk identities
-needed before raw body reuse. Exercise live, snapshot, and clone edges
-on disposable singleton FUSE. No allocator, reclaim, or format change.
+**Mounted detached-body root census, private:** a read-only probe
+traced existing chunk births through the authenticated roots of two
+ordinary Linux FUSE mounts and their same-name snapshots. Damage confined
+to the old snapshot refused a complete census without changing the
+member. A separate raw Pool reopen covered snapshot/clone sharing. See
+[the evidence and limits](../validation/performance/hosted-singleton/MOUNTED-BODY-CENSUS.md).
+The probe does not resolve a detached locator or authorize reuse.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.

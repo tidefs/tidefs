@@ -37,6 +37,8 @@ It does not bound live queues, support a general allocation map, or
 transfer range custody to a worker. For the mounted port, take the live
 and retained references from the actual filesystem and Pool recovery
 paths, or refuse a layout whose retained references are not supported.
+The [mounted census trial](MOUNTED-BODY-CENSUS.md) identifies current
+receipt-backed chunks from those roots without changing allocation.
 Give the worker only an exact range, birth, and immutable input. Retain
 range and import custody until terminal completion. A verified body is
 not a selected file update. Run the [same-mount and shared-Pool hold](HOSTED-BODY-WAIT.md)
