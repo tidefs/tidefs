@@ -18827,10 +18827,15 @@ did not close the gap to the zvol, and the same-device busy-peer results
 varied widely. Keep `experiment/ublk-owned-read-payload` unmerged. No
 verification, queue, or cache policy changed on `master`.
 
-**Taken — Pool cache delivery:** stop a managed clustered reader after its
-source check if shutdown arrived before Linux device admission. Return the
-unused grant only after local cache and pin teardown; expose no socket or
-ublk device. Exercise the real voter and RXE carrier.
+If a managed clustered reader records shutdown during its initial source
+check, it now returns the unused grant without requesting host RAM,
+starting ublk, or serving its socket. In the Linux RXE test, the old build
+reserved RAM and started ublk after `SIGTERM`. The fix committed the
+reader's return after local teardown and sent no RXE payload. The host
+slot was free, and after the source returned, a distinct writer read the
+two original blocks, wrote and flushed a third, and read all three back.
+The missing-source case also passed. This does not change the read
+witness or enable a cluster-wide cache limit.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
