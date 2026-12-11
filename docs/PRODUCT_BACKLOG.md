@@ -19852,6 +19852,11 @@ It did not produce a repeatable throughput gain against the matched
 control; the runtime patch stays on `experiment/canonical-root-topology-once`.
 Do not repeat this change as a standalone performance fix.
 
+**Taken — Pool cache delivery:** measure exact canonical ublk reads with
+warm and cold member payload pages and an already warm auxiliary pack.
+Check guest page residency before each timed read. This isolates a cache
+state on the existing carrier, not physical NVMe or a parity gate.
+
 The [isolated full-frame comparison](../validation/auxiliary-pack-zvol/README.md#measure-full-frame-verification-apart-from-the-carrier)
 measured 9.6–11.3 µs of warm thread CPU time per 4 KiB request, versus
 an 86 µs member-to-zvol gap in reciprocal median IOPS on the same guest.
