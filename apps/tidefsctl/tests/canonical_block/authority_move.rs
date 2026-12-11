@@ -124,12 +124,7 @@ impl Fixture {
     fn attach(&self, generation: u64, digest: &str) -> (Server, File, File) {
         self.attach_with(generation, digest, |_| {})
     }
-    fn attach_with(
-        &self,
-        generation: u64,
-        digest: &str,
-        configure: impl FnOnce(&mut Command),
-    ) -> (Server, File, File) {
+    fn command(&self, generation: u64, digest: &str) -> Command {
         let mut serve = export_command(&self.member, VOL, generation, None);
         serve
             .arg("--expected-root-digest")
@@ -138,6 +133,15 @@ impl Fixture {
             .arg(&self.tier)
             .arg("--job-socket")
             .arg(&self.sock);
+        serve
+    }
+    fn attach_with(
+        &self,
+        generation: u64,
+        digest: &str,
+        configure: impl FnOnce(&mut Command),
+    ) -> (Server, File, File) {
+        let mut serve = self.command(generation, digest);
         configure(&mut serve);
         let (srv, dev, _) = wait_for_device(Server(serve.spawn().unwrap()), true);
         let direct = OpenOptions::new()
@@ -528,3 +532,6 @@ mod power;
 
 #[path = "authority_bank.rs"]
 mod bank;
+
+#[path = "job_start.rs"]
+mod job_start;

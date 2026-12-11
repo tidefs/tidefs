@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn refused_queue_cannot_capture_or_recycle_through_node_jobs() {
+    let (mut f, initial) = Fixture::with_slots(192, Some(2));
+    let (owner, dev, direct) = f.attach(
+        initial["generation"].as_u64().unwrap(),
+        initial["root_digest"].as_str().unwrap(),
+    );
+    direct.write_all_at(&Page([0x11; 4096]).0, 0).unwrap();
+    let status = f.job("status", None);
+    f.snap(
+        &"09".repeat(16),
+        status["instance"].as_str().unwrap(),
+        status["generation"].as_u64().unwrap(),
+    );
+    direct.write_all_at(&Page([0x33; 4096]).0, 0).unwrap();
+    direct.sync_all().unwrap();
+    drop(direct);
+    drop(dev);
+    stop_export(owner);
+    let before = {
+        let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        r.recover_pool(0).unwrap().stamp()
+    };
+    assert!(f.tier.read_dir().unwrap().next().is_none());
+
+    let gate = f._dir.path().join("queue-gate");
+    fs::create_dir(&gate).unwrap();
+    let library = gate.join("queue.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../validation/auxiliary-project-quota/refuse-queue-open.c",
+        ))
+        .arg("-ldl")
+        .status()
+        .unwrap()
+        .success());
+    let log = gate.join("attach.log");
+    let debug = File::create_new(&log).unwrap();
+    let digest = blake3::Hash::from_bytes(before.digest).to_hex();
+    let mut refused = Server(
+        f.command(before.generation.get(), digest.as_str())
+            .env("LD_PRELOAD", &library)
+            .env("TIDEFS_TEST_QUEUE_GATE", &gate)
+            .stdout(debug.try_clone().unwrap())
+            .stderr(debug)
+            .spawn()
+            .unwrap(),
+    );
+    let end = Instant::now() + Duration::from_secs(8);
+    let queue = loop {
+        if let Ok(name) = fs::read_to_string(gate.join("ready")) {
+            if name.ends_with('\n') {
+                break PathBuf::from(name.trim());
+            }
+        }
+        assert!(Instant::now() < end && refused.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(queue.metadata().unwrap().file_type().is_char_device());
+    let id = queue.file_name().unwrap().to_str().unwrap().strip_prefix("ublkc").unwrap();
+    let sys = Path::new("/sys/class/block").join(format!("ublkb{id}"));
+    assert!(!sys.exists());
+    assert!(f.sock.symlink_metadata().unwrap().file_type().is_socket());
+    let early = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "reclaim", "status", "--json", "--socket"])
+        .arg(&f.sock)
+        .output()
+        .unwrap();
+    if early.status.success() {
+        // Negative control: use the actual prematurely issued instance to
+        // measure both possible durable effects before refusing the queue.
+        let status: serde_json::Value = serde_json::from_slice(&early.stdout).unwrap();
+        let token = status["instance"].as_str().unwrap();
+        f.snap(&"17".repeat(16), token, status["generation"].as_u64().unwrap());
+        f.job("recycle-one", Some(token));
+        let published = f.wait("complete");
+        assert!(!sys.exists());
+        eprintln!("unserved instance committed snapshot and pack through generation {}", published["generation"]);
+    }
+    File::create_new(gate.join("refuse")).unwrap();
+    assert_eq!(refused.0.wait().unwrap().code(), Some(1));
+    assert!(!sys.exists() && !f.sock.exists());
+    assert!(!fs::read_to_string(&log).unwrap().contains("tidefs ublk carrier: serving"));
+    let introduced = f.tier.read_dir().unwrap().count();
+    assert!(!early.status.success() && early.stdout.is_empty() && introduced == 0,
+            "unserved socket issued a receipt; {introduced} pack names survived refusal");
+    let selected = {
+        let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let v = r.recover_pool(before.generation.get()).unwrap();
+        // Startup itself may publish takeover; the forbidden snapshot must
+        // not appear in that selected root or change previous contents.
+        assert!(matches!(v.read_volume_snapshot(VOL, [0x17; 16], 0, 4096),
+                         Err(tidefs_local_member::Error::SnapshotNotFound)));
+        assert_eq!(v.read_volume_snapshot(VOL, [9; 16], 0, 4096).unwrap(), [0x11; 4096]);
+        assert_eq!(v.read_volume(VOL, 0, 4096).unwrap(), [0x33; 4096]);
+        v.stamp()
+    };
+    let (mut owner, dev, direct) = f.attach(
+        selected.generation.get(),
+        blake3::Hash::from_bytes(selected.digest).to_hex().as_str(),
+    );
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    f.job("recycle-one", Some(token));
+    f.wait("complete");
+    let pack = f.tier.join("tidefs-bank-0.tpack");
+    assert!(tidefs_linux_fsverity::enforced(&File::open(&pack).unwrap()).unwrap());
+    let packed = fs::read(&pack).unwrap();
+    assert_eq!(packed.len(), 8192);
+    let rdev = direct.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let member = fs::read(&f.member).unwrap();
+    let mut sources = member
+        .chunks_exact(4096)
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == &packed[4096..]);
+    let source = sources.next().unwrap().0 * 4096;
+    assert!(sources.next().is_none());
+    for value in 1..=96 {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            match direct.write_at(&Page([value; 4096]).0, 16384) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                r => panic!("churn {value}: {r:?}"),
+            }
+        }
+    }
+    direct.sync_all().unwrap();
+    let mut page = Page([0; 4096]);
+    direct.read_exact_at(&mut page.0, 0).unwrap();
+    assert_eq!(page.0, [0x33; 4096]);
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    let after = fs::read(&f.member).unwrap();
+    assert_eq!(after.len(), member.len());
+    assert!(after[source..source + 4096] != packed[4096..], "packed source was not reused");
+    let captured = f.job("status", None)["generation"].as_u64().unwrap();
+    f.snap(&"17".repeat(16), token, captured);
+    let generation = f.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(generation, captured + 1);
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(direct);
+    drop(dev);
+    let r = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let v = r.recover_pool(generation).unwrap();
+    let mut expected = [0; 20480];
+    expected[..4096].fill(0x33);
+    expected[16384..].fill(96);
+    assert_eq!(v.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    assert_eq!(v.read_volume_snapshot(VOL, [0x17; 16], 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x11);
+    expected[16384..].fill(0);
+    assert_eq!(v.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    let stamp = v.stamp();
+    drop(v);
+    drop(r);
+    // SIGKILL leaves its socket name. Use a fresh name and let normal
+    // attachment reclaim the dead kernel slot, then detach cleanly.
+    f.sock = f._dir.path().join("cold-reopen.sock");
+    let (reopened, dev, direct) = f.attach(
+        stamp.generation.get(),
+        blake3::Hash::from_bytes(stamp.digest).to_hex().as_str(),
+    );
+    direct.read_exact_at(&mut page.0, 16384).unwrap();
+    assert_eq!(page.0, [96; 4096]);
+    drop(direct);
+    drop(dev);
+    stop_export(reopened);
+    eprintln!("refused attachment left no job effects; accepted owner reused member offset {source} and recovered exact at {generation}");
+}
