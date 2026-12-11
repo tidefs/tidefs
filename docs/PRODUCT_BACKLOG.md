@@ -9651,9 +9651,13 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
-**Taken — snajpagent, refuse EC on single-source cluster backfill.**
-Do not open a replica-copy session for an EC loss or an EC receipt. Keep
-replicated backfill unchanged; do not enable a new repair transport.
+**Cluster replica-copy backfill refuses erasure repair.** The current
+transport takes one source per copy command. The cluster runtime now
+refuses an affected erasure stripe before opening a session or sending a
+batch, even if configured for replication. A mixed replica/erasure plan
+also queues nothing. The next valid replica plan receives the unused
+session ID and sends its ordinary batch. This does not enable shard
+reconstruction or qualify rack-loss restoration.
 
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving
