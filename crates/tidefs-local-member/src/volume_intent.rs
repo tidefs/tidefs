@@ -105,6 +105,9 @@ impl Batch {
         }
         let pair = Pair::new(binding(r, self.base), n, r.layout.backup())
             .ok_or(Error::InvalidVolumeIntent)?;
+        // IntentWindow.live_append_checks_entire_prefix: cold recovery
+        // must read the predecessor slots before it can reach this one.
+        self.confirm_held(r)?;
         pair.publish(
             &mut Port(&r.file),
             &self.encode(r, n, &w),

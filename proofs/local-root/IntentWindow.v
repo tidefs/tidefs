@@ -176,6 +176,34 @@ Proof.
   apply publication_receipt_exact in E. destruct step; intuition congruence.
 Qed.
 
+(* A running owner only appends after reading both exact images of every
+   acknowledged record in the held prefix. These booleans stand for actual
+   reads and full-byte comparisons, not cached results or hardware guarantees.
+   False means no publication attempt; the caller must fence. *)
+Definition exact_pair (copies : bool * bool) := fst copies && snd copies.
+Definition live_append prefix (success : Step -> bool) : option bool :=
+  if forallb exact_pair prefix then Some (receipt success) else None.
+
+Theorem live_append_checks_entire_prefix prefix success checked :
+  live_append prefix success = Some checked ->
+  (forall copies, In copies prefix -> fst copies = true /\ snd copies = true) /\
+  checked = receipt success.
+Proof.
+  unfold live_append. destruct (forallb exact_pair prefix) eqn:E; try discriminate.
+  intros H; inversion H. split; [|reflexivity].
+  rewrite forallb_forall in E. intros copies I. specialize (E copies I).
+  now apply andb_true_iff in E.
+Qed.
+
+Theorem lost_prefix_copy_refuses_before_store prefix success copies :
+  In copies prefix -> (fst copies = false \/ snd copies = false) ->
+  live_append prefix success = None.
+Proof.
+  intros I Bad. destruct (live_append prefix success) eqn:E; auto.
+  apply live_append_checks_entire_prefix in E as [Held _].
+  specialize (Held copies I). intuition congruence.
+Qed.
+
 Theorem publication_prefix_order success :
   exists tail, List.app (accepted_prefix success publication) tail = publication.
 Proof.
