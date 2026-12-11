@@ -425,3 +425,34 @@ Theorem invalid_queue_has_no_admission_effect owner effect :
 Proof. intro H. inversion H; discriminate. Qed.
 
 Print Assumptions invalid_queue_has_no_admission_effect.
+
+(* The transport measures the shape before attempting START for a fresh
+   attachment. Only confirmed removal of that unstarted disk makes the
+   exact-shape refusal independent of the Pool's later drain. Unknown
+   outcomes still fail the drain. The attach caller always sees failure. *)
+Inductive AttachedFinish := AttachedStopped | AttachedStartupRefused | AttachedFailed.
+
+Definition finish_attachment (shape_refused started created removed : bool)
+    (clean : bool) : AttachedFinish :=
+  if shape_refused && negb started && created && removed then AttachedStartupRefused
+  else if clean then AttachedStopped else AttachedFailed.
+
+Definition attach_succeeded (finish : AttachedFinish) : bool :=
+  match finish with AttachedStopped => true | _ => false end.
+
+Definition attach_drain_ok (finish : AttachedFinish) : bool :=
+  match finish with AttachedFailed => false | _ => true end.
+
+Theorem removed_shape_refusal_is_not_failed_drain :
+  let finish := finish_attachment true false true true false in
+  attach_succeeded finish = false /\ attach_drain_ok finish = true.
+Proof. simpl; auto. Qed.
+
+Theorem uncertain_or_started_attachment_failure_still_fails_drain shape started created removed :
+  shape = false \/ started = true \/ created = false \/ removed = false ->
+  attach_drain_ok (finish_attachment shape started created removed false) = false.
+Proof. unfold attach_drain_ok, finish_attachment.
+  intros [-> | [-> | [-> | ->]]]; simpl; rewrite ?andb_false_r; reflexivity. Qed.
+
+Print Assumptions removed_shape_refusal_is_not_failed_drain.
+Print Assumptions uncertain_or_started_attachment_failure_still_fails_drain.
