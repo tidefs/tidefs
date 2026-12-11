@@ -683,6 +683,25 @@ fn detached_aligned_growth_refuses_a_stale_image() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_growth_charges_each_new_chunk_once() {
+    let grain = content_chunk_size();
+    let g = u64::from(grain);
+    let old = (g + g / 4, (g / 4) as usize);
+    let second_old = (g + 3 * g / 4, (g / 4) as usize);
+    let base = 16 * g;
+    let later = 32 * g;
+    let measure = |stop, first_len, second| aligned_growth_with_old_patch(grain, 3 * g, stop,
+        [old, second_old, (base, first_len), (second, (g / 4) as usize)].into_iter());
+    assert_eq!(measure(base + 3 * g / 4, (g / 4) as usize, base + g / 2), Some((1, 7 * g / 4)));
+    assert_eq!(measure(later + g / 4, (g / 4) as usize, later), Some((1, 9 * g / 4)));
+    assert_eq!(measure(later + g / 4, (2 * g) as usize, later), None);
+    let extents = [old, second_old, (base, (g / 4) as usize), (later, (g / 4) as usize)]
+        .map(|(start, len)| (start as usize, len));
+    check_detached_overwrite_is_rejected_after_an_overlapping_write((3 * g) as usize, &extents);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn detached_aligned_crossing_refuses_a_stale_image() {
     let g = content_chunk_size() as usize;
     let eof = 3 * g;

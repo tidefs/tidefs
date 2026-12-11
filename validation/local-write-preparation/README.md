@@ -147,6 +147,11 @@ adds a second partial old chunk and still waits.
 before extending the file. With the same gate, use `serial` on the baseline
 and `overlap` on the candidate. Reopen checks the bytes between the patches
 as well as the sparse gap before the extension.
+`extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
+extents in one or two new chunks. Use `serial` on the baseline and `overlap`
+on the candidate with the same gate. `extend-mixed-new-wide` touches three
+new chunks and still waits. Reopen checks bytes and the holes between
+separate chunks.
 With the same gate, `extend-aligned-crossing` is one contiguous write
 starting in the last full old chunk and ending past EOF. Use `serial` on
 the baseline and `overlap` on the candidate. `extend-aligned-crossing-earlier`

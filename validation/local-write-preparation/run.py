@@ -53,6 +53,7 @@ APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
                     "extend-mixed-same-chunk")
+MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
@@ -65,7 +66,7 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
-              *MIXED_EXTENSIONS, *ALIGNED_CROSSINGS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH,
+              *MIXED_EXTENSIONS, *MIXED_NEW_EXTENTS, *ALIGNED_CROSSINGS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH,
               *SUFFIX_EXTENSIONS, "extend-shared-chunk")
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
@@ -196,6 +197,11 @@ def extension(shape):
     if shape in ALIGNED_CROSSINGS:
         start = (352 if shape == "extend-aligned-crossing" else 224) << 10
         return [(start, CHILD[:(448 << 10) - start])]
+    if shape in MIXED_NEW_EXTENTS:
+        first_len = (256 if shape == "extend-mixed-new-wide" else 32) << 10
+        second = EXTENSION_START + (80 << 10) if shape == "extend-mixed-new-shared" else 4 << 20
+        return [(160 << 10, CHILD[160 << 10:176 << 10]), (224 << 10, CHILD[224 << 10:256 << 10]),
+                (EXTENSION_START, CHILD[:first_len]), (second, CHILD[32 << 10:64 << 10])]
     if shape in DISJOINT_EXTENSIONS:
         length = (128 if shape == "extend-disjoint" else 64) << 10
         return [(1 << 20, CHILD[:length]), tail]
@@ -643,6 +649,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         hole_start = (1 << 20) + (128 << 10)
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == EXTENSION_START
+                    if shape in MIXED_NEW_EXTENTS[1:]:
+                        hole_start = EXTENSION_START + ((256 if shape == "extend-mixed-new-wide" else 128) << 10)
+                        assert os.lseek(f.fileno(), EXTENSION_START, os.SEEK_HOLE) == hole_start
+                        assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == 4 << 20
             elif shape in OVERWRITES:
                 expected = bytearray(previous)
                 for start, data in overwrite(shape):
@@ -746,7 +756,7 @@ if __name__ == "__main__":
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
                 "overwrite-chunk", "overwrite-disjoint", *REGROWTH,
-                *APPENDS, *SHORT_TAIL_GROWTH, *MIXED_EXTENSIONS, *ALIGNED_CROSSINGS,
+                *APPENDS, *SHORT_TAIL_GROWTH, *MIXED_EXTENSIONS, *MIXED_NEW_EXTENTS, *ALIGNED_CROSSINGS,
                 "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
