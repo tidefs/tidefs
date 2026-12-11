@@ -7287,15 +7287,32 @@ recovery diagnostics are unchanged.
 | Installed `tidefs-storage-node` | `66cc2e3a9707d7c608731cfd9c23e6b705c14eb54de1d776f5f2dbd64f5e42e2` |
 | Installed daemon TCP check | `ae0b5b660a710c7adc8a58b9ca7e8cee01578f40e4db600090a634204f7a63fc` |
 
-**Taken — session six, live integrity-check must verify raw selectors.**
-The installed ordinary Linux FUSE mirror reported `pass: true` after all
-three canonical receipt selectors disappeared from one member. The live
-verifier reads the filesystem selected in memory, not those member copies.
-Require fresh exact selector observations for the writable or read-only
-mounted owner before returning a clean report. Reuse Store selector rules;
-do not repair, fence, pick an older root, or change cold recovery. Check live
-refusal, exact unchanged read-only media, restoration and fresh reopen. This
-is not the developer raw-slot diagnostic or a full-Pool scrub.
+**Landed — live integrity-check verifies raw selectors.** The mounted
+filesystem verifier reads back all three canonical receipt selectors on
+attached direct raw Data members before it can return a clean report. It
+compares the exact member-bound choice already selected by the owner. It
+neither repairs the media nor adopts a different choice. Cold recovery and
+its fallback rules are unchanged. This check is not a full-Pool scrub.
+
+The default install from `43968d2ac` passed on Linux `7.0.0-44-generic`
+with ordinary FUSE and two virtio block members. The live read-only owner
+returned exit 1 and a selector finding after all three copies were erased
+on one member, without changing either member. Restoring those bytes made
+the check pass and a fresh writable import retained the acknowledged file.
+The [local operator regression](../apps/tidefsctl/tests/local_operator_lifecycle.rs)
+also passed with raw file-backed members and failed as expected on
+`22d45de9a` (rewrite-equivalent `4c15b9bff`), which returned `pass: true`.
+The installed explicit-device tests still accept an empty verified root and
+refuse to bypass a live read-only owner's claim. The older directory-store
+unit test's `statfs.available` assertion fails on both `46448b819` and the
+candidate; its integrity verdict correctly refuses the malformed root.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Landed source archive | `8db1883949b3c620f98e3d9de3587e6e96991a918af072f5ec06253da3e69af9` |
+| Installed `tidefsctl` | `5bbe92a80bb7d7b8ea0a8fff47d47355e04a56194812a550b6835bae39114558` |
+| Virtio block-member FUSE console | `4261ababf866cffae8f09cd9973972c74dfc9d1ee1266e9979b5cbe6c6577804` |
+| Installed local operator test log | `b77051d6665b31393df1c0741fd086403d9ffd0093d6cc73186f0baa50d04b65` |
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
