@@ -2147,11 +2147,37 @@ Exact recovery SHA-256: `7d917f9142fede62c3fe9b759fe0e426d9ca4403a02f3446c7a2a2d
 Rollback and attach SHA-256: `000bda7589621dce7c1b187d40e296096be5c5d02c8dad7b6b39e0b872671586`.
 Refill SHA-256: `5822b41902a2c925606fe7a463976c78ca688e9838633760471008564b68c7fd`.
 
-**Taken — session six, clean mirrored FUSE export latency.** Attribute the
-separate close time after a durable FUSE workload, then remove work from
-shutdown only if exact acknowledged state, durable reclaim obligations,
-label export and fresh reopen still verify. This excludes the foreground
-copy, rename, shared reclaim algorithm, and block carrier.
+### Clean mirrored FUSE export retains the durable reclaim queue
+
+A complete raw mirror with no dirty filesystem state or deferred trims
+checks that the selected reclaim queue exactly matches its outstanding
+work. Clean close still synchronizes both members and exports the labels;
+it leaves that queue for ordinary reclaim after the next writable import.
+Dirty close and unpublished queue updates still take the existing path.
+`proofs/local-root/MirroredCloseRetention.v` checks the retention and
+barrier conditions. The Rust test checks that the exact queue and payload
+survive reopen without appending a new record at close.
+
+The [installed Linux FUSE fixture](../validation/mirrored-fuse-export/README.md)
+compared `d57fa9ce844d5` with `4a9820af3a9d` on `7.0.0-44-generic`. Each arm
+ran 24 synced copy-and-rename updates on two fresh thick 1 GiB members.
+All six runs left the labels `EXPORTED` and reopened with exact file bytes
+and inode identities. Times include the live export reply and owner exit.
+
+| Build | Workload (s) | Clean export and owner exit (s) | Median export (s) |
+| --- | --- | --- | ---: |
+| Prior | 7.714 / 6.251 / 6.412 | 12.169 / 10.310 / 11.139 | 11.139 |
+| Landed | 6.065 / 6.155 / 6.062 | 0.892 / 0.798 / 0.900 | 0.892 |
+
+A separate pre-fix trace spent 9.25 s inside close-time reclaim and 7 ms
+updating the labels. On the landed build, injecting one member `EIO` at
+the final filesystem barrier failed export and left the labels `ACTIVE`.
+Fresh writable recovery found the same files and inodes, then exported
+successfully. This is a shutdown improvement, not an xfstests or OpenZFS
+comparison, proof of physical power-loss safety, or a space-reuse result.
+
+Installed CLI SHA-256: `cf3aeb7e711e89d064ac299c2539f43af11632b1c4397af3475eb4bd6596c290`.
+Run log SHA-256: `d0b8009fb759bb99576c9edeed62393e024fb71da7459c91ddcabb59a9eb5300`.
 
 ### Combined local ublk recovery on `7acd46ee`
 
