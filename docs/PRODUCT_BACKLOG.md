@@ -5909,13 +5909,6 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
-**Taken — session three, singleton FUSE sequential payload cost.**
-Attribute verified payload time on the same file-backed singleton and
-buffered read shape. Test removal of redundant frame work only if the
-existing receipt and whole-frame integrity checks remain intact. This
-claim does not cover the EC reads, hosted execution, writable preparation,
-archive workloads, or the mount-side refill work.
-
 **Ordinary mounted sequential reads miss the OpenZFS target.** On the same
 Linux `7.0.0-44-generic` guest, release `tidefs/tidefs@15c8eeae5` and OpenZFS
 (module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5`) used fresh 512 MiB
@@ -6151,6 +6144,39 @@ candidate unmerged: fewer calls did not establish a mounted speedup and
 did not reduce bytes read or verified. No OpenZFS rerun or runtime change.
 Run log SHA-256:
 `ae6ce6a3b5dca49eb2e378a030b413aa8c496083262356082ecc819bab2a2dd0`.
+
+**Shipped — reuse the checksum of unchanged, verified raw bytes.**
+`be280ce0f` passes the verified frame checksum to the mounted
+chunk reader when a direct member returns those exact bytes unchanged.
+The reader still compares it with the selected manifest. Transformed,
+reconstructed and historical fallback payloads still get a checksum over
+the returned bytes. All frame checks, the Pool's logical payload digest,
+and both receipt observations remain in place. No on-disk change.
+
+Three alternating Linux 7.0.0-44 pairs used fresh 512 MiB loop members on
+tmpfs. Each synced a byte-distinct 64 MiB file and its directory, killed
+the writer, and reopened read-only. Each pass issued 64 buffered 1 MiB
+`preadv` calls; the exact length, EOF and SHA-256 matched in all 12 passes.
+
+| Pass | Control / new median MiB/s | Control / new median p95 |
+| --- | ---: | ---: |
+| First | 211.91 / 308.58 | 4.813 / 3.290 ms |
+| Repeat | 211.91 / 310.72 | 4.846 / 3.256 ms |
+
+A live change to a payload byte 47,000 bytes into the requested 128 KiB
+frame made a 4 KiB mounted read return `EIO`. Restoring the byte and
+reopening recovered the full file exactly. The rebased delivery build
+repeated exact reads and fault refusal, at 307.46 and 311.03 MiB/s on the
+unfaulted first and repeat passes. Seventeen strict Store/Pool tests, eight
+filesystem authority/scrub tests, and both packages' release all-targets
+checks passed; the final build rechecked mounted recovery and filesystem
+all-targets after the unrelated short-tail write change. Rocq checked the
+same-buffer checksum equivalence in `PayloadDigestAgreement.v`, not Rust
+or member I/O. This is a warmed TideFS-only comparison, not OpenZFS
+parity, cold-media timing or physical power-loss evidence.
+
+Run log SHA-256:
+`83381dff65758526e9ea3e04c11ab5e606d64c5e8ca33272db5624b7c61fe3ab`.
 
 **Integrity checks dominate the measured raw chunk read.** Three runs
 instrumented release `tidefs/tidefs@eb7926ad7` and repeated the same
