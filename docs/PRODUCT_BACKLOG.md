@@ -27299,13 +27299,25 @@ member was unchanged. All seven existing replayable crash cases passed.
 `RedoSeal` checks the exact-copy requirement, not device persistence.
 This is not a throughput or physical power-loss result.
 
-**Taken — live-packs delivery agent, full-tail canonical ublk takeover.**
-Cut a replayable canonical ublk owner after arena staging but before a
-checkpoint seal, with no append room and an unreferenced prefix slot.
-Check whether the existing locked takeover allocator can recover the
-exact predecessor and permit a new allocation. This is the file-backed
-canonical `LocalPool`, not ordinary named raw Store recovery space, pack
-placement, or a change to write acknowledgement.
+**Replayable canonical ublk can recover a full unsealed append tail.**
+On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
+killed the guest after all 24 KiB of staged arena data was synced but before
+either checkpoint seal was written. The old CLI verified the predecessor
+and its snapshot but refused writable attach with `ENOSPC`. The fixed owner
+marked both retained graphs, put its allocator at byte offset 1,048,576
+in place of an unreachable frame, and sealed that exact frame in redo.
+The new device returned the exact predecessor and accepted an 8 KiB
+write with no append room. Reopen verified the new bytes and unchanged
+snapshot. A wrong root digest refused without changing the member.
+
+All seven existing replayable guest cuts and the reclaimable and append-only
+full-tail controls passed. `TakeoverBudget` and `RedoSeal` check the mark
+and publication rules, not physical media behavior. This is cold takeover,
+not pack placement, a wire change, or a throughput result. Tested source
+`ba6bd2c598d9`; CLI SHA-256
+`9b7c20a511d485aa36b89c2002069926341e67b8a13dccdc1b62eb3d5932de91`;
+guest console archive SHA-256
+`c11f3126d1715692697e05b0bea788e14d35b8e34b51034f60c6686e1fb77e83`.
 
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
