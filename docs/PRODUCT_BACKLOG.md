@@ -23536,10 +23536,21 @@ power-loss qualification. Installed CLI SHA-256:
 Combined gate log SHA-256:
 `9467909d9b965f8a674da6f6b709c597d77c4b5a3be8fde1134ee6ead22a129e`.
 
-**Taken — live-packs delivery, mounted named ublk shared-prepare crash gate.**
-Restore the installed `--ordinary-ublk-prefix` cut after a cold mount and
-attach, validating exact mixed-carrier recovery before and after the first
-selector. Does not claim runtime publication, placement or refill changes.
+**Mounted named ublk shared-prepare crash gate restored.** On a cold attach,
+the prior owner's receipt reservation is not available for the new owner's
+first write. The old fixture armed that write and got a normal serial
+acknowledgement instead of reaching the shared-prepare cut. The fixed
+fixture syncs a changed guard page on the same descriptor before arming.
+Both recovery arms verify that guard and all original file and volume data.
+Before selection they reject the unselected overwrite; after the first
+selector sync they recover the exact successor and confirm a single prepared
+prefix read. Both then advance and export cleanly. The separate standalone
+receipt-witness and corruption refusals still pass. This changes validation,
+not product I/O, on-disk format, or the OpenZFS parity result.
+
+Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d0e72880424b85530228a0bd0`
+from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
+standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
