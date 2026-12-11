@@ -1813,18 +1813,17 @@ authenticated predecessor rows and source births from the worker into
 signing the one-inode delta.
 
 Use one reusable preparation lane, charged to the existing Pool and node
-extra-worker limits. `WorkerBudget::try_reserve` counts admitted workers;
-it does not schedule them or reserve foreground headroom. Optional use
-must leave at least one slot in each configured finite budget unavailable
-to optional jobs (when the limit is 0 or 1, the move defers). Reserve from
-that restricted capacity in the same admission operation, not by sampling
-free slots and then acquiring an unrestricted permit. Foreground may use
-any slot; the reserved one may already be busy. Do not spawn a new thread
-for each offer, borrow a foreground slot, or run inline when admission
-fails. Require finite Pool and node limits for this first trial. Keep the
-permit for each issued wave until its terminal collection. Within the
-wave, keep each raw pin and buffer until its I/O completes; keep returned
-buffers charged to the job until consumed or discarded. Shutdown first
+extra-worker limits. `WorkerBudget::try_reserve_optional` checks the total
+Pool use against the reduced limit in the same atomic operation that
+admits one worker. On Linux, every Pool tries only the prefix of the same
+host roster, excluding its final slot. A host refusal returns the Pool
+debit. This requires both limits to be configured and at least two;
+ordinary admission can still use the full limits. The reserved capacity
+may already be busy, and this policy does not reserve device bandwidth.
+Do not spawn a new thread for each offer or run inline when refused.
+Keep the permit for each issued wave until its terminal collection.
+Within the wave, keep each raw pin and buffer until its I/O completes;
+keep returned buffers charged to the job until consumed or discarded. Shutdown first
 closes admission, then discards ready results and joins cancelled work
 outside the Pool borrow.
 Cancellation cannot release a submitted request, undo a write, or break

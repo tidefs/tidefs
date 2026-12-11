@@ -11728,18 +11728,22 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, reserve foreground headroom in the optional worker budget.**
-Use the existing Pool counter and Linux host slots. Optional work must not
-consume the last Pool slot or the foreground-only host slot. Check refusal
-and release across two processes. Do not register a mounted rebake job.
+**Optional workers leave headroom in the Pool and Linux host budgets.**
+Optional admission requires both limits. It leaves one Pool slot outside
+optional use and never locks the last host slot. On Linux, while one
+process held the optional slot, a second process was refused for optional
+work but acquired the last slot through ordinary admission. Releasing the
+first permit made optional admission available again. Concurrent callers
+also respected the shared Pool cap. No mounted service uses the permit yet.
+Tested at `tidefs/tidefs@754eae567`; run log SHA-256:
+`93362e41a21d79db925e7743e5640fbfb2f4dd440b50eccc5e950f0ab2eb61b8`.
 
 **Mounted rebake admission stays out of the foreground queue.**
 The [admission contract](design/foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
 uses one supervised job, gives up on demand or stale evidence, and keeps
 issued work charged through completion. Capture now uses the installed
-selection identity. The shared worker permit still needs to leave
-headroom for foreground work. This is not a mounted service or a new
-performance result.
+selection identity, and the optional permit leaves foreground headroom.
+Neither is wired to a mounted rebake service.
 
 **The signed rebake fixture seals the chunk and layout together.**
 The Pool supplies the chunk's exact receipt generation to the layout
