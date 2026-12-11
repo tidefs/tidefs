@@ -37,11 +37,12 @@ TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
 FULL_SIDE_CROSSINGS = ("overwrite-crossing-full-left", "overwrite-crossing-full-right")
 FULL_TWO_CROSSINGS = ("overwrite-three-full-left", "overwrite-three-full-right")
+PAIRED_FULL_EDGES = ("overwrite-paired-full-first", "overwrite-paired-full-last")
 MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
                        "overwrite-three-partials", "overwrite-three-separated", "overwrite-full-middle",
-                       "overwrite-full-middle-sparse", "overwrite-four-on-two",
+                       "overwrite-full-middle-sparse", "overwrite-four-on-two", *PAIRED_FULL_EDGES,
                        "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
                        *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *FULL_TWO_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
@@ -117,6 +118,12 @@ def overwrite(shape):
     if shape == "overwrite-full-middle-sparse":
         return [(16 << 10, CHILD[16 << 10:32 << 10]), (256 << 10, LARGE_OVERWRITE[256 << 10:384 << 10]),
                 (400 << 10, LARGE_OVERWRITE[400 << 10:416 << 10])]
+    if shape == "overwrite-paired-full-first":
+        return [(0, CHILD[:128 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
+                (400 << 10, LARGE_OVERWRITE[400 << 10:416 << 10])]
+    if shape == "overwrite-paired-full-last":
+        return [(16 << 10, CHILD[16 << 10:32 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
+                (384 << 10, LARGE_OVERWRITE[384 << 10:512 << 10])]
     if shape == "overwrite-three-separated":
         return [(16 << 10, CHILD[:16 << 10]), (64 << 10, CHILD[16 << 10:32 << 10]),
                 (256 << 10, LARGE_OVERWRITE[256 << 10:512 << 10])]
@@ -431,11 +438,13 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     # Match the inode and data version of the chosen row.
                     inode = image[manifest + 12:manifest + 20]
                     grain = int.from_bytes(image[manifest + 36:manifest + 40], "little")
-                    index = overwrite(shape)[0][0] // grain
+                    patches = overwrite(shape)
+                    index = patches[int(shape == "overwrite-paired-full-first")][0] // grain
                     if shape == "overwrite-crossing-full-left":
                         index += 1  # Only the partially covered side is read.
-                    entry = manifest + 52 + index * 40
-                    assert int.from_bytes(image[entry:entry + 8], "little") == index
+                    count = int.from_bytes(image[manifest + 44:manifest + 52], "little")
+                    rows = range(manifest + 52, manifest + 52 + count * 40, 40)
+                    entry = next(row for row in rows if int.from_bytes(image[row:row + 8], "little") == index)
                     version = image[entry + 8:entry + 16]
                     chunk = inode + version + index.to_bytes(8, "little")
                     record = next(pos for pos in records(b"VFSCHNK1") if image[pos + 12:pos + 36] == chunk)
@@ -472,7 +481,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
             elif shape in OVERWRITES:
                 previous = LARGE_PREVIOUS if shape in (
                     *LARGE_OVERWRITES, *DATA_TO_HOLE, *TWO_HOLES, "overwrite-three-separated",
-                    "overwrite-full-middle-sparse",
+                    "overwrite-full-middle-sparse", *PAIRED_FULL_EDGES,
                 ) else PREVIOUS
                 if shape in MANIFEST_OVERWRITES:
                     previous = hashlib.shake_256(b"dense predecessor manifest").digest(
@@ -482,7 +491,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     previous = previous[:TAIL_SIZE]
                 if shape in (*DISJOINT_OVERWRITES, *INTERIOR_HOLES, "overwrite-hole-zero", "overwrite-skipped-chunk",
                              "overwrite-four-on-two", "overwrite-mixed-full-left", "overwrite-three-separated",
-                             "overwrite-full-middle-sparse"):
+                             "overwrite-full-middle-sparse", *PAIRED_FULL_EDGES):
                     hole_start = (256 if shape in (*DISJOINT_OVERWRITES, *DATA_TO_HOLE) else 128) << 10
                     hole_end = hole_start + ((256 if shape in TWO_HOLES else 128) << 10)
                     with child_path.open("xb", buffering=0) as f:
@@ -716,7 +725,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
                     if shape in (*DISJOINT_OVERWRITES, "overwrite-hole-zero", "overwrite-interior-hole-zero",
                                  "overwrite-data-to-hole-zero", "overwrite-skipped-chunk", "overwrite-four-on-two",
-                                 "overwrite-mixed-full-left", "overwrite-three-separated", "overwrite-full-middle-sparse"):
+                                 "overwrite-mixed-full-left", "overwrite-three-separated", "overwrite-full-middle-sparse",
+                                 *PAIRED_FULL_EDGES):
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_end
                     if shape in ("overwrite-interior-hole", "overwrite-interior-hole-crossing", "overwrite-data-to-hole"):
@@ -796,7 +806,7 @@ if __name__ == "__main__":
         if args.manifest_gate:
             if args.manifest_gate == "chunk-receipt" and args.extents not in (
                 "overwrite-interior-crossing", "overwrite-interior-wide", "overwrite-full-middle",
-                "overwrite-full-middle-sparse", *CHUNK_EDGES,
+                "overwrite-full-middle-sparse", *PAIRED_FULL_EDGES, *CHUNK_EDGES,
                 *FULL_SIDE_CROSSINGS, "overwrite-mixed-full-right",
             ):
                 parser.error("--manifest-gate chunk-receipt requires a supported predecessor chunk overwrite")
