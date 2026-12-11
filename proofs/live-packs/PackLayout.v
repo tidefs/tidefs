@@ -205,7 +205,7 @@ Print Assumptions deferred_restage_requires_exact_cut_and_deadline.
    mismatch is not a storage EIO and does not qualify. *)
 Inductive linked_result := VerifiedSeal | StorageEio | IntegrityMismatch.
 Inductive seal_action := AcceptSeal | WaitForRetirement | StopSeal.
-Definition linked_seal_action follow result :=
+Definition linked_seal_action (follow : bool) result :=
   match result with
   | VerifiedSeal => AcceptSeal
   | StorageEio => if follow then WaitForRetirement else StopSeal
