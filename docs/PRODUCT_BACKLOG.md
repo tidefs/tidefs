@@ -29631,6 +29631,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** time warm directory open and enumeration
+on the experimental clustered mount with and without host RAM policy.
+Use the same consumer on a disposable OpenZFS mirror as a local reference;
+keep quorum and persistence differences explicit. Validation only.
+
 **Clustered FUSE capture limit under pressure.** The fixture on
 `experiment/quorum-fuse-directory-capacity` (`tidefs/tidefs@bc1937d08`)
 ran the same experimental binary with and without the host RAM policy.
