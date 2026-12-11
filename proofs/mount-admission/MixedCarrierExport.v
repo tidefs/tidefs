@@ -99,3 +99,37 @@ Print Assumptions either_drain_failure_forbids_clean_labels.
 Print Assumptions busy_is_retryable_without_recording_a_close_failure.
 Print Assumptions detached_close_failure_survives_any_following_attempt.
 Print Assumptions detached_close_failure_prevents_clean_labels.
+
+(* The adapter supplies the kernel's normal disconnect or terminal error
+   (including a negotiated abort errno), or a failed session join. Do not
+   infer a clean close from a stopped thread or from later filesystem sync. *)
+Inductive FuseRun := Receiving | Unmounted | CarrierFailed.
+Definition root_requests_shutdown run exit_on_unmount :=
+  match run with Receiving => false | Unmounted => exit_on_unmount | CarrierFailed => true end.
+Definition fuse_joined_clean run :=
+  match run with Unmounted => true | _ => false end.
+
+Theorem failed_root_requests_shutdown_even_without_unmount_option option :
+  root_requests_shutdown CarrierFailed option = true.
+Proof. reflexivity. Qed.
+
+Theorem normal_unmount_respects_owner_lifetime option :
+  root_requests_shutdown Unmounted option = option.
+Proof. reflexivity. Qed.
+
+Theorem failed_fuse_join_cannot_export secondary_ok block_ok filesystem_closed :
+  may_export_labels
+    (fuse_joined_clean CarrierFailed && snd (drain_after_shutdown secondary_ok block_ok))
+    filesystem_closed = false.
+Proof. reflexivity. Qed.
+
+Theorem failed_managed_fuse_close_stays_failed prior next block_ok filesystem_closed :
+  may_export_labels
+    (negb (secondary_close_failed (secondary_close_failed prior CloseFailed) next) && block_ok)
+    filesystem_closed = false.
+Proof. destruct next; reflexivity. Qed.
+
+Print Assumptions failed_root_requests_shutdown_even_without_unmount_option.
+Print Assumptions normal_unmount_respects_owner_lifetime.
+Print Assumptions failed_fuse_join_cannot_export.
+Print Assumptions failed_managed_fuse_close_stays_failed.
