@@ -31,6 +31,8 @@ OVERWRITE_ADMISSION = {
     "overwrite-small": MANIFEST_PATCH[:2048],
     "overwrite-buffered": MANIFEST_PATCH,
     "overwrite-buffered-small": MANIFEST_PATCH[:2048],
+    "overwrite-eof": MANIFEST_PATCH,
+    "overwrite-eof-gap": MANIFEST_PATCH,
 }
 BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 # Both second writes overlap this range and also reach committed bytes.
@@ -176,6 +178,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission):
     clean_env = dict(os.environ)
+    if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
+        # Leave committed bytes on both sides of the last chunk boundary.
+        offset += CHUNK // 2
     pressure = overwrite_admission == "append-enospc"
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -263,6 +268,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
+        if overwrite_admission == "overwrite-eof":
+            readable = readable[:offset + 4096]
+        elif overwrite_admission == "overwrite-eof-gap":
+            readable = readable[:offset - 4096]
         if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc"):
             readable += PREFIX[:4096]
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
@@ -661,7 +670,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         start = offset - 4096
                         expected_read = expected_read[:start] + FIRST_OVERWRITE + expected_read[start + len(FIRST_OVERWRITE):]
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
-                    expected_read = expected_read[:offset] + patch + expected_read[offset + len(patch):]
+                    untouched = expected_read[:offset].ljust(offset, b"\0")
+                    expected_read = untouched + patch + expected_read[offset + len(patch):]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
