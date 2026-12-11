@@ -1028,6 +1028,19 @@ Run log SHA-256: mixed mirror
 single-member refill
 `4613ac1d5855a7394681747566f300b496c64c5f0b5b7c5db9c7d1a85162dbbf`.
 
+Reclaim pacing did not change the singleton failure. On the exact default
+install from `tidefs/tidefs@f3199594`, both profiles still completed 61
+files (257,687,552 bytes) on the first pass, then zero complete files
+(3,145,728 bytes) on the second. Run log SHA-256:
+`40f6ecf7802f58e2740ccc3a925a1e336c92811dd9c38be031d7aaa94a029c1a`.
+
+**Taken — session four, local ublk clean-flush error:** check whether a
+member `fsync` error on a clean volume leaves its live Pool owner writable.
+If confirmed, fence in the existing PoolRuntime barrier path and verify
+refusal and cold recovery through the same open Linux disk. This does not
+change dirty-volume placement, mirror inventory retirement, or clustered
+flush policy.
+
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Combined quota recovery on `bad2b54e`](#installed-local-quota-readonly-and-release). [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Close the matched FUSE performance gaps. The [default package still serializes the second manifest receipt](#default-package-second-manifest-receipt). On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `bad2b54e`](#mirrored-archive-after-selected-filesystem-accounting) took 101.40× as long as OpenZFS at the median. Run spread exceeded the noise allowance, so that comparison does not isolate a regression. The [installed near-full refill](#installed-near-full-refill-boundary) accepts the first aligned 128 KiB replacement with exact cold recovery, but both profiles stop after 3 MiB on the second full copy. The post-refusal `fsync` and owner-cut test recovered the accepted prefix, not sustained reuse. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
@@ -12188,6 +12201,17 @@ copy dependency barriers without weakening the selecting root or the
 copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
+
+A separate stock-kernel trace on the installed `tidefs/tidefs@83f6647c`
+completed the pinned copy-and-rename row and its independent copy witness.
+Among 33,396 events with no loss, 1,807 copy requests took 10.028 s,
+including 5.381 s in batch seals. The 200 renames took 28.609 s, including
+16.025 s in reclaim, 0.081 s in the final barrier, and 0.031 s in the
+namespace edit. These are elapsed times; the nested phases are not
+additive. The stock kernel does not forward FUSE `syncfs`. This trace
+locates work but does not replace the matched test or verify durability.
+The copy seal alone cannot close the performance gap. Summary SHA-256:
+`ef4298837037bf26f567f25abd089d2c7f94a968966cc4a8a7015f3a71b9a5a0`.
 
 **Shipped — filesystem chunk framing:** [remove the temporary plaintext
 allocation and copy](#filesystem-chunk-framing-on-the-mounted-copy-path).
