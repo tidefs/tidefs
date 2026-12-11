@@ -37,7 +37,7 @@ TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
 FULL_SIDE_CROSSINGS = ("overwrite-crossing-full-left", "overwrite-crossing-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
-                       *CHUNK_EDGES, *FULL_SIDE_CROSSINGS)
+                       "overwrite-same-chunk", "overwrite-separate-chunks", *CHUNK_EDGES, *FULL_SIDE_CROSSINGS)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
 TWO_HOLES = ("overwrite-two-holes", "overwrite-two-holes-zero", "overwrite-two-holes-zero-left")
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE, *TWO_HOLES)
@@ -74,6 +74,9 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape in ("overwrite-same-chunk", "overwrite-separate-chunks"):
+        second = (208 if shape == "overwrite-same-chunk" else 272) << 10
+        return [(144 << 10, CHILD[:16 << 10]), (second, CHILD[32 << 10:48 << 10])]
     if shape in MANIFEST_OVERWRITES:
         return [(160 << 10, CHILD[160 << 10:224 << 10])]
     if shape == "overwrite-data-to-hole-zero":
