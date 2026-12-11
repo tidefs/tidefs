@@ -4093,8 +4093,8 @@ pub(crate) fn partial_existing_chunk(
 
 // Two touched chunks with at least one partial side, or three touched
 // chunks with exactly one full replacement. Growth permits two partial
-// old chunks and at most one new chunk. A growing short tail must be one
-// of the two captured chunks, not an implicit extra chunk.
+// old chunks and at most one new chunk. A growing short tail counts as
+// one of the two captured chunks even if no extent touches it.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
@@ -4134,6 +4134,9 @@ pub(crate) fn partial_chunk_pair(
                 if short_tail && right == tail && (next - 1) / stride == tail =>
             {
                 Some((left, right, stride + chunk_bytes(right)))
+            }
+            &[(left, false), (new, _)] if short_tail && left < tail && tail < new => {
+                Some((left, tail, 2 * stride + chunk_bytes(new)))
             }
             &[(left, false), (right, false), (new, _)]
                 if (if short_tail { right == tail } else { right < tail && new >= tail })
@@ -4200,7 +4203,8 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 covered_end = end;
                 range
             }).peekable();
-            let mut growing_tail = tail_growth;
+            let mut growing_tail = (size > predecessor.file_size && predecessor.file_size % grain_bytes != 0)
+                .then_some(predecessor.file_size / grain_bytes);
             let replaced = std::iter::from_fn(|| {
                 if let Some(tail) = growing_tail {
                     if touched.peek().is_none_or(|&index| tail <= index) {

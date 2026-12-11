@@ -1168,3 +1168,18 @@ Theorem paired_growth_within_tail_is_bounded grain tail_start eof next :
   tail_start < eof < next -> next <= tail_start + grain ->
   grain + (next - tail_start) <= 2 * grain.
 Proof. lia. Qed.
+
+(* Even when neither patch touches it, the old tail is an output row:
+   it retains the pre-EOF bytes and supplies zeros through the next grain. *)
+Theorem paired_untouched_tail_matches_guarded
+    i eof tail_start tail_end left left_len right right_len old a b :
+  left + left_len <= tail_start -> tail_end <= right ->
+  tail_start <= i < tail_end ->
+  partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof old)
+    a left left_len) b right right_len i = mixed_growth_base eof old i.
+Proof.
+  intros Left Right InTail.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  reflexivity.
+Qed.
