@@ -29616,9 +29616,17 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** qualify the experimental clustered FUSE
-capture byte limit below the existing handle limit. Compare a configured
-host with the same build and no policy. No runtime change on `master`.
+**Clustered FUSE capture limit under pressure.** The fixture on
+`experiment/quorum-fuse-directory-capacity` (`tidefs/tidefs@bc1937d08`)
+ran the same experimental binary with and without the host RAM policy.
+In both run orders, a configured 128 KiB cell held 32 distinct snapshots
+and refused the 33rd with `ENOMEM`, below the 64-handle limit. An extra
+handle shared the first snapshot; only closing its last handle freed
+enough space for the refused snapshot. Existing names, inode IDs, and
+direct file data stayed exact. The no-policy control admitted all 40
+snapshots in the fixture. Both arms refused reads during a minority,
+recovered after all three voters restarted, and handed back to a successor
+that reopened exact data. No runtime change on `master`.
 
 **Experimental shared RAM for clustered FUSE directory handles.**
 `tidefs/tidefs@f9e7a9d1a` on `experiment/quorum-fuse-directory-ram` ran
@@ -29631,8 +29639,8 @@ refused reads during a minority. After all three voters restarted,
 listings and file bytes were exact. The last directory close freed the
 cell before unmount or writer-grant return, and the same mount could
 reacquire it. The no-policy regression and cluster-delegation checks
-passed. This test did not exhaust the candidate's 128 KiB capture limit
-or run a matched OpenZFS comparison. `master` ships no runtime change.
+passed. The separate pressure test above exhausts the capture limit.
+The matched OpenZFS performance gate is still open.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
