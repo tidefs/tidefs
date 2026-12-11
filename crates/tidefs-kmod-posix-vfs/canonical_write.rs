@@ -162,7 +162,10 @@ unsafe extern "C" fn tc_writer_edit(
             .as_mut()
             .map_or(&mut [], |buf| buf.as_mut_slice()),
     ));
-    let digest = |fresh: &[u8]| memo.borrow_mut().hash(fresh, hash);
+    let digest = |fresh: &[u8]| {
+        memo.borrow_mut()
+            .hash(fresh, |bytes| *crate::blake3::hash_sector_with_zero_chunks(bytes).as_bytes())
+    };
     let result = if bytes.is_null() {
         state.owner.resize(ino, len, work, candidate, digest)
     } else {
