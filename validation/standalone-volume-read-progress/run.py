@@ -55,7 +55,7 @@ def churn_payload(row):
     return hashlib.shake_256(f"standalone overwrite {row}".encode()).digest(ALLOCATION)
 
 
-def churn_until_refused(path):
+def churn_until_refused(path, release_at):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
         print("open", flush=True)
@@ -64,6 +64,8 @@ def churn_until_refused(path):
         with mmap.mmap(-1, ALLOCATION) as buf:
             for row in range(512):
                 buf[:] = churn_payload(row)
+                if row == release_at:
+                    print("boundary", flush=True)
                 try:
                     assert os.pwritev(fd, [buf], 0) == ALLOCATION
                 except OSError as error:
@@ -71,6 +73,9 @@ def churn_until_refused(path):
                     print(row, flush=True)
                     return
                 os.fsync(fd)
+                if row == release_at:
+                    print("resumed", flush=True)
+                    return
         raise AssertionError("spent the bounded write count without reaching ENOSPC")
     finally:
         os.close(fd)
@@ -232,7 +237,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -374,7 +379,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         devices = attach(probed_env, "probe")
         first = start_actor("primary", devices["primary"], primary_blocks, offset)
         if exhaust_while_pinned:
-            second = sp.Popen([sys.executable, __file__, 'churn', devices['sibling']],
+            second = sp.Popen([sys.executable, __file__, 'churn', devices['sibling'], str(resume_at)],
                               env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
             assert select([second.stdout], [], [], 5)[0]
             assert second.stdout.readline() == b"open\n"
@@ -399,6 +404,29 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         second.stdin.flush()
         assert select([second.stdout], [], [], 5)[0]
         assert second.stdout.readline() == b"issuing\n"
+        if resume_at >= 0:
+            assert select([second.stdout], [], [], 10)[0], "no boundary write during held leaf"
+            assert second.stdout.readline() == b"boundary\n"
+            assert not select([second.stdout], [], [], .10)[0], "boundary write returned while pinned"
+            assert first.poll() is None
+            during = raw_selector(image)
+            assert during is not None and (not during[1] or during == before), (before, during)
+            start = time.monotonic()
+            os.write(gate, b"g")
+            assert select([second.stdout], [], [], 10)[0], "no synced write after release"
+            assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
+            elapsed = time.monotonic() - start
+            assert select([first.stdout], [], [], 10)[0]
+            assert first.stdout.readline() == b"verified\n" and first.wait(timeout=5) == 0
+            now = raw_selector(image)
+            assert now is not None and now[1] and now[0] > during[0], (during, now)
+            stop(devices)
+            devices = attach(env, "reopen")
+            direct_check(devices['primary'], payload('primary'))
+            direct_check(devices['sibling'], churn_payload(resume_at))
+            stop(devices)
+            print(f'write {resume_at + 1} synced {elapsed * 1000:.1f} ms after release; exact reopen', flush=True)
+            return
         if exhaust_while_pinned:
             assert select([second.stdout], [], [], 10)[0], "no append refusal during held leaf"
             completed = int(second.stdout.readline())
@@ -484,8 +512,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "actor":
         actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1")
-    elif len(sys.argv) == 3 and sys.argv[1] == "churn":
-        churn_until_refused(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "churn":
+        churn_until_refused(sys.argv[2], int(sys.argv[3]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -510,7 +538,11 @@ if __name__ == "__main__":
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
+        parser.add_argument("--resume-at", type=int, default=-1,
+                            help="release the hold during this zero-based write, which must sync without a caller retry")
         args = parser.parse_args()
+        if args.resume_at != -1 and (not args.exhaust_while_pinned or not 0 <= args.resume_at < 512):
+            parser.error('--resume-at requires --exhaust-while-pinned and a write index below 512')
         if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
                 or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
             parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
@@ -524,4 +556,4 @@ if __name__ == "__main__":
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
-            args.exhaust_while_pinned)
+            args.exhaust_while_pinned, args.resume_at)

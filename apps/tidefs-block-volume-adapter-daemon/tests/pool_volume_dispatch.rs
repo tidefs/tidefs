@@ -132,6 +132,45 @@ fn pool_volume_backend_flushes_and_reopens_committed_data() {
 }
 
 #[test]
+fn standalone_checkpoint_turn_parks_new_reads_without_owning_the_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut owner, _) = runtime(&dir);
+    create_volume(&mut owner, "reader", 35);
+    create_volume(&mut owner, "flusher", 36);
+    let runtime = SharedPoolRuntime::new(Mutex::new(owner));
+    let mut reader = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "reader", false).unwrap();
+    reader.write_blocks(0, &[0x35; 4096], 4096).unwrap();
+    reader.flush().unwrap();
+    let mut flusher = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "flusher", false).unwrap();
+    flusher.write_blocks(0, &[0x36; 4096], 4096).unwrap();
+    let owner = runtime.lock().unwrap();
+    let admission = owner.standalone_checkpoint_admission();
+    let turn = admission.reserve().unwrap();
+    assert!(admission.reserve().is_none());
+    drop(owner);
+
+    std::thread::scope(|scope| {
+        let (entered, issuing) = std::sync::mpsc::channel();
+        let (done, reply) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            entered.send(()).unwrap();
+            done.send(reader.read_blocks(0, 1, 4096)).unwrap();
+        });
+        issuing.recv_timeout(Duration::from_secs(2)).unwrap();
+        let early = reply.recv_timeout(Duration::from_millis(50));
+        let (flushed, flush_reply) = std::sync::mpsc::channel();
+        scope.spawn(move || flushed.send(flusher.flush()).unwrap());
+        let flush = flush_reply.recv_timeout(Duration::from_secs(2));
+        // Release before assertions, even when wait or flush is broken.
+        drop(turn);
+        assert!(matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        flush.unwrap().unwrap();
+        assert_eq!(reply.recv_timeout(Duration::from_secs(2)).unwrap().unwrap().payload,
+                   Some(vec![0x35; 4096]));
+    });
+}
+
+#[test]
 fn volume_export_backend_is_exclusive_and_drop_releases_pin() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut runtime, _device) = runtime(&dir);
