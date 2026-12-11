@@ -273,6 +273,8 @@ impl PackDirectory {
             Sync,
             Link,
         }
+        #[cfg(target_os = "linux")]
+        let mut custody = None;
         for part in include!("pack_prepare_order.in") {
             match part {
                 Part::Body => {
@@ -288,11 +290,16 @@ impl PackDirectory {
                     {
                         use rustix::fs::{linkat, AtFlags, CWD};
                         use std::os::fd::AsRawFd;
+                        // Open the same inode read-only before linking. If this
+                        // fails, no name needs cleanup. The writable stage never
+                        // outlives sealing, so it cannot block a later remount.
+                        let source = format!("/proc/self/fd/{}", f.as_raw_fd());
+                        custody = Some(File::open(&source)?);
                         // Publish without replacing a name. The proc fd bridge
                         // works without CAP_DAC_READ_SEARCH.
                         if let Err(cause) = linkat(
                             CWD,
-                            format!("/proc/self/fd/{}", f.as_raw_fd()),
+                            source,
                             &self.dir,
                             id.name(),
                             AtFlags::SYMLINK_FOLLOW,
@@ -312,6 +319,11 @@ impl PackDirectory {
         // The name is now ours, even if directory sync or readback fails.
         // Keep the create-time inode for exact retirement before any more
         // fallible operations. This is custody, not a verified receipt.
+        #[cfg(target_os = "linux")]
+        let f = {
+            drop(f);
+            custody.expect("linked auxiliary pack has read-only custody")
+        };
         let pin = self.pin(id, f, (u64::from(count) + 1) * BLOCK, identity);
         self.dir.sync_all().map_err(Error::LinkedPackSync)?;
         // Reopen the object by its final identity. A successful write is not a

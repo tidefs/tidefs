@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! No directory enumeration or pathname-based adoption. Only the last strong
-//! pin on an object created in this process can enqueue its original descriptor.
+//! pin on an object created in this process can enqueue its owned inode.
 use super::*;
 use rustix::fs::{statat, unlinkat, AtFlags};
 use std::{
@@ -98,7 +98,10 @@ impl PackDirectory {
         let result = self.retire(&mut c);
         if result.is_err() {
             let mut queue = self.pending.0.lock().map_err(|_| Error::WriterFenced)?;
-            if c.unlinked || matches!(&result, Err(Error::PackRetirementHeader(_))) {
+            if c.unlinked || matches!(
+                &result,
+                Err(Error::PackRetirementHeader(_) | Error::ReadOnlyPackUnlink(_))
+            ) {
                 // Keep custody of the same inode before any later retirement.
                 // An interrupted header read cannot establish its identity.
                 queue.push_front(c);
@@ -131,7 +134,10 @@ impl PackDirectory {
             if !include!("pack_unlink.in") {
                 return Ok(Retirement::Refused);
             }
-            unlinkat(&self.dir, name, AtFlags::empty()).map_err(io::Error::from)?;
+            unlinkat(&self.dir, name, AtFlags::empty()).map_err(|error| match error {
+                rustix::io::Errno::ROFS => Error::ReadOnlyPackUnlink(error.into()),
+                _ => io::Error::from(error).into(),
+            })?;
             c.unlinked = true;
         }
         self.dir.sync_all().map_err(Error::PackRetirementSync)?;
