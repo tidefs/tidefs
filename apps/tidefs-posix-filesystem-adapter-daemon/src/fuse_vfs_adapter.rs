@@ -36635,20 +36635,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
-    fn mounted_lookup_under_inode_pressure_needs_no_prune_history() {
+    fn mounted_unsupported_prune_keeps_refs_without_frequency_records() {
         use std::os::unix::fs::MetadataExt;
 
         // Observe the actual lookup callback after it replies to the kernel.
-        struct ObserveLookups(FuseVfsAdapter, Arc<AtomicU64>);
+        struct ObserveLookups(FuseVfsAdapter, Arc<Mutex<Vec<(u64, u64)>>>);
         impl Filesystem for ObserveLookups {
             fn init(&mut self, req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
                 self.0.init(req, config)
             }
             fn lookup(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
                 self.0.lookup(req, parent, name, reply);
-                assert!(self.0.lookup_counts.is_none(), "lookup retained prune history");
-                assert!(!self.0.forget_refcounts.lock().unwrap().is_empty());
-                self.1.fetch_add(1, Ordering::Relaxed);
+                let refs = self.0.forget_refcounts.lock().unwrap();
+                let mut observations = self.1.lock().unwrap();
+                observations.extend(refs.keys().map(|&ino| (ino, self.0.lookup_count(ino))));
             }
             fn getattr(&mut self, req: &Request<'_>, ino: u64, reply: ReplyAttr) {
                 self.0.getattr(req, ino, reply);
@@ -36676,24 +36676,37 @@ mod tests {
                 (name, attr.inode_id.get())
             }).collect::<Vec<_>>()
         };
-        let adapter = adapter.with_governor(governor_with_used(InodeState, 701));
-        let count = Arc::new(AtomicU64::new(0));
+        let governor = Governor::new(governor_config_for_single_category(InodeState)).unwrap();
+        let adapter = adapter.with_governor(governor.clone());
+        let observations = Arc::new(Mutex::new(Vec::new()));
         let mount = tempfile::tempdir().unwrap();
-        let before = crate::observability::fuse_prune_notification_snapshot();
-        let session = fuser::spawn_mount2(ObserveLookups(adapter, count.clone()), mount.path(),
-            &[fuser::MountOption::RO]).unwrap();
+        let session = fuser::spawn_mount2(
+            ObserveLookups(adapter, observations.clone()), mount.path(), &[fuser::MountOption::RO],
+        ).unwrap();
         assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
-        for (name, ino) in &entries {
+        let (last_name, last_ino) = entries.last().unwrap();
+        for (name, ino) in &entries[..entries.len() - 1] {
             let attr = std::fs::metadata(mount.path().join(name)).unwrap();
             assert_eq!(attr.ino(), *ino);
             assert_eq!(attr.mode() & 0o777, 0o640);
             assert_eq!(attr.len(), 0);
         }
-        session.join();
-        assert_eq!(count.load(Ordering::Relaxed), entries.len() as u64);
+        let last = mount.path().join(last_name);
+        governor.admit(InodeState, 701).unwrap();
+        let before = crate::observability::fuse_prune_notification_snapshot();
+        assert_eq!(std::fs::metadata(&last).unwrap_err().raw_os_error(), Some(libc::EAGAIN));
         let after = crate::observability::fuse_prune_notification_snapshot();
-        assert!(after.unavailable_unsupported >= before.unavailable_unsupported + entries.len() as u64);
+        assert!(after.unavailable_unsupported > before.unavailable_unsupported);
         assert_eq!(after.sent, before.sent);
+        governor.release(InodeState, 701);
+        assert_eq!(std::fs::metadata(last).unwrap().ino(), *last_ino);
+        session.join();
+        let observations = observations.lock().unwrap();
+        for (_, ino) in &entries {
+            assert!(observations.iter().any(|&(observed, _)| observed == *ino));
+        }
+        let retained = observations.iter().filter(|&&(_, frequency)| frequency != 0).count();
+        assert_eq!(retained, 0, "kernel lookups retained prune frequency records");
     }
 
     // ── Dispatch getattr / setattr unit tests (#3566) ──────────────────
