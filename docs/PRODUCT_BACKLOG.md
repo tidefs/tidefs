@@ -919,6 +919,12 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
+**Taken — live-packs delivery agent, clean ordinary ublk mirror receipt custody.**
+Exercise the existing clean volume barrier on a complete ordinary raw
+mirror after loss of one confirmed receipt selector on one member. Check
+both members' choices, fencing, and exact cold live and snapshot recovery.
+Do not change degraded admission, write publication, or persistence order.
+
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
 and rechecks the full predecessor pair before selecting a successor.
