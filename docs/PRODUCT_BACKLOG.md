@@ -29504,3 +29504,24 @@ patterns and holes, refuse unsupported recovery and membership before
 registration, and retain exact custody until teardown. Do not accept a
 userspace-generated map as authority or add another disk format. Mounted
 ownership and native write publication remain outside this read-only slice.
+
+**Landed — shared record framing for the existing Store.** Header, footer,
+checked ranges, exact PUT identity and production-integrity inputs use one
+allocation-free wire module. The live Store still uses its existing on-disk
+format, error locations and cached digest domains. Framing alone does not
+select the record or prove placement authority.
+
+Offline-installed `b0f860ad397b5e957f4bc2fd1e4c5bc1cc88f123` passed
+`--ordinary-ublk-receipt-witness` and `ordinary-native-refusal` on Linux 7.0
+KVM. With only the full record digest changed, the selected receipt failed
+at the exact trailer field twice without registering ublk or changing the
+member bytes. The earlier selection was not used. Survivable selector loss
+still recovered exact live and snapshot data. The 1,366 Store tests passed
+with the three existing failures above explicitly filtered; on the earlier
+candidate `a72cd08df` and its unchanged parent `84d299b6a` all 1,368 outcomes
+and the three failure diagnostics matched. Coq checked
+`DetachedBodyReference`, `RawReceiptScanBatches` and `PayloadDigestAgreement`.
+Guest evidence manifest SHA-256:
+`fbbd7f72f57531bab3d5783ea7740f47e8854b81ed25e587e5197f9242456914`.
+This does not validate native attach; the installed native guard still
+refuses ordinary raw members.
