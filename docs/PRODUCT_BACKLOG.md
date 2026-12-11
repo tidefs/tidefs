@@ -18222,6 +18222,10 @@ request without lowering median backend time. The probes reduced
 throughput by 5–24%; use the split to locate more work, not to qualify
 latency or a new cache tier. No runtime change.
 
+**Taken — Pool cache delivery:** compare exact serial canonical ublk reads
+with the client and carrier sharing or using separate guest CPUs. Keep a
+default-affinity control; do not change the runtime or named Pool path.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
