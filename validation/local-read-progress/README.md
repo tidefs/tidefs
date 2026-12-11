@@ -95,6 +95,14 @@ barrier. Use `--expect-wait` instead for the baseline, and add
 `--replace-child-before-write` to that control to rewrite the primary file.
 Each row checks exact bytes after reopen.
 
+With the same primary-reader layout, add `--second-file overlap` to check
+two distinct primary inodes. Use `--second-file serial` on the one-view
+baseline. For the rewrite control, pair `--second-file overlap` with
+`--replace-child-before-write --expect-wait` instead of `--require-overlap`:
+the untouched inode must complete before release and only the rewritten
+inode must wait. The fixture checks both primary files and the writer after
+reopen.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
