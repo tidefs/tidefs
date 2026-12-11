@@ -960,11 +960,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$result" = 0 ] || { cat /holder.log; fail 'minority refusal or exact recovery'; }
         elif [ "$mode" = read-source-return ]; then
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+            busybox dmesg -n 3 || fail 'set console log level'
+            result=0
             if [ -n "${zero_blocks:-}" ]; then
-                consumer source-returned /dev/ublkb0 "$zero_blocks" </dev/ttyS0 || { cat /holder.log; fail 'zero reads before or after source return'; }
+                consumer source-returned /dev/ublkb0 "$zero_blocks" </dev/ttyS0 || result=$?
             else
-                consumer source-returned /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'read after committed source return'; }
+                consumer source-returned /dev/ublkb0 </dev/ttyS0 || result=$?
             fi
+            busybox dmesg -n 4 || fail 'restore console log level'
+            busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
+            [ "$result" = 0 ] || { cat /holder.log; fail 'read after committed source return'; }
         else
             consumer read "$socket" "$count" || { cat /holder.log; fail 'pre-handoff exact read'; }
             if [ "$mode" = read-issue-cut ]; then
