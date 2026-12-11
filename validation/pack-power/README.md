@@ -58,11 +58,18 @@ cut, a new owner must recover the first write from its surviving copy,
 verify the snapshot and untouched range, and complete another write.
 
 Pass `--replayable-redo` to cut after an acknowledged 8 KiB write seals a
-checkpoint, then inject cold read errors at the arena catalog, at its
-backup payload, or at both. With one surviving copy, the cold ublk owner
-must restore the exact damaged bytes before serving, read the acknowledged
-range, accept a new write, and preserve the snapshot. With neither copy
-readable, attachment must return `EIO` without changing the member.
+checkpoint. Then inject cold read errors at the arena catalog, the backup
+payload, or either redo header. With one surviving copy, the cold ublk
+owner must restore the exact damaged bytes before serving, read the
+acknowledged range, accept a new write, and preserve the snapshot. Header
+recovery requires the exact pinned root. Stale and unpinned requests, an
+unreadable header in another slot, and errors on both copies must return
+`EIO` without changing the member.
+
+Pass `--replayable-full-tail` to cut after staging the last append slots
+but before publishing a checkpoint. Cold attach must recover the exact
+prior live and snapshot bytes and accept a new write by reusing a slot
+outside both retained roots.
 
 Pass `--replayable-native` instead to cut a snapshot-free replayable member
 immediately after a real ublk write is acknowledged. Pass the matching

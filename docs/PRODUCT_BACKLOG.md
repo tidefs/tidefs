@@ -27422,12 +27422,26 @@ member was unchanged. All seven existing replayable crash cases passed.
 `RedoSeal` checks the exact-copy requirement, not device persistence.
 This is not a throughput or physical power-loss result.
 
-**Taken — live-packs delivery agent, cold canonical ublk redo header.**
-Cut after an acknowledged replayable checkpoint and test cold attachment
-with an unreadable redo header. Check whether a caller-pinned exact root
-can recover using the other complete copy. Keep uncertain or unpinned
-selection read-only and fail closed. This does not cover live verification,
-ordinary Store headers, or native admission.
+**An exact cold ublk attach can recover one unreadable redo header.**
+After a guest kill following an acknowledged 8 KiB overwrite, Linux
+`7.0.0-44-generic` previously refused cold attach on a primary header
+read error despite an intact backup. The writer now repairs one unreadable
+header only when the surviving complete copy in that slot is the highest
+root, matches the caller's exact digest, and links to the verified
+predecessor. Both header directions restored the exact header, read the
+acknowledged blocks, and synced a new write. A subsequent reopen returned
+the new bytes and the unchanged snapshot. Unpinned and stale requests,
+two unreadable headers, and a read error in another redo slot refused
+without changing the member.
+
+All three redo body fault controls and seven replayable power-cut controls
+passed. `RedoSeal` checks the pinned selection rule under exclusive
+custody, not physical media behavior. No live verification, native
+admission, on-disk format, or performance change. Tested source
+`2b5472452542`, CLI SHA-256
+`0bc3959f142c9ad171429351afd62420e4e875fa667fb1aac8a73e135a9a6e39`,
+console archive SHA-256
+`e7e5622e00e6536690ad5142d102a9513cc8b229f8fe6ea14fcf8b544ebb9814`.
 
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
