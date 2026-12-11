@@ -23444,6 +23444,11 @@ power-loss qualification. Installed CLI SHA-256:
 Combined gate log SHA-256:
 `9467909d9b965f8a674da6f6b709c597d77c4b5a3be8fde1134ee6ead22a129e`.
 
+**Taken — live-packs delivery, mounted named ublk shared-prepare crash gate.**
+Restore the installed `--ordinary-ublk-prefix` cut after a cold mount and
+attach, validating exact mixed-carrier recovery before and after the first
+selector. Does not claim runtime publication, placement or refill changes.
+
 **Named volume writeback reuses the selected Pool root size.** `d035ab196`
 shares the serial filesystem rebake sizing rule when the dataset and
 member-frontier row counts do not change. Changed row counts still need
