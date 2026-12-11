@@ -2814,7 +2814,8 @@ mod prior_manifest_tests {
         let bytes = encode_transaction_manifest(&manifest);
         assert_eq!(bytes.len(), 4_366_200);
         assert!(bytes.len() as u64 > options.max_object_bytes());
-        let digest = root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &bytes);
+        let superblock_key = keyspace.transaction_superblock(7);
+        store.put_transaction_metadata(superblock_key, b"superblock").unwrap();
         manifest_pages::write(keyspace, 7, &bytes, None, |key, page| {
             store.put_transaction_metadata(key, page)
         })
@@ -2839,22 +2840,6 @@ mod prior_manifest_tests {
             .unwrap();
         let pages: Vec<_> = pages.collect();
         assert!(pages.len() >= 5);
-        let reread = |store: &LocalObjectStore| -> Result<_> {
-            let payload = read_transaction_manifest_payload(
-                keyspace,
-                7,
-                marker.clone(),
-                Some(count),
-                |page| Ok(store.get(page)?),
-            )?;
-            if root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &payload) != digest {
-                return Err(FileSystemError::CorruptState {
-                    reason: "transaction manifest digest mismatch",
-                });
-            }
-            decode_transaction_manifest(&payload)
-        };
-        assert_eq!(reread(&store).unwrap().entries, manifest.entries);
         let auth_key = RootAuthenticationKey::demo_key();
         let authentication = root_authentication_record_for_bytes(b"superblock", Some(&bytes));
         let root = sign_root_commit(
@@ -2872,6 +2857,39 @@ mod prior_manifest_tests {
             auth_key,
         )
         .unwrap();
+        use crate::recovery::{read_authenticated_transaction_envelope, TransactionEnvelopePart};
+        let reread = |store: &LocalObjectStore| -> Result<_> {
+            read_authenticated_transaction_envelope(&root, auth_key, keyspace, |_, key| {
+                Ok(store.get(key)?)
+            })
+        };
+        let (superblock, decoded, observed) = reread(&store).unwrap();
+        assert_eq!(superblock, b"superblock");
+        assert_eq!(decoded.entries, manifest.entries);
+        assert_eq!(observed, pages);
+        let mut tampered = root.clone();
+        tampered.manifest_entry_count += 1;
+        assert!(matches!(
+            read_authenticated_transaction_envelope(&tampered, auth_key, keyspace, |_, _| {
+                panic!("a root with an invalid authentication code issued a read")
+            }),
+            Err(FileSystemError::CorruptState {
+                reason: "root authentication code does not validate root commit",
+            })
+        ));
+        let mut issued = Vec::new();
+        let limited = read_authenticated_transaction_envelope(&root, auth_key, keyspace, |part, key| {
+            if part == TransactionEnvelopePart::Page && Some(&key) == pages.last() {
+                return Err(FileSystemError::CorruptState { reason: "fixture page grant exhausted" });
+            }
+            issued.push(key);
+            Ok(store.get(key)?)
+        });
+        assert!(matches!(limited, Err(FileSystemError::CorruptState {
+            reason: "fixture page grant exhausted",
+        })));
+        assert!(issued.into_iter().eq([superblock_key, key].into_iter()
+            .chain(pages.iter().copied().take(pages.len() - 1))));
         let summary = root.summary();
         let retained = crate::recovery::object_keys_for_committed_root_summary_in_keyspace(
             &mut store, &summary, auth_key, keyspace,
@@ -2885,7 +2903,7 @@ mod prior_manifest_tests {
         assert!(matches!(
             reread(&store),
             Err(FileSystemError::CorruptState {
-                reason: "transaction manifest digest mismatch"
+                reason: "transaction manifest checksum does not match root commit"
             })
         ));
         assert!(

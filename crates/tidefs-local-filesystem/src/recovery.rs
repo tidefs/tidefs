@@ -4286,6 +4286,34 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
     root_authentication_key: RootAuthenticationKey,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<(Vec<u8>, TransactionManifestRecord, Vec<ObjectKey>)> {
+    read_authenticated_transaction_envelope(root, root_authentication_key, keyspace, |part, key| {
+        match part {
+            TransactionEnvelopePart::Superblock => {
+                Ok(pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, key)?)
+            }
+            TransactionEnvelopePart::Manifest | TransactionEnvelopePart::Page => Ok(pool
+                .get_with_current_receipt(DeviceIoClass::Metadata, key)?
+                .map(|(bytes, _)| bytes)),
+        }
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransactionEnvelopePart {
+    Superblock,
+    Manifest,
+    Page,
+}
+
+/// Authenticate the root before reading any dependencies. The read source
+/// owns receipt verification and work admission; refusal never falls back
+/// to the Pool. The returned manifest authenticates the assembled bytes.
+pub(crate) fn read_authenticated_transaction_envelope(
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    keyspace: FilesystemObjectKeyspace,
+    mut read: impl FnMut(TransactionEnvelopePart, ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<(Vec<u8>, TransactionManifestRecord, Vec<ObjectKey>)> {
     let root_authentication = validate_root_authentication_record(root, root_authentication_key)?;
     if !root.has_manifest() {
         return Err(FileSystemError::CorruptState {
@@ -4294,10 +4322,10 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
     }
 
     let superblock_key = keyspace.transaction_superblock(root.transaction_id);
-    let superblock_bytes = read_pool_transaction_object(
-        pool,
-        superblock_key,
-        "canonical filesystem root has no receipt-backed transaction superblock",
+    let superblock_bytes = read(TransactionEnvelopePart::Superblock, superblock_key)?.ok_or(
+        FileSystemError::CorruptState {
+            reason: "canonical filesystem root has no receipt-backed transaction superblock",
+        },
     )?;
     if checksum64(&superblock_bytes) != root.superblock_checksum
         || root_authentication_digest(ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, &superblock_bytes)
@@ -4309,12 +4337,11 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
     }
 
     let manifest_key = keyspace.transaction_manifest(root.transaction_id);
-    let stored_manifest = pool
-        .get_with_current_receipt(DeviceIoClass::Metadata, manifest_key)?
-        .ok_or(FileSystemError::CorruptState {
+    let stored_manifest = read(TransactionEnvelopePart::Manifest, manifest_key)?.ok_or(
+        FileSystemError::CorruptState {
             reason: "canonical filesystem root has no receipt-backed transaction manifest",
-        })?
-        .0;
+        },
+    )?;
     let manifest_page_keys = manifest_page_keys(
         keyspace,
         root.transaction_id,
@@ -4327,11 +4354,7 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
         root.transaction_id,
         stored_manifest,
         Some(root.manifest_entry_count),
-        |key| {
-            Ok(pool
-                .get_with_current_receipt(DeviceIoClass::Metadata, key)?
-                .map(|(bytes, _)| bytes))
-        },
+        |key| read(TransactionEnvelopePart::Page, key),
     )?;
     let manifest =
         validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
