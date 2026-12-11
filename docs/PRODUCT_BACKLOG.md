@@ -12770,11 +12770,34 @@ filter omitted the nonempty per-case console files. The named filesystem
 refusal is not a successful handback. The ordinary mounted path still
 needs its matched performance gate and named virtiofs remains open.
 
-**Taken — release integration (b851), clustered ublk live-holder machine cut.**
-Cut a disposable Linux writer VM with its real ublk device and grant still
-held. Require an authenticated replacement to receive a committed refusal
-both before and after all voters reopen. No changes to cluster authority,
-RDMA, product code or external fencing.
+### M5: refuse replacement after an abrupt clustered ublk writer loss
+
+The installed default package from `tidefs/tidefs@a5f0cdfc1` flushed two
+4 KiB blocks and read them back directly through Linux ublk. The fixture
+kept the writer process, managed socket and a Linux block descriptor live
+until the host killed QEMU. The three voter VMs still formed a majority.
+A separate enrolled writer received a committed `writer grant busy`
+refusal, with no Linux device or managed socket. After all three voters
+were killed and reopened their original media, a second enrolled writer
+received the same refusal. Quorum reported the same pool, dataset, old
+holder, incarnation 1 and grant serial 1 at applied indices 4, 5 and 6.
+
+The first run reused the first probe's local state and hit `EEXIST`
+before it could test the reopened majority. The passing run used a separate
+credential and fresh state for each probe and retained all nine guest
+consoles. The new `--writer-machine-cut` fixture covers the missing
+refusal case, not external fencing or takeover. The VMs shared one physical
+host. M5 still needs the operator-authorized external fence that prevents
+old credentials, cache domains and queues from serving, followed by a
+successor that reads back the acknowledged data on independent nodes.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-Adu/KLUbhV4qIOfI6kLgBxILSPIpLlptNdE7YqAZ7Yw=` |
+| Installed CLI SHA-256 | `654970a0d6c394015338c72ccd7e451157a406724a90498cc24af7dd82b4da5d` |
+| Linux 7.0.0-44-generic ublk SHA-256 | `072fde4599c6b856abd2af6c32b073a9d1ab6faada04a0cca7b79b5da2a3b258` |
+| Passing evidence manifest SHA-256 | `dd2cb10c12947dba6cbb1b15dbc17098bfdbe2d04857c76bf7694fc90dd5d053` |
+| Initial fixture failure evidence manifest SHA-256 | `e417671203c8d3fc6133e0281cd054a9e36d47767fad22243c417b23f80fde04` |
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 

@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -593,6 +593,18 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             esac
         done
         fail 'missing same-dataset RAM command'
+    fi
+    if [ "$mode" = write-machine-cut ]; then
+        consumer write "$socket" "$count" && consumer direct-sweep /dev/ublkb0 "$count" ||
+            { cat /holder.log; fail 'exact guard before writer machine cut'; }
+        exec 3</dev/ublkb0
+        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/status.log 2>&1 || { cat /status.log; fail 'no pre-cut grant status'; }
+        cat /status.log
+        kill -0 "$pid" && [ -b /proc/$$/fd/3 ] && [ -S "$socket" ] &&
+            ! grep -Fq 'writer grant returned' /holder.log || fail 'writer not live with a retained opener'
+        echo CUT-WRITER-MACHINE-ARM
+        while :; do sleep 1; done
     fi
     if [ "$mode" = write-recall ] || [ "$mode" = write-planned-recall ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before writer recall'; }

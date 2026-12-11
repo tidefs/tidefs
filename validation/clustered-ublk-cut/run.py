@@ -423,7 +423,7 @@ class Lab:
     def take_down(self, slot, cut):
         p = self.vm.pop(slot)
         if cut:
-            require(p.poll() is None, f'voter {slot} not live at cut')
+            require(p.poll() is None, f'guest {slot} not live at cut')
             end(p, abrupt=True)
             self.logs[slot].write(b'\nHOST: SIGKILL QEMU\n')
             self.poll.unregister(p.stdout)
@@ -786,6 +786,57 @@ def minority_write(lab, votes, leader, elected):
     require(lab.has(5, 'CUT-WRITER-BUSY') and len(lab.boot_ids) == lab.opts.guests + 3,
             'reopened majority did not retain the old writer grant')
     print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
+
+
+def writer_machine_cut(lab, votes, leader):
+    def grant(slot):
+        status, = [json.loads(line) for line in lab.lines[slot] if line.startswith('{')]
+        require(status['status'] == 'confirmed' and status['source'] == 'quorum' and
+                status['voter_slot'] in votes and status['applied_index'] > 0,
+                'no authoritative grant observation')
+        row, = status['grants']
+        require(row['holder'] == WRITERS[0] and row['mode'] == 'write' and
+                row['incarnation'] > 0 and row['serial'] > 0 and not row['recall_requested'],
+                f'wrong live writer grant: {row}')
+        return status
+
+    def probe(slot, baseline):
+        traffic = lab.traffic.copy()
+        lab.spawn(slot, 'probe-busy')
+        lab.wait('committed busy refusal to another enrolled writer', lambda: slot not in lab.vm,
+                 90, holders=(slot,))
+        require(lab.has(slot, 'CUT-WRITER-BUSY') and
+                any(lab.traffic[s, slot] > traffic[s, slot] for s in votes),
+                'no busy refusal through a reachable voter')
+        view = grant(slot)
+        require(all(view[k] == baseline[k] for k in ('pool_id', 'dataset_id', 'grants')) and
+                view['applied_index'] >= baseline['applied_index'],
+                'writer machine loss or probe changed the reserved authority')
+        return view
+
+    lab.spawn(4, 'write-machine-cut')
+    lab.wait('flushed writer guard and live direct opener', lambda: lab.has(4, 'CUT-WRITER-MACHINE-ARM'), 90)
+    require(lab.has(4, f'CUT-EXACT write {lab.opts.blocks} ') and
+            lab.has(4, f'CUT-EXACT direct-sweep {lab.opts.blocks}'),
+            'missing exact flushed guard through Linux ublk')
+    original = grant(4)
+    lab.take_down(4, cut=True)
+    print('HOST: SIGKILL QEMU writer while the grant and Linux opener were held', flush=True)
+    before_restart = probe(5, original)
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+    for slot in votes:
+        lab.spawn(slot, 'reopen')
+    lab.wait('fresh majority on the unchanged voter disks', lambda: leader() and
+             all(lab.has(s, 'holder service on') for s in votes), 120)
+    # The first attempt consumed its local single-use writer state.
+    after_restart = probe(6, before_restart)
+    require(len(lab.boot_ids) == 9, 'missing a distinct boot for each cut/reopen boundary')
+    old = original['grants'][0]
+    print(f"PASS: holder {old['holder']} incarnation {old['incarnation']} grant {old['serial']} "
+          f"retained across writer and voter cuts (index {original['applied_index']} -> "
+          f"{before_restart['applied_index']} -> {after_restart['applied_index']}); no successor device",
+          flush=True)
 
 
 def check_successor(lab, slot, mode, blocks):
@@ -1309,6 +1360,9 @@ def run(opts, tmp):
             return
         if opts.roster_drift:
             roster_drift(lab, votes)
+            return
+        if opts.writer_machine_cut:
+            writer_machine_cut(lab, votes, leader)
             return
         if opts.minority_write:
             minority_write(lab, votes, leader, original_leader)
@@ -2073,6 +2127,8 @@ def main():
     parser.add_argument('--fragment-recall', action='store_true',
                         help='queue a writer between RXE fragments of one direct read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
+    parser.add_argument('--writer-machine-cut', action='store_true',
+                        help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
@@ -2202,12 +2258,13 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
-    if opts.writer_handoff or opts.planned_recall:
-        selected = 'planned_recall' if opts.planned_recall else 'writer_handoff'
+    if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut:
+        selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut')
+                        if getattr(opts, name))
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
-                opts.reader_cache_frames is None and (not opts.planned_recall or not opts.rxe_root),
+                opts.reader_cache_frames is None and (not (opts.planned_recall or opts.writer_machine_cut) or not opts.rxe_root),
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios')
     if opts.seed_install_interrupt:
         conflicting = {name for name, value in vars(opts).items()
@@ -2225,7 +2282,7 @@ def main():
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')

@@ -875,6 +875,22 @@ The trace records failed phases, including quorum, applied grant or root,
 member read, transport, and local publication. It does not change routing,
 retry a failed read, or include block contents.
 
+## Cut the writer while it still holds the grant
+
+Run with `--writer-machine-cut --blocks 2 --member-mib 192` and no RXE
+fixture. The installed writer flushes two blocks, reads them directly from
+Linux ublk, and keeps a block device descriptor open. The host verifies
+that quorum reports the writer's grant and kills the VM before any return.
+
+An enrolled replacement must receive a committed busy refusal. Neither a
+failed connection nor the absence of a local block device is enough to pass.
+The fixture then cuts all three voters, reopens the same disks, and boots
+a second enrolled replacement with fresh local state. Both probes must confirm the same pool, dataset,
+holder, incarnation and grant serial, with no successor device or socket.
+This verifies refusal without fence evidence. It does not import an external
+fence, recover the dead writer's attachment, or verify post-cut data through
+an admitted successor.
+
 ## Qualify one package across the matrix
 
 On the pinned source revision, build `nix build -L .#packages.x86_64-linux.default`.
@@ -896,6 +912,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | RXE partition and queued withdrawal | `--blocks 8 --member-mib 192 --rxe-cut --withdraw` |
 | Recall of both RXE readers | `--blocks 8 --member-mib 192 --handoff` |
 | Live writer recalled with a retained opener | `--blocks 2 --member-mib 192 --writer-handoff` |
+| Writer VM cut with a held grant, then all voters reopened | `--blocks 2 --member-mib 192 --writer-machine-cut` |
 | Retained Linux opener | `--blocks 8 --member-mib 192 --failed-drain` |
 | Lost issuance reply | `--blocks 8 --member-mib 192 --issue-cut` |
 | Lost drained return replies | `--blocks 8 --member-mib 192 --return-cut` |
