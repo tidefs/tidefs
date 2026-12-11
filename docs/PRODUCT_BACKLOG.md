@@ -4098,6 +4098,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded buffered append admission on primary FUSE (snajpagent):**
+use the same verified immutable base as attached FUSE. Hold the primary
+append's manifest read; require independent child sync and exact reopen.
+Keep live EOF, dirty-space accounting, shrink and publication guarded.
+
 **Bounded buffered append admission on attached FUSE:** on Linux, a root
 writer synced while a second append's committed manifest read was held.
 The baseline `19e7ffa43` and a 2 KiB second append still waited. Both
