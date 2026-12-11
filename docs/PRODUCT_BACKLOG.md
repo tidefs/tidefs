@@ -10492,6 +10492,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, bound prepared witness and selector writes to one submission each.**
+Exercise a short positioned write at each prepared selector boundary.
+Keep ordinary activation and recovery semantics unchanged.
+
 **Serial rebake seals the singleton selector witness with prepare.**
 When the prepared pair fits the settled raw span, one barrier activates
 both normal copies. Two Linux loop runs used one fewer `fdatasync` and
