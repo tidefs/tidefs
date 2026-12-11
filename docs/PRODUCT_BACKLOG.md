@@ -10504,9 +10504,15 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, bound prepared witness and selector writes to one submission each.**
-Exercise a short positioned write at each prepared selector boundary.
-Keep ordinary activation and recovery semantics unchanged.
+**Prepared receipt selector writes stop on short transfer.** The Store
+issues one positioned write for the witness and for each normal copy.
+Linux loop-device fault injection shortened each of the three writes in
+turn. Each attempt stopped without writing the remainder, refused a
+same-owner retry, and required reopen. Reopen selected the predecessor
+after a short witness or first normal write, and the successor when the
+first normal write had completed before the second came up short.
+Ordinary activation and recovery keep their existing behavior. This
+bounds the selector writes, not the full publication attempt.
 
 **Serial rebake seals the singleton selector witness with prepare.**
 When the prepared pair fits the settled raw span, one barrier activates
