@@ -11229,10 +11229,14 @@ let the same attachment cache it. The sibling stayed cached, and both
 members reopened with exact bytes. This uses the kernel's existing
 quota; it does not add TideFS-native accounting or qualify physical NVMe.
 
-**Taken — Pool cache delivery:** avoid rereading already verified local
-auxiliary packs on retries of a refused growth allocation. Keep only
-pins already owned by the installed view and discard the plan on a new
-root. Check the actual reads and project charge on Linux ublk.
+Local canonical ublk follow now retries a refused growth allocation
+without reopening the verified prefix when all accepted placements are
+already pinned by the installed view. The worker discards the saved plan
+on a new root, or after a refusal if the plan pins any new pack. In the
+16 KiB ext4 quota test, the control reopened the existing pack once on
+the first retry; the candidate did not reopen it until the test changed
+the root. The sibling stayed cached, and raising the limit let the same
+attachment cache the new bytes. This counts pack opens, not throughput.
 
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
