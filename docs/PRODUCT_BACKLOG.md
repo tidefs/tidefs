@@ -383,6 +383,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery, canonical ublk node jobs during startup.**
+Hold and refuse the real Linux queue after preflight. A canonical
+attachment that never serves must not accept snapshot capture or authorize
+pack publication through its local node-job socket. Keep early resource
+reservation, writer fencing and normal jobs on the accepted attachment.
+This does not cover ordinary named Pool or cluster job admission.
+
 **A mismatched inherited pack body no longer hides a free bank slot.**
 The vacancy scan now checks the entire inherited stage against the proposed
 pack. A completed mismatch leaves the inode untouched and allows the scan to
