@@ -3559,10 +3559,11 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
-**Taken — aligned FUSE growth with separated patches in one old chunk (snajpagent):**
-prepare against one predecessor when both old patches are in that chunk.
-Check progress during an actual predecessor read, exact reopen and the
-guarded path when an old patch touches a second predecessor chunk.
+**Aligned FUSE growth with separated patches in one old chunk:** both
+patches share one authenticated predecessor. On Linux, root fsync finished
+during the held predecessor-manifest read. The `a80394af3` baseline and a
+patch set touching two old chunks waited. Both files reopened with exact
+bytes, including the bytes between patches and the sparse extension gap.
 
 **Contiguous FUSE growth across aligned EOF:** a bounded write starting
 inside the last full old chunk can prepare outside the Pool owner. On Linux
