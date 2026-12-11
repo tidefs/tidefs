@@ -17541,7 +17541,9 @@ impl PoolDatasetOwner {
         }
         if must_persist {
             self.sync_extent_allocator_to_state()?;
-            if !queue_predecessors_with_selected_root(self.store.pool()) && !protect_snapshot_append {
+            let queue_with_root = queue_predecessors_with_selected_root(self.store.pool());
+            let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
+            if !queue_with_root && !protect_snapshot_append {
                 // Keep the existing order on paths that cannot couple preflight.
                 self.persist_local_reclaim_queue(false)?;
             }
@@ -17580,7 +17582,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
-                (checkpoint_retirement || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
+                (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
