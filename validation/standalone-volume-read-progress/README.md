@@ -124,6 +124,25 @@ These are capacity and progress checks, not throughput results.
 | `tidefs/tidefs@392e69ba2` CLI | `8ae0d25b31808096d88f4d33fd78f627bdd6442528ff1a12bde02e1e619b4fbe` |
 | Linux carrier log | `3bcecbd6aac213ed7d8ec1f5a06d5e4a3d4d3217ce60a4e67417c190bf55126d` |
 
+To release the hold while write 223 is pending, add `--resume-at 222`.
+The checkpoint-turn build must sync the original write without a caller
+retry. The test verifies inventory installation and both volumes after
+reopen. The integrated Linux build passed three times, with 133.5–135.4 ms
+from pin release to successful sync. Keeping the pin through the drain
+budget still produced `ENOSPC`. A focused adapter test confirmed that
+new reads waited while an already accepted write could flush.
+
+In the separate warm 32 KiB QD1 run, the control and candidate both read
+seven member frames (68,415 bytes). Median p95 was 0.449 ms for the
+control, 0.457 ms for the candidate, and 0.101 ms for the OpenZFS zvol.
+Run-to-run spread exceeded 5%; this is not a speedup or parity result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Integrated CLI, `tidefs/tidefs@9dced56f8` | `367e07937fd108a50e2a1a39b0448d2f49e3d94d208a70b3ec98ac2c8bf63eab` |
+| Integrated carrier log | `39d83c5dabff94631484864988b6cad19f824430835c1dc9d1cacc1a24cafeac` |
+| Timing log, candidate `tidefs/tidefs@be7d8e380` | `03c696828d4e1c32052341c7ed93c7e1ead9255800aaa6be43a7de8040805dfc` |
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read

@@ -582,11 +582,18 @@ credit can wait outside the owner for the reserved attempt and retry
 admission once. Preserve `ENOSPC` if that attempt cannot fund the write.
 Keep this independent of mounted and clustered admission.
 
+The standalone singleton now reserves this turn only after a physical
+append-credit refusal on a clean owner with a due checkpoint. Its one-second
+budget bounds the pin drain, not checkpoint I/O or time to reacquire the
+owner. On expiry it withdraws admission without revoking any live pin.
+The existing idle and write-boundary paths still handle unpinned work.
+No format, flush acknowledgment, or allocation rule changes.
+
 [LeasedRawRead.v](../../proofs/local-root/LeasedRawRead.v) checks that a
-reserved turn cannot refill a pin slot, and cannot install or reopen
-before the active pins drain. The model requires every media admission
-to honor the gate and every admitted read to complete; it does not prove
-that the scheduler wakes the checkpoint or that a viable window exists.
+reserved turn cannot refill a pin slot or install before the active pins
+drain. Expiry preserves the generation and active pins. The model
+requires media admission to honor the gate; it does not prove that the
+scheduler wakes the checkpoint or that a viable window exists.
 
 **Is this good enough?** This can preserve sibling progress without a
 memory cache or extra worker on a small host. It still pays for each map

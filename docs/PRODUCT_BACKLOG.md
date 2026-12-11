@@ -27963,9 +27963,20 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, standalone singleton checkpoint turn.**
-Try bounded read admission and one funded retry on clean standalone ublk
-when a pinned read prevents needed reuse. Exclude native, mounted and mirror work.
+**A space-blocked standalone singleton write can reserve one checkpoint turn.**
+On a clean local singleton, an append-credit refusal at a due checkpoint
+can stop new media reads and wait up to one second for existing pins.
+The owner then runs the existing checkpoint attempt and retries write
+admission once. Accepted flushes do not wait for the drain. Timeout or
+continued lack of credit still returns `ENOSPC`. Mounted, clustered,
+mirror, and native block policy are unchanged.
+
+On installed Linux, write 223 synced without a caller retry in three runs
+once the held read was released. The paired inventory selectors advanced
+and both volumes reopened exactly. The timeout control still returned
+`ENOSPC`, and the roomy member still let a sibling append sync during a
+held read. The [carrier comparison](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
+does not qualify sustained mixed-load tail latency or OpenZFS parity.
 
 **A held standalone leaf read can exhaust reusable append space.**
 On a 16 MiB raw member, the sibling completed 222 synced 64 KiB
