@@ -4532,17 +4532,20 @@ Guarded reopen log SHA-256:
 Sparse recovery log SHA-256:
 `12ebeafd67fd76f8f89e34c2f5316ea5a2f10f10dad7b284dd52ca03e7bbcfb9`.
 
-**Taken — share the second FUSE predecessor read pin (snajpagent):** let
-an unrelated cold read use the other slot during bounded predecessor
-verification. Keep strict receipt checks and exclusive admission when an
-online checkpoint is due. Exercise both held reads and exact reopen.
+**Shared pin for the second FUSE predecessor read:** an unrelated child
+read returned exact nonzero-offset bytes before release of both the later
+predecessor read and a sibling member sync. On `cc8ebfb40` it waited.
+Both manifest holds and the changed-inode control reopened exactly.
+The focused Pool checks preserve exact receipt verification, the two-slot
+limit and exclusive admission when an online checkpoint is due. This does
+not reserve reclaim progress across other sources of shared pins.
 
 **Shared pin for the first FUSE predecessor manifest read:** the speculative
 read uses one of the two existing raw pins. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
 the cold child returned exact nonzero-offset bytes while both a primary
 predecessor read and a sibling member sync were held. The exclusive-pin
-baseline `33738c468` waited. Holding the second predecessor read still
-made the child wait. All three files matched after reopen. Live-birth
+baseline `33738c468` waited. The second read was still exclusive in that
+test. All three files matched after reopen. Live-birth
 checks, the two-pin limit, reuse fencing and publication order are unchanged.
 
 **Detached first FUSE manifest receipt verification:** on one raw member,

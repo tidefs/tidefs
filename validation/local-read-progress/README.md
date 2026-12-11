@@ -45,10 +45,12 @@ Run `child --nonzero-offset --writer-manifest first --require-overlap`
 with a build that supports detached file preparation. The primary writer's
 speculative predecessor read and a sibling writer's member sync are held
 at the same time. The cold child must return exact bytes before either is
-released. Use `--expect-wait` on the exclusive-pin baseline. Use
-`--writer-manifest second --expect-wait` on either build: the later
-predecessor verification still needs the exclusive pin. All three files
-are checked after reopen.
+released. Use `--expect-wait` on the exclusive-pin baseline. For the
+later predecessor verification, use `--writer-manifest second` with
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+These mounted rows use an unpressured member; the focused Pool test
+checks that the later verification still takes an exclusive pin when an
+online checkpoint is due. All three files are checked after reopen.
 
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
