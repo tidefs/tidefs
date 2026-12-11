@@ -3671,6 +3671,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
+**Taken — same-size FUSE overwrite of three chunks with one partial end (snajpagent):**
+use one predecessor when a contiguous overwrite fully supplies the other
+two chunks. Check the actual manifest hold, exact reopen, and fallback
+when both ends still need predecessor bytes.
+
 **Same-chunk buffered FUSE overwrite preparation:** prepare separated
 patches within one existing chunk from one verified predecessor. On Linux
 root fsync finished during the held second manifest receipt read. The
