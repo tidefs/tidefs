@@ -170,6 +170,17 @@ Follow retries only if it has no staged pack rows. One-shot copies, with
 or without a mirror, report the create refusal without retrying. This
 does not test a read-only fault during pack write, link, or retirement.
 
+## Interrupt the live ublk queue wait
+
+Run `wait-interrupt` or `wait-interrupt-s3` with tracefs mounted. The S3
+variant also requires `TIDEFS_TEST_VERSITYGW` as above. The test process
+catches `SIGUSR2` without restarting syscalls. A private tracefs ring
+observes three actual `EINTR` returns from `io_uring_enter` on the serving
+thread. After each interruption the same direct descriptor must return
+exact bytes. It then flushes a replacement write and reads from a newly
+allocated pack under the original project limit. A separate attach after
+owner kill verifies live and snapshot bytes with the gateway stopped.
+
 ## Fill the shared filesystem
 
 Append `full` to exhaust the disposable ext4 tier without exceeding either
