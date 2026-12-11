@@ -2847,6 +2847,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — sparse growth from zero in mounted FUSE writeback (snajpagent):**
+charge the actual touched chunks when preparing buffered sparse growth from
+zero. Preserve the existing extent/byte cap and exact manifest validation.
+
 **Earlier full replacement with short-tail FUSE growth:** prepare a complete
 earlier replacement alongside growth of an authenticated short tail within
 the existing three-chunk cap. On Linux root fsync finished during the held
