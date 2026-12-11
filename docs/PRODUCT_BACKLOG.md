@@ -9666,16 +9666,32 @@ parity result. Bracket log SHA-256:
 Profile log SHA-256:
 `de4a60144d3dd17e55685059cc90091911dc7e92622a46513cdc4dec4430fd86`.
 
-**Taken — session eight, reuse scratch for exact extent-map staging.**
-In the real 4,096-file default mount, the four file-sync windows sampled
-about 2.7, 8.7, 15.3 and 29.3 s of transaction-staging CPU. Extent-map
-encoding accounted for about 0.6, 1.9, 3.9 and 8.3 s within those samples.
-Reuse transaction-local serialization scratch and avoid hashing an unchanged
-root key twice. Preserve the exact encoding, manifest order, authenticated
-predecessor comparison, and all current checks and barriers. Do not change
-allocator dirtiness, raw extent reuse, reclaim, or send and receive policy.
-Sampling and owner-cut profile analysis log SHA-256:
-`9c38a438be747815ec17556e5baa003b20eaab4f26eebc0924cea8a23d860cfc`.
+**Matched 4,096-file Linux source prefix after checking planner replay once.**
+A single matched pair on `tidefs/tidefs@dc6b91a2` took 368.41 s on TideFS
+and 25.03 s on OpenZFS through the last acknowledged directory `fsync`.
+Both used a fresh 12 GiB file-backed singleton on the same ext4 carrier
+geometry and a two-vCPU Linux guest. OpenZFS used `sync=standard`, checksums
+on and compression off; both mounts disabled atime. The guest cuts finished
+around 29 ms after the acknowledgement marker. Fresh boot and mount verified
+all 4,322 names, their metadata, all file bytes and the symlink twice on both.
+CPU steal in the carrier VM was 0.23% and 0.15%. This is one pair, not a
+full-archive result or a comparison with the current master. Log SHA-256:
+`d8299baac04ae38d8c61add65932070f5449d2482e20cdcbe670ad10d42d12ec`.
+
+**Not shipped — transaction-local extent-map staging scratch.**
+The private encoder preserved the inline and paged bytes at the storage
+boundary. A pair of 4,096-file default FUSE profiles reduced sampled owner
+CPU inside the encoder from 16.74 to 1.87 seconds. Both exact read passes
+succeeded after an immediate owner kill. Untraced prefix times varied with
+host load. On the integrated parent and candidate, the first candidate run
+hit its 450-second cutoff before the crash boundary. The instrumented retry
+completed both cuts and all 4,322 paths matched twice; durable extraction
+took 250.96 s on the exact parent and 278.21 s on the candidate. Keep the
+shipped encoder: the measured CPU reduction did not establish a mounted
+win on the integrated code. Profile log SHA-256:
+`47108696375c7373d8c5b7a69da2fb38c3b6fdd8e485604088ce4c5f22411bd8`.
+Integrated retry log SHA-256:
+`de328193f9f623b628e79a433a4193b0d1b65817144873236164662fc8568e32`.
 
 **Taken — session eight, construct checked singleton committed extents.**
 The extent allocator's in-memory commit preparation sampled roughly 0.9
@@ -9686,13 +9702,15 @@ media observations, allocation identity, fallible range checks and the
 existing path for unwritten or multiple entries. This builds the same map;
 it does not change raw extent reuse or its wire representation.
 
-**Taken — session eight, reuse typed rows of the staged filesystem manifest.**
-The last 1,024-file window of the real Linux prefix spent about 4.4 s of
-owner CPU in manifest decoding, including the freshly read predecessor
-and the locally encoded successor. Keep the strict predecessor read and
-decoder, the exact signed/staged byte comparison, and the duplicate-key
-and changed-object checks. Test indexing the rows that produced those
-exact successor bytes rather than allocating and parsing them again.
+**Not shipped — reuse typed rows of the staged filesystem manifest.**
+The private prototype kept the fresh strict predecessor decode and reused
+typed successor rows only after checking the exact staged bytes. Focused
+checks passed for duplicate keys and missing or damaged staged pages. Four
+recovery assertions failed in the broader manifest filter; the unchanged
+parent reproduced all four results. This does not establish a green recovery
+suite. No mounted benefit was established. Keep the shipped decoder.
+Failure comparison log SHA-256:
+`47698cadeff53cf23bf4421204396402f3ecc25ecb0888e39526176467d2945b`.
 
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
