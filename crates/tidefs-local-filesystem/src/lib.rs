@@ -2509,6 +2509,32 @@ impl SharedPoolOwnerGuard<'_> {
         )
     }
 
+    fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
+        let owner = &mut self.owner;
+        if owner.filesystem.in_transaction
+            || !owner.filesystem.write_buffers.is_empty()
+            || !owner.idle_reclaim
+            || !owner.get_inode_by_id(inode).is_some_and(|record| {
+                record.kind() == NodeKind::File && record.size == 0
+            })
+            || !owner.store.pool().first_raw_file_checkpoint_under_pressure()
+            || owner.reclaim_queue_depth() == 0
+        {
+            return Ok(());
+        }
+        owner.ensure_mutation_allowed("prepare first raw file write")?;
+        if owner.inode_has_pending_sync_work(inode) {
+            // The new write has not earned a permit or a mutation delta.
+            // Settle only the previously accepted prefix and use the same
+            // final barrier as the ordinary scoped file sync.
+            self.open_reads.lock().unwrap().fill(None);
+            owner.commit_with_cleanup()?;
+            owner.finish_scoped_sync()?;
+        }
+        self.serve_raw_file_checkpoint();
+        Ok(())
+    }
+
     /// Run one checkpoint handoff at a clean file durability boundary.
     /// A mounted writer can consume the whole tail without ever leaving
     /// the idle worker a turn on an unchanged root.
@@ -2851,7 +2877,14 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        self.scoped_file_change(false, |owner| {
+        let mut owner = SharedPoolOwnerGuard {
+            owner: self.lock_selected(),
+            open_reads: &self.open_file_reads,
+        };
+        if !bytes.is_empty() {
+            owner.prepare_first_raw_file_write(inode)?;
+        }
+        self.scoped_file_change_locked(owner.owner, false, false, |owner| {
             // Select EOF and admit the write under the same owner guard.
             if append {
                 *offset = owner

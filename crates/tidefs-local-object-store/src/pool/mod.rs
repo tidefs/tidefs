@@ -15566,6 +15566,15 @@ impl Pool {
                 .all(|device| device.status().state == DeviceState::Online)
     }
 
+    /// Whether a pending singleton retirement may reopen an exhausted
+    /// serial append tail. The caller still has to settle prior mutations
+    /// and re-enter normal write admission; this is not an allocation grant.
+    pub fn first_raw_file_checkpoint_under_pressure(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory()
+            && self.devices[0].store().initial_raw_append_exhausted()
+            && self.has_raw_checkpoint_work_for_files()
+    }
+
     /// Whether this Pool may combine exact object retirement with a raw checkpoint.
     pub fn has_single_raw_checkpoint_inventory(&self) -> bool {
         matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot())
