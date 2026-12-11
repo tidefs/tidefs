@@ -31909,7 +31909,10 @@ mod tests {
         let peer = source.pin().expect("second shared slot");
         assert!(source.pin().is_none());
         assert!(pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().is_none());
-        assert_eq!(manifest.read().unwrap(), Some((bytes.to_vec(), receipt)));
+        assert_eq!(manifest.read().unwrap(), Some((bytes.to_vec(), receipt.clone())));
+        let second = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
+        assert!(source.pin().is_none());
+        assert_eq!(second.read(None).unwrap().pop().unwrap().unwrap(), bytes);
         let next = source.pin().expect("released manifest slot");
         assert!(pool.prepare_current_member_metadata(key).unwrap().is_none());
         assert_eq!(pool.raw_receipt_identity(IoClass::Data, key), Some(birth));
@@ -32316,7 +32319,7 @@ mod tests {
         pool.put(IoClass::Data, root, b"retained canonical root").unwrap();
         let map = ObjectKey::from_name(b"retained map");
         let leaf = ObjectKey::from_name(b"retained span leaf");
-        pool.put(IoClass::Data, map, leaf.as_bytes()).unwrap();
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, map, leaf.as_bytes()).unwrap();
         pool.put(IoClass::Data, leaf, b"span bytes").unwrap();
         let dataset = 17_u128;
         let key = ObjectKey::from_name(format!("__space_acct_{dataset:032x}"));
@@ -32341,7 +32344,11 @@ mod tests {
             Some(Some((leaf, digest32(b"span bytes"))))
         }).unwrap();
         let frontier = pool.raw_member_next_records();
+        let predecessor = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
+        assert!(pool.prepare_published_member_node_walk(map, digest32(leaf.as_bytes())).unwrap().is_none());
+        assert_eq!(predecessor.read(None).unwrap().pop().unwrap().unwrap(), leaf.as_bytes());
         let mut walk = prepare(&pool);
+        assert!(pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().is_none());
         for _ in 0..16 {
             // Read admission and completion turn over, but there is no
             // instant with both pin slots empty. Give reclaim a chance
