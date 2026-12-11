@@ -180,3 +180,60 @@ Proof. reflexivity. Qed.
 Print Assumptions one_raw_slot_preserves_full_publication_check.
 Print Assumptions raw_sole_slot_requires_exact_observed_bytes.
 Print Assumptions multiple_slots_still_all_checked.
+
+(* The imported owner's shared borrow keeps the I/O-class list, device
+   identities, and fence unchanged. Both implementations call the same strict
+   reader with the chosen ordered indices, or the same lifecycle reader. We
+   do not model allocator failure, Rust borrows, receipt checks, or media I/O. *)
+Section CurrentReadRouting.
+  Context {payload error : Type}.
+  Inductive routing_result :=
+    | RoutingAbsent
+    | RoutingPresent (value : payload)
+    | RoutingError (reason : error).
+
+  Variable matches_fence : nat -> nat -> bool.
+  Variable strict_read : list nat -> routing_result.
+  Variable lifecycle_read : routing_result.
+
+  Definition keep_device fence index :=
+    match fence with None => true | Some guid => negb (matches_fence guid index) end.
+
+  Definition fenced_read filtered :=
+    match filtered with
+    | nil => lifecycle_read
+    | _ => match strict_read filtered with
+           | RoutingAbsent => lifecycle_read
+           | result => result
+           end
+    end.
+
+  Definition copied_route members fence :=
+    let indices := filter (keep_device fence) members in
+    match fence with None => strict_read indices | Some _ => fenced_read indices end.
+
+  Definition borrowed_route members fence :=
+    match fence with
+    | None => strict_read members
+    | Some guid => fenced_read (filter (keep_device (Some guid)) members)
+    end.
+
+  Theorem unfenced_filter_preserves_order members : filter (keep_device None) members = members.
+  Proof. induction members; simpl; congruence. Qed.
+
+  Theorem borrowed_route_preserves_results members fence :
+    borrowed_route members fence = copied_route members fence.
+  Proof.
+    destruct fence; [reflexivity|].
+    unfold borrowed_route, copied_route. now rewrite unfenced_filter_preserves_order.
+  Qed.
+
+  Theorem fenced_strict_errors_do_not_start_fallback head tail reason :
+    strict_read (head :: tail) = RoutingError reason ->
+    fenced_read (head :: tail) = RoutingError reason.
+  Proof. simpl. now intros ->. Qed.
+End CurrentReadRouting.
+
+Print Assumptions unfenced_filter_preserves_order.
+Print Assumptions borrowed_route_preserves_results.
+Print Assumptions fenced_strict_errors_do_not_start_fallback.
