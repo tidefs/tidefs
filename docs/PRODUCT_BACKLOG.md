@@ -19479,6 +19479,32 @@ the Writeback cut reached a pair after 15,348 attempts with 180 moves.
 Neither wider candidate was installed. Use the matching roster for each
 comparison; rounding changed the layout before this refusal.
 
+**Flat Strict replay: the cheaper route is an independently funded write.**
+Replaying the published byte-precise cut against session three's planner
+exhausted the 64 first-placement limit with 6,968 of 8,192 placement attempts
+still available. Skipping identical exact-fit bank edges (`b0ffab25c`) did not
+change this result. The focused regression, both paired loop paths, the
+standby selector cut, and 32 raw checkpoint tests passed for that change;
+it stays private, since it does not help this workload.
+
+This planner's wider search found a pair after 274 first placements. It
+would copy 65 frames (7,623,758 bytes) first and one frame next. Searching
+all generated candidates below a 7,600,000-byte first-copy cap found no
+pair. This is a result for the generated windows and current copy packer,
+not an impossibility proof or a reproduction of the other planner's
+wider-search counts.
+
+In contrast, an offline single-selection search at the same cut found a
+32,921-byte append window and two detached 131,340-byte slots outside the
+window and inventory, moving six frames (2,277 bytes). Requiring room for
+two complete prices moved 32 frames (31,563 bytes); no generated candidate
+funded six prices at once. These quotes assume no selected standby and
+install nothing. Test the one-write route with live Pool receipt and
+body-range checks before admitting a write; then reprice at the next cut.
+Do not treat one fit as capacity for the rest of the copy. Keep the 8 MiB
+control reserve and both search limits unchanged. Session five owns the
+mounted trial; session three owns the exact raw placement and cut checks.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
