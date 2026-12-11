@@ -32207,11 +32207,20 @@ both normal copies were old, and all successor pages after the first
 normal copy changed. Prefix manifest SHA-256:
 `8bfd52798fbd3bfe04c522f23d04da5232dec864cad90c1a9bac12f163a9fc0b`.
 
-This is not an in-flight cut. The remaining failure control injects a
-lower write or barrier error before acknowledgment and checks fence and
-cold recovery. The writer still accepts only one aligned write per clean
-takeover. Sustained writes, retirement and space reuse, full property and
-shape coverage, physical power loss and performance remain unverified.
+The prefix test is not an in-flight cut. A separate Linux 7.0 KVM test
+used QEMU's block fault filter to fail the actual witness-sector write
+before acknowledgment. The ordinary append changed media but all three
+receipt choices stayed at the exact predecessor. Native returned `EIO`
+for the failed write and for subsequent read, write and flush attempts.
+After host `SIGKILL` at the fence marker, fresh ublk recovered all 2,048
+predecessor pages. Runtime `4e59ff7a5`, harness patch and consoles are
+bound by manifest SHA-256
+`9d16f169a84aa13e3b640f49cbd1927ca7f8d713c1a14488aa6e0753ccb55df1`.
+
+The writer still accepts only one aligned write per clean takeover.
+Repeated writes against the selected successor, space reuse, full
+property and shape coverage, physical power loss and performance remain
+unverified.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

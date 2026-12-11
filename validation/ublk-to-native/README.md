@@ -179,6 +179,14 @@ or the successor if the first normal selector points to the new birth.
 This tests cold selection from precise media states, not a cut during
 publication.
 
+Use `--profile ordinary-native-write-error` to fail the witness-sector
+write through QEMU's `blkdebug` filter. The guest must report the lower
+write error, and the same open native disk must reject read, flush and
+retry. The host then kills QEMU. The three selector copies must remain
+unchanged despite the append, and ublk must read the predecessor from
+the same member in a fresh boot. This tests lower I/O failure, not a
+physical power cut.
+
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts
 an in-capacity write past the old index span through the native block

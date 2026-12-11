@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-write-prefix-*)
+ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -143,8 +143,24 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ord
         echo "M3B:ordinary-prefix-ublk-recovered-$which"
         exit 0;;
     esac
-    if [ "$mode" = ordinary-native-write-reopen ]; then
-        if [ -n "$ordinary_write_refusal" ]; then
+    if [ "$mode" = ordinary-native-write-error-cut ]; then
+        exec 9</dev/vda
+        if ! $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1; then
+            $bb dmesg | $bb tail -30
+            exit 77
+        fi
+        exec 9<&-
+        indexed-cost ordinary-verify /dev/tidefs
+        indexed-cost reject-write /dev/tidefs
+        indexed-cost reject-read /dev/tidefs
+        indexed-cost reject-flush /dev/tidefs
+        indexed-cost reject-write /dev/tidefs
+        $bb dmesg | $bb tail -25
+        echo M3B:ordinary-native-witness-error-fenced
+        while :; do $bb sleep 60; done
+    fi
+    if [ "$mode" = ordinary-native-write-reopen ] || [ "$mode" = ordinary-native-write-error-reopen ]; then
+        if [ -n "$ordinary_write_refusal" ] || [ "$mode" = ordinary-native-write-error-reopen ]; then
             ublk_check ordinary-verify
             echo M3B:ordinary-ublk-reopened-predecessor
         else
@@ -157,6 +173,7 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ord
     tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
     ublk_check ordinary-seed ordinary-verify
     echo M3B:ordinary-write-predecessor-exported
+    if [ "$mode" = ordinary-native-write-error-seed ]; then exit 0; fi
     if [ -n "$ordinary_write_refusal" ]; then
         before=$($bb sha256sum /dev/vda)
         nativemode=

@@ -119,7 +119,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -410,6 +410,21 @@ def ordinary_write_prefix_arms(opts, dst, committed):
         boot(opts, dst, arm, f'ordinary-write-prefix-{suffix}')
 
 
+def ordinary_witness_error(opts, dst, disk):
+    boot(opts, dst, disk, 'ordinary-native-write-error-seed')
+    before = disk.read_bytes()
+    offsets = (282624, 286720, 290816)
+    witness = offsets[-1] // 512
+    rules = dst / 'ordinary-witness-write-error.conf'
+    rules.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                     f'sector = "{witness}"\n')
+    boot(opts, dst, disk, 'ordinary-native-write-error-cut', blkdebug=rules)
+    after = disk.read_bytes()
+    if before == after or any(before[at:at + 80] != after[at:at + 80] for at in offsets):
+        raise SystemExit('expected a durable append without any new selector after the witness write error')
+    boot(opts, dst, disk, 'ordinary-native-write-error-reopen')
+
+
 def exercise(opts, dst, profile):
     prefixes = profile == 'ordinary-native-write-prefix'
     if prefixes:
@@ -423,6 +438,8 @@ def exercise(opts, dst, profile):
         disk_mib = 768
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
+    if profile == 'ordinary-native-write-error':
+        return ordinary_witness_error(opts, dst, disk)
     if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut'):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
@@ -468,7 +485,8 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, profile.removesuffix('cut') + 'recovery')
 
 
-def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, receipt_fault_offset=None):
+def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, receipt_fault_offset=None,
+         blkdebug=None):
     console = dst / f'{profile}.console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -489,7 +507,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (f' tidefs_m3b_height_recut={opts.height_recut}' if opts.height_recut else '')
             + (f' tidefs_m3b_height_base={seed_generation}' if seed_generation is not None else '')
             + (f' tidefs_m3b_digest={expected_root}' if expected_root else ''),
-            '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
+            '-drive', f'if=none,id=member,format=raw,file={disk if blkdebug is None else f"blkdebug:{blkdebug}:{disk}"},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3b-test']
     recut = profile.endswith('-recut')
     cut = recut or profile.endswith('-cut') and not (profile == 'native-ext4-cut' and (
@@ -499,6 +517,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if cut:
         ack = {
             'ordinary-native-write-cut': b'M3B:ordinary-native-write-flush-acked',
+            'ordinary-native-write-error-cut': b'M3B:ordinary-native-witness-error-fenced',
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-zero-cut': b'M3B:native-zero-final-flush-acked',
@@ -509,6 +528,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             **dict.fromkeys(PENDING_HEIGHT_CUTS, b'M3B:native-height-first-flush-acked'),
         }.get(profile, b'M3B:native-write-flush-acked')
         event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile == 'native-ext4-cut' else None
+        if profile == 'ordinary-native-write-error-cut':
+            event = b'M3B-host: SIGKILL QEMU after failed native write'
         if recut:
             ack = f'M3B:height-recut-{opts.height_recut} generation={seed_generation + 1}'.encode()
             event = b'M3B-host: SIGKILL QEMU during cold height replay'
@@ -563,11 +584,22 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut') and profile != 'ordinary-native-write-cut':
+    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):
             raise SystemExit(f'native writer exited before cut; see {console}')
+    if profile == 'ordinary-native-write-error-seed':
+        markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
+    if profile == 'ordinary-native-write-error-cut':
+        markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-native-witness-error-fenced',
+                   'M3B-host: SIGKILL QEMU after failed native write']
+        if any(line.startswith('M3B:exit=') or line == 'M3B:ordinary-native-write-flush-acked' for line in lines):
+            raise SystemExit(f'native writer acknowledged or exited before error cut; see {console}')
+        if not any('I/O error, dev vda, sector 568' in line and '(WRITE)' in line for line in lines):
+            raise SystemExit(f'missing lower witness-sector write error; see {console}')
+    if profile == 'ordinary-native-write-error-reopen':
+        markers = ['M3B:ordinary-ublk-reopened-predecessor', 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
     if profile == 'native-checkpoint-error-cut':
         markers = ['M3B:native-replayable-volume', 'M3B:native-checkpoint-failed-and-fenced',
                    'M3B-host: SIGKILL QEMU after failed checkpoint']
@@ -714,6 +746,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
                 inputs.append(opts.dm_flakey)
         if opts.height_recut:
             inputs.extend((HERE / 'height-recut.c', opts.boot_image))
+        if blkdebug is not None:
+            inputs.append(blkdebug)
         if profile.startswith('ordinary-'):
             inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
         if profile in ('native-ext4-cut', 'native-ext4-recovery'):

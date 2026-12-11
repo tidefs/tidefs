@@ -132,8 +132,12 @@ static int expect_io_error(const char *mode, const char *path)
 {
     int fd = open(path, O_RDWR | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("fault open");
-    ssize_t result = !strcmp(mode, "reject-flush") ? fdatasync(fd) :
-        pread(fd, actual, BLOCK, 0);
+    ssize_t result;
+    if (!strcmp(mode, "reject-flush")) result = fdatasync(fd);
+    else if (!strcmp(mode, "reject-write")) {
+        memset(expected, 0x9a, BLOCK);
+        result = pwrite(fd, expected, BLOCK, 770 * BLOCK);
+    } else result = pread(fd, actual, BLOCK, 0);
     if (result != -1 || errno != EIO) fail("expected EIO");
     if (close(fd)) fail("fault close");
     return 0;
@@ -330,7 +334,8 @@ int main(int argc, char **argv)
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "checkpoint")) return checkpoint(argv + 2, 0);
     if (argc >= 3 && !strcmp(argv[1], "checkpoint-sync")) return checkpoint(argv + 2, 1);
-    if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read")))
+    if (argc == 3 && (!strcmp(argv[1], "reject-flush") || !strcmp(argv[1], "reject-read") ||
+                      !strcmp(argv[1], "reject-write")))
         return expect_io_error(argv[1], argv[2]);
     if (argc == 3 && !strcmp(argv[1], "reject-nonexclusive-checkpoint")) {
         int fd = open(argv[2], O_RDWR | O_CLOEXEC);
