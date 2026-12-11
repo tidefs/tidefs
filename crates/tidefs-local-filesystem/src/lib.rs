@@ -18033,6 +18033,10 @@ impl PoolDatasetOwner {
     /// filesystem commit. Repair uses the same boundary so it cannot flush
     /// unrelated mutations merely to manufacture a stable comparison point.
     pub(crate) fn mounted_mutation_quiescence_failure(&self) -> Option<&'static str> {
+        self.mounted_mutation_quiescence_failure_with::<false>()
+    }
+
+    fn mounted_mutation_quiescence_failure_with<const NONBLOCKING: bool>(&self) -> Option<&'static str> {
         if self.is_state_dirty() {
             return Some("mounted filesystem state is dirty");
         }
@@ -18054,10 +18058,11 @@ impl PoolDatasetOwner {
         {
             return Some("mounted writeback state is not quiescent");
         }
-        let writeback_ranges_dirty = match self.filesystem.writeback_range_tracker.lock() {
-            Ok(tracker) => tracker.dirty_inode_count() != 0,
-            Err(_) => return Some("mounted writeback tracker lock is unavailable"),
-        };
+        let tracker = &self.filesystem.writeback_range_tracker;
+        let tracker = if NONBLOCKING { tracker.try_lock().ok() } else { tracker.lock().ok() };
+        let Some(tracker) = tracker else { return Some("mounted writeback tracker lock is unavailable"); };
+        let writeback_ranges_dirty = tracker.dirty_inode_count() != 0;
+        drop(tracker);
         if self
             .filesystem
             .dirty_page_tracker
@@ -18073,9 +18078,13 @@ impl PoolDatasetOwner {
         {
             return Some("mounted commit group is not quiescent");
         }
-        if self.filesystem.state.space_accounting.has_pending_delta()
-            || self.filesystem.orphan_index.lock().unwrap().has_pending()
-        {
+        if self.filesystem.state.space_accounting.has_pending_delta() {
+            return Some("mounted accounting or orphan publication is pending");
+        }
+        let orphans = &self.filesystem.orphan_index;
+        let orphans = if NONBLOCKING { orphans.try_lock().ok() } else { Some(orphans.lock().unwrap()) };
+        let Some(orphans) = orphans else { return Some("mounted orphan index lock is unavailable"); };
+        if orphans.has_pending() {
             return Some("mounted accounting or orphan publication is pending");
         }
         if !self.filesystem.pending_snapshot_root_rewrites.is_empty() {

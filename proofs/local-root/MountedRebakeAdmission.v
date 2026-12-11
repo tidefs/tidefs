@@ -16,6 +16,23 @@ Definition collect s (terminal : bool) :=
   if terminal then match s with
     | Running => Prepared | Discarding => Empty | Closing => Closed | _ => s
   end else s.
+(* A terminal report does not transfer custody while the owner is busy.
+   Once the owner is available, a demand sample discards the report. *)
+Definition collect_with_owner s (terminal owner_ready demand : bool) :=
+  if owner_ready then collect (if demand then cancel s else s) terminal else s.
+
+Theorem busy_owner_retains_terminal_slot demand budget :
+  offer (collect_with_owner Running true false demand) demand true budget = Running.
+Proof. reflexivity. Qed.
+
+Theorem demand_discards_terminal_report :
+  collect_with_owner Running true true true = Empty.
+Proof. reflexivity. Qed.
+
+Theorem collect_quiet_terminal_report :
+  collect_with_owner Running true true false = Prepared.
+Proof. reflexivity. Qed.
+
 Definition shutdown s :=
   match s with Running | Discarding | Closing => Closing | _ => Closed end.
 Definition can_select s demand quiescent exact :=
@@ -59,3 +76,7 @@ Print Assumptions closed_slot_cannot_reopen_on_an_offer.
 Print Assumptions terminal_result_needs_fresh_admission_before_selection.
 Print Assumptions optional_admission_keeps_headroom_and_respects_total_cap.
 Print Assumptions a_single_slot_is_never_optional.
+
+Print Assumptions busy_owner_retains_terminal_slot.
+Print Assumptions demand_discards_terminal_report.
+Print Assumptions collect_quiet_terminal_report.

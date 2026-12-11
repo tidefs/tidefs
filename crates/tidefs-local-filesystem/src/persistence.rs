@@ -2222,6 +2222,12 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_discards_ready_result_on_foreground_demand() {
+        signed_serial_rebake_cold_open(RebakeCase::DemandAtCollection);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2233,6 +2239,7 @@ mod prior_manifest_tests {
         CanonicalDamage,
         ValidationReadShort,
         SuccessorStageShort,
+        DemandAtCollection,
     }
 
     #[cfg(target_os = "linux")]
@@ -2243,7 +2250,7 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
-            select_and_install_file, ExactChunkSource, Grant, MoveCredit, PreparationLane, PreparationResult,
+            try_select_and_install_file, ExactChunkSource, Grant, MoveCredit, PreparationLane, PreparationResult,
             PreparedChunkMove, Validated,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
@@ -2950,6 +2957,7 @@ mod prior_manifest_tests {
             let pool = owner.pool_runtime().pool();
             (pool.raw_member_next_records(), pool.stats().total_write_ops)
         });
+        let demand = std::sync::atomic::AtomicBool::new(false);
         let checked = {
             let (started, active) = std::sync::mpsc::channel();
             let (release, proceed) = std::sync::mpsc::channel();
@@ -3030,7 +3038,20 @@ mod prior_manifest_tests {
             }
             assert!(reserve(&budget).is_none());
             assert!(!slot.start(|| reserve(&budget), |_| panic!("cannot replace an uncollected result")));
-            let checked = match slot.try_collect().expect("terminal result") {
+            {
+                let foreground = child.borrow();
+                let before = foreground.pool_runtime().pool().stats();
+                eprintln!("supervised-rebake: owner contention begin");
+                assert!(slot.try_collect_for_owner(&child, &demand).is_none());
+                assert!(reserve(&budget).is_none());
+                assert!(!slot.start(|| reserve(&budget), |_| panic!("the ready result still owns the slot")));
+                eprintln!("supervised-rebake: owner contention end");
+                let after = foreground.pool_runtime().pool().stats();
+                assert_eq!(after.total_read_ops, before.total_read_ops);
+                assert_eq!(after.total_write_ops, before.total_write_ops);
+            }
+            demand.store(case == RebakeCase::DemandAtCollection, std::sync::atomic::Ordering::Release);
+            let checked = match slot.try_collect_for_owner(&child, &demand).expect("terminal result") {
                 PreparationResult::Cancelled => None,
                 PreparationResult::Finished(Ok(Prepared::Checked(result, grant))) => Some((result, grant)),
                 _ => panic!("expected terminal signed validation"),
@@ -3041,7 +3062,8 @@ mod prior_manifest_tests {
             assert!(!slot.start(|| reserve(&budget), |_| panic!("closed worker")));
             checked
         };
-        if matches!(case, RebakeCase::ForegroundFsync | RebakeCase::Cancel | RebakeCase::ValidationReadShort) {
+        if matches!(case, RebakeCase::ForegroundFsync | RebakeCase::Cancel
+            | RebakeCase::ValidationReadShort | RebakeCase::DemandAtCollection) {
             let mut owner = child.borrow_mut();
             let runtime = owner.pool_runtime_mut("refuse completed optional validation").unwrap();
             let before = runtime.pool().stats();
@@ -3067,7 +3089,7 @@ mod prior_manifest_tests {
                 assert_eq!(frontier, before_validation);
                 assert_eq!(before.total_write_ops, writes);
             } else {
-                assert!(checked.is_none(), "cancelled worker must not return evidence");
+                assert!(checked.is_none(), "cancelled or demand-preempted work must not return evidence");
             }
             eprintln!("supervised-rebake: refusal end");
             assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
@@ -3077,7 +3099,7 @@ mod prior_manifest_tests {
             assert!(!runtime.publication_requires_reopen());
             drop(owner);
             drop(old_read);
-            if case == RebakeCase::Cancel {
+            if matches!(case, RebakeCase::Cancel | RebakeCase::DemandAtCollection) {
                 primary.borrow_mut().rollback_transaction().unwrap();
             }
             primary.detach_filesystem(child).unwrap();
@@ -3116,7 +3138,7 @@ mod prior_manifest_tests {
         let commit_before = validated.remaining_commit();
         let final_before = validated.remaining_final_read();
         eprintln!("signed-rebake-install: shared map refusal begin");
-        let refusal = select_and_install_file(&child, &mut validated, old_reference, inode);
+        let refusal = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand);
         assert!(matches!(refusal, Err(FileSystemError::CorruptState { reason: "rebake inode map is shared" })), "{refusal:?}");
         eprintln!("signed-rebake-install: shared map refusal end");
         {
@@ -3130,6 +3152,38 @@ mod prior_manifest_tests {
         assert_eq!(validated.remaining_commit(), commit_before);
         assert_eq!(validated.remaining_final_read(), final_before);
         drop(shared_inodes);
+
+        eprintln!("signed-rebake-install: contention begin");
+        {
+            let foreground = child.borrow();
+            assert_eq!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap(), None);
+            let tracker = Arc::clone(&foreground.filesystem.writeback_range_tracker);
+            let orphans = Arc::clone(&foreground.filesystem.orphan_index);
+            drop(foreground);
+            let tracker = tracker.lock().unwrap();
+            assert!(matches!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand),
+                Err(FileSystemError::CorruptState { reason: "rebake live predecessor unavailable" })));
+            drop(tracker);
+            let orphans = orphans.lock().unwrap();
+            assert!(matches!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand),
+                Err(FileSystemError::CorruptState { reason: "rebake live predecessor unavailable" })));
+            drop(orphans);
+        }
+        {
+            let views = child.open_file_reads.lock().unwrap();
+            assert_eq!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap(), None);
+            assert!(views.iter().any(Option::is_some));
+        }
+        eprintln!("signed-rebake-install: contention end");
+        {
+            let owner = child.borrow();
+            let runtime = owner.pool_runtime();
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
+        }
+        assert_eq!(validated.remaining_commit(), commit_before);
+        assert_eq!(validated.remaining_final_read(), final_before);
 
         let late_damage = if damage_after_validation {
             let owner = child.borrow();
@@ -3145,10 +3199,10 @@ mod prior_manifest_tests {
             None
         };
         eprintln!("signed-funded-rebake: commit begin");
-        let outcome = select_and_install_file(&child, &mut validated, old_reference, inode).unwrap();
+        let outcome = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap();
         let commit = validated.remaining_commit();
         eprintln!("signed-funded-rebake: commit end {commit:?}");
-        assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
+        assert_eq!(outcome, Some(FilesystemReplacementOutcome::Selected));
         assert_eq!(commit.writes, 0);
         assert_eq!(commit.data_barriers, 0);
         assert_eq!(child.borrow().pool_runtime().dataset_root(id), Some(&staged));

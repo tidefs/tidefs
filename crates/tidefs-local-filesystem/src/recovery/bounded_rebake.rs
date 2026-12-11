@@ -485,12 +485,44 @@ impl<T: Send + 'static> PreparationLane<T> {
         if !self.is_finished() {
             return None;
         }
-        let mut pending = self.pending.take().expect("terminal job");
-        Some(if pending.cancelled.load(Ordering::Acquire) {
+        Some(self.pending.take().expect("terminal job").finish())
+    }
+
+    /// A ready result and its permit stay in the lane while foreground owns
+    /// the Pool. Collection only delivers evidence, not mutation authority.
+    pub(crate) fn try_collect_for_owner(
+        &mut self,
+        shared: &crate::SharedPoolDatasetOwner,
+        demand: &AtomicBool,
+    ) -> Option<PreparationResult<T>> {
+        if !self.is_finished() {
+            return None;
+        }
+        let owner = match shared.owner.try_lock() {
+            Ok(owner) => owner,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                drop(poisoned);
+                self.cancel();
+                return self.try_collect();
+            }
+        };
+        if demand.load(Ordering::Acquire) {
+            self.cancel();
+        }
+        let pending = self.pending.take().expect("terminal job");
+        drop(owner);
+        Some(pending.finish())
+    }
+}
+
+impl<T> PendingPreparation<T> {
+    fn finish(mut self) -> PreparationResult<T> {
+        if self.cancelled.load(Ordering::Acquire) {
             PreparationResult::Cancelled
         } else {
-            PreparationResult::Finished(pending.result.take().expect("terminal result"))
-        })
+            PreparationResult::Finished(self.result.take().expect("terminal result"))
+        }
     }
 }
 
@@ -686,20 +718,32 @@ impl Validated {
 /// Select and install the fixture's single-file move under one owner borrow.
 /// The trusted staging input already preserves bytes, holes and namespace;
 /// signed validation alone does not establish that equivalence.
-pub(crate) fn select_and_install_file(
+pub(crate) fn try_select_and_install_file(
     shared: &crate::SharedPoolDatasetOwner,
     validated: &mut Validated,
     predecessor: tidefs_pool_runtime::DatasetRootRef,
     inode: InodeId,
-) -> Result<FilesystemReplacementOutcome> {
-    let mut guard = shared.lock_selected();
-    let owner = &mut *guard;
+    demand: &AtomicBool,
+) -> Result<Option<FilesystemReplacementOutcome>> {
+    if demand.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let mut guard = match shared.try_borrow_checked() {
+        Ok(guard) => guard,
+        Err(tidefs_types_vfs_core::Errno::EBUSY) => return Ok(None),
+        Err(_) => return Err(refuse("rebake owner unavailable")),
+    };
+    if demand.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    // Avoid the broad DerefMut invalidation. Withdraw only this inode below.
+    let owner = &mut *guard.owner;
     owner.ensure_mutation_allowed("install signed rebake")?;
     let successor = validated.staged.reference();
     if successor.dataset_id != predecessor.dataset_id
         || owner.mounted_dataset_id() != *successor.dataset_id.as_bytes()
         || owner.store.dataset_root(predecessor.dataset_id) != Some(&predecessor)
-        || owner.mounted_mutation_quiescence_failure().is_some()
+        || owner.mounted_mutation_quiescence_failure_with::<true>().is_some()
     {
         return Err(refuse("rebake live predecessor unavailable"));
     }
@@ -757,7 +801,14 @@ pub(crate) fn select_and_install_file(
         return Err(refuse("rebake read view scope unavailable"));
     }
     {
-        let mut views = shared.open_file_reads.lock().map_err(|_| refuse("rebake read views unavailable"))?;
+        let mut views = match shared.open_file_reads.try_lock() {
+            Ok(views) => views,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(refuse("rebake read views unavailable")),
+        };
+        if demand.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         for slot in &mut views[shared.open_read_slots()] {
             if slot.as_ref().is_some_and(|view| view.dataset == shared.dataset && view.read.record.inode_id == inode) {
                 *slot = None;
@@ -771,7 +822,7 @@ pub(crate) fn select_and_install_file(
         state.generation = successor.semantic_generation;
         cache.invalidate(inode);
     }
-    Ok(outcome)
+    Ok(Some(outcome))
 }
 
 fn content_rows(
