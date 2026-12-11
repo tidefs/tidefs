@@ -5608,6 +5608,16 @@ the installed default FUSE Linux source prefix and immediate owner-loss
 oracle. This does not claim changes to placement receipts, reclaim
 selection, or raw append ordering.
 
+**Taken — session eight, reuse validation of exact reread singleton receipt
+bytes.** In the strict current-read path of the ordinary one-member raw
+Pool, keep both fresh on-member receipt observations and all payload,
+target, and roster checks. Reuse an in-memory receipt validation only
+when the same member's second verified read returns the identical bytes.
+Different, missing, or unreadable bytes retain existing refusal and error
+precedence. Verify the default mounted Linux source prefix and the exact
+Pool path. This does not claim changes to erasure reads, Pool selection,
+Store trailer verification, or retirement and refill.
+
 **Mounted filesystem commits retain unchanged extent maps.** A new root
 can carry the preceding authenticated reference only when the dataset,
 inode, birth transaction and full serialized map match. Changes stage a
