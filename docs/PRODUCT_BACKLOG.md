@@ -33050,6 +33050,19 @@ Neither the VM cut nor fault injection qualifies physical power loss.
 checked five closed native rollover theorems. That assumes verified
 selection and lower durability; it does not prove executable conformance.
 
+**Taken — session b851, M3 native named-volume checkpoint reclaim:**
+Use the 5,936-write saturation case to exercise genuine reuse of old
+member space while the same native writer remains attached. Start with
+one locally owned named volume. An obsolete record needs authenticated
+selected ancestry, a verified object and placement-receipt pair, and
+proof that no selected root or pending reclaim operation retains it.
+Keep the entire predecessor recoverable until both span selectors
+are durable. If the native scan cannot establish complete protection,
+keep the existing retaining rollover; do not treat an unscanned snapshot,
+clone, file dataset, or queued release as an absence. This claim covers
+native block custody and any shared pure helper needed for it, not
+mounted or standalone userspace checkpoint scheduling.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
