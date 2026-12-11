@@ -481,6 +481,12 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
+**Taken — live-packs delivery agent, local authoritative bank recycling past an unrelated stage.**
+An incompatible stage in a vacant ordinal must not hide another slot whose
+pack is owned by this writer and unreferenced by both retained roots. Verify
+the original ublk descriptor, unchanged foreign stage and pinned snapshot,
+physical member reuse and cold recovery. No new backing or format.
+
 **An inherited pack stage no longer hides a free bank slot.**
 After a change of owner, a relocation can pass an incompatible inherited
 stage and use another vacant slot. The search is bounded by the bank size.
