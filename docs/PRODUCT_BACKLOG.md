@@ -22032,6 +22032,12 @@ Rust, complete mounted demand, or I/O. Patches and Linux logs:
 `~/tidefs-session-handoffs/raw-joint-turnover-20261211/linux-joint-turnover.tar.gz`
 (SHA-256 `88382251b63383202c686d1c68d64d5f26cec254deb62b4efe5393fd2fa977af`).
 
+**Taken — session three, match durable 104 MiB repeated refill against
+OpenZFS.** Test the private verified-release turnover candidate's usable
+common workload. Alternate on the same VM and loop media with the same
+copy order and explicit sync boundaries; verify final data and metadata
+through read-only reopen. No archive, xfstests, or mounted admission claim.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
