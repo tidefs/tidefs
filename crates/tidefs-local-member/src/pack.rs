@@ -98,6 +98,7 @@ pub(super) struct PackRead<'a> {
     dir: &'a PackDirectory,
     opened: Option<CheckedPack<'a>>,
     rejected_header: Option<(PackId, &'a PackPin)>,
+    missing_pack: Option<(PackId, &'a PackPin)>,
     span: Vec<u8>,
     span_start: u32,
     span_failed: bool,
@@ -132,9 +133,20 @@ impl<'a> PackRead<'a> {
             }) {
                 return Err(Error::InvalidPack);
             }
+            if self.missing_pack.is_some_and(|(id, pin)| {
+                id == p.id && std::ptr::eq(pin, p.pin.as_ref())
+            }) {
+                return Err(io::Error::from_raw_os_error(libc::ENOENT).into());
+            }
             self.opened = None;
             self.span.clear();
-            let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
+            let (file, len) = self.dir.open_pinned(p.id, &p.pin).inspect_err(|error| {
+                // A missing name affects the whole receipt, unlike a failed
+                // frame read. Discard this hint with the request.
+                if matches!(error, Error::Io(e) if e.raw_os_error() == Some(libc::ENOENT)) {
+                    self.missing_pack = Some((p.id, p.pin.as_ref()));
+                }
+            })?;
             if p.slot == 0 {
                 let mut first = [0; 2 * FRAME_BYTES];
                 let paired = matches!(file.read_at(&mut first, 0), Ok(n) if n == first.len());
@@ -448,6 +460,7 @@ impl PackDirectory {
             dir: self,
             opened: None,
             rejected_header: None,
+            missing_pack: None,
             span: Vec::new(),
             span_start: 0,
             span_failed: false,

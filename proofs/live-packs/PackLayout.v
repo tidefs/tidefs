@@ -65,6 +65,25 @@ Qed.
 Theorem fresh_request_rechecks_header pin pack : skip_header None pin pack = false.
 Proof. reflexivity. Qed.
 
+(* An absent name rules out opening any frame from the same receipt for
+   this request. A failed transfer still says nothing about another frame. *)
+Inductive pack_open_result := NameMissing | OtherOpenFailure | Opened.
+Definition remember_missing (key : nat * nat) result :=
+  match result with NameMissing => Some key | _ => None end.
+
+Theorem skip_only_same_missing_pack key result pin pack :
+  skip_header (remember_missing key result) pin pack = true <->
+  key = (pin, pack) /\ result = NameMissing.
+Proof.
+  destruct key as [p id], result; simpl; try (split; intuition discriminate).
+  rewrite andb_true_iff, !Nat.eqb_eq. split.
+  - intros [-> ->]. auto.
+  - intros [H _]. now inversion H.
+Qed.
+
+Theorem fresh_request_reopens_pack pin pack : skip_header None pin pack = false.
+Proof. reflexivity. Qed.
+
 (* The create descriptor holds the inode live. Reopening its name is only
    admissible if the descriptor names that same device and inode. *)
 Definition reopen_exact (held observed : nat * nat) :=
