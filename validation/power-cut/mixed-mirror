@@ -202,6 +202,7 @@ case "$mode" in
             case "$arg" in
                 tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};;
                 tidefs_release_cut=*) export M2_RELEASE_CUT=${arg#*=};;
+                tidefs_release_oversized=1) export M2_RELEASE_OVERSIZED=1;;
             esac
         done
         ;;
@@ -212,6 +213,13 @@ if [ "$mode" = release-live ]; then
     tidefsctl snapshot create "$pool@saved"
     tidefsctl volume create "$pool/victim" --size 8388608
     primary_disk=$disk; primary_client=$client
+    if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
+        tidefsctl volume create "$pool/oversized" --size 16777216
+        attach oversized
+        m2-consumer release-fill-large "$order"
+        $bb timeout 40 tidefsctl vol detach "$pool/oversized"
+        wait "$client"
+    fi
     attach victim
     m2-consumer release-fill "$order"
     $bb timeout 40 tidefsctl vol detach "$pool/victim"
@@ -227,6 +235,9 @@ elif [ "$mode" = release-cold ]; then
     m2-consumer release-snapshot "$order"
     tidefsctl volume list --pool "$pool" >/volumes.log
     ! $bb grep -Fq "$pool/victim" /volumes.log
+    if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
+        ! $bb grep -Fq "$pool/oversized" /volumes.log
+    fi
     echo M2:mixed-release-cold-exact
     if [ "${M2_RELEASE_PRESSURE:-}" = resume ]; then
         /release-cursor refill
