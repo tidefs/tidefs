@@ -164,25 +164,28 @@ leaves old bytes in the earlier chunk and still waits on the candidate.
 With the same gate,
 `extend-mixed-partial` holds the actual predecessor manifest read for one
 partial old chunk plus a sparse extension. Use `serial` on the baseline and
-`overlap` on the candidate. `serial --extents extend-mixed-two-partial`
-adds a second partial old chunk and still waits.
+`overlap` on the candidate. `extend-mixed-two-partial` adds a second
+partial old chunk before a fully supplied short new chunk. Use `serial`
+on the baseline and `overlap` on the candidate.
 `extend-mixed-same-chunk` patches two separated ranges in one old chunk
 before extending the file. With the same gate, use `serial` on the baseline
 and `overlap` on the candidate. Reopen checks the bytes between the patches
 as well as the sparse gap before the extension.
 `extend-mixed-three-patches` uses all four extent slots: three patches in
 one old chunk and one sparse extension. Use `serial` on the baseline and
-`overlap` on the candidate. `extend-mixed-three-split` moves the first patch
-to a different old chunk and must still wait. Both check exact bytes and
-hole placement on reopen.
+`overlap` on the candidate. `extend-mixed-three-split` moves the first
+patch to a different old chunk and uses the paired path. Both check exact
+bytes and hole placement on reopen.
 `extend-mixed-full-before-partial` and `extend-mixed-partial-before-full`
 replace one old chunk in full and patch another before a sparse extension.
 Use `serial` on the baseline and `overlap` on the candidate with the same
-manifest hold. `extend-mixed-two-partial` still takes the guarded path.
+manifest hold.
 `extend-mixed-paired-full` patches two old chunks and supplies one full new
 chunk after an untouched gap. Compare `serial` on the baseline and `overlap`
 on the candidate with `--manifest-gate first`. The `-wide` case adds a fourth
-touched chunk and still waits. Both check exact bytes and holes after reopen.
+touched chunk and still waits. `extend-mixed-paired-prefix-gap` leaves the
+new chunk's prefix unwritten and also waits. Reopen checks exact bytes and
+holes.
 `extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
 extents in one or two new chunks. Use `serial` on the baseline and `overlap`
 on the candidate with the same gate. `extend-mixed-new-wide` touches three

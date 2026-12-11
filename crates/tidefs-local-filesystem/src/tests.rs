@@ -917,8 +917,11 @@ fn detached_aligned_growth_with_two_old_chunks_refuses_stale_image() {
     );
     assert_eq!(range(far + g, [left, right, (far, g)]), Some((0, 2, (3 * g) as u64)));
     assert_eq!(range(far + g, [left, right, (far + 1, g - 1)]), None);
+    assert_eq!(range(far + g / 2, [left, right, (far, g / 2)]), Some((0, 2, (5 * g / 2) as u64)));
+    assert_eq!(range(far + g / 2, [left, right, (far + 1, g / 2 - 1)]), None);
     assert_eq!(range(far + 2 * g, [left, right, (far, 2 * g)]), None);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, right, (far, g)]);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, right, (far, g / 2)]);
 }
 
 #[test]
