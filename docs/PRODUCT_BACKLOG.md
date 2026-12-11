@@ -989,6 +989,8 @@ The tested code and fixture are unchanged in the landing series ending at
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
+The [combined `de543e41` install](#installed-four-carriers-refill-and-mirror-rebuild)
+passed selected recovery checks in all four modes. Near-full refill still failed.
 The [installed `ef076eef` comparison](#four-carriers-on-the-shipped-chunk-framing-build)
 links one build's recovery checks and remaining blockers across all four modes.
 A [later exact install](#verified-fuse-drain-and-standalone-ublk-on-ed9dc5b4)
@@ -1120,6 +1122,39 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Local block volume | [Combined read-only and deferred retirement checks on `bad2b54e`](#installed-local-quota-readonly-and-release). Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only standalone attach leaves both members unchanged](#read-only-standalone-ublk-preserves-both-mirror-members). [Invalid queues leave Pool ownership unchanged](#invalid-named-ublk-queues-leave-pool-ownership-unchanged). [A removed queue mismatch allows mounted Pool export](#refusing-a-kernel-queue-mismatch-no-longer-blocks-mounted-pool-export) and [fresh standalone release for FUSE import](#fresh-standalone-queue-refusal-releases-the-pool-for-fuse-import). [An exiting owner leaves the successor reachable](#old-local-owners-leave-the-successors-control-endpoint-intact). [Failed export restores a short-written label](#failed-local-export-restores-an-attempted-label-copy). [An uncertain resize fences mutation and reopens exactly](#recover-an-uncertain-local-volume-resize-on-fuse-and-ublk). [Combined queue refusal and physical reuse on `2fd09178`](#installed-queue-refusal-and-named-volume-space-reuse). [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Installed `ea8bb283`: index growth and checkpoint retry](#installed-index-growth-checkpoint-retry-and-edit-reply-cuts). [Two guest cuts, sustained mirror recovery after readmission, and six quota and signed-S3 checks on `634bdb3d`](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. In a [later nine-arm run](#matched-ublk-mirror-prefix-comparison), the unchanged parent reached 141.688 writes/s and 9.991 ms p95 against OpenZFS at 294.970 writes/s and 5.137 ms. All arms reopened exactly, but the readback trial did not improve either median and did not land. These are separate comparisons on different builds and host loads. |
 | Clustered mounted filesystem | [Repeated minority and warm-reply recovery on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: warm reply withheld on the original connection](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [revised warm-cut fixture](#integrated-recovery-pass-and-open-transport-cases) verified the same connection across three runs on two installed builds; repeat on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
 | Clustered block volume | [Cold 1,024-block RXE repeat on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: two cold RXE runs and interrupted promoted-voter rebuild](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat sustained I/O and leader/route-loss tests on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) reproduced a cold RXE `EIO` after all voters restarted. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+
+### Installed four carriers, refill, and mirror rebuild
+
+The default Nix install from `tidefs/tidefs@de543e4163bbaee8ac01a181c3cd6387edd24e75`
+matched all six delivered executables byte for byte. The Linux `7.0.0-44-generic`
+KVM checks used the installed operator CLI:
+
+| Journey | Observed result |
+| --- | --- |
+| Local FUSE and named ublk | An administratively offline mirror member left synchronized file and block reads exact. A final joined-root barrier error returned `EIO`, latched `ReopenRequired`, and refused writes, flushes and readmission. A fresh guest recovered acknowledged data and later readmitted the member. Clean and faulted standalone ublk flush also reopened exactly. |
+| Clustered FUSE | One of three voters refused reads, writes and both syncs. After the cut, all three original members verified the committed overwrite and exact grant handback. |
+| Clustered ublk (KVM software RXE) | A retired source refused cold I/O; the sink drained and returned its grant before writer takeover. In the minority run the same direct reader refused warm and cold reads, then recovered and drained before handoff. |
+| Near-full local FUSE | On a 256 MiB member, Strict and Writeback each reached 257,687,552 bytes and 61 complete files on pass one. After successful truncation, pass two stopped at 3,145,728 bytes with no complete file. |
+
+Using the current `pool import` command, both missing-mirror rebuild fixtures
+recovered exact live and snapshot data. The owner was killed before the first
+candidate write or after the 16th candidate `fsync`; the read-only successor
+refused the wrong target without changing either image. Retry preserved the
+missing GUID, passed scrub and reopened exactly under a fresh writable owner.
+These were owner process cuts, not guest or physical power loss. The separate
+repair fixture stopped before reaching its cut: no scrub worker started and
+`repair` reported `no-repair-needed`, but one member's raw hash changed during
+measurement. Session four is checking the writer before classifying this result.
+
+This install does not qualify sustained performance or physical failure domains.
+The allocator owners are still checking paired refill on the same workload.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `97e9c07552a0d3695f0a7cecdef1d27add6b56663b926524114820254ad212c4` |
+| Package and executable manifest log | `5102a783dffcacad3e77ee794b3d4ec997271568e60e6a09a06c1f84ef07ae3f` |
+| Carrier and refill log | `741176f80e8068b5e562e343d42bf46d5aeb2bdef92fa7f26f8b04a9abc7342f` |
+| Rebuild and separated repair diagnosis | `75f0784a1ff382fba14dd1aa589d78fa3c7456a91e1219e5f3b6def61814d450` |
 
 ### Installed local block and FUSE cuts
 
@@ -19213,6 +19248,8 @@ a full-tree pass, or a power-loss check.
 A separate run of the same installed binary recorded 4,864 `FUSE_FLUSH`
 requests from tar totaling 15.338 s during 23.596 s of extraction. Writes
 totaled 3.622 s; creates and setattrs separately took less than 0.6 s each.
+The tar flushes contained 12.181 s in 9,660 successful `fdatasync` calls
+on two owner descriptors, measured on the thread replying to each request.
 The request times are not CPU time. Session eight owns healthy FUSE close
 batching; session four will repeat the installed comparison when that change
 lands. The full-tree run remains gated.
@@ -19220,6 +19257,7 @@ lands. The full-tree run remains gated.
 CLI SHA-256: `598cb0c60e44aef64c5c878afb025ee229e3ac21845742a49b2a5b5798d74d9c`.
 Series and trace summary SHA-256: `d31ab2d0944a8a596dd09e53151b23dbb933ecede01a9b4fd03b067fd3898f7a` and
 `41a4bb2896793757ab6b2444b1200a054b2e7fb9352c23550cafa5f4d1f11653`.
+Same-thread sync attribution SHA-256: `26f579b543efdc798e79489bf2809e84193d2ec88e6e64e8c4f6f7ef4df0a7c1`.
 
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE

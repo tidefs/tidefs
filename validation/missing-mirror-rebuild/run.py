@@ -54,7 +54,7 @@ def mount(phase, paths, *flags):
                          TIDEFS_TEST_CUT_READY=str(row/'cut.ready'),
                          TIDEFS_TEST_CUT_CANDIDATE=str(replacement))
     with log.open('xb') as f:
-        owner = sp.Popen([cli,'pool','mount',pool,mnt,*flags,'--devices',*paths],
+        owner = sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',mnt,*flags,'--devices',*paths],
                          stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=mount_env)
     stop = time.monotonic() + 15
     while not os.path.ismount(mnt) and owner.poll() is None and time.monotonic() < stop:
