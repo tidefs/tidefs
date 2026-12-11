@@ -296,7 +296,7 @@ mod selected_partial_reply_tests;
 fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
     // Reject superseded development media before interpreting descriptors.
     let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:span-inventory-and-receipt-selection");
+    hash.update(b"tidefs:raw-member:span-inventory-and-receipt-witness");
     hash.update(bytes);
     hash.finalize()
 }
@@ -1150,6 +1150,7 @@ pub struct LocalObjectStore {
     pool_bound_block_member: bool,
     raw_span: Option<raw_span::Active>,
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
+    prepared_receipt_activation: Option<raw_receipt_selection::PreparedActivation>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_read_generation: Arc<AtomicU64>,
@@ -3259,6 +3260,7 @@ impl LocalObjectStore {
             pool_bound_block_member: expected_identity.is_some(),
             raw_span: expected_identity.map(|_| active),
             raw_receipt_selection: Some(receipt_selection),
+            prepared_receipt_activation: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -3628,6 +3630,7 @@ impl LocalObjectStore {
             pool_bound_block_member: false,
             raw_span: None,
             raw_receipt_selection: None,
+            prepared_receipt_activation: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -8391,6 +8394,36 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// Name the exact staged receipt in its disjoint sector before the
+    /// bounded prepare barrier. The new sector cannot select over either
+    /// live copy. A matching token survives only successful prepare I/O.
+    pub(crate) fn sync_raw_checkpoint_with_receipt_witness(
+        &mut self, birth: u64, payload: &[u8],
+    ) -> Result<()> {
+        let result = (|| {
+            self.ensure_writable("prepare raw canonical receipt witness")?;
+            self.ensure_pool_raw_mutation_allowed()?;
+            let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
+                .filter(|_| self.prepared_receipt_activation.is_none())
+                .ok_or(StoreError::InvalidOptions {
+                    reason: "receipt witness requires a settled predecessor",
+                })?;
+            let parent = selection.receipt().map_or(0, |previous| previous.sequence);
+            let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
+            let activation = raw_receipt_selection::PreparedActivation::write_witness(
+                selection, &self.current_file, &self.root, Some(expected),
+            )?;
+            self.sync_raw_checkpoint_prepare()?;
+            activation.verify_witness(&self.current_file, &self.root)?;
+            self.prepared_receipt_activation = Some(activation);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        result
+    }
+
     pub(crate) fn sync_raw_checkpoint_prepare(&mut self) -> Result<()> {
         let prepared_tail = self.current_offset;
         self.sync_prepublication_batch()?;
@@ -8911,7 +8944,11 @@ impl LocalObjectStore {
         birth: Option<raw_receipt_selection::ReceiptBirth>,
     ) -> Result<()> {
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
-        if let Err(error) = selection.activate(&self.current_file, &self.root, birth) {
+        let result = match self.prepared_receipt_activation.take() {
+            Some(activation) => selection.activate_prepared(&self.current_file, &self.root, birth, activation),
+            None => selection.activate(&self.current_file, &self.root, birth),
+        };
+        if let Err(error) = result {
             self.fence_raw_checkpoint_predecessor();
             return Err(error);
         }
