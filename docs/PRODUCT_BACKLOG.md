@@ -22624,8 +22624,24 @@ was still 199,885 bytes short of a full replacement plus the existing reserve.
 The [byte-conservation model](../proofs/local-root/MountedFreeByteConservation.v)
 checks the bound, not the Rust allocator. Both first writes recovered exactly
 on writable and read-only mounts after owner loss; sustained refill remains
-unverified. Trace the reserve and mandatory publication costs from the first
-fill onward before trying another relocation or changing admission.
+unverified.
+
+The final publication of the first fill used 535,321 serial bytes in both
+profiles. Of 141 staged filesystem objects, the 62 immutable extent maps
+accounted for 357,332 framed bytes; the inline manifest accounted for 96,453.
+The ordinary publisher could use the reserve after Data admission ran out.
+The next truncate and reclaim added 195,698 serial bytes before the first
+replacement. The [group closure model](../proofs/local-root/MountedGroupClosureBudget.v)
+checks the accounting required to retain the reserve across one closure;
+it does not prove that the writer prices that closure.
+
+Withholding another 768 KiB during only the first fill did not fix the
+second copy: 11 files remained short under that diagnostic, compared with
+17 without the hold, and fewer total bytes were copied. Do not raise the
+reserve for this workload. Price each live group's content and mandatory
+publication separately against the space it can use, including extent-map
+and manifest framing. Preserve existing receipts, sparse extent semantics,
+and recovery ordering.
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
