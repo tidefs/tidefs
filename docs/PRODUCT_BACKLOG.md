@@ -23135,6 +23135,29 @@ shorter than on copy one. Keep this trial off `master`. A mounted claim
 needs separately funded body placement and ordered publication before it
 acknowledges bytes. Keep exact inode, ACL and xattr checks on the copy gate.
 
+**Not shipped — reconstruct inventory rows from retained record headers.**
+The private `53b8ddf6d` trial stores each retained address and row flags,
+plus a digest of the complete ordered inventory rows. The reader fills in
+the other fields from exact headers, verifies the digest, then applies the
+ordinary inventory checks. On a 256 MiB member this changes the row from
+57 to five bytes plus a shared 32-byte digest. It does not change the
+recovery reserve, retained frames, or the mounted write path.
+
+On fresh 256 MiB Linux loop members, Strict and Writeback both wrote
+257,687,552 bytes and 61 complete files on copy one. Both wrote 3,276,800
+bytes and no complete file on copy two: one more 128 KiB write than the
+earlier stock runs, not a same-revision comparison. Both still reported
+72 `ENOSPC` errors without `EIO` and stopped before the cold recovery
+check. Rocq checked logical row reconstruction conditional on digest
+binding; it did not check Rust, selector recovery, or device I/O. Do not
+ship the format: it buys one write on this gate and adds a header read
+per retained row when reconstructing the checkpoint. Work on bounded
+allocation and mapping updates that retire the predecessor through the
+same Pool publication, not another encoding of the same retained set.
+Private patch and carrier logs: `linux-header-inventory.tar.gz` in the
+December 11 raw-release handoff, SHA-256
+`8637eed77ec3bf465f9168ba15d551a833f26b756ba387ce9f54c1b5ebe1e5fd`.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
