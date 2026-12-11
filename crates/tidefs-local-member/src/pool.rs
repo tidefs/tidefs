@@ -964,7 +964,7 @@ impl PendingTakeover {
                 intent: Some(batch),
                 edit_source: None,
             };
-            owner.fold_intents()?;
+            owner.checkpoint_intents()?;
             let (stamp, roots) = owner.member.head.ok_or(Error::NoPublishedRoot)?;
             let after = owner.member.reader().retained_roots(generation.get())?;
             after.check_takeover(&scanned, RecoveredRoot { stamp, roots })?;
@@ -1632,7 +1632,7 @@ impl LocalPool {
             if self.member.can_batch(frames) {
                 match reserve(self, frames as u64, edit.retained.take()) {
                     Ok(()) => {
-                        if let Err(error) = self.verify_live_intent_fold(&prior) {
+                        if let Err(error) = prior.confirm_held(self.member.reader()) {
                             self.intent = Some(prior);
                             self.member.fence();
                             return Err(error);
@@ -1651,9 +1651,8 @@ impl LocalPool {
             }
             self.intent = Some(prior);
         }
-        // A Join proves staging, not source authority. The plain replayable
-        // profile can reuse the parsed graph, but only after reading all of
-        // its exact named sectors again. Other profiles still walk the graph.
+        // A Join proves staging, not source authority. Replayable volume
+        // edits verify the retained sources before reserving any new frames.
         let mut edit = if self.format() == crate::MemberFormat::Replayable {
             self.checkpoint_intents()?;
             let generation = self.revision()?;
@@ -1695,8 +1694,9 @@ impl LocalPool {
     fn edit_source(&mut self) -> Result<(Catalog, Arc<Retained>), Error> {
         let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
         let reader = self.member.reader();
+        let held = RecoveredRoot { stamp, roots };
         let scan = reader.retained_roots(stamp.generation.get())?;
-        scan.held_tip(RecoveredRoot { stamp, roots })?;
+        include!("volume_edit_source.inc")?;
         if !crate::root::may_rotate(stamp.generation, &scan.pairs) {
             return Err(Error::AmbiguousRoots);
         }
@@ -1762,25 +1762,7 @@ impl LocalPool {
         result.inspect_err(|_| self.member.fence())
     }
 
-    fn verify_live_intent_fold(&self, batch: &volume_intent::Batch) -> Result<(), Error> {
-        self.member.require_writer()?;
-        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
-        let reader = self.member.reader();
-        let scan = reader.retained_roots(stamp.generation.get())?;
-        include!("live_intent_fold.inc")
-    }
-
     fn checkpoint_intents(&mut self) -> Result<(), Error> {
-        if let Some(batch) = &self.intent {
-            self.verify_live_intent_fold(batch)
-                .inspect_err(|_| self.member.fence())?;
-        }
-        self.fold_intents()
-    }
-
-    // Live callers confirm both sources first. Cold import already scanned
-    // the stable prefix and recovered the retained redo under the same lock.
-    fn fold_intents(&mut self) -> Result<(), Error> {
         self.member.require_writer()?;
         let Some(batch) = self.intent.take() else {
             return Ok(());
@@ -1790,6 +1772,11 @@ impl LocalPool {
                 self.intent_edit(batch.dataset, batch.updates())?;
             if self.member.head.map(|h| h.0) != Some(batch.base) || !self.member.can_batch(frames) {
                 return Err(Error::InvalidVolumeIntent);
+            }
+            // A live edit checked the chain above. Cold takeover already
+            // recovered the redo and checked the prefix under the same lock.
+            if !self.member.reader().replay_frames {
+                batch.confirm_held(self.member.reader())?;
             }
             let mark = edit.retained.take().ok_or(Error::InvalidVolumeIntent)?;
             // The live owner already reserved this checkpoint. Cold recovery
@@ -1864,7 +1851,7 @@ impl LocalPool {
                 .as_ref()
                 .filter(|b| b.writes.len() == volume_intent::LIMIT)
             {
-                if let Err(error) = self.verify_live_intent_fold(full) {
+                if let Err(error) = full.confirm_held(self.member.reader()) {
                     self.intent = prior;
                     self.member.fence();
                     return Err(error);

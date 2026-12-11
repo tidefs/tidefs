@@ -70,6 +70,18 @@ Theorem failed_live_fold_does_not_publish {E R} chain intent publish (e:E) :
  (chain = inl e \/ chain = inr tt /\ intent tt = inl e) ->
  @live_fold E R chain intent publish = inl e.
 Proof. unfold live_fold,live_fold_with; intros [->|[-> ->]]; reflexivity. Qed.
+(* Cold import has already recovered the redo and scanned the prefix.
+   A live edit checks the exact held chain on the scan used for its graph. *)
+Definition volume_source_with {A B:Type} (choose:A->B->B->B) cold tip chain :=
+ choose cold tip chain.
+Definition volume_source := volume_source_with (fun (cold tip chain:bool) =>
+ if cold then tip else chain).
+Theorem live_volume_source_needs_chain tip chain :
+ volume_source false tip chain = true <-> chain = true.
+Proof. reflexivity. Qed.
+Theorem cold_volume_source_uses_recovered_tip tip chain :
+ volume_source true tip chain = true <-> tip = true.
+Proof. reflexivity. Qed.
 (* The caller has exclusive custody and no in-flight or uncertain work.
    Only a plain local software volume may reuse its already stable writes. *)
 Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=
@@ -88,8 +100,9 @@ Definition sync_code := "if " ++ needs_sync_with (fun a b=>a++" || "++b)
 Definition redo_bodies_code := redo_bodies_with
  (fun check retained=>retained++".iter().try_for_each(|copy| "++check++"(copy))")
  "confirm" "self.kept".
-Definition live_intent_fold_code := "{ " ++ live_fold_with (fun before after=>before++"?; "++after)
- "scan.held_chain(reader, RecoveredRoot { stamp, roots })" "batch.confirm_held(reader)" ++ " }".
+Definition volume_source_code := volume_source_with
+ (fun cold tip chain=>"if "++cold++" { "++tip++" } else { "++chain++" }")
+ "reader.replay_frames" "scan.held_tip(held)" "scan.held_chain(reader, held)".
 Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
  (fun k=>"self.settle_held(volume)?; "++k tt)
  (fun _ k=>"let view = self.checked_pool_view(|scan, held| scan.held_chain(self.reader(), held))?; "++k "view")
@@ -100,5 +113,5 @@ Redirect "held-needs-sync" Eval vm_compute in sync_code.
 Redirect "held-priors" Eval vm_compute in prior_code.
 Redirect "held-tip" Eval vm_compute in tip_code.
 Redirect "held-redo-bodies" Eval vm_compute in redo_bodies_code.
-Redirect "live-intent-fold" Eval vm_compute in live_intent_fold_code.
+Redirect "volume-edit-source" Eval vm_compute in volume_source_code.
 Redirect "joined-barrier" Eval vm_compute in barrier.
