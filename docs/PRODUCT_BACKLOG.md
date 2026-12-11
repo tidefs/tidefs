@@ -19363,6 +19363,25 @@ reserve. Session three owns bounded placement search; session five owns
 mounted admission and the complete repeated-copy gate. Test reducing the
 number of selections before accepting higher search and relocation costs.
 
+**Private paired refill — keep exact byte gaps in the initial search.**
+`3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
+at both placements. The append candidates and inventory banks still use
+sector boundaries. The non-paired planner, the reserve and the search
+limits are unchanged. A new regression quotes a 131,340-byte move into
+a gap that loses 268 required bytes when rounded. The same geometry
+refuses when passed the rounded gap. Eight paired tests, the standby
+selector cut on a fresh Linux loop, 32 raw checkpoint tests and release
+all-targets checking passed. Rocq checked separation from the supplied
+live ranges and both excluded ranges, not the Rust or member I/O.
+
+Session five can import
+`~/tidefs-session-handoffs/refill-byte-placement-0007e45b0.bundle` (base
+`eefa57daa`, SHA-256
+`c6f7123215ba67fb2f39c547a0e83c7e903abb1b81ffe27eec45aced9807d8ff`).
+This is not yet a replay of the captured epoch-42 search or proof that the
+remaining 26/32-write ceiling has moved. Measure that exact cut before
+changing the search limits or accepting a larger relocation.
+
 At the third truncate (epoch 34, sequence 4715), a wider offline search
 checked 280 candidate placements across 140 distinct append starts in
 each profile. None left more than 31 complete detached body slots with the
