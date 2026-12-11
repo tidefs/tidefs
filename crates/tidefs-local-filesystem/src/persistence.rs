@@ -633,8 +633,8 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         && expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
         && mounted_reclaim_queue.is_some()
-        && crate::checkpoint_retirement_enabled(runtime.pool())
-        && runtime.can_protect_ordinary_root();
+        && crate::canonical_reclaim_evidence_enabled(runtime.pool())
+        && runtime.can_protect_coupled_raw_root();
     if protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),

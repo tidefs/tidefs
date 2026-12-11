@@ -1730,7 +1730,7 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
-        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
+        if !self.can_protect_coupled_raw_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
             || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
@@ -1745,13 +1745,14 @@ impl PoolRuntime {
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
         let protected = self.held_administrative_payload_bytes()?;
-        if !self.pool.can_append_combined_filesystem_checkpoint(&entries, len, protected)? {
+        let mirror = self.pool.has_complete_raw_protection_mirror();
+        if !mirror && !self.pool.can_append_combined_filesystem_checkpoint(&entries, len, protected)? {
             return Ok(false);
         }
-        // The filesystem quote funds these exact dependencies and the
-        // checkpoint without spending any held Data credit. Keep this owner
-        // through shared preparation; a clean refusal still uses the
-        // protected publisher, and an attempted write must never fall back.
+        // The shared mirror prepare already quotes both complete copies,
+        // including their handoff and held Data credit. A clean refusal
+        // returns to the filesystem's existing split path on mirrors.
+        // Neither roster may retry after attempting the shared append.
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
             &entries, len, protected, false, &mut started, &mut || {}, |frontiers| {
@@ -1763,6 +1764,7 @@ impl PoolRuntime {
                 self.finish_root_publication(next, len, true)?;
                 return Ok(true);
             }
+            Ok(false) if mirror => return Ok(false),
             Ok(false) => {}
             Err(error) if started => {
                 self.publication_requires_reopen = true;
