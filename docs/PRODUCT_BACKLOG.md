@@ -25540,6 +25540,12 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — session six, replayable ublk edit payloads.** Reuse the exact
+payload from this edit's successful retained read where edit construction
+currently reads the same frame again. Never reuse a previous edit's
+observation, infer payload from a gap, or change the corruption fence,
+intent barriers, cold replay, or ordinary named Pool behavior.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
