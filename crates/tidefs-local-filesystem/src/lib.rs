@@ -11369,19 +11369,15 @@ impl PoolDatasetOwner {
             return None;
         }
         let buffer = self.filesystem.write_buffers.get(&inode)?;
-        // Sparse new files can need zero fill. An aligned replacement or
-        // extension prepares only the captured range.
-        let bytes = if base.size == 0 && buffer.can_pin_write_extents(record.size) {
-            record.size
-        } else if base.size != 0 && buffer.has_bounded_extents() {
-            detached_replacement_bytes(
-                grain, base.size, record.size,
-                buffer.segments().map(|(start, bytes)| (start, bytes.len())),
-            ).or_else(|| Self::detached_predecessor_range(base.size, record.size, buffer)
-                .map(|(_, _, bytes)| bytes))?
-        } else {
+        if !buffer.has_bounded_extents() {
             return None;
-        };
+        }
+        // The encoder jumps over whole holes, even when there is no predecessor.
+        let bytes = detached_replacement_bytes(
+            grain, base.size, record.size,
+            buffer.segments().map(|(start, bytes)| (start, bytes.len())),
+        ).or_else(|| Self::detached_predecessor_range(base.size, record.size, buffer)
+            .map(|(_, _, bytes)| bytes))?;
         (bytes < PREPARATION_LIMIT).then_some(bytes)
     }
 

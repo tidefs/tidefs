@@ -632,6 +632,11 @@ fn detached_partial_new_chunk_is_charged_once() {
     let extents = [(first, len), (second, len)];
     assert_eq!(detached_replacement_bytes(grain, chunk, chunk + eof, extents.map(|(start, len)| (chunk + start, len))), Some(eof));
     assert_eq!(detached_replacement_bytes(grain, chunk, chunk, extents), None);
+    let remote = 64 * chunk;
+    assert_eq!(detached_replacement_bytes(grain, 0, remote + eof,
+        [(first, len), (remote + second, len)]), Some(chunk + eof));
+    assert_eq!(detached_replacement_bytes(grain, 0, remote + eof + 1,
+        [(first, len), (remote + second, len)]), None); // The patches don't reach the new EOF.
 }
 
 #[test]

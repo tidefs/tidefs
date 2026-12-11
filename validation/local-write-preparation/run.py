@@ -68,7 +68,8 @@ EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
 DISJOINT_OVERWRITES = ("overwrite-disjoint", "overwrite-disjoint-unaligned")
-OVERWRITES = (*MANIFEST_OVERWRITES, "regrow-from-zero", "overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
+REGROWTH = ("regrow-from-zero", "regrow-sparse-from-zero", "regrow-sparse-over-limit")
+OVERWRITES = (*MANIFEST_OVERWRITES, *REGROWTH, "overwrite", "overwrite-partial", "overwrite-zero", "overwrite-chunk",
               "overwrite-chunk-zero", "overwrite-hole-zero", *LARGE_OVERWRITES, *TAIL_OVERWRITES,
               *INTERIOR_OVERWRITES, *INTERIOR_HOLES)
 NEW_FILES = {"child": CHILD, "root-new": NEW_ROOT, "extra-new": EXTRA, "later-new": LATER,
@@ -80,6 +81,10 @@ def ranges(shape):
 
 
 def overwrite(shape):
+    if shape == "regrow-sparse-from-zero":
+        return [(16 << 10, CHILD[:32 << 10]), (8208 << 10, CHILD[96 << 10:128 << 10])]
+    if shape == "regrow-sparse-over-limit":
+        return [(8192 << 10, LARGE_OVERWRITE[:512 << 10])]
     if shape in ("overwrite-crossing-with-patches", "overwrite-crossing-with-third"):
         first = (16 if shape.endswith("third") else 144) << 10
         return [(first, CHILD[:16 << 10]), (240 << 10, CHILD[240 << 10:272 << 10]),
@@ -432,7 +437,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 else:
                     child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
-                if shape == "regrow-from-zero":
+                if shape in REGROWTH:
                     with child_path.open("r+b", buffering=0) as f:
                         f.truncate(0)
                         os.fsync(f.fileno())
@@ -628,9 +633,17 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
             elif shape in OVERWRITES:
                 expected = bytearray(previous)
                 for start, data in overwrite(shape):
+                    if start > len(expected):
+                        expected.extend(bytes(start - len(expected)))
                     expected[start:start + len(data)] = data
                 with child_path.open("rb", buffering=0) as f:
                     assert f.read() == expected
+                    if shape == "regrow-sparse-from-zero":
+                        assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 128 << 10
+                        assert os.lseek(f.fileno(), 128 << 10, os.SEEK_DATA) == 8192 << 10
+                    if shape == "regrow-sparse-over-limit":
+                        assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 0
+                        assert os.lseek(f.fileno(), 0, os.SEEK_DATA) == 8192 << 10
                     if shape in ("overwrite-zero", "overwrite-chunk-zero"):
                         assert os.lseek(f.fileno(), start, os.SEEK_DATA) == start
                     if shape in (*DISJOINT_OVERWRITES, "overwrite-hole-zero", "overwrite-interior-hole-zero",
@@ -719,7 +732,7 @@ if __name__ == "__main__":
                 parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
-                "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
+                "overwrite-chunk", "overwrite-disjoint", *REGROWTH,
                 *APPENDS, *SHORT_TAIL_GROWTH, "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")

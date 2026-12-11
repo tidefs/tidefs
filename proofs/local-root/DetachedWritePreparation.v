@@ -264,18 +264,19 @@ Proof.
   intro H. apply Nat.eqb_neq in H. now rewrite H.
 Qed.
 
-(* Charge the whole logical image for a sparse new file. A replacement
-   already has a predecessor; only the captured dirty extent is prepared. *)
-Definition file_preparation_charge (empty_base : bool) (size dirty : nat) :=
-  if empty_base then size else dirty.
+(* Preparation charges touched chunk windows, not the file's logical span.
+   A sparse write into an empty base uses the same accounting as growth. *)
+Definition file_preparation_charge (windows : list (nat * nat)) :=
+  fold_right (fun '(start, stop) total => stop - start + total) 0 windows.
 
-Theorem aligned_overwrite_credit_ignores_predecessor_length size dirty limit :
-  dirty < limit -> file_preparation_charge false size dirty < limit.
-Proof. exact (fun H => H). Qed.
+Theorem sparse_empty_base_credit_ignores_leading_hole start stop gap :
+  file_preparation_charge ((start + gap, stop + gap) :: nil) =
+  file_preparation_charge ((start, stop) :: nil).
+Proof. simpl; lia. Qed.
 
-Theorem whole_large_file_exceeds_preparation_credit empty size limit :
-  limit <= size -> limit <= file_preparation_charge empty size size.
-Proof. destruct empty; exact (fun H => H). Qed.
+Theorem whole_large_file_exceeds_preparation_credit size limit :
+  limit <= size -> limit <= file_preparation_charge ((0, size) :: nil).
+Proof. simpl; lia. Qed.
 
 Definition merge_aligned_chunks {Ref : Type} (ready : list (nat * Ref)) (prior : nat -> Ref) :=
   fold_right (fun row rest => merge_chunk (fst row) (snd row) rest) prior ready.
