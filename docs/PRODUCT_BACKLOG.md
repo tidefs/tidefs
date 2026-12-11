@@ -12579,6 +12579,12 @@ This was a same-host isolation test with a disposable key. An official
 publisher key, independent operator, and exact final release evidence
 (including the guest, clustered and physical board paths) remain open.
 
+**Taken — release integration (b851), native VFS graph verification attribution.**
+Time the predecessor, predicted and fresh post-publication namespace
+inspections on the installed overwrite workload. Distinguish exact-input
+digest memo hits from hashing and retain all three barriers. Diagnostic
+module only; do not change the block or ordinary FUSE paths.
+
 ### M3/M7: do not coalesce the five native VFS staging writes
 
 The candidate on `tidefs/tidefs@62776b78d` built the same five frames
