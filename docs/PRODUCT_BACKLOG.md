@@ -22084,6 +22084,14 @@ signed publication against a successor that also leaves a separate following
 inventory and append. Run the pinned `generic/077` only as the final real-mount
 qualification, not as a substitute for these missing checks.
 
+**Taken — session three, fresh raw body write cost.** Attribute the
+first-copy gap in the 104 MiB comparison to the Store's ordinary and
+private detached body paths. Compare the number of transfers and
+barriers and, if transfers dominate, combine only adjacent frames
+under the same existing publication barrier. Preserve dependency
+selection, post-barrier verification, and mounted admission. This is
+not session four's clone path or session six's ublk flush work.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
