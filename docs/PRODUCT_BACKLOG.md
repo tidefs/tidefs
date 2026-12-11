@@ -10924,6 +10924,11 @@ The code remains on `experiment/ordered-peer-ram-drained-return` at
 `tidefs/tidefs@dc7b0a637`; these are recovery checks, not performance or
 product qualification for cluster RAM limits.
 
+**Taken — Pool cache delivery:** preserve verified auxiliary packs when
+pure growth of a canonical ublk volume cannot fit its next pack. Test
+with a live sibling and exact project usage. Leave unlink retries and
+S3 retirement policy unchanged.
+
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
 frame again. The receipt binds the fragment, grant and exact staging
