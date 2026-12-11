@@ -1628,11 +1628,28 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
-**Taken — live-packs delivery agent, auxiliary post-link readback retry.**
-Check an `EIO` when rereading a newly linked and synced pack. Follow must
-retain exact retirement custody, never upload the failed candidate, and
-allocate a replacement on the same live ublk attachment after retirement.
-Canonical durability, integrity refusals and layout are unchanged.
+**Follow retries an I/O failure when reading a newly linked pack.**
+After a post-link `EIO` the follow worker leaves that inode in the exact
+retirement queue, discards the incomplete plan and retries with backoff.
+Only confirmed retirement allows it to stage a replacement. A content or
+identity mismatch still stops the copy. Neither the incomplete local view
+nor the failed pack is published to S3.
+
+On Linux `7.0.0-44-generic`, a fault in the first body read after a real
+link and successful directory sync left the original build's pack charged
+to the ext4 project. The fixed build unlinked that exact inode. The open
+pin kept charging its blocks; closing it funded a replacement in the same
+16 KiB quota. Both ublk descriptors and disk sequences stayed unchanged.
+Signed VersityGW stored only the exact replacement. Separate cold attaches
+after owner `SIGKILL` and gateway shutdown verified live and snapshot bytes.
+Eight Linux quota cases and the Rocq live-pack suite passed. No on-disk
+layout, durability barrier, or remote reclamation changed.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, `77c0cd36adf3` | `618f5c153db797490c8df3e3644b4629fb70396d17b3306625e1f5653df36542` |
+| Old carrier | `c28056aa7e9f45dc5fcf1e2afbd3b0736f7392b8dd1890b82b04790679e9ae43` |
+| Integrated carrier | `3bd74ff386cb3c3b7c0f62e836c030f710a948740d26e7ac736990ab415bfa54` |
 
 **The signed auxiliary mirror sends the bytes it verified.**
 Previously curl read the local inode again after the worker verified and
