@@ -2456,6 +2456,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached two-chunk overwrite with one full side (snajpagent):**
+use the bounded FUSE predecessor lease when one of the two touched chunks
+is fully replaced. Preserve guarded fallback and the existing byte limit.
+
 **Detached overwrite across two holes:** bounded FUSE writes spanning two
 holes can verify the predecessor manifest outside the Pool owner. On Linux
 root fsync completed during the held second receipt read, while the matched
