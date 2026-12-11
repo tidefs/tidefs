@@ -13670,6 +13670,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, recover and finish mirrored file reservations after guest loss.**
+Cut the whole VM after the volume fills and both FUSE files sync part of their
+grants. On the same two members, verify the volume and both files and balances,
+spend the remaining grants, then check the completed state after another cut.
+This covers the local FUSE/ublk carriers, not degraded or physical-device loss.
+
 **Spending parent and child file reservations on a healthy mirror.** On two
 96 MiB members, a sibling ublk volume used to sync 71 MiB before refusal.
 Each file then hit `ENOSPC` after just 724,992 bytes of its 8 MiB reservation
