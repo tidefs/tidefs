@@ -29537,6 +29537,11 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** test shared host RAM admission for the
+canonical clustered FUSE directory captures, without changing file reads,
+the quorum barrier, or existing open cookies. Keep runtime experimental
+until the mounted performance gate is met.
+
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
 listing is released when the last handle using it closes. A focused test
