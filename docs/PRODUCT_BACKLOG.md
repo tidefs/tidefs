@@ -12024,6 +12024,13 @@ reclaim fix once it lands. Session three owns reclaim ordering and root
 protection. Keep the existing acknowledged rename and recovery boundary;
 clustered rename, shared close, and OpenZFS are separate lanes.
 
+**Taken — session three, inode authority for mounted file open.**
+Check Linux FUSE reopens of an inode that still has an open descriptor but
+whose last name was removed or replaced. Both file type and `O_TRUNC` must
+use that same inode; the replacement name and inode must remain intact
+through sync and cold reopen. This does not change selecting-truncate
+pricing, named lookup, or rename publication.
+
 ### Raw mirror checkpoint preparation
 
 `7da8e0706` stages the new canonical
