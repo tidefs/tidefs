@@ -383,10 +383,29 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery agent, authoritative stage width on retry.**
-Retry a failed local bank stage with a different pack width at the same
-root. Reuse an exact stage; replace only an owned, proven unreachable
-stage with a different header. Test on the original canonical ublk device.
+**An authoritative bank can retry a different pack width at the same root.**
+The writer compares the requested header with the one it prepared. An
+unchanged request retries the existing stage. A different header can retire
+only this writer's own exact staged inode, with the destination still
+absent and the current retained graph proving that the slot is unused.
+A substitute name is refused. No format or persistence barrier changed.
+
+On Linux `7.0.0-44-generic`, the old owner failed the two-frame retry after
+a one-frame stage hit a post-link `EIO`. The fixed owner rejected a
+substitute stage, then replaced the restored original without another
+foreground publication. It committed the two-frame pack and reused member
+offset 1118208 during 96 more writes on the original ublk descriptor.
+Separate recovery after `SIGKILL` verified exact live and snapshot bytes.
+All 14 authoritative carrier cases, six separate QEMU cuts across single
+and grouped publication, and the Rocq live-pack suite passed. These checks
+do not qualify physical power loss or OpenZFS parity.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, `2259f18ba7bb` | `d857ed0a72505444e7ebde50ac23e0837e7dd6fe227f4e538c496a3d47a60d75` |
+| Old carrier | `89524c7d98cc17a5cd382f75d5a55b5221c625b38b1ca86f19347368c24950ef` |
+| Integrated carrier | `d1a8923d10ecb12978a3c24524fe66ccda60bcac3162cc2d2fe927b005945347` |
+| QEMU cuts | `3eba76566ca6d780ec016102abe7744667728ba7ed75c3929fb8f830e6400b4b` |
 
 **An authoritative stage no longer holds the tier writable after an inspection error.**
 Pin the anonymous inode read-only before linking it. An inspection error
