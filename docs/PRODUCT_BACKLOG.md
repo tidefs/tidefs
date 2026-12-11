@@ -9055,6 +9055,10 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
+**Taken — snajpagent, exact sealed metadata for serial rebake.** Carry
+the physical records for the bounded typed-root batch through selection.
+Keep inherited dependencies and mounted dispatch out of this slice.
+
 **Serial rebake now binds selection to the staged root records.**
 PoolRuntime requires evidence from the same capture and matches both raw
 record identities before its strict reread. A Linux raw singleton still
