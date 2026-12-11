@@ -418,6 +418,55 @@ repeatable writer benefit from pack hits, establish parity, or qualify a
 cache policy change. Log SHA-256:
 `7c64dce14f0b36d8b8645feee550520596597c5d37602229fa624586aac738bd`.
 
+### Attribute time inside the canonical write backend
+
+Run the write phase probe with `bpftrace`, `nm`, and the same unstripped
+CLI on isolated Linux x86-64 QA:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/write-phases.py \
+  /absolute/path/to/tidefsctl \
+  c3de44237d8c9599a7601d85decf45569e3861ca8e605891d5575c978c87828c \
+  /absolute/path/to/new-scratch --cpus 2 4 --trials 3
+```
+
+The probe brackets the server's canonical write backend inside each client
+`pwritev`. It times edit preparation (`begin_edit`), edit publication
+(`publish_volume_edit`), and the rest of the backend separately. It counts
+positioned reads, positioned writes, and syncs on the held member file
+descriptor. It uses raw syscall events for `pwrite64`: the named tracepoint
+missed those calls on the tested kernel. Syscall intervals overlap the
+backend phases and are not additive with them. The probe does not count
+physical device I/O or time the later `fdatasync` internally.
+
+On Linux `7.0.0-44-generic` with `bpftrace` 0.20.2 and TideFS
+`tidefs/tidefs@2e3e437df`, six batches of 128 traced writes had one backend
+call per `pwritev`. An untraced batch ran before and after each traced
+batch on the same attachment. All 2,304 synced writes completed and all
+six writers reopened with the final exact bytes. The packed reader served
+8,050 measured reads, and the runner checked exact frame-hit counts with
+no fallbacks. Guest CPU steal was 0–0.43%.
+
+The table gives medians of batch means in milliseconds per `pwritev`.
+Medians of separate phases need not sum to the median total.
+
+| Packed reader | Client call | In backend | Prepare edit | Publish edit | Member `fsync` within backend |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | 5.81 | 5.74 | 1.38 | 4.25 | 3.94 |
+| Busy | 5.97 | 5.90 | 1.48 | 4.33 | 4.00 |
+
+More than 98% of mean `pwritev` time fell inside the backend in every
+batch, including when measured only over the slowest tenth of calls.
+Every 128-write batch issued 21,250 member reads (88,088,576 bytes),
+1,026 positioned member writes (4,202,496 bytes), and 384 member `fsync`
+calls before returning the writes. The untraced `pwritev` p95 ranged
+from 5.61 to 6.60 ms, compared with 6.23 to 7.25 ms with tracing. This
+locates the write cost but does not show which barriers can be reused,
+establish a peer penalty, or supersede the OpenZFS comparison. No runtime
+behavior changed. Log SHA-256:
+`9a7710ee2f070c1b6abd18d4342b4937d5a92f9d45e560382aa98d809e8348a8`.
+
 ### Share one device between the paced readers
 
 Run the same workload on two disjoint halves of one 512 KiB volume:
