@@ -24543,6 +24543,29 @@ group or changing existing file metadata. Handoff:
 `linux-protected-maintenance-entry.tar.gz`, SHA-256
 `a7fcb3f292d5bacadb9914d1d9a7ca9c76673b306348c8d760d97bfec2b27a2e`.
 
+**Scattered copy staging did not improve mounted refill.** A private patch
+on `f823b30a8` packed whole copied records across disjoint predecessor-free
+gaps, excluding both the successor append window and its inventory. It
+kept the shipped wire format and reserve. The focused placement case and
+39 raw checkpoint tests passed. Rocq checked disjoint placement given
+valid input gaps, not Rust, the device barrier or mounted admission. On
+256 MiB Linux loop members the unchanged six-copy test still stopped at
+3,145,728 bytes and no full file on copy two in both profiles, with 72
+`ENOSPC` errors each. Neither reached cold verification. Do not ship the
+fallback or infer that the tested search excludes all possible placements.
+
+The earlier maintenance-entry trial changed `blob-001` from inode 7 to
+78 in both profiles without changing its mode, owner or ACL. In a separate
+Strict syscall trace, GNU `cp -f` first received `ENOSPC` from `openat`
+with `O_TRUNC`, then successfully unlinked and recreated the file. The
+observed inode change was a client retry, not a relocation of the inode
+identity. The storage failure is that the second truncate could not
+publish before the client retry. The next local repair must account for
+the zero-size namespace and reclaim publication as well as the next
+complete signed write. Keep the runner and reserve unchanged. Handoff:
+`linux-f823-scattered-staging.tar.gz`, SHA-256
+`1c040ddfd4d8b905512541343af291463544f9e23c697f2283cd4a6ee146a70b`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
