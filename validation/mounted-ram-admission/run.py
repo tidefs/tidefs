@@ -361,6 +361,61 @@ def name_budget(cli, scratch):
             'name replies did not charge their retained inode weight', before, positive, both)
 
 
+def expired_name_budget(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-expired-names-', dir=scratch))
+    names = [f'old-{i:02}-' + 'x' * 180 for i in range(32)]
+    new = 'fresh'
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'admitted', b'a'), Pool(cli, work / 'neighbor', b'b')
+        for pool in (a, b):
+            stack.callback(pool.close)
+            pool.seed()
+        a.mount('seed-aliases')
+        for name in [*names, new]:
+            os.link(a.file, a.mnt / name)
+        a.export()
+        policy = configure('one')
+        options = ('--coherency', 'nearline', '--options', 'noatime')
+        a.mount('reserved', *options)
+        b.mount('bypassed', *options)
+
+        def weight(pool, admission):
+            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            assert status['mounted_cache_host_admission'] == admission, status
+            data = status['mounted_inode_cache']
+            assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
+            return data['retained_bytes']
+
+        with ExitStack() as reads:
+            def open_name(path):
+                fd = os.open(path, os.O_PATH)
+                reads.callback(os.close, fd)
+                return os.fstat(fd).st_ino
+
+            inode = open_name(a.file)
+            assert all(open_name(a.mnt / name) == inode for name in names)
+            filled = weight(a, 'reserved')
+            # Do not revisit an old name or drop the open lookup references.
+            # Stay within the five-second attribute TTL; only the 250 ms
+            # positive cache TTL should have elapsed.
+            time.sleep(0.35)
+            assert open_name(a.mnt / new) == inode
+            after = weight(a, 'reserved')
+            assert_locked(policy / 'slot-0', True)
+            b.read(reads, 'bypassed')
+            assert weight(b, 'bypassed') == 0
+            assert (a.mnt / new).read_bytes() == a.payload
+        a.export()
+        assert_locked(policy / 'slot-0', False)
+        b.export()
+        for pool, path in [(a, new), (b, b.file.name)]:
+            pool.mount('reopen', '--read-only')
+            assert (pool.mnt / path).read_bytes() == pool.payload
+            pool.export()
+    print(json.dumps(dict(name_filled=filled, after_unrelated_fill=after)), flush=True)
+    assert filled - after > 4096, ('expired positive names still charged after an unrelated fill', filled, after)
+
+
 def retained_datasets(pool, category, limit):
     # Retry only a typed refusal from a concurrent owner turn.
     for _ in range(40):
@@ -640,7 +695,7 @@ def sibling_inode_budget(cli, scratch):
 
 
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
-         sibling_inodes=False, pool_payload=False, refused_refill=False):
+         sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False):
     require_private_runtime()
     if pool_payload or refused_refill:
         pool_payload_budget(cli, scratch, refused_refill)
@@ -653,6 +708,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         return
     if names:
         name_budget(cli, scratch)
+        return
+    if expired_names:
+        expired_name_budget(cli, scratch)
         return
     if attributes:
         attribute_budget(cli, scratch)
@@ -822,6 +880,8 @@ if __name__ == '__main__':
                       help='verify that expiring attribute replies releases their inode weight')
     mode.add_argument('--names', action='store_true',
                       help='verify positive and negative name accounting, bypass, and rename')
+    mode.add_argument('--expired-names', action='store_true',
+                      help='release expired positive name charges on an unrelated fill')
     mode.add_argument('--siblings', action='store_true',
                       help='verify payload isolation across two datasets in one live Pool')
     mode.add_argument('--sibling-inodes', action='store_true',
@@ -833,4 +893,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
-         args.pool_payload, args.refused_refill)
+         args.pool_payload, args.refused_refill, args.expired_names)

@@ -99,6 +99,15 @@ that the denied mount retains no charged inode state, a rename over a
 negative lookup leaves an open file readable, and the renamed file
 remains readable after export and reopen.
 
+Add `--expired-names` to check that a fresh lookup returns the charge
+for expired positive names without looking up those names again. The
+test keeps the original lookup references open, checks a neighboring
+mount that has no slot, and verifies both mounts after export and reopen.
+On Linux `7.0.0-44-generic`, the old build charged 19,886 bytes before
+the fresh lookup and 20,120 after it. With `tidefs/tidefs@921b93f6f`,
+the charge went from 19,886 to 746 bytes. This measures the daemon's
+inode allowance, not process RSS or latency.
+
 Add `--siblings` to test the payload limit in one live Pool owner. The
 runner warms a file in a child dataset, then reads 170 files of 96 KiB
 and one file of 80 KiB in the root dataset. The changed charge shows
