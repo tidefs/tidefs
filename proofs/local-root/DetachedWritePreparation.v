@@ -1035,3 +1035,12 @@ Proof.
   now rewrite (proj2 (Nat.leb_gt _ _) Before),
     (proj2 (Nat.ltb_ge _ _) Past), andb_false_r.
 Qed.
+
+(* A contiguous overwrite needs authenticated old bytes at the two ends,
+   but never for any byte in the fully supplied middle chunk. *)
+Theorem contiguous_overwrite_middle_needs_no_seed
+    i middle_start middle_end old patch start len :
+  start <= middle_start -> middle_end <= start + len ->
+  middle_start <= i < middle_end ->
+  partial_chunk_byte old patch start len i = patch (i - start).
+Proof. exact (fully_covered_side_uses_only_patch old patch start len middle_start middle_end i). Qed.

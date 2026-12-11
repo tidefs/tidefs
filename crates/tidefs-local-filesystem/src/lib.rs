@@ -11428,10 +11428,8 @@ impl PoolDatasetOwner {
                 .or_else(|| aligned_growth_with_old_patch(grain, eof, next, extents()))
                 .map(|(index, bytes)| (index, None, bytes));
         }
-        let grain_bytes = u64::from(grain);
-        let charge = |index: u64| (next - index * grain_bytes).min(grain_bytes);
-        if let Some((left, right)) = partial_chunk_pair(grain, eof, next, extents()) {
-            return Some((left, Some(right), charge(left) + charge(right)));
+        if let Some((left, right, charge)) = partial_chunk_pair(grain, eof, next, extents()) {
+            return Some((left, Some(right), charge));
         }
         partial_existing_chunk(grain, eof, next, extents())
             .map(|(index, bytes)| (index, None, bytes))

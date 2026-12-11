@@ -3136,7 +3136,15 @@ impl PreparedFileChunks {
             predecessors: None,
             retained_manifest: None,
         };
+        let middle = left.index() + 1;
         let Some(left) = prepared.push_partial_chunk(record, left, extents.clone(), policy)? else { return Ok(None); };
+        if right.index() == middle + 1 && extents.clone().any(|(start, bytes)|
+            patch_covers_chunk(content_chunk_size(), record.size, middle, start, bytes.len()))
+        {
+            if prepared.push_partial_chunk(record, CapturedChunkPredecessor::Replaced { index: middle }, extents.clone(), policy)?.is_none() {
+                return Ok(None);
+            }
+        }
         let Some(right) = prepared.push_partial_chunk(record, right, extents, policy)? else { return Ok(None); };
         prepared.predecessors = Some((left, Some(right)));
         Ok(Some(prepared))
@@ -4046,11 +4054,11 @@ pub(crate) fn partial_existing_chunk(
     (touched != 2).then_some((seed?, bytes))
 }
 
-// Two existing chunks with at least one partial side. A single extent can
-// cross one boundary; separated extents can skip untouched chunks entirely.
+// Two existing chunks with at least one partial side, optionally with a
+// fully supplied middle chunk in a single contiguous extent.
 pub(crate) fn partial_chunk_pair(
-    grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
-) -> Option<(u64, u64)> {
+    grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
+) -> Option<(u64, u64, u64)> {
     if eof != next {
         return None;
     }
@@ -4059,7 +4067,8 @@ pub(crate) fn partial_chunk_pair(
     let mut right = None;
     let mut end = None;
     let mut full = 0;
-    for (start, len) in extents {
+    let chunk_bytes = |index: u64| (eof - index * stride).min(stride);
+    while let Some((start, len)) = extents.next() {
         let stop = start.checked_add(len as u64)?;
         if len == 0 || stop > eof || end.is_some_and(|end| start <= end) {
             return None;
@@ -4067,6 +4076,12 @@ pub(crate) fn partial_chunk_pair(
         let first = start / stride;
         let last = (stop - 1) / stride;
         if last - first > 1 {
+            if last - first == 2 && end.is_none() && extents.next().is_none()
+                && !patch_covers_chunk(grain, eof, first, start, len)
+                && !patch_covers_chunk(grain, eof, last, start, len)
+            {
+                return Some((first, last, 2 * stride + chunk_bytes(last)));
+            }
             return None;
         }
         for index in first..=last {
@@ -4078,7 +4093,8 @@ pub(crate) fn partial_chunk_pair(
         }
         end = Some(stop);
     }
-    (full < 2).then_some((left?, right?))
+    let (left, right) = (left?, right?);
+    (full < 2).then_some((left, right, chunk_bytes(left) + chunk_bytes(right)))
 }
 
 pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, len: usize) -> bool {
@@ -4163,7 +4179,8 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 (Some((first, Some(right))), patches) => {
                     partial_chunk_pair(grain, predecessor.file_size, size,
                         patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-                    ) == Some((first.index, right.index)) && matches_live(first) && matches_live(right)
+                    ).is_some_and(|(left, last, _)| left == first.index && last == right.index)
+                        && matches_live(first) && matches_live(right)
                 }
                 (None, _) => detached_replacement_bytes(
                     grain, predecessor.file_size, size,
