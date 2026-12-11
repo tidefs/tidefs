@@ -50,8 +50,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
             if (short_opening) {
                 size_t prefix = strlen(opening_packs);
                 if (strncmp(path, opening_packs, prefix) == 0 && path[prefix] == '/' &&
-                    len >= 6 && strcmp(path + len - 6, ".tpack") == 0)
+                    len >= 6 && strcmp(path + len - 6, ".tpack") == 0) {
+                    static const char message[] = "shortened pack opening\n";
+                    (void)write(STDERR_FILENO, message, sizeof message - 1);
                     count = 4096;
+                }
             }
             if (packs) {
                 size_t prefix = strlen(packs);

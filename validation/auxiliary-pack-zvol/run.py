@@ -256,10 +256,6 @@ def backing_counts(member, packs, trace, intervals, replayable):
             path, requested, offset, result = match.groups()
             at = int(offset)
             file = Path(path)
-            if (file.parent == packs and file.suffix == '.tpack' and at == 0
-                    and int(requested) > 2 * BLOCK and int(result) == BLOCK):
-                counts['opening_short'] += 1
-                continue
             assert requested == result, line
             if file == member:
                 if not replayable and at in (BLOCK, backup + BLOCK) and int(result) == 2 * BLOCK:
@@ -522,6 +518,10 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                 assert re.search(r'^auxiliary pack reads=\d+ fallbacks=0 ', report, re.M), report
                 print('wide pack I/O error: exact reads retried through the checked pack', flush=True)
             elif expect_spans:
+                if short_opening:
+                    # The shim forwards one sector to pread64, so strace
+                    # sees a successful header-sized call, not a short syscall.
+                    assert log.read_text().count('shortened pack opening') >= 7, log.read_text()
                 # The trace proves all measured hits independently of warm-up.
                 assert re.search(r'^auxiliary pack reads=\d+ fallbacks=1 ', log.read_text(), re.M), log.read_text()
             elif expect_binding:
@@ -563,14 +563,14 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                 assert sum(counts[k] for k in ('pack_body', 'pack_first', 'span_frames', 'opening_frames')) == frames, counts
                 if opening_spans:
                     if size == BLOCK or opening_spans == 'off':
-                        assert not counts['opening_span'] and not counts['opening_short'], counts
+                        assert not counts['opening_span'], counts
                     elif short_opening:
-                        assert counts['opening_short'] == 1 and not counts['opening_span'], counts
+                        assert not counts['opening_span'] and counts['pack_header'] > 0, counts
                         assert counts['pack_first'] > 0 and counts['pack_body'] > 0, counts
                         if at == 0:
                             assert not counts['pack_span'], counts
                     else:
-                        assert counts['opening_span'] > 0 and not counts['opening_short'], counts
+                        assert counts['opening_span'] > 0, counts
                 if fail_span:
                     assert not counts['pack_span'], counts
                 if expect_spans:
