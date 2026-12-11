@@ -40,6 +40,8 @@ one selector copy or an in-flight write worker. Do not put this full walk
 on the foreground path. Bind the real detached locator to the same
 receipt and physical frame, and make its protection survive selector
 repair and terminal worker custody before a live owner can reuse bytes.
+The [private locator trial](CURRENT-BODY-LOCATOR.md) tests the first link
+through ordinary Pool reads; it does not yet feed this census.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
