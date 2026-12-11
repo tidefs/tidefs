@@ -124,7 +124,64 @@ fn acknowledged_block_write() {
         let mut export = export_command(member, VOL, expected, None);
         export.args(["--expected-root-digest", &digest]);
         let mut redo_repair = None;
-        if let Some(side) = redo {
+        if let Some(fault) = redo.and_then(|s| s.strip_prefix("header-")) {
+            let rel = tidefs_canonical_frame::redo_layout::relative(base.generation);
+            let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
+            let at = match fault {
+                "backup" => backup,
+                "other" => tidefs_canonical_frame::redo_layout::relative(
+                    base.generation.checked_add(1).unwrap(),
+                ),
+                _ => rel,
+            };
+            let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+            let mut first = [0; 4096];
+            let mut second = [0; 4096];
+            raw.read_exact_at(&mut first, rel).unwrap();
+            raw.read_exact_at(&mut second, backup).unwrap();
+            assert_eq!(first, second);
+            let (desc, exact) = tidefs_canonical_frame::redo_wire::decode(
+                &first, &mut second, ID, MEMBER_BYTES - LABEL_AREA_BYTES, rel,
+                |bytes: &[u8]| *blake3::hash(bytes).as_bytes(),
+            ).unwrap().unwrap();
+            assert_eq!(exact, base.digest);
+            let inject = |cmd: &mut Command| {
+                cmd.env("LD_PRELOAD", "/cut-before-seal.so")
+                    .env("TIDEFS_TEST_REDO_ARENA_EIO", at.to_string());
+                if fault == "both" {
+                    cmd.env("TIDEFS_TEST_REDO_BACKUP_EIO", backup.to_string());
+                }
+            };
+            inject(&mut export);
+            if fault == "other" {
+                let before = fs::read(member).unwrap();
+                expect_refused(export, "Input/output error");
+                assert!(fs::read(member).unwrap() == before);
+                println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
+                return;
+            }
+            raw.write_all_at(&[0; 4096], at).unwrap();
+            raw.sync_all().unwrap();
+            let before = fs::read(member).unwrap();
+            if fault == "both" {
+                expect_refused(export, "Input/output error");
+                assert!(fs::read(member).unwrap() == before);
+                println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
+                return;
+            }
+            let mut unpinned = export_command(member, VOL, expected, None);
+            inject(&mut unpinned);
+            expect_refused(unpinned, "Input/output error");
+            let mut stale = export_command(member, VOL, expected - 1, None);
+            stale.args([
+                "--expected-root-digest",
+                &blake3::Hash::from_bytes(desc.parent).to_hex(),
+            ]);
+            inject(&mut stale);
+            expect_refused(stale, "Input/output error");
+            assert!(fs::read(member).unwrap() == before);
+            redo_repair = Some((raw, at, first));
+        } else if let Some(side) = redo {
             let rel = tidefs_canonical_frame::redo_layout::relative(base.generation);
             let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
             let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
