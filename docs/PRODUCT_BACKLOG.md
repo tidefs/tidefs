@@ -26031,6 +26031,16 @@ stall did not improve sustained throughput or p95; keep the existing
 runtime. Handoff: `linux-fuse-direct-pressure.tar.gz`, SHA-256
 `f81533eb9c47f39b45cd549971dff14e3bb5633d61380871ebe0aca338952d0a`.
 
+**Taken — session three, share mounted singleton preparation with unchanged retained snapshots.**
+Try the existing bounded transaction/queue prepare when every retained
+snapshot already has the exact typed root and the commit selects no
+snapshot edits. Keep fresh snapshot and selected queue checks, held Data
+credit, and both selector barriers. A clean refusal keeps the old split
+prepare; any attempted failure stays an error. Verify ordinary synced
+overwrites with a retained snapshot, the two selector cut sides, and no
+mutation of the retained source. This does not claim manifest or selected
+queue read caching, snapshot creation, or broader mixed-carrier work.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
