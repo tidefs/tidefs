@@ -281,13 +281,6 @@ impl WriteBuffer {
         (1..=MAX_PREPARED_EXTENTS).contains(&self.segments.len())
     }
 
-    pub(crate) fn can_pin_write_extents(&self, size: u64) -> bool {
-        self.has_bounded_extents()
-            && self.segments.last_key_value().is_some_and(|(&start, bytes)| {
-                start.checked_add(bytes.len() as u64) == Some(size)
-            })
-    }
-
     pub(crate) fn pin_write_extents(&mut self) -> Option<PinnedWriteExtents> {
         if !self.has_bounded_extents() {
             return None;
