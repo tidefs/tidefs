@@ -1217,8 +1217,8 @@ def main():
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
-    if opts.mixed_sustained_mirror and (opts.mixed_sustained != 'short' or opts.mixed_sustained_pinned):
-        p.error('--mixed-sustained-mirror requires --mixed-sustained short without the singleton scrub arm')
+    if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
+        p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
         p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.
