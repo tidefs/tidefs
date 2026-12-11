@@ -40,7 +40,8 @@ FULL_TWO_CROSSINGS = ("overwrite-three-full-left", "overwrite-three-full-right")
 MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
-                       "overwrite-three-partials", "overwrite-three-separated", "overwrite-four-on-two",
+                       "overwrite-three-partials", "overwrite-three-separated", "overwrite-full-middle",
+                       "overwrite-four-on-two",
                        "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
                        *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *FULL_TWO_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
@@ -110,6 +111,9 @@ def overwrite(shape):
     if shape == "overwrite-three-partials":
         return [(16 << 10, CHILD[:16 << 10]), (144 << 10, CHILD[16 << 10:32 << 10]),
                 (272 << 10, CHILD[32 << 10:48 << 10])]
+    if shape == "overwrite-full-middle":
+        return [(16 << 10, CHILD[16 << 10:32 << 10]), (128 << 10, CHILD[128 << 10:256 << 10]),
+                (272 << 10, CHILD[272 << 10:288 << 10])]
     if shape == "overwrite-three-separated":
         return [(16 << 10, CHILD[:16 << 10]), (64 << 10, CHILD[16 << 10:32 << 10]),
                 (256 << 10, LARGE_OVERWRITE[256 << 10:512 << 10])]
@@ -786,10 +790,10 @@ if __name__ == "__main__":
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
             if args.manifest_gate == "chunk-receipt" and args.extents not in (
-                "overwrite-interior-crossing", "overwrite-interior-wide", *CHUNK_EDGES,
+                "overwrite-interior-crossing", "overwrite-interior-wide", "overwrite-full-middle", *CHUNK_EDGES,
                 *FULL_SIDE_CROSSINGS, "overwrite-mixed-full-right",
             ):
-                parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
+                parser.error("--manifest-gate chunk-receipt requires a supported predecessor chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
                 "overwrite-chunk", "overwrite-disjoint", *REGROWTH,

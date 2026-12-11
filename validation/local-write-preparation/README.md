@@ -104,6 +104,10 @@ does the same for two materialized chunks. `overwrite-interior-wide` fully
 supplies the middle chunk and patches two old ends. Compare `serial` on
 the baseline and `overlap` on the candidate, with `--manifest-gate first`
 or `--manifest-gate chunk-receipt` to hold the left predecessor receipt.
+`overwrite-full-middle` supplies the middle and patches the two ends in
+three separate writes. Use the same receipt hold and compare `serial` on
+the baseline with `overlap` on the candidate. The three-partial control
+still waits.
 With `--manifest-gate first`, `overwrite-three-full-left` and
 `overwrite-three-full-right` each fully supply two chunks and leave one
 partial. Use `serial` on the baseline and `overlap` on the candidate.

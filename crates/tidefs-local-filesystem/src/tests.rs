@@ -871,6 +871,16 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
 fn detached_three_chunk_overwrite_with_two_partial_ends_refuses_stale_image() {
     let g = content_chunk_size() as usize;
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[(g / 4, 2 * g)]);
+    let extents = [(g / 8, g / 8), (g, g), (2 * g + g / 8, g / 8)];
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &extents);
+    let measure = |extents: [(usize, usize); 3]| partial_chunk_pair(
+        g as u32, (4 * g) as u64, (4 * g) as u64,
+        extents.into_iter().map(|(start, len)| (start as u64, len)),
+    );
+    assert_eq!(measure(extents), Some((0, 2, (3 * g) as u64)));
+    let [left, middle, right] = extents;
+    assert_eq!(measure([left, (middle.0, g - 1), right]), None);
+    assert_eq!(measure([left, middle, (right.0 + g, right.1)]), None);
 }
 
 #[test]
