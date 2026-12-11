@@ -9,6 +9,7 @@ use std::{
 
 #[path = "volume_remote.rs"]
 mod remote;
+pub(super) use remote::MissingPack;
 
 struct Cut {
     owner: NonZeroU64,
@@ -144,7 +145,7 @@ impl PackedVolume {
         chunks: &BTreeMap<u64, FramePlacement>,
         end: u64,
         consume: impl FnOnce(&[u8]) -> T,
-    ) -> Option<Result<T, Error>> {
+    ) -> Option<(&'a PackedFrame, Result<T, Error>)> {
         let p = self.rows.get(&ord).filter(|p| &p.frame == expected)?;
         let width = || {
             // Match each future row to the authenticated live map. Gaps,
@@ -170,7 +171,7 @@ impl PackedVolume {
             }
             width
         };
-        Some(reader.with_frame(p, width, consume))
+        Some((p, reader.with_frame(p, width, consume)))
     }
     pub(crate) fn mirror_cut(&self) -> PackMirrorCut {
         PackMirrorCut(self.cut.clone())

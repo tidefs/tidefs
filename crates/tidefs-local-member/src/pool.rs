@@ -2042,6 +2042,7 @@ impl ReadOnlyVolume {
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
     remote_unavailable: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
+    remote_missing: Option<volume_pack::MissingPack>,
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2184,6 +2185,7 @@ impl AttachedVolume {
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
                 remote_unavailable: None,
+                remote_missing: None,
                 remote_reads: (0, 0),
             },
             geometry,
@@ -2208,7 +2210,7 @@ impl AttachedVolume {
         let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
             Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
         };
-        match self.read_using(offset, len, false, with)? {
+        match self.read_using(offset, len, |_, _| false, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
             std::ops::ControlFlow::Break(never) => match never {},
         }
@@ -2218,7 +2220,7 @@ impl AttachedVolume {
         &mut self,
         offset: u64,
         len: usize,
-        prefer_member: bool,
+        mut prefer_member: impl FnMut(&PackedVolume, &crate::PackedFrame) -> bool,
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
@@ -2258,7 +2260,7 @@ impl AttachedVolume {
                     return Ok(false);
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
-                    if let Some(result) = copy.with_matching_frame(
+                    if let Some((row, result)) = copy.with_matching_frame(
                         pack_reader,
                         q,
                         &p.frame,
@@ -2272,7 +2274,7 @@ impl AttachedVolume {
                         }
                         // This member read is only a source candidate. A failure
                         // is final only if the optional remote probe cannot help.
-                        let member_error = if prefer_member {
+                        let member_error = if prefer_member(copy, row) {
                             match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
                                 Ok(appended) => {
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);

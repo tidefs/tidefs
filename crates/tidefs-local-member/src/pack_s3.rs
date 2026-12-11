@@ -31,6 +31,7 @@ pub struct S3Mirror {
 pub(crate) enum RangeReply {
     Frame(Vec<u8>),
     Unavailable,
+    Missing,
 }
 fn bad(reason: &'static str) -> Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason).into()
@@ -181,6 +182,9 @@ impl S3Mirror {
         // describes endpoint availability, not a missing or invalid object.
         if matches!(exit.code(), Some(7 | 28)) || code == 503 {
             return Ok(RangeReply::Unavailable);
+        }
+        if exit.code() == Some(22) && code == 404 {
+            return Ok(RangeReply::Missing);
         }
         let ok = exit.success();
         if !include!("remote_read_get.in") {

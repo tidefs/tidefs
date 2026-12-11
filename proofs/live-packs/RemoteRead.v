@@ -34,6 +34,24 @@ Definition choose (bound eligible recent member_ok : bool) :=
 Inductive failure := ConnectFailed | Timeout | ServiceUnavailable | Other.
 Definition prefer_verified_member f :=
   match f with ConnectFailed | Timeout | ServiceUnavailable => true | Other => false end.
+
+Definition recent_missing cut endpoint object fresh := cut && endpoint && object && fresh.
+
+Theorem missing_object_keeps_other_probe cut endpoint fresh :
+  choose true true (recent_missing cut endpoint false fresh) true = Probe.
+Proof. destruct cut, endpoint, fresh; reflexivity. Qed.
+
+Theorem missing_object_keeps_rescue cut endpoint object fresh :
+  choose true true (recent_missing cut endpoint object fresh) false = Probe.
+Proof. destruct cut, endpoint, object, fresh; reflexivity. Qed.
+
+Theorem matching_missing_object_prefers_verified_member :
+  choose true true (recent_missing true true true true) true = Member.
+Proof. reflexivity. Qed.
+
+Print Assumptions missing_object_keeps_other_probe.
+Print Assumptions missing_object_keeps_rescue.
+Print Assumptions matching_missing_object_prefers_verified_member.
 Theorem service_failure_preserves_rescue f :
   choose true true (prefer_verified_member f) false = Probe.
 Proof. destruct f; reflexivity. Qed.

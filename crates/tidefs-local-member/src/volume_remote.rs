@@ -2,10 +2,10 @@
 //! One frame, from a pinned immutable object. A delayed reply cannot supply
 //! a byte until the entire request is assembled again on a verified cut.
 use super::*;
-use crate::pack_s3::RangeReply;
+use crate::{pack::PackId, pack_s3::RangeReply};
 use std::{
     ops::ControlFlow,
-    sync::Mutex,
+    sync::{Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,23 @@ struct Probe {
     row: PackedFrame,
     remote: Arc<crate::S3Mirror>,
 }
+// Keep one hint, not an inventory. It cannot grant access or satisfy a read.
+#[derive(Clone)]
+pub(in super::super) struct MissingPack {
+    cut: Weak<Cut>,
+    remote: Weak<crate::S3Mirror>,
+    pack: PackId,
+    until: Instant,
+}
+impl MissingPack {
+    fn matches(&self, copy: &PackedVolume, remote: &Arc<crate::S3Mirror>, row: &PackedFrame) -> bool {
+        Instant::now() < self.until
+            && self.cut.as_ptr() == Arc::as_ptr(&copy.cut)
+            && self.remote.as_ptr() == Arc::as_ptr(remote)
+            && self.pack == row.pack()
+    }
+}
+
 impl AttachedVolume {
     /// Allow one bounded range GET per owner, only on loss of a matching local
     /// copy. Do not retain the owner lock or any partially assembled request.
@@ -28,9 +45,15 @@ impl AttachedVolume {
         if v.remote_busy.strong_count() != 0 {
             return v.read(offset, len);
         }
-        let prefer_member = v.remote_unavailable.as_ref().is_some_and(|(endpoint, deadline)| {
+        let endpoint_unavailable = v.remote_unavailable.as_ref().is_some_and(|(endpoint, deadline)| {
             Instant::now() < *deadline && endpoint.as_ptr() == Arc::as_ptr(remote)
         });
+        let missing = v.remote_missing.clone();
+        let prefer_member = |copy: &PackedVolume, row: &PackedFrame| {
+            endpoint_unavailable || missing.as_ref().is_some_and(|hint| {
+                copy.remote.as_ref().is_some_and(|remote| hint.matches(copy, remote, row))
+            })
+        };
         let probe = match v.read_using(offset, len, prefer_member, |p, root, q, f| {
             if root == p.cut.root {
                 if let (Some(row), Some(remote)) =
@@ -60,6 +83,15 @@ impl AttachedVolume {
                     Arc::downgrade(&probe.remote),
                     Instant::now() + UNAVAILABLE_PREFERENCE,
                 ));
+                None
+            }
+            Ok(RangeReply::Missing) => {
+                v.remote_missing = Some(MissingPack {
+                    cut: Arc::downgrade(&probe.cut),
+                    remote: Arc::downgrade(&probe.remote),
+                    pack: probe.row.pack(),
+                    until: Instant::now() + UNAVAILABLE_PREFERENCE,
+                });
                 None
             }
             Err(_) => None,

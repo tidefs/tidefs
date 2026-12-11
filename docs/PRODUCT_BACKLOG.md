@@ -24881,9 +24881,13 @@ detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
 **Shipped — prefer verified member data after a failed S3 connection.**
-**Taken — Pool cache delivery:** avoid repeated optional S3 range GETs for
-one missing pack while the matching member frame verifies. A missing pack
-must not suppress another object's probe or prevent remote rescue.
+An optional S3 range GET that returns HTTP 404 now prefers verified member
+data for that exact pack, read view, and endpoint for up to five seconds.
+In the matched Linux ublk loopback test, four exact reads made one range
+request instead of four. Both builds still fetched a different pack from
+the same endpoint and used the restored pack to rescue a damaged member
+frame. The hint supplies no bytes and does not change mirror publication or
+recovery. The test counts requests, not a latency or throughput gain.
 
 A failed TCP connection to the optional range endpoint now starts the same
 five-second preference as a timeout or HTTP 503. If the member cannot verify
