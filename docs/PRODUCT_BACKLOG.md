@@ -12209,12 +12209,44 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS zero-chunk dense and post-publication trial.**
-Compare the same exact hash candidate against an unmodified native VFS
-with a full names leaf, mixed write sizes and an explicit drain. Inject
-one reachable content error only after the primary copy is synced and
-prove refusal in the mounted writer and independent cold verification.
-Do not change native block, ordinary Pool ownership or the format.
+### M3/M7: mixed native VFS overwrites and post-publication corruption
+
+On `tidefs/tidefs@8e6957fd5`, the same isolated digest shortcut improved
+median throughput on the filled names leaf. This matched test used 14
+names of 255 bytes and 14 fully populated 4,032-byte files, with 112
+synchronous writes of 4,032, 1,537, 511 or 64 bytes at fixed offsets per
+batch. Each arm ran three times; all 15 cold reopens after the final drain
+recovered exact file contents and lengths. No product code changed.
+
+| Arm | Through final drain (MiB/s) | Acknowledged write p95 (ms) | Sectors / flushes through drain |
+| --- | ---: | ---: | ---: |
+| Sparse control | 0.8551 | 1.7443 | 10,824 / 450 |
+| Sparse candidate | 0.9311 | 1.5571 | 10,824 / 450 |
+| Prepared control | 1.1053 | 1.3091 | 6,344 / 338 |
+| Prepared candidate | 1.2401 | 1.1578 | 6,344 / 338 |
+| OpenZFS | 1.7347 | 0.7568 | 7,208 / 229 |
+
+Sparse candidate throughput spread was 8.56%, and its p95 spread was
+7.34%. Both prepared arms were within 5% for these metrics. The best
+observed candidate, including the preparation control, still did not
+reach the slowest corresponding OpenZFS run. No parity claim.
+
+In the separate fault test both diagnostic modules changed a body byte
+after the primary descriptor sync returned, then synced that change and
+let normal descriptor readback proceed. Both copies named the same
+successor at generation 33 (`eea83049be00475b60c83826f62e581e2052ffb1c9f04fe3a15356df132967d2`),
+whose parent exactly matched the mounted root. The write, following
+`fsync`, and retry each returned `EIO`. After a fresh boot, the unmodified
+native read-only mount and the CLI both refused that same successor; neither
+served the older root. The first fault attempt lacked the candidate's live
+marker and is not counted. The rerun separately recorded the syscall
+returns and retained consoles on failure. This does not substitute for
+physical power loss or the named Pool path.
+
+Mixed workload evidence `native-vfs-zero-dense.RwIbpa`, manifest SHA-256
+`e48144ef9cdf9f859f562615936fa02cf31ecf00e55c01678c1360dd46b10f86`.
+Fault rerun `native-vfs-zero-post.JvbVEb`, manifest SHA-256
+`d2ce4784ee32795d08214fe59dd0923ac9a0282c83b7cd21c63a53dbfe561304`.
 
 ### M3/M7: a zero-chunk digest shortcut helps but does not close native VFS parity
 
