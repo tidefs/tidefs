@@ -22593,12 +22593,34 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
-**Taken — session three, reuse Pool leaf checksums in filesystem publication.**
-Give dependent manifests the checksum already computed over each exact input
-alongside its receipt generation. Keep the disk format and fresh sealed
-readback. Remove redundant checksum passes in the filesystem publisher;
-verify ordered and duplicate leaf identities and matched ordinary FUSE copy
-and recovery. This is separate from session four's chunk encoder change.
+**Shipped — reuse the Pool leaf checksum in dependent manifests.** The
+existing dependent-parent callback now receives each leaf's checksum and
+receipt generation in submission order. A duplicate key must name identical
+bytes before its checksum can be reused. Sparse file preparation keeps the
+encoded bytes and chunk identity in one entry rather than parallel vectors.
+The publisher no longer rehashes the bytes to build a manifest or qualify
+its plain raw chunk for the current-birth check. Pool seal and readback,
+transformed-frame refusal, and stored bytes are unchanged.
+
+Rocq checked exact ordered checksum reuse and duplicate-key agreement in
+`PublicationLeafChecksum.v`, not Rust refinement or member I/O. Fourteen
+Store and twenty filesystem content tests passed. A Linux mirror member-sync
+fault preserved the empty destination; a fresh retry and a separate successful
+copy both recovered the exact sparse file after owner loss. On the final
+`73b45adb8`-based build, STRICT and Writeback FUSE recovered exact data and
+metadata after owner SIGKILL, and old and new binaries reopened the same
+loop pool in both directions. No physical power cut or near-full gate ran.
+
+The matched fresh-loop copy on `b8129d607` used three rotating runs per arm.
+For the durable 104 MiB first copy, parent, candidate and OpenZFS 2.4.1
+medians were 0.569, 0.528 and 0.285 s; refill took 0.932, 0.926 and 1.566 s.
+Three further alternating TideFS pairs measured 0.522→0.506 s first copy
+and 145.1→145.7 MiB/s over both passes. Spread exceeded 5% in both rounds;
+this removes redundant work but does not close the first-copy gate.
+Handoff `leaf-checksum-20261211/linux-leaf-checksum.tar.gz`, SHA-256
+`6774486bf9162d0154a1b536cf719c3f4b6c766f6e46be24eadfdbdf7603f0fb`;
+final mounted evidence SHA-256
+`631a6a6e25dbb9d6b9a2376f96f0dc2271428fe9652d98f1165842b50007a177`.
 
 **Not shipped — compose raw record framing from one body hash.** A
 private candidate on `7631a9e8e` bound independently recomputed payload
