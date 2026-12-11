@@ -232,8 +232,9 @@ Definition deferred_volume_range clean single published pinned receipt digest pa
 Theorem deferred_range_requires_a_whole_verified_allocation
     clean single published pinned receipt digest payload start count body bytes :
   deferred_volume_range clean single published pinned receipt digest payload start count body = Some bytes ->
-  clean = true /\ single = true /\ pinned = true /\ receipt = true /\
-  digest = true /\ payload = true /\ bytes = firstn count (skipn start body).
+  clean = true /\ single = true /\ published = true /\ pinned = true /\
+  receipt = true /\ digest = true /\ payload = true /\
+  bytes = firstn count (skipn start body).
 Proof.
   unfold deferred_volume_range.
   destruct (_ && _) eqn:E; [|discriminate].
@@ -672,6 +673,45 @@ Qed.
 
 Print Assumptions mounted_walk_refusal_keeps_existing_read.
 Print Assumptions mounted_walk_uses_only_current_checked_mapping.
+
+(* A clean mounted read can apply the same deferred range rule after
+   rechecking the map and its named leaf under the imported owner. The
+   receipt and allocation are freshly read under a separate shared pin.
+   Failure supplies no detached data; normal guarded reading decides. *)
+Definition mounted_deferred_payload walk clean single published pinned
+    receipt digest payload start count body : option (list nat) :=
+  match walk with
+  | CheckPayload => deferred_volume_range clean single published pinned
+      receipt digest payload start count body
+  | _ => None
+  end.
+
+Theorem mounted_deferred_payload_checks_walk_receipt_and_whole_allocation
+    walk clean single published pinned receipt digest payload start count body bytes :
+  mounted_deferred_payload walk clean single published pinned
+    receipt digest payload start count body = Some bytes ->
+  walk = CheckPayload /\ clean = true /\ single = true /\ published = true /\
+  pinned = true /\ receipt = true /\ digest = true /\ payload = true /\
+  bytes = firstn count (skipn start body).
+Proof.
+  destruct walk; cbn [mounted_deferred_payload]; try discriminate.
+  intros H; split; [reflexivity|].
+  exact (deferred_range_requires_a_whole_verified_allocation
+    clean single published pinned receipt digest payload start count body bytes H).
+Qed.
+
+Theorem unreadable_mounted_payload_receipt_supplies_no_detached_data
+    walk clean single published pinned digest payload start count body :
+  mounted_deferred_payload walk clean single published pinned
+    false digest payload start count body = None.
+Proof.
+  destruct walk; try reflexivity.
+  unfold mounted_deferred_payload, deferred_volume_range, deferred_receipt_read.
+  now destruct clean, single, published, pinned.
+Qed.
+
+Print Assumptions mounted_deferred_payload_checks_walk_receipt_and_whole_allocation.
+Print Assumptions unreadable_mounted_payload_receipt_supplies_no_detached_data.
 
 (* The first speculative filesystem manifest and a cold reader each use
    one of the same two units. Neither release alone permits reuse. *)
