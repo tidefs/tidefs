@@ -142,6 +142,13 @@ pub enum ImportError {
         /// Error description.
         msg: String,
     },
+    /// Label export failed and restoration of the previous labels was unconfirmed.
+    ExportLabelRollback {
+        /// The failure that stopped label publication.
+        export: Box<ImportError>,
+        /// The failures restoring, syncing, or verifying the attempted copies.
+        rollback: Vec<ImportError>,
+    },
     /// Another importer has already claimed this pool (import mutex).
     AlreadyImported {
         /// Pool UUID.
@@ -234,6 +241,13 @@ impl std::fmt::Display for ImportError {
                 } else {
                     write!(f, "I/O error: {msg}")
                 }
+            }
+            Self::ExportLabelRollback { export, rollback } => {
+                write!(f, "{export}; Pool label rollback unconfirmed")?;
+                for error in rollback {
+                    write!(f, "; {error}")?;
+                }
+                Ok(())
             }
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
@@ -1148,18 +1162,31 @@ fn read_admitted_admin_labels(
         .collect()
 }
 
-fn rollback_export_labels(devices: &mut [DeviceHandle], prior_labels: &[(u32, u64, Vec<u8>)]) {
-    for (written_index, label_offset, prior_label) in prior_labels.iter().rev() {
-        if let Some(rollback_device) = devices
+fn rollback_export_labels(
+    devices: &mut [DeviceHandle],
+    attempted: &[ExportLabelUpdate],
+) -> Vec<ImportError> {
+    let mut errors = Vec::new();
+    for copies in attempted.chunk_by(|a, b| a.device_index == b.device_index) {
+        let device = devices
             .iter_mut()
-            .find(|candidate| candidate.device_index == *written_index)
-        {
-            let _ = rollback_device.write_label_bytes_at(*label_offset, prior_label);
+            .find(|candidate| candidate.device_index == copies[0].device_index)
+            .expect("export update device came from the assembled topology");
+        for update in copies.iter().rev() {
+            if let Err(error) = device.write_label_bytes_at(update.label_offset, &update.prior_label) {
+                errors.push(error);
+            }
+        }
+        if let Err(error) = device.sync_label_writes() {
+            errors.push(error);
+        }
+        for update in copies {
+            if let Err(error) = device.verify_label_bytes_at(update.label_offset, &update.prior_label) {
+                errors.push(error);
+            }
         }
     }
-    for device in devices {
-        let _ = device.sync_label_writes();
-    }
+    errors
 }
 
 struct ExportLabelUpdate {
@@ -1256,51 +1283,43 @@ fn export_admitted_labels(admitted: Vec<AdmittedAdminLabel>, force: bool) -> Res
         }
     }
 
-    // 4. Publish, sync, and reread every matching redundant copy before the
-    // import exclusion is released. Preserve exact prior bytes for a best-
-    // effort rollback if any write, durability barrier, or verification fails.
-    let mut written_prior_labels = Vec::new();
-    for update in &updates {
-        let device = devices
-            .iter_mut()
-            .find(|candidate| candidate.device_index == update.device_index)
-            .expect("export update device came from the assembled topology");
-        if let Err(error) = device.write_label_bytes_at(update.label_offset, &update.exported_label)
-        {
-            rollback_export_labels(&mut devices, &written_prior_labels);
-            return Err(error);
+    // A write can change the label and still fail. Include the current
+    // copy in rollback coverage before attempting its write.
+    let mut attempted = 0;
+    let export = (|| {
+        for update in &updates {
+            let device = devices
+                .iter_mut()
+                .find(|candidate| candidate.device_index == update.device_index)
+                .expect("export update device came from the assembled topology");
+            attempted += 1;
+            device.write_label_bytes_at(update.label_offset, &update.exported_label)?;
         }
-        written_prior_labels.push((
-            update.device_index,
-            update.label_offset,
-            update.prior_label.clone(),
-        ));
-    }
-    for device_idx in 0..devices.len() {
-        if updates
-            .iter()
-            .any(|update| update.device_index == devices[device_idx].device_index)
-        {
-            if let Err(error) = devices[device_idx].sync_label_writes() {
-                rollback_export_labels(&mut devices, &written_prior_labels);
-                return Err(error);
+        for device in &devices {
+            if updates.iter().any(|update| update.device_index == device.device_index) {
+                device.sync_label_writes()?;
+            }
+        }
+        for update in &updates {
+            let device = devices
+                .iter_mut()
+                .find(|candidate| candidate.device_index == update.device_index)
+                .expect("export update device came from the assembled topology");
+            device.verify_label_bytes_at(update.label_offset, &update.exported_label)?;
+        }
+        Ok(())
+    })();
+    match export {
+        Ok(()) => Ok(()),
+        Err(export) => {
+            let rollback = rollback_export_labels(&mut devices, &updates[..attempted]);
+            if rollback.is_empty() {
+                Err(export)
+            } else {
+                Err(ImportError::ExportLabelRollback { export: Box::new(export), rollback })
             }
         }
     }
-    for update in &updates {
-        let device = devices
-            .iter_mut()
-            .find(|candidate| candidate.device_index == update.device_index)
-            .expect("export update device came from the assembled topology");
-        if let Err(error) =
-            device.verify_label_bytes_at(update.label_offset, &update.exported_label)
-        {
-            rollback_export_labels(&mut devices, &written_prior_labels);
-            return Err(error);
-        }
-    }
-
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
