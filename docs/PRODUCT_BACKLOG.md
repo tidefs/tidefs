@@ -23178,14 +23178,36 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, exact prefix readback for bounded standalone mirror writes.**
-Use the already authenticated per-member prefix to prove the exact prepared
-root and receipt before selector activation, rather than materializing and
-rehashing the root and separately rereading its prepared receipt twice. Keep
-both durability barriers and independent post-selection receipt verification.
-Check the exact member, root and receipt births, parent, bytes, and fail-closed
-rules through named ublk. This does not claim reads, mounted retirement or
-publication, selector geometry, or the ordinary singleton dependency path.
+**Not landed — reuse the bounded mirror prefix for prepared receipt readback.**
+On default Nix installs in Linux `7.0.0-44-generic` KVM, `23b2a0889` removed
+both separate prepared-receipt reads on each member before either selector
+write, compared with exact parent `c435bf889`. Both recovered the full 64 MiB
+predecessor after the VM was cut there. An injected read `EIO` on the right
+member's post-barrier prefix reached `fdatasync`, fenced the attachment, wrote
+neither selector, and recovered the exact predecessor after reboot. The
+candidate also passed mixed-inventory mirror readmission, clean export, 4,096
+synced overwrites and a new allocation with exact cold live/snapshot bytes,
+compact omission retry, and the witness tear and damage cuts. Rocq checked
+`MirrorCheckpointPrepare.prefix_member_reuses_exact_member_preparation` under
+one owner; this does not prove Rust correspondence or physical persistence.
+
+All nine matched arms reopened the entire 64 MiB volume byte-exact. Each used
+160 direct QD1 4 KiB overwrites with `fdatasync`. The readback change did not
+improve either median and left backing writes, sectors and flushes unchanged:
+
+| Installed arm | Writes/s, three rounds | p95 ms, three rounds | Median writes/s / p95 ms | Sectors / flushes |
+| --- | --- | --- | --- | ---: |
+| Parent `c435bf889` | 103.998; 143.584; 141.688 | 13.230; 9.767; 9.991 | 141.688 / 9.991 | 17,072 / 640 |
+| Trial `23b2a0889` | 103.538; 147.547; 141.607 | 13.738; 9.111; 10.116 | 141.607 / 10.116 | 17,072 / 640 |
+| OpenZFS 2.4.1-1 | 265.803; 316.950; 294.970 | 6.134; 4.834; 5.137 | 294.970 / 5.137 | 6,816 / 324 |
+
+Keep the current verification path. The tested patch and proof remain under
+`session6/mirror-prefix-exact-parent`; don't repeat this read-only optimization
+as a path to synced-write parity. Candidate CLI SHA-256
+`dbcd3f3a72a38275ff9f52a6cc9e76f97d61770283906539168cb140375a6611`;
+parent CLI `56e8c165b0d82e1f5b798184437fa98e7f5f81304dea3d050572b5d7bba40730`;
+paired timing `bfbfeb94d21adf3d16e33db41bb7903bba12db67acc9edec33f1dcfcc5bcc35b`;
+prefix trace and refusal `c4494368bad96ffd0d8d40ee7ab76b75741cf7572f34a285e2fd26273b5cd2a2`.
 
 **Not landed — reuse the prepared receipt witness on standalone singleton ublk.**
 The Linux `7.0.0-44-generic` release trial `d4e5ed152` used the existing
