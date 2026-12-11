@@ -348,6 +348,16 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
+**Taken — session six, preserve ordinary ublk `BLKZEROOUT` mappings.**
+On installed `43968d2ac`, a Linux `BLKZEROOUT` with `fdatasync` made a mapped
+volume tail shrinkable after a clean detach and reopen, just as `BLKDISCARD`
+did. Keep holes unallocated and preserve existing mappings when Linux says
+not to unmap. Use the existing Pool dirty admission, flush, and resize
+rules. Exercise the named ublk device under the FUSE Pool owner and the
+standalone owner; distinguish zeroout from a subsequent explicit discard
+and verify exact bytes after cold reopen. Canonical and native modes, the
+media format, and ordinary zero-data write policy are outside this slice.
+
 **Local named-volume shrink refuses mapped tail blocks.** Installed
 `tidefs/tidefs@646542a77ea94cfcac8989d39f3d2120f09e0f71` truncated synced
 blocks at a partial chunk and across the 256 MiB radix boundary. Installed
