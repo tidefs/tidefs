@@ -13973,6 +13973,11 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
+**Taken — Pool cache delivery, stable node peer RAM accounting:** keep the
+same-dataset Linux ublk cache lock on a stable slot inode when an operator
+replaces the count file with identical contents. Verify competing readers
+and normal grant return. No live slot-roster edits or distributed budget.
+
 **Not shipped — batch body reads during complete auxiliary pack reuse.**
 On Linux ublk with ext4 project quotas, the candidate reduced the unchanged
 two-frame pack check from three positioned reads to two. Both builds
