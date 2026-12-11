@@ -35,6 +35,7 @@ pub struct PackProgress {
     pub refused_retirements: u64,
     pub retirement_sync_failures: u64,
     pub retirement_header_failures: u64,
+    pub readonly_unlink_refusals: u64,
     pub retirement_sync_last_error: Option<String>,
     pub quota_bypasses: u64,
     pub space_bypasses: u64,
@@ -242,6 +243,16 @@ impl CopyService {
                     ));
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
                     p.retirement_header_failures = p.retirement_header_failures.saturating_add(1);
+                    r.items_consumed = 1;
+                    r.bytes_consumed = BLOCK;
+                    return Ok(r);
+                }
+                Err(Error::ReadOnlyPackUnlink(_)) => {
+                    self.retirement_retry = Some(RetirementRetry::after_failure(
+                        self.retirement_retry.as_ref(), Instant::now(),
+                    ));
+                    let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
+                    p.readonly_unlink_refusals = p.readonly_unlink_refusals.saturating_add(1);
                     r.items_consumed = 1;
                     r.bytes_consumed = BLOCK;
                     return Ok(r);

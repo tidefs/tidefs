@@ -232,3 +232,33 @@ Definition rustcheck c := match c with SameInode=>"same"|SoleLink=>"sole"|ExactS
 Definition guard := concat " && " (map rustcheck required).
 Set Printing Width 1000000.
 Redirect "pack_unlink_guard" Eval vm_compute in guard.
+
+(* Linux opens read-only custody through the live stage fd before linking.
+   Failure creates no name. After link, the same inode stays pinned with no
+   write access; sync or readback failure can enqueue it but cannot serve it. *)
+Definition seal_custody (read_pin linked verified : bool) : option life :=
+  if read_pin && linked then Some (if verified then Live 0 else Queued) else None.
+Theorem seal_custody_requires_prelink_pin linked verified :
+  seal_custody false linked verified = None.
+Proof. reflexivity. Qed.
+Theorem linked_read_pin_survives_failed_verification :
+  seal_custody true true false = Some Queued.
+Proof. reflexivity. Qed.
+
+(* After the checked unlink request returns EROFS, the inode is still
+   linked; retry rechecks eligibility, unlike post-unlink sync retry. *)
+Definition unlink_result s exact readonly :=
+  match s with
+  | Queued => if exact && negb readonly then Unlinked else Queued
+  | other => other
+  end.
+Theorem readonly_unlink_keeps_candidate exact :
+  unlink_result Queued exact true = Queued.
+Proof. destruct exact; reflexivity. Qed.
+Theorem retry_unlink_still_checks_current_inode exact readonly :
+  unlink_result Queued exact readonly = Unlinked -> exact = true /\ readonly = false.
+Proof. destruct exact, readonly; simpl; intuition discriminate. Qed.
+Print Assumptions seal_custody_requires_prelink_pin.
+Print Assumptions linked_read_pin_survives_failed_verification.
+Print Assumptions readonly_unlink_keeps_candidate.
+Print Assumptions retry_unlink_still_checks_current_inode.
