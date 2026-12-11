@@ -2044,6 +2044,11 @@ Control and fixed log SHA-256:
 `9b14e550bde6b69bae08ad61d31a4a75536603dc18e83f5f2beace7a323d6d73` and
 `d178f1fc0c6e531e3816b7447017aebc12f42502f5be418078e0135e925bd312`.
 
+**Taken — Pool cache delivery:** on an anonymous pack quota refusal after
+one block write removes and adds disjoint ranges, prefer withdrawing a
+whole obsolete pack over dropping unchanged placements. Keep retirement
+and actual quota release separate; validate on Linux ublk with ext4.
+
 **Mirrored follow preserves unchanged local packs under quota pressure.**
 On a 28 KiB ext4 project, the old Linux ublk worker withdrew an unchanged
 12 KiB pack when a synced append made it try a 16 KiB batch. With a real
