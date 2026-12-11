@@ -22437,6 +22437,14 @@ controls and 35 focused Store checks. This is not a material gain; leave
 online read-ahead off. The cold path is unchanged. Matched log SHA-256:
 `c1d5afe7a0f776194636d7d8f79f28fdfc64068545a38e57f16f917365e082cd`.
 
+**Taken — session three, replay the first birth before turnover of an empty
+raw window.** A live Store must not replace the selected inventory if cold
+replay can see a complete first append that the current owner did not
+observe. Keep stale prior-epoch bytes admissible in an untouched window and
+preserve the distinction between incomplete I/O and completed divergence.
+Exercise the existing Store installer on a Linux loop member; do not
+change admitted capacity, Pool receipt selection, or native allocation.
+
 **Completed — funded partial raw deletion (`3f2de55ae`).** A plain raw
 singleton now completes the longest verified prefix that fits its existing
 handoff and retirement records. The remainder stays queued. With exactly
