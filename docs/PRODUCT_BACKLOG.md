@@ -19274,6 +19274,10 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
+**Taken — Pool cache delivery:** trace canonical ublk 4 KiB write time
+inside and outside the write backend, with an idle or paced read peer.
+Count member I/O and syncs, preserving the existing write and flush route.
+
 The [durable writer and paced reader comparison](../validation/auxiliary-pack-zvol/README.md#check-a-durable-writer-beside-a-paced-reader)
 completed 2,304 direct 4 KiB writes with separate `fdatasync` and exact
 reopens. With the 128 KiB reader busy, the writer's median p95 was 27.86 ms
