@@ -28203,6 +28203,10 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — Pool cache delivery:** share identical retained directory listings
+in clustered FUSE without reusing an old quorum observation or changing
+handle limits, directory cookies, or minority refusal.
+
 **Installed clustered filesystem prerequisites.** The package from
 `b9788312d5f1c6ee0d1203ece2cc0488050198d7` passed the fixtures from `4c77a238ab2514900b0d21bc3d3600196564226f`.
 The reclaimable raw follower staged six reused frames while its two prior
