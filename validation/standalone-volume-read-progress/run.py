@@ -37,7 +37,7 @@ def actor(label, path, length, offset):
         with mmap.mmap(-1, length) as buf:
             print("issuing", flush=True)
             assert os.preadv(fd, [buf], offset) == length
-            expected = bytes(length) if offset == ABSENT_LEAF else payload(label)[offset:offset + length]
+            expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
         print("verified", flush=True)
     finally:
@@ -119,7 +119,7 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_position(image, allocation):
+def map_positions(image, allocation):
     # The fixture has one leaf of one span and a level-zero map of one child.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
@@ -132,34 +132,42 @@ def map_position(image, allocation):
 
         key = media[allocation - 40:allocation - 8]
         # One span at block zero, with all 16 blocks of the allocation.
-        _, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
+        leaf_at, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
         at, _ = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
-        return at
+        return at, leaf_at
 
 
-def check_warmed_map(member, disk, at):
-    # Warm both paths on the same attachment before damaging the map.
+def check_warmed_mapping(member, disk, at, leaf):
+    # Warm these paths on the same attachment before damaging one node.
     checks = ((OFFSET, payload('primary')[OFFSET:OFFSET + BLOCK]), (ABSENT_LEAF, bytes(BLOCK)))
+    if leaf:
+        checks += ((ALLOCATION, bytes(BLOCK)),)
+    magic = b'TFSVSP01' if leaf else b'TFSVMAP1'
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
             for offset, expected in checks:
                 assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
-            assert os.pread(backing.fileno(), 8, at) == b'TFSVMAP1'
-            child = at + 14
+            assert os.pread(backing.fileno(), 8, at) == magic
+            # Change the referenced object key, not the record header.
+            child = at + (18 if leaf else 14)
             old = os.pread(backing.fileno(), 1, child)
             sentinel = b'\xa7' * BLOCK
             try:
                 assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
                 os.fsync(backing.fileno())
-                for offset, _ in checks:
+                for offset, expected in checks:
+                    if leaf and offset == ABSENT_LEAF:
+                        # This request must not read the damaged leaf.
+                        assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+                        continue
                     page[:] = sentinel
                     try:
                         os.preadv(fd, [page], offset)
                     except OSError as error:
                         assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
                     else:
-                        raise AssertionError('warm read returned bytes under a damaged map')
+                        raise AssertionError(f'warm read returned bytes under damaged {magic!r}')
             finally:
                 assert os.pwrite(backing.fileno(), old, child) == 1
                 os.fsync(backing.fileno())
@@ -167,10 +175,13 @@ def check_warmed_map(member, disk, at):
                 assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
     finally:
         os.close(fd)
-    print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
+    if leaf:
+        print('warm data and mapped hole refused damaged leaf; absent-leaf hole still exact; restored bytes exact', flush=True)
+    else:
+        print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, sparse):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -293,7 +304,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
-        if hold_receipt or check_receipt or hold_map:
+        if hold_receipt or check_receipt or hold_map or hold_leaf:
             allocation, receipt = allocation_positions(image, payload('primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -301,16 +312,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
-        if hold_map:
-            node = map_position(image, allocation)
-            map_offset = row / 'map-offset'
-            map_offset.write_text(str(node))
-            probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-map',
-                              TIDEFS_TEST_STALL_MAP_OFFSET=str(map_offset))
-            held_read = 'volume map'
+        if hold_map or hold_leaf:
+            map_at, leaf_at = map_positions(image, allocation)
+            node = leaf_at if hold_leaf else map_at
+            node_offset = row / 'node-offset'
+            node_offset.write_text(str(node))
+            probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
+                              TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
+            held_read = 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
-        first = start_actor("primary", devices["primary"], primary_blocks,
-                            ABSENT_LEAF if sparse else OFFSET)
+        first = start_actor("primary", devices["primary"], primary_blocks, offset)
         second = start_actor("sibling", devices["sibling"], 1)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -343,8 +354,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
-        if hold_map:
-            check_warmed_map(member, devices['primary'], node)
+        if hold_map or hold_leaf:
+            check_warmed_mapping(member, devices['primary'], node, hold_leaf)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -383,15 +394,25 @@ if __name__ == "__main__":
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument("--hold-volume-map", action="store_true",
                           help="hold the first read of the primary volume map")
+        hold.add_argument("--hold-volume-leaf", action="store_true",
+                          help="hold the first read of the primary span leaf")
         hold.add_argument("--hold-allocation-receipt", action="store_true",
                             help="hold the first read of the primary allocation's exact receipt")
         parser.add_argument("--check-range-fallback", action="store_true",
                             help="check the guarded range with an unreadable receipt and damaged data")
-        parser.add_argument("--absent-leaf", action="store_true",
+        hole = parser.add_mutually_exclusive_group()
+        hole.add_argument("--mapped-hole", action="store_true",
+                          help="read a sparse range in the existing leaf")
+        hole.add_argument("--absent-leaf", action="store_true",
                             help="read a sparse range that requires the map but no leaf")
         args = parser.parse_args()
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
+        if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
+            parser.error('--mapped-hole requires a map or leaf hold')
+        if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
+            parser.error('--check-range-fallback requires populated data')
+        offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
-            args.check_range_fallback, args.hold_volume_map, args.absent_leaf)
+            args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset)

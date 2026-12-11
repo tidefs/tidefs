@@ -27712,9 +27712,16 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, locate standalone named ublk leaf waits.**
-Hold the exact span leaf and compare populated and sparse reads against the
-shipped map handoff. Check the custody required to read both on one pin.
+**Standalone named ublk still holds the Pool while it reads the span leaf.**
+On Linux `7.0.0-44-generic`, a sibling waited during the exact leaf hold
+for both a 32 KiB data read and a 4 KiB hole in that leaf. In the same
+build, holds on the map, allocation receipt, and allocation payload let
+the sibling finish. After warming the reads, damaging just the leaf
+made data and holes within it refuse without touching the read buffer.
+A hole in an absent leaf still returned zeros. Restoring the damaged
+byte and reopening returned exact data. The [carrier test](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
+sets the acceptance boundary for a combined map and leaf read. No runtime
+behavior changed.
 
 **Clean standalone named ublk reads verify a small level-zero map off-owner.**
 The export pins the exact node and receipt for a fresh read. Before using

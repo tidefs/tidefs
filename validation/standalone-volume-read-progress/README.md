@@ -69,6 +69,22 @@ parity. Leaf I/O still holds the owner on populated reads.
 | Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
 | Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
+## Hold the span leaf
+
+Use `--hold-volume-leaf --primary-blocks 8` for a 32 KiB data read, or
+`--hold-volume-leaf --mapped-hole` for a 4 KiB hole in the existing leaf.
+On `tidefs/tidefs@d2c217338`, both leaf holds block the sibling; omit
+`--require-overlap`. With the map, allocation receipt, or allocation payload
+held instead, the sibling can finish. The fixture warms populated and
+sparse paths before damaging the leaf. The populated read and the hole
+within that leaf must refuse without changing the caller buffer. A hole
+in a different, absent leaf must still return zeros. After restoration,
+the same descriptor returns exact data or zeros and both volumes reopen
+with exact allocations. These holds test progress, not speed.
+
+Leaf-hold log SHA-256:
+`cd5444a2bc74044eca9e24f95d099f24692da238a04b870f0a6d9bc1f3460a73`.
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read

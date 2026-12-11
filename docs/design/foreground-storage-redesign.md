@@ -517,6 +517,35 @@ owner, or trust an index identity as evidence of readable bytes. Leave
 multi-level walks on the existing path until the same per-step rules and
 an end-to-end wait budget are verified.
 
+A held span leaf still stops a sibling, including for a hole inside that
+leaf. A verified absent child needs no leaf read. By contrast, a hole
+inside an existing leaf needs that leaf to verify, even if the request
+needs no allocation bytes. Keep this distinction after warming and
+under damage; never ask an unrelated leaf to prove absence.
+
+For the next handoff, prefer one shared pin for the level-zero map and
+at most the leaf selected by that freshly verified map. Capture a
+read-only member source and the expected map under the owner. Look up
+the leaf's payload and receipt locations together under the index's read
+lock, release that lock before I/O, and check both frames, the parent
+digest, and the leaf shape. Preserve the current integrity checks. The
+pin prevents reuse, not an index change or publication. Before using
+spans or returning zeros, drop the pin, re-enter the owner, and check the
+same import, export view, exact map and leaf identities, and current
+visibility. If any check fails, use the guarded reader; do not convert it
+to absence. Reuse the read-only source boundary, not the signed
+replacement reader's publication contract. Never hold the pin while
+waiting for work or credit on another lane.
+
+Cap metadata bytes and positioned reads before I/O. Compare the one-pin
+walk against the shipped map-only path under mixed reads, writes, and
+reclaim. It removes the guarded leaf I/O without adding an admission
+between nodes, but can keep an append generation pinned through two
+media waits instead of one. If it starves publication or reuse, narrow
+the admission; do not buy more progress with unbounded pins. A successful
+sibling hold alone shows neither lower device work on cheap hardware
+nor sustained scale or OpenZFS/Ceph parity.
+
 **Is this good enough?** This can preserve sibling progress without a
 memory cache or extra worker on a small host. It still pays for each map
 frame and can add an owner handoff on a populated read. Measure both the

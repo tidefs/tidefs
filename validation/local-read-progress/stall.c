@@ -111,9 +111,10 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
         int second_receipt = !strcmp(manifest, "receipt-second");
         int map = !strcmp(manifest, "volume-map");
-        if (map || second_receipt || !strcmp(manifest, "receipt")) {
-            const char *path = getenv(map ? "TIDEFS_TEST_STALL_MAP_OFFSET" : "TIDEFS_TEST_STALL_RECEIPT_OFFSET");
-            const char *magic = map ? "TFSVMAP1" : "TFSPRC3\0";
+        int leaf = !strcmp(manifest, "volume-leaf");
+        if (map || leaf || second_receipt || !strcmp(manifest, "receipt")) {
+            const char *path = getenv((map || leaf) ? "TIDEFS_TEST_STALL_MAP_OFFSET" : "TIDEFS_TEST_STALL_RECEIPT_OFFSET");
+            const char *magic = map ? "TFSVMAP1" : leaf ? "TFSVSP01" : "TFSPRC3\0";
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, magic, 8) ? 96 : 0;
             if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, magic, 8)
