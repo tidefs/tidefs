@@ -555,6 +555,41 @@ int main(int argc, char **argv) {
                 n, error, (unsigned long long)size);
         return 1;
     }
+    if (!strcmp(argv[1], "clean-ublk-clean") || !strcmp(argv[1], "clean-ublk-fault")) {
+        const int fault = !strcmp(argv[1], "clean-ublk-fault");
+        int flags = fcntl(9, F_GETFL);
+        if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");
+        verify_page(9, 1, 0, 3);
+        verify_page(9, 1, 0, 47);
+        if (fault) {
+            int arm = open("/fail-clean-ublk-sync", O_CREAT | O_EXCL | O_WRONLY, 0600);
+            if (arm < 0 || close(arm)) fail("arm clean volume flush fault");
+            if (fsync(9) != -1 || errno != EIO || !access("/fail-clean-ublk-sync", F_OK))
+                fail("expected exact clean flush EIO");
+            puts("M2:clean-ublk-original-eio");
+        } else {
+            barrier(9);
+            puts("M2:clean-ublk-first-acked");
+        }
+        int flushed = fsync(9), flush_error = errno;
+        fill(34);
+        ssize_t written = pwrite(9, expected, PAGE, 47 * PAGE);
+        int write_error = errno;
+        if (written == PAGE && !fsync(9)) {
+            verify_page(9, 1, 1, 47);
+            puts("M2:clean-ublk-followup-acked");
+            return fault || flushed != 0;
+        }
+        if (!fault || flushed != -1 || flush_error != EIO || written != -1 || write_error != EIO) {
+            fprintf(stderr, "held block flush=%d errno=%d write=%zd errno=%d\n",
+                    flushed, flush_error, written, write_error);
+            return 1;
+        }
+        verify_page(9, 1, 0, 3);
+        verify_page(9, 1, 0, 47);
+        puts("M2:clean-ublk-followup-refused");
+        return 0;
+    }
     if (!strcmp(argv[1], "root-close-failed")) {
         int flags = fcntl(9, F_GETFL);
         if (flags < 0 || fcntl(9, F_SETFL, flags | O_DIRECT)) fail("use held block descriptor directly");

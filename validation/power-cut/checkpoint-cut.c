@@ -3,6 +3,8 @@
 #include <dlfcn.h>
 #include <endian.h>
 #include <errno.h>
+#include <execinfo.h>
+#include <link.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -384,10 +386,45 @@ static _Thread_local size_t lose_first_len;
 static _Thread_local int lose_repair_survivor;
 
 
+static int executable_bias(struct dl_phdr_info *info, size_t size, void *target)
+{
+    (void)size;
+    if (*info->dlpi_name) return 0;
+    *(uintptr_t *)target = info->dlpi_addr;
+    return 1;
+}
+
+static int fail_clean_ublk_sync(int fd)
+{
+    const char *arm = "/fail-clean-ublk-sync";
+    if (access(arm, F_OK)) return 0;
+    struct stat target, opened;
+    if (stat("/dev/vda", &target) || fstat(fd, &opened) ||
+        !S_ISBLK(opened.st_mode) || opened.st_rdev != target.st_rdev) return 0;
+    uintptr_t bias = 0;
+    unsigned long start, bytes;
+    FILE *symbols = fopen("/clean-ublk-flush-symbol", "r");
+    if (!symbols || fscanf(symbols, "%lx %lx", &start, &bytes) != 2 || !bytes ||
+        fclose(symbols) || !dl_iterate_phdr(executable_bias, &bias)) _exit(97);
+    // Only the volume flush stack can consume the fault, not idle reclaim,
+    // a filesystem sync, or the mount owner's ordinary housekeeping.
+    void *stack[64];
+    int count = backtrace(stack, 64);
+    for (int i = 0; i < count; ++i) {
+        uintptr_t pc = (uintptr_t)stack[i] - bias;
+        if (pc - start >= bytes || unlink(arm)) continue;
+        mark("clean-ublk-member-sync-injected", 0, 0);
+        errno = EIO;
+        return 1;
+    }
+    return 0;
+}
+
 int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(43);
+    if (fail_clean_ublk_sync(fd)) return -1;
     if (fd == export_rollback_fd) {
         export_rollback_fd = -1;
         mark("ublk-retired-label-rollback-sync-failed", 0, 0);

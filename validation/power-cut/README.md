@@ -307,6 +307,21 @@ remain `ACTIVE`. A fresh guest verifies the synced data from both filesystems
 and the volume and exports cleanly. This checks local shutdown after a
 signal, not ordinary busy export, clustered fencing, or unsynced data.
 
+## Clean ublk flush: fence the shared Pool on a member sync error
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --clean-ublk-flush
+```
+
+Use the unstripped installed CLI and GNU `nm`. The guest syncs the root
+filesystem and named volume, then issues a clean flush on the open ublk
+disk. One arm injects `EIO` into the raw member's `fsync` on that flush's
+stack. The clean flush must return `EIO`. The same disk must refuse the
+next flush and direct write, and Pool status must report `ReopenRequired`.
+Without injection, the write and flush must succeed. Fresh guests verify
+the exact file and volume contents after both VM cuts and export cleanly.
+This does not test a physical power cut or standalone attachment.
+
 ## Joined root close: fence the attached volume after a failed final barrier
 
 ```sh

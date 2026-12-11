@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import mmap
 import os
+import re
 from pathlib import Path
 import selectors
 import shutil
@@ -45,7 +46,7 @@ def mixed_guest(opts):
     return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
-            or opts.joined_root_close or opts.owner_handoff
+            or opts.joined_root_close or opts.clean_ublk_flush or opts.owner_handoff
             or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
@@ -88,6 +89,13 @@ def stage(opts, dst):
                 (out / 'mirror-prepare-workers').write_text(str(opts.mirror_prepare_workers) + '\n')
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
+            if opts.clean_ublk_flush:
+                symbols = sp.check_output(['nm', '-S', '--demangle', opts.cli], text=True)
+                spans = re.findall(r'^([0-9a-f]+) ([0-9a-f]+) [tT] tidefs_pool_runtime::PoolVolume::flush_inner$',
+                                   symbols, re.M)
+                if len(spans) != 1 or not int(spans[0][1], 16):
+                    raise RuntimeError('expected one bounded PoolVolume::flush_inner symbol in the installed CLI')
+                (out / 'clean-ublk-flush-symbol').write_text(' '.join(spans[0]) + '\n')
             injector = 'checkpoint-cut'
         elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.ordinary_native_checkpoint:
             files.append((here / 'volume-fence', 'volume-fence'))
@@ -1119,6 +1127,8 @@ def main():
                        help='complete old owner exit while its successor serves ordinary FUSE and ublk')
     modes.add_argument('--mixed-shutdown', action='store_true',
                        help='shut down with a busy secondary and an injected ublk final flush error')
+    modes.add_argument('--clean-ublk-flush', action='store_true',
+                       help='check clean Linux ublk flush failure, owner fencing and cold recovery')
     modes.add_argument('--joined-root-close', action='store_true',
                        help='check the active block attachment after a joined root final flush fails')
     modes.add_argument('--secondary-close', action='store_true',
@@ -1480,6 +1490,22 @@ def main():
                      'M2:mixed-drain-label ACTIVE'))
         boot(opts, 'mixed-shutdown-recover:volume-first', disk,
              expect=('M2:mixed-secondary-exact', 'M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+        return
+    if opts.clean_ublk_flush:
+        for fault in (False, True):
+            mode = 'fault' if fault else 'clean'
+            disk = dst / f'{mode}.raw'
+            with disk.open('xb') as image:
+                image.truncate(128 << 20)
+            observed = ('M2:clean-ublk-member-sync-injected ', 'M2:clean-ublk-original-eio',
+                        'M2:clean-ublk-followup-refused', 'M2:clean-ublk-owner-fenced') if fault else (
+                            'M2:clean-ublk-first-acked', 'M2:clean-ublk-followup-acked')
+            boot(opts, f'mixed-clean-ublk-{mode}:volume-first', disk, expect=observed,
+                 cut_when=('M2:clean-ublk-ready-for-cut',),
+                 forbid=('M2:clean-ublk-followup-acked',) if fault else ('M2:clean-ublk-member-sync-injected ',))
+            recovered = 'drain-recover' if fault else 'root-close-recover'
+            boot(opts, f'mixed-{recovered}:volume-first', disk,
+                 expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.joined_root_close:
         for fault in (False, True):
