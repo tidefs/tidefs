@@ -2191,7 +2191,7 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{Grant, Validated};
-        use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementReadCredit};
+        use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
         use crate::recovery::{
             load_canonical_committed_state_for_dataset,
             load_state_from_transaction_pool_for_dataset,

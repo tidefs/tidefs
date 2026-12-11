@@ -27,9 +27,9 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    PreparedMemberReads, RawReceiptIdentity, ReplacementReread,
+    PreparedMemberReads, RawReceiptIdentity, ReplacementCommitAdmission, ReplacementReread,
 };
-pub use tidefs_local_object_store::pool::ReplacementReadCredit;
+pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
     ObjectKey, PlacementReceipt, StoreError, StoreOptions,
@@ -520,6 +520,8 @@ pub enum FilesystemReplacementOutcome {
     ReceiptGenerationNotReserved,
     FinalReadNotFunded,
     FinalReadRejected,
+    CommitNotFunded,
+    CommitNotAdmitted,
     PredecessorChangedAfterFinalRead,
     PredecessorNotAdmittedAfterFinalRead,
     Selected,
@@ -1391,6 +1393,29 @@ impl PoolRuntime {
         staged: &StagedFilesystemReplacement,
         final_read_credit: &mut ReplacementReadCredit,
     ) -> Result<FilesystemReplacementOutcome> {
+        self.publish_staged_filesystem_replacement(captured, staged, final_read_credit, None)
+    }
+
+    /// Select on the quiet singleton without borrowing from either reserve.
+    /// A short grant does not issue member I/O or spend either balance.
+    /// After read submission neither grant is refunded, even on failure.
+    pub fn publish_filesystem_root_replacement_with_credit(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        staged: &StagedFilesystemReplacement,
+        final_read_credit: &mut ReplacementReadCredit,
+        commit_credit: &mut ReplacementCommitCredit,
+    ) -> Result<FilesystemReplacementOutcome> {
+        self.publish_staged_filesystem_replacement(captured, staged, final_read_credit, Some(commit_credit))
+    }
+
+    fn publish_staged_filesystem_replacement(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        staged: &StagedFilesystemReplacement,
+        final_read_credit: &mut ReplacementReadCredit,
+        commit_credit: Option<&mut ReplacementCommitCredit>,
+    ) -> Result<FilesystemReplacementOutcome> {
         use FilesystemReplacementOutcome::*;
 
         self.ensure_publishable()?;
@@ -1433,43 +1458,57 @@ impl PoolRuntime {
         let (_, birth) = staged.records.last().ok_or(PoolRuntimeError::CorruptRoot(
             "staged filesystem root lacks a raw record pair",
         ))?;
-        let bytes = match self.pool.reread_raw_replacement(&staged.receipt, *birth, final_read_credit)? {
-            ReplacementReread::PairChanged => return Ok(EvidenceChanged),
-            ReplacementReread::InsufficientCredit => return Ok(FinalReadNotFunded),
-            ReplacementReread::RejectedAfterDebit => return Ok(FinalReadRejected),
-            ReplacementReread::Verified(bytes) => bytes,
-        };
-        if make_dataset_root_ref(
-            replacement.dataset_id,
-            replacement.kind,
-            replacement.semantic_generation,
-            &bytes,
-        ) != replacement
-        {
-            return Err(PoolRuntimeError::InvalidFilesystem(
-                "replacement is not an exact typed root",
-            ));
-        }
-        let mut next = self.next_dataset_root(replacement)?;
-        self.validate_root_publication(&next)?;
-        let len = self.quote_dataset_root_replacement(&mut next);
         let mut started = false;
-        match self.pool.replace_canonical_root_if_current(
-            &captured.receipt,
-            len,
-            protected,
-            &mut started,
-            |frontiers| {
+        let (next, len, result) = if let Some(credit) = commit_credit {
+            let Some(bound) = self.pool.raw_replacement_read_bound(&staged.receipt, *birth) else {
+                return Ok(EvidenceChanged);
+            };
+            if bound.reads > final_read_credit.reads || bound.bytes > final_read_credit.bytes {
+                return Ok(FinalReadNotFunded);
+            }
+            let mut next = self.next_dataset_root(replacement)?;
+            self.validate_root_publication(&next)?;
+            let len = self.quote_dataset_root_replacement(&mut next);
+            let commit = match self.pool.reserve_canonical_replacement(&captured.receipt, len, protected, credit)? {
+                ReplacementCommitAdmission::Reserved(commit) => commit,
+                ReplacementCommitAdmission::Deferred(CanonicalRootReplacement::CommitNotFunded) => return Ok(CommitNotFunded),
+                ReplacementCommitAdmission::Deferred(CanonicalRootReplacement::PredecessorNotAdmitted) => return Ok(CommitNotAdmitted),
+                ReplacementCommitAdmission::Deferred(_) => return Err(PoolRuntimeError::CorruptRoot(
+                    "unexpected refusal during filesystem replacement admission",
+                )),
+            };
+            // No mutation is possible through the retained borrow. Reread
+            // checks the same pair and debits its reserve before issuing.
+            if let Some(outcome) = Self::check_final_replacement_read(commit.pool(), staged, *birth, final_read_credit)? {
+                return Ok(outcome);
+            }
+            let result = commit.publish(&mut started, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
-            },
-        ) {
+            });
+            (next, len, result)
+        } else {
+            if let Some(outcome) = Self::check_final_replacement_read(&self.pool, staged, *birth, final_read_credit)? {
+                return Ok(outcome);
+            }
+            let mut next = self.next_dataset_root(replacement)?;
+            self.validate_root_publication(&next)?;
+            let len = self.quote_dataset_root_replacement(&mut next);
+            let result = self.pool.replace_canonical_root_if_current(
+                &captured.receipt, len, protected, &mut started, |frontiers| {
+                    next.member_next_records = frontiers;
+                    encode_pool_root(&next)
+                },
+            );
+            (next, len, result)
+        };
+        match result {
             Ok(CanonicalRootReplacement::StalePredecessor) => Ok(PredecessorChangedAfterFinalRead),
             Ok(CanonicalRootReplacement::PredecessorNotAdmitted) => Ok(PredecessorNotAdmittedAfterFinalRead),
             // From the admission check through this call, only reads of the
             // same Pool ran. A refusal here must not look like clean deferral.
-            Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved) => Err(
-                PoolRuntimeError::CorruptRoot("receipt generation changed within serial replacement"),
+            Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved | CanonicalRootReplacement::CommitNotFunded) => Err(
+                PoolRuntimeError::CorruptRoot("admission changed within filesystem replacement"),
             ),
             Ok(CanonicalRootReplacement::Selected { pool_barrier_complete }) => {
                 self.finish_root_publication(next, len, pool_barrier_complete)?;
@@ -1481,6 +1520,26 @@ impl PoolRuntime {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn check_final_replacement_read(
+        pool: &Pool,
+        staged: &StagedFilesystemReplacement,
+        birth: RawReceiptIdentity,
+        credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<FilesystemReplacementOutcome>> {
+        use FilesystemReplacementOutcome::*;
+        let bytes = match pool.reread_raw_replacement(&staged.receipt, birth, credit)? {
+            ReplacementReread::PairChanged => return Ok(Some(EvidenceChanged)),
+            ReplacementReread::InsufficientCredit => return Ok(Some(FinalReadNotFunded)),
+            ReplacementReread::RejectedAfterDebit => return Ok(Some(FinalReadRejected)),
+            ReplacementReread::Verified(bytes) => bytes,
+        };
+        let replacement = staged.reference;
+        if make_dataset_root_ref(replacement.dataset_id, replacement.kind, replacement.semantic_generation, &bytes) != replacement {
+            return Err(PoolRuntimeError::InvalidFilesystem("replacement is not an exact typed root"));
+        }
+        Ok(None)
     }
 
     fn next_dataset_root(&self, reference: DatasetRootRef) -> Result<CanonicalPoolRoot> {

@@ -6,7 +6,7 @@ use crate::content::{
 };
 use tidefs_local_object_store::pool::RawReceiptIdentity;
 use tidefs_pool_runtime::{
-    FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementReadCredit,
+    FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
     StagedFilesystemReplacement,
 };
 
@@ -136,7 +136,11 @@ impl<'a> Validated<'a> {
         })
     }
 
-    pub(crate) fn select(mut self, runtime: &mut PoolRuntime) -> Result<FilesystemReplacementOutcome> {
+    pub(crate) fn select(
+        &mut self,
+        runtime: &mut PoolRuntime,
+        commit: &mut ReplacementCommitCredit,
+    ) -> Result<FilesystemReplacementOutcome> {
         for batch in self.evidence.chunks(Pool::MAX_REPLACEMENT_STAGING_OBJECTS) {
             let mut rows = batch.iter();
             if !runtime
@@ -148,10 +152,11 @@ impl<'a> Validated<'a> {
                 return Ok(FilesystemReplacementOutcome::EvidenceChanged);
             }
         }
-        Ok(runtime.publish_filesystem_root_replacement(
+        Ok(runtime.publish_filesystem_root_replacement_with_credit(
             self.captured,
             self.staged,
             &mut self.final_read,
+            commit,
         )?)
     }
 }

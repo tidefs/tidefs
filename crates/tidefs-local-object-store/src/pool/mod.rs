@@ -1885,7 +1885,47 @@ pub enum CanonicalRootReplacement {
     StalePredecessor,
     PredecessorNotAdmitted,
     ReceiptGenerationNotReserved,
+    CommitNotFunded,
     Selected { pool_barrier_complete: bool },
+}
+
+/// A quiet canonical commit reserved against the current Pool owner.
+/// The borrow excludes mutation while the caller finishes its admitted reads.
+pub struct ReservedReplacementCommit<'a> {
+    pool: &'a mut Pool,
+    plan: QuietReplacementPlan,
+}
+
+#[must_use]
+pub enum ReplacementCommitAdmission<'a> {
+    Deferred(CanonicalRootReplacement),
+    Reserved(ReservedReplacementCommit<'a>),
+}
+
+struct QuietReplacementPlan {
+    expected: PlacementReceipt,
+    old_root: ObjectLocation,
+    old_receipt: ObjectLocation,
+    planned_root: ObjectLocation,
+    planned_receipt: ObjectLocation,
+    prefix_bytes: u64,
+    first: u64,
+    end_birth: u64,
+    receipt: PlacementReceipt,
+}
+
+impl ReservedReplacementCommit<'_> {
+    pub fn pool(&self) -> &Pool {
+        self.pool
+    }
+
+    pub fn publish(
+        self,
+        member_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<CanonicalRootReplacement> {
+        self.pool.publish_reserved_replacement(self.plan, member_write_started, encode)
+    }
 }
 
 /// An exact mixed-roster publication checked at cold open. The Runtime
@@ -10388,7 +10428,23 @@ impl Pool {
         member_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<CanonicalRootReplacement> {
+        match self.reserve_canonical_replacement(expected, len, protected_data, credit)? {
+            ReplacementCommitAdmission::Deferred(outcome) => Ok(outcome),
+            ReplacementCommitAdmission::Reserved(commit) => commit.publish(member_write_started, encode),
+        }
+    }
+
+    /// Check the exact live prefix and debit the entire commit without reading
+    /// the member. Dropping the reservation does not refund the debit.
+    pub fn reserve_canonical_replacement(
+        &mut self,
+        expected: &PlacementReceipt,
+        len: usize,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+    ) -> Result<ReplacementCommitAdmission<'_>> {
         use CanonicalRootReplacement::*;
+        use ReplacementCommitAdmission::Deferred;
         self.check_serial_replacement_root(expected)?;
         if !cfg!(target_os = "linux")
             || !self.pending_deletions.is_empty()
@@ -10396,16 +10452,16 @@ impl Pool {
             || self.properties.low_watermark_bytes != 0
             || len > 64 * 1024
         {
-            return Ok(PredecessorNotAdmitted);
+            return Ok(Deferred(PredecessorNotAdmitted));
         }
         if !self.has_reserved_replacement_generation() {
-            return Ok(ReceiptGenerationNotReserved);
+            return Ok(Deferred(ReceiptGenerationNotReserved));
         }
         let key = expected.object_key;
         let store = self.raw_primary_store();
         let Some((old_root, old_receipt)) = store.raw_replacement_predecessor_locations(key)
             .filter(|(root, receipt)| root.payload_len <= 64 * 1024 && receipt.payload_len <= 4096)
-        else { return Ok(PredecessorNotAdmitted); };
+        else { return Ok(Deferred(PredecessorNotAdmitted)); };
         let Some(marker) = self.raw_replacement_generation_location(store) else {
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
             return Err(StoreError::InvalidOptions { reason: "raw replacement generation marker has no exact frame" });
@@ -10416,7 +10472,7 @@ impl Pool {
             IoClass::Data, key, len, &[0], &BTreeMap::from([(0, free)]), false,
         ) {
             Ok(receipt) => receipt,
-            Err(StoreError::NoSpace) => return Ok(PredecessorNotAdmitted),
+            Err(StoreError::NoSpace) => return Ok(Deferred(PredecessorNotAdmitted)),
             Err(error) => return Err(error),
         };
         let generation = self.next_placement_receipt_generation;
@@ -10425,10 +10481,10 @@ impl Pool {
         let root_bytes = LocalObjectStore::checked_record_total_len_u64(len as u64);
         let prefix_bytes = root_bytes + LocalObjectStore::checked_record_total_len_u64(receipt_len);
         let Some(start) = store.quiet_checkpoint_offset(prefix_bytes).filter(|_| prefix_bytes <= free) else {
-            return Ok(PredecessorNotAdmitted);
+            return Ok(Deferred(PredecessorNotAdmitted));
         };
         let first = store.raw_member_next_record().expect("raw singleton");
-        let Some(end_birth) = first.checked_add(2) else { return Ok(PredecessorNotAdmitted); };
+        let Some(end_birth) = first.checked_add(2) else { return Ok(Deferred(PredecessorNotAdmitted)); };
         let planned_root = ObjectLocation { record_offset: start, payload_len: len as u64, ..ObjectLocation::default() };
         let planned_receipt = ObjectLocation { record_offset: start + root_bytes, payload_len: receipt_len, ..ObjectLocation::default() };
         let (reads, read_bytes, write_bytes) = LocalObjectStore::quiet_checkpoint_control_cost(prefix_bytes);
@@ -10441,14 +10497,40 @@ impl Pool {
             cost.read.bytes += bytes;
         }
         if !credit.charge(cost) {
-            return Ok(PredecessorNotAdmitted);
+            return Ok(Deferred(CommitNotFunded));
         }
+        Ok(ReplacementCommitAdmission::Reserved(ReservedReplacementCommit {
+            pool: self,
+            plan: QuietReplacementPlan {
+                expected: expected.clone(), old_root, old_receipt, planned_root,
+                planned_receipt, prefix_bytes, first, end_birth, receipt,
+            },
+        }))
+    }
+
+    fn publish_reserved_replacement(
+        &mut self,
+        plan: QuietReplacementPlan,
+        member_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<CanonicalRootReplacement> {
+        use CanonicalRootReplacement::*;
+        let QuietReplacementPlan {
+            expected, old_root, old_receipt, planned_root, planned_receipt,
+            prefix_bytes, first, end_birth, mut receipt,
+        } = plan;
+        let store = self.raw_primary_store();
+        let len = planned_root.payload_len as usize;
+        let start = planned_root.record_offset;
+        let receipt_len = planned_receipt.payload_len;
+        let key = expected.object_key;
+        let generation = receipt.generation;
         let Device::Single(device) = &self.devices[0] else { unreachable!("checked raw singleton") };
         let accounting = device.read_accounting();
         self.verify_raw_replacement_generation(store, |loc| accounting.observe(store.read_raw_plain_frame_once(loc)))?;
         let old_wire = accounting.observe(store.read_raw_replacement_receipt_once(old_receipt))?;
         let predecessor = decode_strict_receipt(&old_wire, key)?;
-        if predecessor != *expected { return Ok(StalePredecessor); }
+        if predecessor != expected { return Ok(StalePredecessor); }
         if !self.raw_replacement_predecessor_matches_roster(&predecessor) {
             return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
         }
@@ -32904,7 +32986,8 @@ mod tests {
             let original = credit;
             assert_eq!(pool.replace_canonical_root_with_credit(&prior, next.len(), protected, &mut credit,
                 &mut started, |_| panic!("an unfunded commit must not encode")).unwrap(),
-                CanonicalRootReplacement::PredecessorNotAdmitted);
+                if protected == 0 { CanonicalRootReplacement::CommitNotFunded }
+                else { CanonicalRootReplacement::PredecessorNotAdmitted });
             assert_eq!(credit, original);
             assert!(!started);
             assert_eq!(pool.raw_member_next_records(), before);

@@ -247,3 +247,27 @@ Example quiet_commit_requires_both_barriers frames calls prefix header slot :
 Proof. unfold fits, quiet_commit; cbn. repeat rewrite Nat.leb_refl. reflexivity. Qed.
 
 Print Assumptions quiet_commit_requires_both_barriers.
+
+(* Signed selection keeps two ledgers. Test the final read on a copy;
+   take the commit grant under the owner before running that read. A
+   refusal leaves both balances alone. Once issue starts, neither a bad
+   read nor a later publication failure returns either reservation. *)
+Definition reserve_signed final_bound final_available s q :=
+  if fits final_bound final_available then
+    match reserve s q with
+    | Some (free, commit_left) => Some (debit final_available final_bound, free, commit_left)
+    | None => None
+    end
+  else None.
+
+Theorem signed_read_requires_both_grants final_bound final_available s q final_left free commit_left :
+  reserve_signed final_bound final_available s q = Some (final_left, free, commit_left) ->
+  fits final_bound final_available = true /\ final_left = debit final_available final_bound /\
+  reserve s q = Some (free, commit_left).
+Proof.
+  unfold reserve_signed. destruct (fits final_bound final_available) eqn:F; [|discriminate].
+  destruct (reserve s q) as [[remaining left]|] eqn:C; [|discriminate].
+  intro H. inversion H; subst. auto.
+Qed.
+
+Print Assumptions signed_read_requires_both_grants.
