@@ -46,8 +46,21 @@ Theorem upload_uses_verified_octets checked sent :
 Proof. exact (fun H => H). Qed.
 Print Assumptions upload_uses_verified_octets.
 
+(* The same stop observation controls transfer progress before each request
+   and verification before byte credit. Stop abandons the current pipe; it
+   cannot say whether a conditional PUT took effect on the server. *)
+Definition advance_transfer (stopped : bool) := negb stopped.
+Definition complete_transfer stopped holds := advance_transfer stopped && verified holds.
+Theorem stopped_worker_neither_dispatches_nor_credits holds :
+  advance_transfer true = false /\ complete_transfer true holds = false.
+Proof. reflexivity || (split; reflexivity). Qed.
+Theorem running_worker_still_requires_exact_readback holds :
+  complete_transfer false holds = true <-> forall c, holds c = true.
+Proof. apply complete_readback. Qed.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Transport=>"ok"|FullObject=>"code == 200"|SameBytes=>"got == expected" end.
 Definition guard := concat " && " (map rustcheck required).
 Set Printing Width 1000000.
 Redirect "mirror_get_guard" Eval vm_compute in guard.
+Redirect "mirror_continue_guard" Eval vm_compute in (if advance_transfer true then "stopped" else "!stopped").
