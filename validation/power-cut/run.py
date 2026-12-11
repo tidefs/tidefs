@@ -75,6 +75,8 @@ def stage(opts, dst):
             (out / 'test-key').write_text(os.urandom(32).hex())
             if opts.mixed_receipt:
                 (out / 'mixed-receipt').write_text(opts.mixed_receipt)
+            if opts.mixed_receipt_witness:
+                (out / 'mixed-receipt-witness').touch()
             if opts.require_mirror_batch:
                 (out / 'require-mirror-batch').touch()
             if opts.mirror_prepare_workers is not None:
@@ -923,6 +925,29 @@ def mixed_mirror(opts):
                  expect=('M2:standalone-valid-target-exact',
                          'M2:standalone-valid-target-recovered'))
 
+        if opts.mixed_receipt_witness and order == 'volume-first':
+            # Both normal selectors must have written the new choice before
+            # the first selecting sync returned. The other member was held
+            # before its own activation. Simulate loss of both normal sectors
+            # on A while preserving the separately durable exact witness.
+            normal_a, normal_b, witness = 282624, 286720, 290816
+            with a.open('r+b') as member:
+                observed = [os.pread(member.fileno(), 80, offset)
+                            for offset in (normal_a, normal_b, witness)]
+                if len(observed[0]) != 80 or not all(item == observed[0] for item in observed):
+                    raise RuntimeError('the normal pair did not share its selecting barrier')
+                generation = int.from_bytes(observed[0][:8], 'little')
+                with b.open('rb') as peer:
+                    for offset in (normal_a, normal_b):
+                        prior = os.pread(peer.fileno(), 80, offset)
+                        if not any(prior[8:16]) or int.from_bytes(prior[:8], 'little') != generation - 1:
+                            raise RuntimeError('peer did not retain the exact predecessor generation')
+                for offset in (normal_a, normal_b):
+                    if os.pwrite(member.fileno(), bytes(80), offset) != 80:
+                        raise RuntimeError('short selector erasure')
+                os.fsync(member.fileno())
+            print('M2:mixed-receipt-witness-only-after-erasing-normal-pair', flush=True)
+
         if opts.mixed_receipt == 'select' and order == 'file-first':
             # With one member selected, loss of a still-unselected exact
             # prepare must not allow either rollback or successful import.
@@ -1096,6 +1121,8 @@ def main():
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')
+    p.add_argument('--mixed-receipt-witness', action='store_true',
+                   help='erase both synced selection copies on the mounted ublk member before cold recovery')
     p.add_argument('--require-mirror-batch', action='store_true',
                    help='require both canonical pairs to be appended in one write each and synced before selection')
     p.add_argument('--mirror-prepare-workers', type=int, choices=(0, 1),
@@ -1127,6 +1154,8 @@ def main():
         p.error('--reuse-mirror requires --ordinary-ublk-reuse without raw read faults')
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.mixed_receipt_witness and not (opts.require_mirror_batch and opts.mixed_receipt == 'select'):
+        p.error('--mixed-receipt-witness requires --mixed-mirror --mixed-receipt select --require-mirror-batch')
     if opts.mirror_prepare_workers is not None and not opts.require_mirror_batch:
         p.error('--mirror-prepare-workers requires --require-mirror-batch')
     if opts.raw_receipt_cold_repair and (not opts.ordinary_ublk_fence or opts.raw_receipt_final_witness

@@ -527,6 +527,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(43);
     ssize_t n = real(fd, buf, count, offset);
+    // Both ordered and joint activation read back the just-written choice
+    // only after their selecting sync, which can bypass libc's fdatasync.
+    if (fd == selector_fd && offset == selector_offset && n == sizeof(selector_bytes)) {
+        if (memcmp(buf, selector_bytes, sizeof(selector_bytes))) _exit(36);
+        mark("mixed-first-member-selected", selector_offset, selector_generation);
+        for (;;) pause();
+    }
     if (n > 0 && (size_t)n == count && (selected_metadata_fault(fd, buf, count, offset, real) ||
             fail_omission_read(fd, count, offset, real))) {
         errno = EIO;
@@ -716,6 +723,12 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         struct stat target, opened;
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(34);
+        if (opened.st_rdev != target.st_rdev && access("/hold-peer-selection", F_OK) == 0) {
+            struct stat peer;
+            if (stat("/dev/vdb", &peer) || opened.st_rdev != peer.st_rdev) _exit(34);
+            // B must not mask a broken witness on A by selecting independently.
+            for (;;) pause();
+        }
         if (opened.st_rdev == target.st_rdev) {
             uint64_t birth;
             memcpy(&selector_generation, buf, sizeof(selector_generation));
@@ -866,15 +879,6 @@ int fdatasync(int fd)
         mark("resize-selection-sync-injected", resize_first_offset, le64_at(resize_choice));
         errno = EIO;
         return -1;
-    }
-    if (fd >= 0 && fd == selector_fd) {
-        unsigned char selected[sizeof(selector_bytes)];
-        int rc = real(fd);
-        if (rc) return rc;
-        if (pread(fd, &selected, sizeof(selected), selector_offset) != sizeof(selected) ||
-            memcmp(selected, selector_bytes, sizeof(selected)) != 0) _exit(36);
-        mark("mixed-first-member-selected", selector_offset, selector_generation);
-        for (;;) pause();
     }
     if (fd >= 0 && fd == receipt_fd) {
         int cut = access("/cut-receipt", F_OK) == 0;

@@ -770,13 +770,22 @@ new attachment; the uncut release arm separately proves same-handle reuse.
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,
-but before writing the first selector. Reopen must keep the previous state.
+but before either member of a mirror can select. Reopen must keep the previous state.
 Use `--mixed-receipt select` to stop after the first selector is durable but
 before a client sync acknowledges. Reopen must finish that exact successor.
 In the file-first selection arm, the runner first damages the other member's
 prepared receipt and checks that read-only import refuses without modifying
 any member. It then restores the byte and verifies recovery. Both phases
 advance both carriers and verify exact data after export and a new kernel.
+
+For `--mixed-mirror --mixed-receipt select --require-mirror-batch`, add
+`--mixed-receipt-witness` to hold the second member before activation in the
+volume-first arm. The first member must have synced both selecting copies
+with an exact match to its witness. The runner erases those copies with the
+guest off. Cold import must recover the exact ublk successor using the
+witness and the lagging member's prepare, then advance both carriers and
+export. This injects metadata loss into disposable VM images; it does not
+simulate physical power loss.
 
 For `--mixed-mirror --mixed-receipt select`, add `--standalone-target-probe`
 to test refusal before writable recovery. After the volume-first cut, two
