@@ -47,10 +47,9 @@ mod pool_root_wire;
 use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
 mod volume_root_wire;
 mod volume_map_wire;
-use volume_root_wire::{MAGIC as VOLUME_ROOT_MAGIC, PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN, VERSION as VOLUME_ROOT_VERSION};
+use volume_root_wire::PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN;
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
 const SNAPSHOT_ROOT_VERSION: u16 = 2;
-use volume_map_wire::{MAP_MAGIC as VOLUME_MAP_MAGIC, MAP_VERSION as VOLUME_MAP_VERSION};
 const CHECKSUM_LEN: usize = 32;
 const DEFAULT_VOLUME_BLOCK_SIZE: u32 = volume_root_wire::BLOCK;
 const VOLUME_CHUNK_SIZE: usize = volume_root_wire::CHUNK;
@@ -6088,31 +6087,20 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
 }
 
 fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
-    let geometry = root.geometry;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(VOLUME_ROOT_MAGIC);
-    bytes.extend_from_slice(&VOLUME_ROOT_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&root.generation.to_le_bytes());
-    bytes.extend_from_slice(&geometry.capacity_bytes.to_le_bytes());
-    bytes.extend_from_slice(&geometry.block_size_bytes.to_le_bytes());
-    bytes.extend_from_slice(&geometry.logical_sector_size.to_le_bytes());
-    bytes.extend_from_slice(&geometry.physical_sector_size.to_le_bytes());
-    bytes.extend_from_slice(&geometry.optimal_io_size.to_le_bytes());
-    bytes.extend_from_slice(&geometry.discard_granularity_bytes.to_le_bytes());
-    bytes.extend_from_slice(&root.resize_generation.to_le_bytes());
-    bytes.extend_from_slice(&root.snapshot_generation.to_le_bytes());
-    bytes.push(root.geometry.map_level());
-    bytes.extend_from_slice(&volume_ranges::BLOCKS.to_le_bytes());
-    bytes.push(u8::from(root.map_root.is_some()));
-    if let Some(reference) = root.map_root {
-        bytes.extend_from_slice(reference.object_key.as_bytes());
-        bytes.extend_from_slice(&reference.digest);
-    } else {
-        bytes.extend_from_slice(&[0_u8; 64]);
+    volume_root_wire::Volume {
+        generation: root.generation,
+        capacity: root.geometry.capacity_bytes,
+        block: root.geometry.block_size_bytes,
+        logical: root.geometry.logical_sector_size,
+        physical: root.geometry.physical_sector_size,
+        optimal: root.geometry.optimal_io_size,
+        discard: root.geometry.discard_granularity_bytes,
+        resize_generation: root.resize_generation,
+        snapshot_generation: root.snapshot_generation,
+        map: root.map_root.map(|r| (*r.object_key.as_bytes(), r.digest)),
     }
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
-    bytes
+    .encode()
+    .to_vec()
 }
 
 fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
@@ -6199,18 +6187,14 @@ fn volume_map_encoded_len(children: u64) -> u64 {
 }
 
 fn encode_volume_map_node(node: &VolumeMapNode) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(volume_map_encoded_len(node.children.len() as u64) as usize);
-    bytes.extend_from_slice(VOLUME_MAP_MAGIC);
-    bytes.extend_from_slice(&VOLUME_MAP_VERSION.to_le_bytes());
-    bytes.push(node.level);
-    bytes.extend_from_slice(&(node.children.len() as u16).to_le_bytes());
-    for (index, reference) in &node.children {
-        bytes.push(*index);
-        bytes.extend_from_slice(reference.object_key.as_bytes());
-        bytes.extend_from_slice(&reference.digest);
-    }
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
+    let mut bytes = vec![0; volume_map_encoded_len(node.children.len() as u64) as usize];
+    let children = node.children.iter().map(|(&digit, reference)| {
+        (digit, volume_map_wire::Reference {
+            key: *reference.object_key.as_bytes(),
+            digest: reference.digest,
+        })
+    });
+    volume_map_wire::encode_node(&mut bytes, node.level, children).expect("valid volume map node");
     bytes
 }
 

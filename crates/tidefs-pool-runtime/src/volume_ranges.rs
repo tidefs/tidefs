@@ -6,7 +6,7 @@
 //! fallback to another leaf generation and no carrier-specific recovery.
 
 use super::{
-    volume_map_wire::{self, Leaf, LEAF_MAGIC as MAGIC},
+    volume_map_wire::{self, Leaf},
     ImmutableObjectRef, PoolRuntimeError, Result, DEFAULT_VOLUME_BLOCK_SIZE,
 };
 
@@ -115,20 +115,18 @@ pub(super) fn encoded_len(entries: u64) -> u64 {
 }
 
 pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
-    debug_assert!(!entries.is_empty() && entries.len() <= usize::from(BLOCKS));
-    let mut bytes = Vec::with_capacity(encoded_len(entries.len() as u64) as usize);
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    for &entry in entries {
-        bytes.extend_from_slice(&entry.start.to_le_bytes());
-        bytes.extend_from_slice(&entry.count.to_le_bytes());
-        bytes.extend_from_slice(&entry.offset.to_le_bytes());
-        bytes.extend_from_slice(&entry.object_blocks.to_le_bytes());
-        bytes.extend_from_slice(entry.reference.object_key.as_bytes());
-        bytes.extend_from_slice(&entry.reference.digest);
-    }
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
+    let mut bytes = vec![0; encoded_len(entries.len() as u64) as usize];
+    let spans = entries.iter().map(|entry| volume_map_wire::Span {
+        start: entry.start,
+        count: entry.count,
+        offset: entry.offset,
+        object_blocks: entry.object_blocks,
+        reference: volume_map_wire::Reference {
+            key: *entry.reference.object_key.as_bytes(),
+            digest: entry.reference.digest,
+        },
+    });
+    volume_map_wire::encode_leaf(&mut bytes, spans).expect("valid sparse volume leaf");
     bytes
 }
 

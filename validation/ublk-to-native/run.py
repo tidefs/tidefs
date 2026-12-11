@@ -119,7 +119,9 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', *PENDING_HEIGHT_CUTS))
+    p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
+                   help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
     p.add_argument('--without-index-seeding', action='store_true',
                    help='do not write outside the inner ext4 filesystem to force a radix index')
@@ -148,6 +150,8 @@ def main():
     fault = bool({'native-flush-error', 'native-checkpoint-error-cut'}.intersection(opts.profile or ()))
     if fault != bool(opts.dmsetup) or fault != bool(opts.dm_flakey):
         p.error('supply --dmsetup and --dm-flakey exactly when testing a native I/O fault profile')
+    if opts.expect_ordinary_native_write_refusal and 'ordinary-native-write' not in (opts.profile or ()):
+        p.error('--expect-ordinary-native-write-refusal requires --profile ordinary-native-write')
     ext4 = 'native-ext4-cut' in (opts.profile or ())
     if opts.expect_native_zero_refusal and 'native-zero-cut' not in (opts.profile or ()):
         p.error('--expect-native-zero-refusal requires --profile native-zero-cut')
@@ -377,12 +381,14 @@ def exercise(opts, dst, profile):
         disk_mib = 768
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
-    if profile != 'ordinary-native-refusal':
+    if profile not in ('ordinary-native-refusal', 'ordinary-native-write'):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
     if profile == 'ordinary-native-refusal':
         boot(opts, dst, disk, 'ordinary-custody-unfenced')
         ordinary_receipt_arms(opts, dst, disk)
+    if profile == 'ordinary-native-write':
+        boot(opts, dst, disk, 'ordinary-native-write-reopen')
     if profile in PENDING_HEIGHT_CUTS:
         recovery = profile.removesuffix('cut') + 'recovery'
         seed_generation = None
@@ -426,8 +432,9 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
-            + (' bdev_allow_write_mounted=0' if profile == 'ordinary-native-refusal' or profile.startswith('ordinary-receipt-') else '')
+            + (' bdev_allow_write_mounted=0' if profile.startswith(('ordinary-native-', 'ordinary-receipt-')) else '')
             + (f' tidefs_m3b_receipt_fault_offset={receipt_fault_offset}' if receipt_fault_offset is not None else '')
+            + (' tidefs_m3b_ordinary_write_refusal=1' if opts.expect_ordinary_native_write_refusal else '')
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
@@ -479,6 +486,20 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         if (lines.count('M3B:ordinary-exact blocks=2048') != 19
                 or lines.count('M3B:ordinary-exact blocks=4096') != 1):
             raise SystemExit(f'ordinary ublk and native did not verify every block; see {console}')
+    if profile == 'ordinary-native-write':
+        markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:exit=0']
+        if opts.expect_ordinary_native_write_refusal:
+            markers += ['M3B:ordinary-native-write-refused-read-only',
+                        'M3B:ordinary-native-write-refusal-member-unchanged']
+        else:
+            markers += ['M3B:ordinary-native-write-refused-live-owner',
+                        'M3B:ordinary-native-write-flush-acked']
+        if lines.count('M3B:ordinary-exact blocks=2048') != (2 if opts.expect_ordinary_native_write_refusal else 3):
+            raise SystemExit(f'ordinary predecessor or live readback incomplete; see {console}')
+    if profile == 'ordinary-native-write-reopen':
+        marker = ('M3B:ordinary-ublk-reopened-predecessor' if opts.expect_ordinary_native_write_refusal
+                  else 'M3B:ordinary-ublk-reopened-native-write')
+        markers = [marker, 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
     if profile.startswith('ordinary-receipt-'):
         markers = [f'M3B:{profile}', 'M3B:exit=0']
     if profile == 'ordinary-custody-unfenced':

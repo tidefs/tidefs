@@ -20,6 +20,57 @@ pub(crate) const fn leaf_len(entries: u64) -> u64 {
     (LEAF_HEADER + CHECKSUM) as u64 + LEAF_ENTRY as u64 * entries
 }
 
+// Callers own allocation and provide an exact buffer. Row order is the
+// caller's order, so a BTreeMap emits the existing canonical sorted form.
+pub(crate) fn encode_node(
+    bytes: &mut [u8],
+    level: u8,
+    children: impl ExactSizeIterator<Item = (u8, Reference)>,
+) -> Option<()> {
+    let count = children.len();
+    if !(1..=256).contains(&count)
+        || level > MAX_LEVEL
+        || bytes.len() as u64 != map_len(count as u64)
+    {
+        return None;
+    }
+    let (body, footer) = bytes.split_at_mut(bytes.len() - CHECKSUM);
+    body[..8].copy_from_slice(MAP_MAGIC);
+    body[8..10].copy_from_slice(&MAP_VERSION.to_le_bytes());
+    body[10] = level;
+    body[11..13].copy_from_slice(&(count as u16).to_le_bytes());
+    for (row, (digit, child)) in body[MAP_HEADER..].chunks_exact_mut(MAP_ENTRY).zip(children) {
+        row[0] = digit;
+        child.write(&mut row[1..]);
+    }
+    footer.copy_from_slice(blake3::hash(body).as_bytes());
+    Some(())
+}
+
+pub(crate) fn encode_leaf(
+    bytes: &mut [u8],
+    spans: impl ExactSizeIterator<Item = Span>,
+) -> Option<()> {
+    let count = spans.len();
+    if !(1..=usize::from(LEAF_BLOCKS)).contains(&count)
+        || bytes.len() as u64 != leaf_len(count as u64)
+    {
+        return None;
+    }
+    let (body, footer) = bytes.split_at_mut(bytes.len() - CHECKSUM);
+    body[..8].copy_from_slice(LEAF_MAGIC);
+    body[8..10].copy_from_slice(&(count as u16).to_le_bytes());
+    for (row, span) in body[LEAF_HEADER..].chunks_exact_mut(LEAF_ENTRY).zip(spans) {
+        row[..2].copy_from_slice(&span.start.to_le_bytes());
+        row[2..4].copy_from_slice(&span.count.to_le_bytes());
+        row[4..6].copy_from_slice(&span.offset.to_le_bytes());
+        row[6..8].copy_from_slice(&span.object_blocks.to_le_bytes());
+        span.reference.write(&mut row[8..]);
+    }
+    footer.copy_from_slice(blake3::hash(body).as_bytes());
+    Some(())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Reference {
     pub(crate) key: [u8; 32],
@@ -27,6 +78,11 @@ pub(crate) struct Reference {
 }
 
 impl Reference {
+    fn write(self, row: &mut [u8]) {
+        row[..32].copy_from_slice(&self.key);
+        row[32..].copy_from_slice(&self.digest);
+    }
+
     fn decode(row: &[u8]) -> Self {
         Self {
             key: row[..32].try_into().unwrap(),

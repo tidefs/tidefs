@@ -180,8 +180,11 @@ static int ordinary(const char *mode, const char *path)
 {
     const int seed = !strcmp(mode, "ordinary-seed");
     const int empty = !strcmp(mode, "ordinary-empty");
+    const int overwrite = !strcmp(mode, "ordinary-overwrite");
+    const int written = !strcmp(mode, "ordinary-verify-written");
     uint64_t bytes;
-    int fd = open(path, (seed ? O_RDWR | O_DSYNC : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    int access = seed ? O_RDWR | O_DSYNC : overwrite ? O_RDWR : O_RDONLY;
+    int fd = open(path, access | O_DIRECT | O_CLOEXEC);
     if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != (empty ? 2 * CAPACITY : CAPACITY))
         fail("ordinary open/size");
     if (seed) {
@@ -192,11 +195,15 @@ static int ordinary(const char *mode, const char *path)
         put(fd, 769, 0x60);
         put(fd, 2047, 0x73);
         if (fdatasync(fd)) fail("ordinary fdatasync");
+    } else if (overwrite) {
+        put(fd, 770, 0x9a);
+        if (fdatasync(fd)) fail("ordinary native fdatasync");
     } else {
         for (unsigned b = 0; b < bytes / BLOCK; b++) {
             unsigned value = 0;
             if (!empty) {
                 if (b % 4 == 0 && b / 4 < 20) value = b / 4 + 1;
+                else if (written && b == 770) value = 0x9a;
                 else if (b >= 768 && b <= 771) value = b == 769 ? 0x60 : 0x41 + b - 768;
                 else if (b == 2047) value = 0x73;
             }
@@ -315,7 +322,9 @@ int main(int argc, char **argv)
 {
     if (argc == 3 && (!strcmp(argv[1], "ordinary-seed") ||
                       !strcmp(argv[1], "ordinary-verify") ||
-                      !strcmp(argv[1], "ordinary-empty"))) return ordinary(argv[1], argv[2]);
+                      !strcmp(argv[1], "ordinary-empty") ||
+                      !strcmp(argv[1], "ordinary-overwrite") ||
+                      !strcmp(argv[1], "ordinary-verify-written"))) return ordinary(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "height-", 7)) return height(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);

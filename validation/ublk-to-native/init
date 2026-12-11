@@ -31,12 +31,14 @@ shape_refusal=
 without_tail=
 flat_refusal=
 zero_refusal=
+ordinary_write_refusal=
 for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b=*) mode=${arg#*=};;
     tidefs_m3b_receipt_fault_offset=*) receipt_fault_offset=${arg#*=};;
     tidefs_m3b_replayable=1) replayable=--replayable;;
     tidefs_m3b_without_tail=1) without_tail=1;;
     tidefs_m3b_zero_refusal=1) zero_refusal=1;;
+    tidefs_m3b_ordinary_write_refusal=1) ordinary_write_refusal=1;;
     tidefs_m3b_flat_refusal=1) flat_refusal=1;;
     tidefs_m3b_shape_refusal=1) shape_refusal=1;;
     tidefs_m3b_aio=1) submit=measure-aio;;
@@ -93,6 +95,89 @@ ordinary-receipt-*)
     exec 8<&-
     [ "$($bb sha256sum /dev/vda)" = "$before" ]
     echo "M3B:$mode"
+    exit 0;;
+esac
+case "$mode" in
+ordinary-native-write|ordinary-native-write-reopen)
+    export HOME=/root
+    export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
+    target=ordinary/volume
+    status_exported() {
+        tidefsctl pool status ordinary --devices /dev/vda --json >/status
+        $bb grep -Eq '"state"[[:space:]]*:[[:space:]]*"EXPORTED"' /status
+    }
+    ublk_check() {
+        tidefsctl block attach "$target" --devices /dev/vda --queue-depth 8 \
+            --drain-deadline-secs 5 >/ordinary-carrier 2>&1 &
+        owner=$!
+        n=0
+        until [ -b /dev/ublkb0 ] && $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /ordinary-carrier; do
+            n=$((n+1))
+            if [ "$n" -ge 600 ] || ! kill -0 "$owner"; then $bb cat /ordinary-carrier; return 1; fi
+            $bb sleep 0.05
+        done
+        for command in "$@"; do indexed-cost "$command" /dev/ublkb0; done
+        kill -TERM "$owner"
+        wait "$owner"
+        [ ! -e /sys/class/block/ublkb0 ]
+        status_exported
+    }
+    if [ "$mode" = ordinary-native-write-reopen ]; then
+        if [ -n "$ordinary_write_refusal" ]; then
+            ublk_check ordinary-verify
+            echo M3B:ordinary-ublk-reopened-predecessor
+        else
+            ublk_check ordinary-verify-written
+            echo M3B:ordinary-ublk-reopened-native-write
+        fi
+        exit 0
+    fi
+    tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+    tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
+    ublk_check ordinary-seed ordinary-verify
+    echo M3B:ordinary-write-predecessor-exported
+    if [ -n "$ordinary_write_refusal" ]; then
+        before=$($bb sha256sum /dev/vda)
+        nativemode=
+    else
+        nativemode=ordinary_write=1
+        exec 8<>/dev/vda
+        exec 9</dev/vda
+        if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" "$nativemode" >/refusal 2>&1; then exit 70; fi
+        $bb grep -F 'Device or resource busy' /refusal
+        [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+        exec 8<&-
+        exec 9<&-
+        echo M3B:ordinary-native-write-refused-live-owner
+    fi
+    exec 9</dev/vda
+    if ! $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" $nativemode; then
+        $bb dmesg | $bb tail -40
+        exit 71
+    fi
+    exec 9<&-
+    indexed-cost ordinary-verify /dev/tidefs
+    if (exec 8<>/dev/vda) 2>/writer-refusal; then exit 72; fi
+    $bb grep -F 'Device or resource busy' /writer-refusal
+    if [ -n "$ordinary_write_refusal" ]; then
+        [ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
+        denywrite
+        echo M3B:ordinary-native-write-refused-read-only
+    else
+        [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
+        indexed-cost ordinary-overwrite /dev/tidefs
+        indexed-cost ordinary-verify-written /dev/tidefs
+        echo M3B:ordinary-native-write-flush-acked
+    fi
+    $bb rmmod tidefs_block_kmod
+    [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    exec 8<>/dev/vda
+    exec 8<&-
+    if [ -n "$ordinary_write_refusal" ]; then
+        [ "$("$bb" sha256sum /dev/vda)" = "$before" ]
+        echo M3B:ordinary-native-write-refusal-member-unchanged
+    fi
+    status_exported
     exit 0;;
 esac
 if [ "$mode" = ordinary-native-refusal ]; then

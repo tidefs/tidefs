@@ -48,6 +48,31 @@ pub(crate) fn valid_geometry(
 }
 
 impl Volume {
+    pub(crate) fn encode(&self) -> [u8; LEN] {
+        let mut bytes = [0; LEN];
+        bytes[..8].copy_from_slice(MAGIC);
+        bytes[8..10].copy_from_slice(&VERSION.to_le_bytes());
+        bytes[10..18].copy_from_slice(&self.generation.to_le_bytes());
+        bytes[18..26].copy_from_slice(&self.capacity.to_le_bytes());
+        bytes[26..30].copy_from_slice(&self.block.to_le_bytes());
+        bytes[30..34].copy_from_slice(&self.logical.to_le_bytes());
+        bytes[34..38].copy_from_slice(&self.physical.to_le_bytes());
+        bytes[38..42].copy_from_slice(&self.optimal.to_le_bytes());
+        bytes[42..46].copy_from_slice(&self.discard.to_le_bytes());
+        bytes[46..54].copy_from_slice(&self.resize_generation.to_le_bytes());
+        bytes[54..62].copy_from_slice(&self.snapshot_generation.to_le_bytes());
+        bytes[62] = map_level(self.capacity);
+        bytes[63..65].copy_from_slice(&LEAF_BLOCKS.to_le_bytes());
+        if let Some((key, digest)) = self.map {
+            bytes[65] = 1;
+            bytes[66..98].copy_from_slice(&key);
+            bytes[98..130].copy_from_slice(&digest);
+        }
+        let digest = blake3::hash(&bytes[..PAYLOAD_LEN]);
+        bytes[PAYLOAD_LEN..].copy_from_slice(digest.as_bytes());
+        bytes
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.len() != LEN {
             return Err("bad volume-root header");
