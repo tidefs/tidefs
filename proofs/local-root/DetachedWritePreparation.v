@@ -505,6 +505,13 @@ Proof.
   rewrite A, B. lia.
 Qed.
 
+Theorem two_new_extents_charge_once grain new_base first_start first_end second_start next :
+  new_base <= first_start < first_end -> first_end <= second_start < next ->
+  next <= new_base + grain ->
+  (first_end - first_start) + (next - second_start) <= next - new_base /\
+  grain + (next - new_base) <= grain + grain.
+Proof. lia. Qed.
+
 (* A gap wholly outside the predecessor and the patch is absent from the
    sparse chunk batch. Reading an absent chunk supplies these same zeros. *)
 Theorem skipped_growth_chunk_reads_as_zero eof start next offset prior patch :

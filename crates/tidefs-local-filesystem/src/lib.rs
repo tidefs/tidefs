@@ -2554,11 +2554,12 @@ impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
-            let (start, bytes) = self.extents.segments().next().expect("captured write extent");
+            let mut segments = self.extents.segments();
+            let (start, bytes) = segments.next().expect("captured write extent");
             let prepared = if self.record.size == self.base_size {
                 PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
             } else {
-                PreparedFileChunks::encode_tail_growth(&self.record, first, start, bytes, &self.policy)?
+                PreparedFileChunks::encode_tail_growth(&self.record, first, (start, bytes), segments.next(), &self.policy)?
             };
             return Ok(prepared.map(|mut prepared| {
                 prepared.retained_manifest = retained_manifest;
@@ -11431,10 +11432,14 @@ impl PoolDatasetOwner {
     fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool, u64)> {
         let mut segments = buffer.segments();
         let (start, bytes) = segments.next()?;
-        if segments.len() != 0 {
-            return None;
-        }
         let grain = content_chunk_size();
+        if let Some((second, patch)) = segments.next() {
+            if segments.len() != 0 {
+                return None;
+            }
+            return short_tail_growth_two_extents(grain, eof, next, (start, bytes.len()), (second, patch.len()))
+                .map(|(index, bytes)| (index, false, bytes));
+        }
         let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
         short_tail_growth(grain, eof, next, start, bytes.len()).map(|(index, bytes)| (index, false, bytes))
             .or_else(|| partial_existing_chunk(grain, eof, next, start, bytes.len())

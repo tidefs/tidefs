@@ -3092,8 +3092,8 @@ impl PreparedFileChunks {
     pub(crate) fn encode_tail_growth(
         record: &InodeRecord,
         tail: CapturedChunkPredecessor,
-        start: u64,
-        suffix: &[u8],
+        (start, suffix): (u64, &[u8]),
+        second: Option<(u64, &[u8])>,
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
@@ -3119,15 +3119,30 @@ impl PreparedFileChunks {
         let (fill, next) = suffix.split_at(suffix.len().min(grain - start));
         let mut next_prefix = None;
         if write_index == index {
+            if second.is_some() {
+                return Ok(None);
+            }
             // Keep only the bytes preceding the write, or zero-fill to its start.
             bytes.resize(start, 0);
             bytes.extend_from_slice(fill);
         } else if write_index > index {
             // The old tail changes length even though the patch never touches it.
             bytes.resize(grain, 0);
-            let mut prefix = Vec::with_capacity(start + fill.len());
+            let len = if second.is_some() {
+                content_chunk_len(grain as u32, record.size, write_index)? as usize
+            } else {
+                start + fill.len()
+            };
+            let mut prefix = Vec::with_capacity(len);
             prefix.resize(start, 0);
             prefix.extend_from_slice(fill);
+            if let Some((offset, patch)) = second {
+                if !next.is_empty() || offset / grain as u64 != write_index {
+                    return Ok(None);
+                }
+                prefix.resize(len, 0);
+                overlay_chunk_bytes(grain as u32, write_index, offset, patch, &mut prefix)?;
+            }
             next_prefix = Some(prefix);
         } else {
             return Ok(None);
@@ -3991,6 +4006,25 @@ pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len
     (charge <= 3 * grain).then_some((index, charge))
 }
 
+pub(crate) fn short_tail_growth_two_extents(
+    grain: u32, eof: u64, next: u64, (first, first_len): (u64, usize), (second, second_len): (u64, usize),
+) -> Option<(u64, u64)> {
+    let grain = u64::from(grain);
+    let index = eof / grain;
+    let write = first / grain;
+    let first_end = first.checked_add(first_len as u64)?;
+    if eof % grain == 0 || write <= index || write != second / grain
+        || first_len == 0 || second_len == 0 || first_end >= second
+        || second.checked_add(second_len as u64) != Some(next)
+        || (next - 1) / grain != write
+    {
+        return None;
+    }
+    // Both disjoint writes share one new chunk. Charge its zero prefix
+    // and gap only once, plus one grain to extend the old tail.
+    Some((index, grain + (next - write * grain)))
+}
+
 // Match a proper subrange of one existing chunk, including either edge.
 pub(crate) fn partial_existing_chunk(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
@@ -4047,10 +4081,11 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             let size = request.new_record.size;
             let grain_bytes = u64::from(grain);
             let tail_growth = match request.patches {
-                [patch] => short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-                    .map(|(index, _)| index),
+                [patch] => short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()),
+                [first, second] => short_tail_growth_two_extents(grain, predecessor.file_size, size,
+                    (first.offset, first.bytes.len()), (second.offset, second.bytes.len())),
                 _ => None,
-            };
+            }.map(|(index, _)| index);
             // Growth replaces the short tail even when the dirty range
             // doesn't touch it. Do not select any skipped chunk in between.
             let mut covered_end = tail_growth.map_or(0, |index| index + 1);
@@ -4061,25 +4096,26 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 covered_end = end;
                 range
             }));
+            let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
+                ChunkPredecessorSource::Replaced => matches!(request.patches, [patch]
+                    if patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),
+                ChunkPredecessorSource::Materialized(reference, birth) => {
+                    let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
+                    find_chunk_in_manifest(old, captured.index) == Some(reference)
+                        && request.store.current_raw_birth(key) == Some(*birth)
+                }
+                ChunkPredecessorSource::Hole => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
+            };
             let exact = match (&prepared.predecessors, request.patches) {
+                (Some((first, None)), _) if tail_growth == Some(first.index) => matches_live(first),
                 (Some((first, right)), [patch]) => {
-                    let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
-                        ChunkPredecessorSource::Replaced => patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len()),
-                        ChunkPredecessorSource::Materialized(reference, birth) => {
-                            let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
-                            find_chunk_in_manifest(old, captured.index) == Some(reference)
-                                && request.store.current_raw_birth(key) == Some(*birth)
-                        }
-                        ChunkPredecessorSource::Hole => find_chunk_in_manifest(old, captured.index).is_none_or(ContentChunkRef::is_hole),
-                    };
                     if let Some(right) = right {
                         partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             == Some(first.index)
                             && right.index == first.index + 1
                             && matches_live(first) && matches_live(right)
                     } else {
-                        tail_growth
-                            .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
+                        partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             == Some(first.index) && matches_live(first)
                     }
                 }
@@ -5011,7 +5047,7 @@ mod tests {
             }
             let tail = CapturedChunkPredecessor::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(encoded) };
             assert!(matches!(PreparedFileChunks::encode_tail_growth(
-                &live, tail, committed.size, &suffix, &ContentCompressionPolicy::default(),
+                &live, tail, (committed.size, &suffix), None, &ContentCompressionPolicy::default(),
             ), Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" })));
         }
         assert!(fs.has_buffered_file_state(inode));
