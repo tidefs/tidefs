@@ -29540,12 +29540,27 @@ The checked `IntentWindow` model covers the live read ordering and range
 intersection, assuming exact media observations. This is not a native
 carrier or performance result.
 
-**Taken — snajpagent, native replayable reads of acknowledged intents.**
-On the real writable native block device, confirm the whole held intent
-prefix before returning any bytes from it. Check the original direct
-handle after either copy fails, then cut the guest and verify cold ublk
-recovery. Ordinary native checkpoint attribution and userspace writes
-are outside this scope.
+**Native replayable block reads check both copies of the pending prefix.**
+On Linux `7.0.0-44-generic`, the old native device returned the second
+acknowledged write from RAM after the first intent's primary copy was
+damaged. The fix returns `EIO` without copying the staged data to the
+request, fences subsequent I/O, and leaves the member unchanged when
+either copy of the held prefix fails. Disjoint reads do not scan the log.
+
+In [guest cuts](../validation/pack-power/README.md), the original direct
+handle and disk sequence stayed live for the two fault cases and the
+healthy control. A fresh guest refused native admission while the intents
+were pending. Ublk recovered both writes, then synced another write;
+native read-only admission verified all 128 sectors including holes.
+The nine-cut run on `7e4b805e8fcf` also covered existing native write and
+userspace read cases. Console manifest SHA-256:
+`166fa2eb61a5f1ff38fb4428cc74001a47df3ea2d82f636f3ddfe5cc5ecf8bd1`.
+All three read cuts also passed with the integrated module at
+`56f2dc35d918`. Console manifest SHA-256:
+`6e3ac9dc0d46f5a053573fa5953bd429d2275b938e3dc43e4e9ff6fc4b1cbb22`.
+`IntentWindow` checks the ordering and intersection, assuming exact
+observations and a serialized owner. This native profile has no snapshots.
+No write barrier, format, or performance gate changed.
 
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
