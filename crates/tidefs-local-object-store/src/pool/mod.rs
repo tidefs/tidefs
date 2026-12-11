@@ -13195,22 +13195,23 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
-    /// Recheck the held raw receipt after a clean volume barrier. On a
-    /// singleton, also verify the exact selected record. Do not repair or
-    /// adopt a different choice.
+    /// Recheck selectors and the exact selected record on each required
+    /// member after a clean volume barrier. Do not repair or adopt a choice.
     pub fn verify_clean_raw_volume_receipts(&mut self) -> Result<()> {
         if self.has_single_raw_checkpoint_inventory() {
             self.devices[0].store_mut().verify_live_clean_receipt()?;
         } else if self.has_complete_raw_protection_mirror() {
-            self.verify_held_raw_receipt_roster()?;
+            self.verify_held_raw_receipts(LocalObjectStore::verify_live_clean_receipt)?;
         }
         Ok(())
     }
 
-    fn verify_held_raw_receipt_roster(&mut self) -> Result<()> {
+    fn verify_held_raw_receipts(
+        &mut self, verify: fn(&mut LocalObjectStore) -> Result<()>,
+    ) -> Result<()> {
         let mut unreadable = None;
         for member in &mut self.devices {
-            match member.store_mut().verify_live_checkpoint_receipt_selector() {
+            match verify(member.store_mut()) {
                 Ok(()) => {},
                 Err(error @ StoreError::Io { .. }) => { unreadable.get_or_insert(error); },
                 Err(error) => return Err(error),
@@ -16984,7 +16985,7 @@ impl Pool {
     ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
         self.ensure_writable("checkpoint named volume mirror")?;
         self.validate_receipt_generation_high_water()?;
-        self.verify_held_raw_receipt_roster()?;
+        self.verify_held_raw_receipts(LocalObjectStore::verify_live_checkpoint_receipt_selector)?;
         let root = Self::canonical_root_key();
         let result = (|| {
             let invalid = || StoreError::InvalidOptions {

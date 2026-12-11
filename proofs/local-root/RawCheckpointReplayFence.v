@@ -213,6 +213,23 @@ Proof. now split. Qed.
 Print Assumptions clean_mirror_ack_requires_both_choices.
 Print Assumptions unread_member_cannot_hide_mirror_divergence.
 
+(* The complete two-member ordinary Pool calls the Store's exact selector
+   and frame check per member, after its existing clean barrier. Dirty
+   publication still supplies only the selector observation to this fold. *)
+Theorem clean_mirror_ack_requires_both_selected_frames barrier sa fa sb fb :
+  clean_volume_ack barrier
+    (mirror_choice (exact_selected_receipt sa fa) (exact_selected_receipt sb fb)) = true <->
+  barrier = true /\ sa = Exact /\ fa = Exact /\ sb = Exact /\ fb = Exact.
+Proof. destruct barrier, sa, fa, sb, fb; simpl; intuition discriminate. Qed.
+
+Theorem clean_mirror_frame_divergence_fences_through_peer_read_failure was_open :
+  writer_open was_open (inspect (mirror_choice ReadFailed (exact_selected_receipt Exact Diverged))) = false /\
+  writer_open was_open (inspect (mirror_choice (exact_selected_receipt Exact Diverged) ReadFailed)) = false.
+Proof. now split. Qed.
+
+Print Assumptions clean_mirror_ack_requires_both_selected_frames.
+Print Assumptions clean_mirror_frame_divergence_fences_through_peer_read_failure.
+
 (* A selected empty append run has no zero-stop promise. An old-epoch
    or incomplete frame that cold replay ignores is still an empty run.
    Compare the actual cold replay frontier, not the cached zero-length slice. *)
