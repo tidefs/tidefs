@@ -24065,7 +24065,9 @@ On a disposable bounded Linux member, compare a selected victim volume with
 its release under the same pressure. Keep the primary ublk and FUSE handles,
 measure actual reuse of retired member records rather than object counts,
 and check exact cold live/snapshot bytes. Scope is the shipped local release
-cursor, not the mounted refill allocator, standalone selector or S3 jobs.
+cursor and a history-preserving mixed-owner inventory checkpoint after that
+release, not the mounted refill allocator, FUSE candidate selection,
+standalone selector or S3 jobs.
 
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release
