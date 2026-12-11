@@ -1628,6 +1628,12 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
+**Taken — live-packs delivery agent, auxiliary post-link readback retry.**
+Check an `EIO` when rereading a newly linked and synced pack. Follow must
+retain exact retirement custody, never upload the failed candidate, and
+allocate a replacement on the same live ublk attachment after retirement.
+Canonical durability, integrity refusals and layout are unchanged.
+
 **The signed auxiliary mirror sends the bytes it verified.**
 Previously curl read the local inode again after the worker verified and
 hashed it. The worker now sends its checked, bounded byte buffer to curl.
