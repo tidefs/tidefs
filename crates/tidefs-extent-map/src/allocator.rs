@@ -546,6 +546,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn st_blocks_tracks_pending_data_reservations_release_and_restore() {
+        let mut allocator = ExtentAllocator::new();
+        let inode = 1;
+        assert_eq!(allocator.st_blocks(inode), 0);
+        allocator.allocate_extent(inode, 0, 7, None).unwrap();
+        assert_eq!(allocator.st_blocks(inode), 1);
+        allocator.finalize_data_extent(inode, 0, 7, [1; 32], 1).unwrap();
+        assert_eq!(allocator.st_blocks(inode), 1);
+
+        let offset = 1 << 20;
+        allocator.allocate_unwritten_extent(inode, offset, 4096, None, 1).unwrap();
+        assert_eq!(allocator.st_blocks(inode), 9);
+        allocator.free_extent(inode, offset + 512, 1024).unwrap();
+        assert_eq!(allocator.st_blocks(inode), 7);
+        let saved = allocator.lookup_extents(inode, 0, u64::MAX);
+        assert!(allocator.remove_inode(inode));
+        assert_eq!(allocator.st_blocks(inode), 0);
+        allocator.restore_inode_extents(inode, &saved).unwrap();
+        assert_eq!(allocator.st_blocks(inode), 7);
+    }
+
+    #[test]
     fn allocate_then_lookup_returns_correct_physical_range() {
         let mut allocator = ExtentAllocator::new();
 

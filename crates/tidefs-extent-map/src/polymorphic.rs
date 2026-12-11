@@ -858,6 +858,24 @@ mod tests {
     }
 
     #[test]
+    fn allocated_bytes_uses_the_active_representation() {
+        let mut map = PolymorphicExtentMap::new();
+        let pending = ExtentMapEntryV2::new_pending_data(0, 513, LocatorId(1));
+        map.insert_extent(&[pending]).unwrap();
+        assert_eq!(map.representation(), ExtentMapRepr::Inline);
+        assert_eq!(map.allocated_bytes(), 513);
+        map.insert_extent(&[hole_entry(1024, 1024), unwritten_entry(4096, 4096)])
+            .unwrap();
+        assert_eq!(map.representation(), ExtentMapRepr::BTree);
+        assert_eq!(map.allocated_bytes(), 4609);
+        map.promote_btree_to_multi_level().unwrap();
+        assert_eq!(map.representation(), ExtentMapRepr::MultiLevel);
+        assert_eq!(map.allocated_bytes(), 4609);
+        map.demote_multi_level_to_btree().unwrap();
+        assert_eq!(map.allocated_bytes(), 4609);
+    }
+
+    #[test]
     fn lookup_range_works_across_representations() {
         let mut m = PolymorphicExtentMap::new();
 
