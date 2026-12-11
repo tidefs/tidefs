@@ -2807,7 +2807,7 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        if !self.attached || !MemberReadPlan::detached_request_shape(offset, len) {
+        if !self.attached || !MemberReadPlan::detached_request_size(len) {
             return Ok(None);
         }
         let (view, reader) = {
