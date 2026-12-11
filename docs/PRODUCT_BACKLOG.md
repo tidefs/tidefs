@@ -26578,6 +26578,13 @@ not physical media. Neither the format nor the performance gates changed.
 Console archive SHA-256:
 `bae113c60a8ae62ade8b5ee1d06af263ae853e4d6c25048e0054fac9d2bbe902`.
 
+**Taken — live-packs delivery, native replayable intent prefix admission.**
+On a continuously open native block device, lose one copy of a previously
+acknowledged intent and test whether a second write makes progress. Require
+refusal without another store, then exact replay in a fresh guest through
+ublk. This covers the portable native replay writer and native block test,
+not ordinary Pool admission or userspace rework.
+
 **Replayable ublk refuses to extend a damaged pending intent window.**
 The old build acknowledged a second 4 KiB direct write after the first
 acknowledged intent lost its primary copy. `9416acc8` rechecks both copies
