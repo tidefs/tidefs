@@ -613,7 +613,7 @@ if __name__ == "__main__":
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
         parser.add_argument("--overwrite-admission", choices=tuple(OVERWRITE_ADMISSION),
-                            help="hold an attached positional overwrite at its admission manifest")
+                            help="hold a positional overwrite at its admission manifest")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
@@ -658,12 +658,12 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
-            or not (args.require_overlap or args.expect_wait)
+            or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer
             or any((args.reader_manifest, args.writer_manifest, args.replace_child_before_write,
-                    args.active_worker_limit is not None, args.sibling_writer, args.status_during_barrier,
+                    args.active_worker_limit is not None, args.status_during_barrier,
                     args.catalog_during_barrier, args.observe_capacity, args.second_child, args.second_file,
                     args.append_writer, args.directory_sync, args.file_sync, args.punch, args.placement,
-                    args.sparse, args.short_read, args.second_handle, args.primary_reader))
+                    args.sparse, args.short_read, args.second_handle))
         ):
             parser.error("--overwrite-admission requires child --nonzero-offset --read-first with one overlap verdict")
         if args.reader_manifest and (args.mode != "child" or not args.nonzero_offset or not args.read_first
