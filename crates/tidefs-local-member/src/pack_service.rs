@@ -13,7 +13,7 @@ use tidefs_background_scheduler::{
 };
 const INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-use crate::{PackDirectory, PackTarget, RootStamp, VolumePackPlan};
+use crate::{pool::InstalledPrefix, PackDirectory, PackTarget, RootStamp, VolumePackPlan};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Weak,
@@ -392,19 +392,27 @@ impl CopyService {
                     // A publication can advance while seal runs outside the
                     // owner lock. Select a changed pack only at the failed
                     // cut; otherwise keep the existing stale-copy fallback.
-                    let (withdrawn, old) = {
+                    let (withdrawn, old, resume) = {
                         let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
                         let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
-                        let keep_prefix = withdrawn.is_none() && self.mirror.is_none()
-                            && plan.keeps_installed_prefix(&owner)?;
-                        let old = if withdrawn.is_none() && !keep_prefix {
+                        let prefix = if withdrawn.is_none() && self.mirror.is_none() {
+                            plan.installed_prefix(&owner)?
+                        } else {
+                            InstalledPrefix::None
+                        };
+                        let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None) {
                             owner.take_stale_pack_after_capacity_refusal(&self.store)?
                         } else {
                             None
                         };
-                        (withdrawn, old)
+                        (withdrawn, old, matches!(prefix, InstalledPrefix::OnlyInstalled))
                     };
-                    self.plan = None;
+                    // The failed batch kept no inode. Resume only if the
+                    // plan pins no additional packs. The next staging pass
+                    // still checks the exact cut before reading any frame.
+                    if !resume {
+                        self.plan = None;
+                    }
                     self.repairs.clear();
                     // Release the owner's reference outside its lock. Only
                     // the last pin can enqueue, and the kernel still owns

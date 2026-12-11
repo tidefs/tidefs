@@ -198,6 +198,26 @@ Proof.
 Qed.
 Print Assumptions growth_refusal_keeps_exact_accepted_prefix.
 
+(* To resume an allocation retry, every accepted pin must already be held
+   by the installed view. The shorter-prefix case may preserve the installed
+   view, but must drop the plan's extra pins before it retries. *)
+Definition resume_growth (local : bool) (current failed : nat)
+    (installed accepted : list nat) : Prop :=
+  preserve_growth local current failed installed accepted /\
+  List.length accepted = List.length installed.
+
+Theorem growth_retry_adds_no_pack_pins local current failed installed accepted :
+  resume_growth local current failed installed accepted -> accepted = installed.
+Proof.
+  intros ((_ & _ & _ & P) & L). rewrite <- L, firstn_all in P. exact P.
+Qed.
+
+Theorem growth_retry_cannot_cross_root local current failed installed accepted :
+  current <> failed -> ~ resume_growth local current failed installed accepted.
+Proof. intros N ((_ & E & _) & _). contradiction. Qed.
+Print Assumptions growth_retry_adds_no_pack_pins.
+Print Assumptions growth_retry_cannot_cross_root.
+
 Theorem superseded_refusal_can_free_stale_copy refused current installed now deadline :
   refused <> current -> installed <> current ->
   capacity_waits refused current now deadline = false /\
