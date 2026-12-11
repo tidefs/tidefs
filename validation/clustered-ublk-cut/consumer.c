@@ -17,6 +17,7 @@
 #define BLOCK 4096
 #define CAPACITY (64 * 1024 * 1024 / BLOCK)
 #define FIRST 2049
+#define PEER_CELLS 320
 static unsigned char expected[BLOCK], actual[BLOCK];
 static void fail(const char *text, uint64_t block) {
     fprintf(stderr, "managed block %llu: %s (%s)\n", (unsigned long long)block,
@@ -398,6 +399,25 @@ static int fuse_payload(const char *path) {
         fail("read exact FUSE payload", 0);
     return 0;
 }
+/* FD 4 belongs to init, so both kernel locks survive helper exit. */
+static int hold_peer_cells(off_t count) {
+    struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = count};
+    if (flock(4, LOCK_SH | LOCK_NB) || fcntl(4, F_OFD_SETLK, &range))
+        fail("occupy host peer RAM cells", 0);
+    return 0;
+}
+
+static int check_last_peer_cell(const char *path, short expected) {
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET,
+                          .l_start = PEER_CELLS - 1, .l_len = 1};
+    if (fd < 0 || fcntl(fd, F_OFD_GETLK, &range) || range.l_type != expected || close(fd))
+        fail("check last host peer RAM cell", 0);
+    if (expected == F_WRLCK && (range.l_pid != -1 || range.l_len == 0))
+        fail("last cell is not held by a finite OFD lock", 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "fuse-payload"))
         return fuse_payload(argv[2]);
@@ -406,6 +426,14 @@ int main(int argc, char **argv) {
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
     if (argc == 2 && !strcmp(argv[1], "check-cache-slot-held"))
         return flock(4, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK ? 0 : 1;
+    if (argc == 2 && !strcmp(argv[1], "hold-all-peer-cells"))
+        return hold_peer_cells(PEER_CELLS);
+    if (argc == 2 && !strcmp(argv[1], "hold-peer-prefix"))
+        return hold_peer_cells(PEER_CELLS - 1);
+    if (argc == 3 && !strcmp(argv[1], "last-peer-cell-held"))
+        return check_last_peer_cell(argv[2], F_WRLCK);
+    if (argc == 3 && !strcmp(argv[1], "last-peer-cell-free"))
+        return check_last_peer_cell(argv[2], F_UNLCK);
     if (argc == 3 && !strcmp(argv[1], "writer-leader-cut"))
         return writer_leader_cut(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "dead-source-read"))

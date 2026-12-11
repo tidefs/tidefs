@@ -265,7 +265,7 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith("fuse-"))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         if opts.zero_blocks:
             with (role / 'role.env').open('a') as role_env:
@@ -1707,7 +1707,12 @@ def run(opts, tmp):
         if opts.warm_minority_read:
             lab.wait('exact cold sweep', lambda: lab.has(6, 'CUT-CACHE-PRIMED'), 90)
             bound_fuse = opts.reader_host_ram in ('fuse-bound-policy', 'fuse-bound-runtime')
-            bypass = bound_fuse or opts.reader_host_ram in ('full', 'fuse-first', 'bind-slot')
+            peer_pressure = opts.reader_host_ram in ('peer-last', 'peer-full')
+            bypass = bound_fuse or opts.reader_host_ram in ('full', 'peer-full', 'fuse-first', 'bind-slot')
+            if peer_pressure:
+                require(lab.has(6, f'CUT-HOST-PEER-PRESSURE {opts.reader_host_ram}') and
+                        lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
+                        'missing kernel cell pressure or exact direct ublk reads')
             if opts.reader_host_ram != 'none':
                 outcome = 'bypassed' if bypass else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
@@ -1762,6 +1767,21 @@ def run(opts, tmp):
                 if 'CUT-EXACT read-sweep ' in line:
                     print(line, flush=True)
             print('Observed cold RoCEv2 datagrams:', dict(before), flush=True)
+            if peer_pressure:
+                with commands:
+                    commands.write(b'FINISH-PEER-RAM\n')
+                lab.wait('peer reader clean return', lambda: 6 not in lab.vm, 120, holders=(6,))
+                require(lab.has(6, 'CUT-READER-CACHE-DRAINED') and
+                        lab.has(6, 'CUT-HOST-PEER-READER-RETURNED'), 'missing cache drain, cell check or reader return')
+                with lab.vm[source].stdin as stop:
+                    stop.write(b'STOP-SOURCE\n')
+                lab.wait('source return after peer RAM test', lambda: source not in lab.vm, 90, holders=(source,))
+                require(lab.has(source, 'CUT-SOURCE-DONE') and
+                        lab.has(source, 'cluster frame source: grant returned at committed index'),
+                        'missing committed source return')
+                require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
+                print(f'PASS: host RAM {opts.reader_host_ram} exact Linux ublk reads and committed returns', flush=True)
+                return
             if opts.reader_host_ram in ('fuse-first', 'fuse-second'):
                 if opts.reader_host_ram == 'fuse-first':
                     before, controls = lab.roce.copy(), lab.traffic.copy()
@@ -2162,7 +2182,7 @@ def main():
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--reader-host-ram',
-                        choices=['none', 'free', 'full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
+                        choices=['none', 'free', 'full', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
                                  'fuse-bound-runtime', 'bind-slot'],
                         default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
@@ -2344,6 +2364,10 @@ def main():
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
             'mixed host RAM requires the unmodified reader and writer routes')
+    if opts.reader_host_ram in ('peer-last', 'peer-full'):
+        require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 2 and
+                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                'peer cell pressure requires --warm-minority-read --reader-cache-frames 2 --blocks 2 without other scenarios')
     require(not opts.issue_cut or (opts.rxe_root and opts.blocks < 1024 and
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),

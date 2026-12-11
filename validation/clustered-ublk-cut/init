@@ -456,6 +456,19 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 exec 4<>/run/tidefs/cache-ram/slot-0
                 consumer hold-cache-slot || fail 'could not occupy host cache slot'
             fi
+            case "$host_ram" in
+                peer-last|peer-full)
+                    slot_file=/run/tidefs/cache-ram/slot-0
+                    exec 4<>"$slot_file"
+                    if [ "$host_ram" = peer-last ]; then
+                        consumer hold-peer-prefix && consumer last-peer-cell-free "$slot_file" ||
+                            fail 'could not leave exactly one peer RAM cell free'
+                    else
+                        consumer hold-all-peer-cells && consumer last-peer-cell-held "$slot_file" ||
+                            fail 'could not occupy every peer RAM cell'
+                    fi
+                    echo "CUT-HOST-PEER-PRESSURE $host_ram";;
+            esac
         fi
         case "$host_ram" in
             fuse-first|fuse-bound-policy|fuse-bound-runtime)
@@ -857,7 +870,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         if [ "$host_ram" != none ]; then
             outcome=reserved
-            case "$host_ram" in full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;; esac
+            case "$host_ram" in full|peer-full|fuse-first|fuse-bound-policy|fuse-bound-runtime|bind-slot) outcome=bypassed;; esac
             grep -Fxq "cluster block attach-reader: cache host admission $outcome" /holder.log || {
                 cat /holder.log
                 fail 'wrong cache host admission'
@@ -865,9 +878,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo "CUT-HOST-RAM $outcome"
         fi
         case "$host_ram" in
-            fuse-*|bind-slot) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            fuse-*|bind-slot|peer-*) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
+        if [ "$host_ram" = peer-last ]; then
+            consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer RAM cell'
+        fi
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
             fuse-first|fuse-bound-policy) check_host_fuse reserved;;
@@ -907,6 +923,23 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo 'CUT-CACHE-WARM'
         fi
         case "$host_ram" in
+            peer-last|peer-full)
+                IFS= read -r action </dev/ttyS0 && [ "$action" = FINISH-PEER-RAM ] || fail 'missing peer RAM stop command'
+                kill -TERM "$pid" || fail 'signal peer reader'
+                wait "$pid" || { cat /holder.log; fail 'peer reader did not drain'; }
+                cat /holder.log
+                check_reader_return
+                [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'peer reader device or socket remains'
+                if [ "$host_ram" = peer-last ]; then
+                    consumer last-peer-cell-free "$slot_file" || fail 'reader retained its cell after drain'
+                else
+                    consumer last-peer-cell-held "$slot_file" || fail 'reader released the fixture lock'
+                fi
+                exec 4>&-
+                consumer last-peer-cell-free "$slot_file" || fail 'fixture left the final cell locked'
+                (exec 4<>"$slot_file"; consumer hold-cache-slot) || fail 'fixture left the outer slot locked'
+                echo 'CUT-HOST-PEER-READER-RETURNED'
+                poweroff -f;;
             fuse-first|fuse-second)
                 if [ "$host_ram" = fuse-first ]; then
                     IFS= read -r action </dev/ttyS0 && [ "$action" = RELEASE-FUSE ] || fail 'missing FUSE export command'
