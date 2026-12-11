@@ -6291,10 +6291,13 @@ without changing the image or the other filesystem's readable data.
 See the [mounted trial](../validation/performance/hosted-singleton/MOUNTED-DETACHED-CHUNK.md).
 The pilot still synchronizes under the owner and does not reuse ranges.
 
-**Taken — snajpagent, current detached-body provider handoff:** port
-the exact stable body job and terminal import custody onto the current
-raw singleton. Keep the mounted path private and preserve the serial
-publication authority. Do not change the native write or refill paths.
+**Current detached-body provider handoff, private:** with one raw
+Pool's body sync held, a peer Pool completed through the same provider
+only when a second write worker was available. A separate read lane
+returned exact bytes at both widths. After the writer died, its exact
+import record blocked takeover until the provider finished. See the
+[raw Linux trial](../validation/performance/hosted-singleton/CURRENT-BODY-PROVIDER.md).
+The current FUSE dispatcher does not yet submit or collect these jobs.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
