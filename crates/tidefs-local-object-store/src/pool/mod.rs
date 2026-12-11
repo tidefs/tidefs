@@ -32286,17 +32286,33 @@ mod tests {
         }
         assert!(pool.has_raw_online_checkpoint_work());
         assert!(pool.pending_deletions.is_empty());
-        let walk = pool.prepare_published_member_node_walk(map, digest32(leaf.as_bytes()))
+        let prepare = |pool: &Pool| pool.prepare_published_member_node_walk(map, digest32(leaf.as_bytes()))
             .unwrap().unwrap();
-        let frontier = pool.raw_member_next_records();
-        assert!(!pool.has_raw_online_checkpoint_work());
-        assert_eq!(pool.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!()).unwrap().0, 0);
-        assert_eq!(pool.raw_member_next_records(), frontier);
-        assert_eq!(pool.raw_primary_store().version_locations(key).len(), 16);
-        let (map_view, child) = walk.read(|bytes| {
+        let complete = |walk: PreparedMemberNodeWalk| walk.read(|bytes| {
             assert_eq!(bytes, leaf.as_bytes());
             Some(Some((leaf, digest32(b"span bytes"))))
         }).unwrap();
+        let frontier = pool.raw_member_next_records();
+        let mut walk = prepare(&pool);
+        for _ in 0..16 {
+            // Read admission and completion turn over, but there is no
+            // instant with both pin slots empty. Give reclaim a chance
+            // after every exact completion with only one pin left.
+            let next = prepare(&pool);
+            let (map_view, child) = complete(walk);
+            let (leaf_view, bytes) = child.unwrap();
+            assert_eq!(bytes, b"span bytes");
+            assert!(map_view.is_current(&pool) && leaf_view.is_current(&pool));
+            assert!(!pool.has_raw_online_checkpoint_work());
+            let (reclaimed, retired) = pool
+                .checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!())
+                .unwrap();
+            assert_eq!((reclaimed, retired), (0, Vec::new()));
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.raw_primary_store().version_locations(key).len(), 16);
+            walk = next;
+        }
+        let (map_view, child) = complete(walk);
         let (leaf_view, bytes) = child.unwrap();
         assert_eq!(bytes, b"span bytes");
         assert!(map_view.is_current(&pool) && leaf_view.is_current(&pool));
