@@ -41,6 +41,15 @@ The child cases cover plain, multi-chunk direct reads on an independently
 attached child of a single-raw-member Pool. It does not simulate power loss or
 qualify same-session, same-file, transformed, or degraded I/O.
 
+Run `child --nonzero-offset --writer-manifest first --require-overlap`
+with a build that supports detached file preparation. The primary writer's
+speculative predecessor read and a sibling writer's member sync are held
+at the same time. The cold child must return exact bytes before either is
+released. Use `--expect-wait` on the exclusive-pin baseline. Use
+`--writer-manifest second --expect-wait` on either build: the later
+predecessor verification still needs the exclusive pin. All three files
+are checked after reopen.
+
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
 prepared at open. Add `--require-overlap` to require this selection to return

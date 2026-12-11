@@ -23,6 +23,7 @@ SECOND_PAYLOAD = hashlib.shake_256(b"other child committed bytes").digest(1 << 2
 SECOND_FILE = hashlib.shake_256(b"second inode on the first child").digest(1 << 20)
 HOLE = bytes(len(UPDATE))
 CHUNK = 128 << 10
+MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -88,6 +89,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
+            elif kind == "manifest-writer":
+                assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
+                print("staged", flush=True)
+                assert sys.stdin.buffer.read(1) == b"g"
             else:
                 payload = PLACEMENT.get(kind, UPDATE)
                 if kind in PLACEMENT:
@@ -102,7 +107,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader):
+             short_read, second_handle, primary_reader, writer_manifest):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -118,14 +123,15 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     placed_b = row / "placed-b"
     os.mkfifo(release, 0o600)
     dual_cut = read_first and second_child
+    hold_sync = dual_cut or writer_manifest
     sync_arm, sync_ready, sync_release = (row / key for key in ("sync-arm", "sync-ready", "sync-release"))
-    if dual_cut:
+    if hold_sync:
         os.mkfifo(sync_release, 0o600)
     interposer = row / "stall.so"
     sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
-    owner = writer = reader = other_reader = file_reader = None
+    owner = writer = reader = other_reader = file_reader = blocker = None
     pending_status = []
 
     def ctl(*args):
@@ -169,11 +175,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
 
     read_dir = mnt if mode == "same" or primary_reader else mnt / "child"
     write_dir = mnt / "sibling" if sibling_writer else mnt
-    other_dir = mnt / "other" if second_child else mnt
+    other_dir = mnt / "other" if second_child or writer_manifest else mnt
+    blocker_path = other_dir / "blocker"
     writer_path = write_dir / "writer"
     second_path = read_dir / "readable"
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
-    sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK) if dual_cut else None
+    sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK) if hold_sync else None
     try:
         ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
         owner = mount("initial", env)
@@ -191,12 +198,15 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
+        if writer_manifest:
+            old_writer = PREFIX[:3 * CHUNK]
         files = [(read_dir / "readable", readable),
                  (writer_path, old_writer if active_worker_limit is None else b"")]
-        if second_child:
+        if second_child or writer_manifest:
             ok("dataset", "create", "filesystem", name + "/other")
             assert os.path.ismount(other_dir)
-            files.append((other_dir / "readable", PREFIX + SECOND_PAYLOAD))
+            files.append((blocker_path, b"old") if writer_manifest
+                         else (other_dir / "readable", PREFIX + SECOND_PAYLOAD))
         if second_file:
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
         for path, data in files:
@@ -224,7 +234,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
-        if dual_cut:
+        if writer_manifest:
+            child_env["TIDEFS_TEST_STALL_MANIFEST"] = writer_manifest
+        if hold_sync:
             child_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_ready),
                              TIDEFS_TEST_SYNC_RELEASE=str(sync_release))
         owner = mount("cold", child_env)
@@ -237,6 +249,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
         if placement:
             writer = start("write-A", writer_path)
+        elif writer_manifest:
+            writer = start("manifest-writer", writer_path)
+            blocker = start("write", blocker_path)
+            assert select([blocker.stdout], [], [], 5)[0]
+            assert blocker.stdout.readline() == b"open\n"
         elif directory_sync == "dirty":
             (write_dir / "pending").mkdir()
             writer = start("dirsync", write_dir)
@@ -291,6 +308,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 f.seek(offset)
                 assert f.write(UPDATE) == len(UPDATE)
                 os.fsync(f.fileno())
+        if writer_manifest:
+            writer.stdin.write(b"g")
+            writer.stdin.flush()
+            assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
         first, second = (reader, writer) if read_first else (writer, reader)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -299,6 +320,16 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         while not ready.exists() and time.monotonic() < deadline and first.poll() is None:
             time.sleep(.01)
         assert ready.exists() and first.poll() is None, "no held member operation"
+        if blocker:
+            # With an idle owner, raw pin refusal can read via the guarded
+            # path. Hold another mount's sync to distinguish it.
+            sync_arm.touch(exist_ok=False)
+            blocker.stdin.write(b"g")
+            blocker.stdin.flush()
+            deadline = time.monotonic() + 5
+            while not sync_ready.exists() and time.monotonic() < deadline and blocker.poll() is None:
+                time.sleep(.01)
+            assert sync_ready.exists(), "unrelated writer did not reach its member barrier"
         if placement:
             assert select([writer.stdout], [], [], 1)[0] and writer.stdout.readline() == b"issuing\n"
         if punch_mode == "writer":
@@ -406,6 +437,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert first.poll() is None, "held operation returned before release"
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
+        if blocker:
+            assert not select([writer.stdout, blocker.stdout], [], [], 0)[0], "a held writer replied early"
+        if hold_sync:
             os.write(sync_gate, b"g")
         os.write(gate, b"g")
         if second_file:
@@ -414,6 +448,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 process.stdin.write(b"x")
                 process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
+        if blocker:
+            assert blocker.wait(timeout=15) == 0 and blocker.stdout.readline() == b"verified\n"
         if punch_mode == "writer":
             assert writer.stdout.readline() == b"punched\n"
         if placement:
@@ -432,6 +468,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if not other_completed:
                 assert other_reader.stdout.readline() == b"verified\n"
         expected_write = PLACEMENT["write-A"] if placement else b"old" + UPDATE if append_writer else UPDATE
+        if writer_manifest:
+            start = CHUNK + CHUNK // 4
+            expected_write = old_writer[:start] + MANIFEST_PATCH + old_writer[start + len(MANIFEST_PATCH):]
         if placement:
             assert second_path.read_bytes() == PLACEMENT["write-B"]
         if directory_sync == "dirty":
@@ -491,11 +530,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if punch_mode == "reader":
             assert not completed, "a punched child must not use its withdrawn view"
         verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
-                         or second_file or sparse or short_read or second_handle or primary_reader)
+                         or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest)
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
+            if blocker:
+                assert blocker_path.read_bytes() == UPDATE
             if placement:
                 assert second_path.read_bytes() == PLACEMENT["write-B"]
             if verify_reader:
@@ -528,7 +569,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         os.close(gate)
         if sync_gate is not None:
             os.close(sync_gate)
-        for process in (*pending_status, file_reader, other_reader, reader, writer, owner):
+        for process in (*pending_status, file_reader, other_reader, reader, writer, blocker, owner):
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
@@ -552,6 +593,8 @@ if __name__ == "__main__":
         parser.add_argument("mode", choices=("same", "child"))
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
+        parser.add_argument("--writer-manifest", choices=("first", "second"),
+                            help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
         parser.add_argument("--nonzero-offset", action="store_true",
                             help="read a distinct range at 1 MiB, which cannot use the plan parked at open")
@@ -592,6 +635,13 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.writer_manifest and (args.mode != "child" or not args.nonzero_offset
+                                     or not (args.require_overlap or args.expect_wait) or any((
+                args.read_first, args.replace_child_before_write, args.active_worker_limit is not None,
+                args.sibling_writer, args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
+                args.second_child, args.second_file, args.append_writer, args.directory_sync, args.file_sync,
+                args.punch, args.placement, args.sparse, args.short_read, args.second_handle, args.primary_reader))):
+            parser.error("--writer-manifest requires child --nonzero-offset with --require-overlap or --expect-wait")
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
                                   args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
                                   args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
@@ -646,7 +696,7 @@ if __name__ == "__main__":
                                     or args.read_first or args.second_child or args.catalog_during_barrier):
             parser.error("--primary-reader requires child --sibling-writer --nonzero-offset with one reader, writer first")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
-                                     or args.second_handle or args.primary_reader)
+                                     or args.second_handle or args.primary_reader or args.writer_manifest)
                                  or args.require_overlap):
             parser.error("--expect-wait needs a refusal control and cannot be combined with --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
@@ -659,4 +709,4 @@ if __name__ == "__main__":
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
-                 args.short_read, args.second_handle, args.primary_reader)
+                 args.short_read, args.second_handle, args.primary_reader, args.writer_manifest)

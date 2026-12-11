@@ -31871,6 +31871,27 @@ mod tests {
     }
 
     #[test]
+    fn speculative_manifest_shares_exactly_one_raw_read_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "manifest-shared-pin", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"manifest");
+        let bytes = b"immutable manifest";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        pool.sync_all().unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let (birth, manifest) = pool.prepare_current_member_metadata(key).unwrap().unwrap();
+        let peer = source.pin().expect("second shared slot");
+        assert!(source.pin().is_none());
+        assert!(pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().is_none());
+        assert_eq!(manifest.read().unwrap(), Some((bytes.to_vec(), receipt)));
+        let next = source.pin().expect("released manifest slot");
+        assert!(pool.prepare_current_member_metadata(key).unwrap().is_none());
+        assert_eq!(pool.raw_receipt_identity(IoClass::Data, key), Some(birth));
+        drop((next, peer));
+    }
+
+    #[test]
     fn speculative_manifest_payload_cap_applies_to_both_leases() {
         let dir = tempfile::tempdir().unwrap();
         let config = regular_file_pool_config(dir.path(), "metadata-lease-cap", 8 << 20);
