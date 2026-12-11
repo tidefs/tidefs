@@ -2241,6 +2241,7 @@ pub struct FilesystemDatasetEngine {
     soft_reclaim_retry_skips: u8,
     publication_chunk_evidence: content::PublicationChunkEvidence,
     idle_reclaim_error: Option<FileSystemError>,
+    checkpoint_read_retries: u8,
     idle_reclaim_turn_owed: bool,
     #[cfg(feature = "quorum-write")]
     quorum_store: Option<QuorumObjectStore>,
@@ -6637,6 +6638,7 @@ impl PoolDatasetOwner {
             soft_reclaim_retry_skips: 0,
             publication_chunk_evidence: content::PublicationChunkEvidence::default(),
             idle_reclaim_error: None,
+            checkpoint_read_retries: 0,
             idle_reclaim_turn_owed: false,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
@@ -7611,6 +7613,7 @@ impl PoolDatasetOwner {
         {
             let keyspace = self.object_keyspace();
             let queue_key = keyspace.scope(filesystem_reclaim_queue_object_key());
+            let previous_cursor = self.filesystem.checkpoint_reclaim_cursor;
             let mut candidates = Vec::new();
             let mut extent_candidates = BTreeSet::new();
             if file_retirement {
@@ -7657,6 +7660,7 @@ impl PoolDatasetOwner {
                 )
             {
                 Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 || !retired.is_empty() => {
+                    self.filesystem.checkpoint_read_retries = 0;
                     let drained = retired.len();
                     if drained != 0 {
                         // Selector is durable; the old queue is harmless on retry.
@@ -7678,7 +7682,17 @@ impl PoolDatasetOwner {
                         ..IdleReclaimSlice::default()
                     });
                 }
-                Ok(_) => {}
+                Ok(_) => self.filesystem.checkpoint_read_retries = 0,
+                Err(error) if singleton && self.filesystem.checkpoint_read_retries < 3
+                    && self.store.raw_retirement_read_retryable(&error) =>
+                {
+                    // Restore this nomination, not the previous planning evidence.
+                    // The next turn rechecks the exact raw predecessor and pairs.
+                    self.filesystem.checkpoint_reclaim_cursor = previous_cursor;
+                    self.filesystem.checkpoint_read_retries += 1;
+                    eprintln!("background-reclaim: mounted checkpoint read deferred: {error}");
+                    return Ok(IdleReclaimSlice::default());
+                }
                 Err(error) => {
                     eprintln!("background-reclaim: mounted checkpoint requires reopen: {error}");
                     self.filesystem.idle_reclaim_error = Some(error.into());

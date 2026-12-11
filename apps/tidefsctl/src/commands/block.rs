@@ -964,7 +964,7 @@ fn handle_attach(
                         Ok(()) => read_retries = 0,
                         Err(error)
                             if read_retries < READ_RETRIES
-                                && runtime.standalone_raw_retirement_read_retryable(&error) =>
+                                && runtime.raw_retirement_read_retryable(&error) =>
                         {
                             read_retries += 1;
                             eprintln!(

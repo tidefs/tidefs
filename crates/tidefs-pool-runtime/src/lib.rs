@@ -893,11 +893,11 @@ impl PoolRuntime {
         self.pool.verify_clean_raw_volume_receipts()
     }
 
-    /// Whether the standalone idle worker can retry this checkpoint failure.
+    /// Whether a carrier can retry a raw retirement checkpoint read.
     /// A read before publication can be transient. Any mutation uncertainty,
     /// non-read failure, or exhausted caller budget must stop the worker.
     #[must_use]
-    pub fn standalone_raw_retirement_read_retryable(&self, error: &PoolRuntimeError) -> bool {
+    pub fn raw_retirement_read_retryable(&self, error: &PoolRuntimeError) -> bool {
         !self.publication_requires_reopen()
             && matches!(error,
                 PoolRuntimeError::Store(StoreError::Io { operation, .. })

@@ -125,3 +125,27 @@ Theorem incomplete_relocation_source_preserves_exact_earlier_attempts
 Proof. reflexivity. Qed.
 
 Print Assumptions incomplete_relocation_source_preserves_exact_earlier_attempts.
+
+(* On the mounted path a deferred read also restores the nomination cursor.
+   Replanning from that cursor under a new owner turn requires fresh media
+   observations; it cannot turn an incomplete read into omission evidence. *)
+Definition mounted_finish (before inspected remaining : nat) (fenced read_error : bool) :=
+  if retry_idle_read fenced read_error remaining
+  then (before, Nat.pred remaining)
+  else (inspected, 0).
+
+Theorem mounted_retry_preserves_cursor_and_spends_one before inspected n :
+  mounted_finish before inspected (S n) false true = (before, n).
+Proof. reflexivity. Qed.
+
+Theorem mounted_retry_exhausted_does_not_restore_cursor before inspected fenced :
+  mounted_finish before inspected 0 fenced true = (inspected, 0).
+Proof. destruct fenced; reflexivity. Qed.
+
+Theorem mounted_retry_never_rewinds_after_fence before inspected remaining read_error :
+  mounted_finish before inspected remaining true read_error = (inspected, 0).
+Proof. destruct read_error, remaining; reflexivity. Qed.
+
+Print Assumptions mounted_retry_preserves_cursor_and_spends_one.
+Print Assumptions mounted_retry_exhausted_does_not_restore_cursor.
+Print Assumptions mounted_retry_never_rewinds_after_fence.
