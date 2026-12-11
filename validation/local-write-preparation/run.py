@@ -53,7 +53,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
                      "extend-tail-gap-skip-far", "extend-tail-gap-skip-far-wide",
                      "extend-tail-overlap", "extend-tail-overlap-earlier",
-                     "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide")
+                     "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide",
+                     "extend-tail-mixed", "extend-tail-mixed-earlier")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
@@ -119,6 +120,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape in ("extend-tail-mixed", "extend-tail-mixed-earlier"):
+        start = (272 if shape == "extend-tail-mixed" else 224) << 10
+        return [(start, CHILD[:16 << 10]), (8208 << 10, CHILD[96 << 10:128 << 10])]
     if shape.startswith("extend-tail-two-"):
         second = (8288 if shape == "extend-tail-two-in-one" else 8800) << 10
         first_len = (144 if shape == "extend-tail-two-wide" else 32) << 10
@@ -543,10 +547,15 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         if shape == "append-sparse-tail-wide":
                             assert os.lseek(f.fileno(), 384 << 10, os.SEEK_HOLE) == 512 << 10
             elif shape in SHORT_TAIL_GROWTH:
-                expected = previous
+                expected = bytearray(previous)
                 for start, data in extension(shape):
-                    expected = expected[:start].ljust(start, b"\0") + data
+                    expected.extend(bytes(max(0, start + len(data) - len(expected))))
+                    expected[start:start + len(data)] = data
                 assert child_path.read_bytes() == expected
+                if shape.startswith("extend-tail-mixed"):
+                    with child_path.open("rb", buffering=0) as f:
+                        assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == 384 << 10
+                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == 8192 << 10
                 if shape.startswith(("extend-tail-gap-skip-", "extend-tail-two-")):
                     first, _ = extension(shape)[0]
                     with child_path.open("rb", buffering=0) as f:
