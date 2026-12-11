@@ -26803,6 +26803,16 @@ mod tests {
             "the old bytes must not conceal a complete footer",
         );
         assert!(old[footer_end as usize..].iter().all(|&b| b == 0));
+        let reopen_at = |indexed: bool| {
+            let pool = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            assert_eq!(pool.placement_receipt_for_key(class, key).unwrap().as_ref(), Some(&receipt));
+            assert_eq!(pool.raw_member_next_records(), if indexed { after.clone() } else { before.clone() });
+            assert_eq!(location(&pool, victim), indexed.then_some(birth));
+            for (target, survivor) in receipt.targets[1..].iter().zip(&survivor_locations) {
+                assert_eq!(location(&pool, target), Some(*survivor));
+            }
+            pool
+        };
         let trailer_half = (len - footer_end) / 2;
         for (cut, indexed, verified, ordinary_readable) in [
             (0, false, false, true),
@@ -26817,13 +26827,7 @@ mod tests {
             member.write_all_at(&torn, birth.record_offset).unwrap();
             member.sync_data().unwrap();
 
-            let pool = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
-            assert_eq!(pool.placement_receipt_for_key(class, key).unwrap().as_ref(), Some(&receipt));
-            assert_eq!(pool.raw_member_next_records(), if indexed { after.clone() } else { before.clone() });
-            assert_eq!(location(&pool, victim), indexed.then_some(birth));
-            for (target, survivor) in receipt.targets[1..].iter().zip(&survivor_locations) {
-                assert_eq!(location(&pool, target), Some(*survivor));
-            }
+            let pool = reopen_at(indexed);
             let strict = pool.get_with_current_receipt(class, key);
             if verified {
                 assert_eq!(strict.unwrap(), Some((payload.clone(), receipt.clone())));
@@ -26851,9 +26855,49 @@ mod tests {
             eprintln!("EC_REFILL_PREFIX bytes={cut} indexed={indexed} strict_verified={verified} ordinary_readable={ordinary_readable}");
         }
 
+        // Model the two durable writes of footer-last using the real frame.
+        // These are persisted images; the current writer is unchanged.
+        let footer_end = footer_end as usize;
+        let footer_start = footer_end - RECORD_FOOTER_LEN_U64 as usize;
+        let footer = &complete[footer_start..footer_end];
+        let mut prepared = complete.clone();
+        prepared[footer_start..footer_end].copy_from_slice(&old[footer_start..footer_end]);
+        member.write_all_at(&prepared, birth.record_offset).unwrap();
+        member.sync_data().unwrap();
+        let pool = reopen_at(false);
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        assert!(pool.get_with_current_receipt(class, key).is_err());
+        drop(pool);
+
+        // A torn footer must not make the prepared body visible unless it
+        // already matches the full marker. Choose a byte that really differs
+        // from the predecessor rather than assuming the last byte is nonzero.
+        let cut = footer.iter().rposition(|&b| b != 0).unwrap();
+        let footer_at = birth.record_offset + footer_start as u64;
+        member.write_all_at(&footer[..cut], footer_at).unwrap();
+        member.sync_data().unwrap();
+        let pool = reopen_at(false);
+        assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+        drop(pool);
+
+        member.write_all_at(footer, footer_at).unwrap();
+        member.sync_data().unwrap();
+        let pool = reopen_at(true);
+        assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((payload.clone(), receipt.clone())));
+        drop(pool);
+
+        // A matching footer left at the same sequence and offset defeats
+        // preparation alone. Recreate that hazard with the exact footer
+        // above and a prefix cut one byte into the trailer.
+        member.write_all_at(&old[footer_end + 1..], birth.record_offset + footer_end as u64 + 1).unwrap();
+        member.sync_data().unwrap();
+        let pool = reopen_at(true);
+        assert!(matches!(pool.get(class, key), Err(StoreError::CorruptHeader { .. })));
+        drop(pool);
+        eprintln!("EC_REFILL_FOOTER payload={payload_len} prepared=absent torn=absent sealed=verified stale=read_refused");
+
         // The trailer-only tear may be read around, but repair must not
         // treat the indexed birth as absent or install new authority.
-        let footer_end = footer_end as usize;
         member.write_all_at(&old[footer_end..], birth.record_offset + footer_end as u64).unwrap();
         member.sync_data().unwrap();
         let mut pool = Pool::open(config, properties, &options).unwrap();
