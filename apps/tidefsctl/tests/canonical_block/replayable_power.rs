@@ -205,6 +205,23 @@ fn acknowledged_block_write() {
             let mut kept = [0; 4096];
             raw.read_exact_at(&mut kept, mirror_row).unwrap();
             assert_eq!(blake3::hash(&kept).as_bytes(), &desc.refs[0].digest);
+            if side == "sealed-loss" {
+                // Both exact headers survived an acknowledged write. Lose
+                // just the named catalog body on each side, without an I/O
+                // error that could otherwise force the old code to refuse.
+                for at in [arena, mirror_row] {
+                    raw.write_all_at(&[0; 4096], at).unwrap();
+                }
+                raw.sync_all().unwrap();
+                let before = fs::read(member).unwrap();
+                expect_refused(export_command(member, VOL, 0, None), "InvalidRoot");
+                let mut read_only = export_command(member, VOL, 0, None);
+                read_only.arg("--read-only");
+                expect_refused(read_only, "InvalidRoot");
+                assert!(fs::read(member).unwrap() == before);
+                println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
+                return;
+            }
             export.env("LD_PRELOAD", "/cut-before-seal.so");
             if matches!(side, "arena" | "both") {
                 export.env("TIDEFS_TEST_REDO_ARENA_EIO", arena.to_string());
