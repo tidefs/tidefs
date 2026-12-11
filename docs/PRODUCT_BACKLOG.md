@@ -10030,6 +10030,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, reuse the fresh selector barrier for serial rebake.**
+Carry the ordinary Pool publisher's result through serial replacement.
+Check cold reopen without a trailing sync and retain the full-sync fallback.
+
 **Serial rebake reports why selection stopped.** The same owner's stale
 capture refused before any member read and kept the full final-read reserve.
 An attempt mismatch and insufficient credit were separate refusals. A
