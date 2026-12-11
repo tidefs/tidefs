@@ -7088,10 +7088,13 @@ WRITE with `EAGAIN` while the single waiting-write slot was occupied. See the
 [mounted open and request trace](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#writable-open-while-an-append-is-held).
 No runtime was promoted.
 
-**Taken — snajpagent, bounded hosted singleton write depth:** admit up
-to three distinct waiting 64 KiB writes behind one reserved append;
-preserve ordering with parked file syncs. Run the unchanged four-client
-comparison and verify cancellation, saturation, and fault recovery.
+**Bounded hosted singleton write depth, private:** with three waiting
+writes, both four-client traces routed 16/16 ordinary writes through the
+shared provider and reopened exact. Full-queue, cancellation, provider
+failure and ordered file sync tests passed. Four-client throughput rose
+against native TideFS, but file p95 was higher and OpenZFS throughput
+was about 20 times higher. See the [matched results and recovery tests](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#three-waiting-writes).
+No runtime was promoted.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
