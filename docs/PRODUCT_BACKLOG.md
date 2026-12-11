@@ -2752,6 +2752,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — crossing FUSE overwrite with separated patches (snajpagent):**
+use the bounded paired predecessor read when a buffered extent crosses
+the chunk boundary and additional patches touch only the same two chunks.
+Keep the two-chunk cap and existing seal and publication order.
+
 **Mixed full and partial FUSE chunk overwrites:** a complete replacement
 and partial patches in another existing chunk prepare without reading the
 replaced chunk's old bytes. On Linux root fsync finished during held
