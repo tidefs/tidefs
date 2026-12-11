@@ -812,6 +812,15 @@ impl PoolRuntime {
         self.publication_requires_reopen || self.pool.mutation_requires_reopen()
     }
 
+    /// Finish a mounted carrier's final barrier. A failed barrier leaves
+    /// persistence uncertain for every carrier attached to this owner.
+    /// Keep the member error; subsequent edits and flushes require reopen.
+    pub fn finish_mounted_carrier_sync(&mut self) -> tidefs_local_object_store::Result<()> {
+        self.pool.sync_all().inspect_err(|_| {
+            self.publication_requires_reopen = true;
+        })
+    }
+
     /// Whether the standalone idle worker can retry this checkpoint failure.
     /// A read before publication can be transient. Any mutation uncertainty,
     /// non-read failure, or exhausted caller budget must stop the worker.

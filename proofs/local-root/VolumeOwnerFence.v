@@ -181,3 +181,44 @@ Print Assumptions failed_raw_transition_refuses_every_volume_request.
 Print Assumptions refreshing_receipt_authority_cannot_unfence_raw_mutation.
 Print Assumptions failed_raw_transition_reports_reopen.
 Print Assumptions no_failed_publication_preserves_gate.
+
+(* A mounted carrier can fail the final Pool barrier after its commit
+   returned success, or after discovering it has no dirty work. The
+   barrier result comes from the Pool; this does not establish which
+   bytes persisted. Keep the error and latch the shared runtime before
+   releasing the owner. Commit and admission refusals that do not reach
+   the barrier do not invent a new fence. *)
+Inductive mounted_drain_result (error : Type) :=
+  | RefusedBeforeBarrier (e : error)
+  | BarrierConfirmed
+  | BarrierFailed (e : error).
+
+Definition finish_mounted_drain {error} (latched : bool)
+    (result : mounted_drain_result error) : bool * option error :=
+  match result with
+  | RefusedBeforeBarrier _ e => (latched, Some e)
+  | BarrierConfirmed _ => (latched, None)
+  | BarrierFailed _ e => (true, Some e)
+  end.
+
+Theorem failed_mount_barrier_keeps_error_and_refuses_sibling {error}
+    latched pool_fence (e : error) r :
+  let (next, original) := finish_mounted_drain latched (BarrierFailed _ e) in
+  original = Some e /\ admit (effective_owner next pool_fence) r = Refuse.
+Proof. simpl; auto. Qed.
+
+Theorem mount_drain_before_barrier_preserves_existing_latch {error} latched (e : error) :
+  finish_mounted_drain latched (RefusedBeforeBarrier _ e) = (latched, Some e).
+Proof. reflexivity. Qed.
+
+Theorem confirmed_mount_barrier_preserves_live_sibling_requests r :
+  let (next, reply) := finish_mounted_drain false (BarrierConfirmed unit) in
+  reply = None /\ admit (effective_owner next false) r = admit Live r.
+Proof. simpl; auto. Qed.
+
+Theorem mount_drain_never_clears_a_latch {error} (r : mounted_drain_result error) :
+  fst (finish_mounted_drain true r) = true.
+Proof. destruct r; reflexivity. Qed.
+
+Print Assumptions failed_mount_barrier_keeps_error_and_refuses_sibling.
+Print Assumptions confirmed_mount_barrier_preserves_live_sibling_requests.

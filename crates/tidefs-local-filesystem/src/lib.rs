@@ -16856,7 +16856,7 @@ impl PoolDatasetOwner {
     }
 
     fn finish_mounted_sync(&mut self) -> Result<()> {
-        if let Err(error) = self.store.pool_mut().sync_all() {
+        if let Err(error) = self.store.finish_mounted_carrier_sync() {
             // Commit may already have cleared dirty tracking. An uncertain
             // final barrier cannot be retried through the clean shortcut.
             self.arm_mutation_reopen_fence();
@@ -16964,11 +16964,7 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed("synchronize mounted filesystem")?;
         let started = Instant::now();
         self.do_commit()?;
-        let result = self
-            .store
-            .pool_mut()
-            .sync_all()
-            .map_err(FileSystemError::from);
+        let result = self.finish_mounted_sync();
         self.filesystem
             .fsync_stats
             .fsync_all_count
