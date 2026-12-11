@@ -2950,7 +2950,7 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let base = if owner.inode_has_pending_sync_work(inode) {
-                if !append || !self.attached {
+                if !append {
                     return None;
                 }
                 owner.buffered_append_base(&record)?
