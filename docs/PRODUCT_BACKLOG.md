@@ -1063,12 +1063,29 @@ files (257,687,552 bytes) on the first pass, then zero complete files
 (3,145,728 bytes) on the second. Run log SHA-256:
 `40f6ecf7802f58e2740ccc3a925a1e336c92811dd9c38be031d7aaa94a029c1a`.
 
-**Taken — session four, local ublk clean-flush error:** check whether a
-member `fsync` error on a clean volume leaves its live Pool owner writable.
-If confirmed, fence in the existing PoolRuntime barrier path and verify
-refusal and cold recovery through the same open Linux disk. This does not
-change dirty-volume placement, mirror inventory retirement, or clustered
-flush policy.
+**Local ublk clean-flush error:** once a local volume has passed admission,
+a failed final member sync returns its original error and fences the owner.
+Later mutations and flushes require reopen. The dirty-volume and replicated
+receipt paths are unchanged. [VolumeOwnerFence](../proofs/local-root/VolumeOwnerFence.v)
+checks the owner transition after an attempted barrier, not media writes.
+
+The installed parent control `tidefs/tidefs@f3199594` returned `EIO` for
+the injected flush but still accepted and synced a new 4 KiB direct write
+on the same ublk descriptor. The [clean flush test](../validation/power-cut/README.md#clean-ublk-flush-fence-the-shared-pool-on-a-member-sync-error)
+on installed ``tidefs/tidefs@9b0cea5a4db5972fa7c1b0d5685d70c9d31881cf`` returned `EIO` for the first flush, refused the
+next flush and write on the same descriptor, and reported `ReopenRequired`.
+Without injection, the write and flush succeeded. After both VM cuts,
+fresh guests verified the expected filesystem and volume bytes and exported.
+This covers named ublk under a shared mounted owner, not clustered flush or
+physical power loss. Installed CLI SHA-256: `4f7692dea2175d8dadd0e3e115eaafb6dbec808d84eb626c34b00bab1a5b5c11`.
+Fault and healthy control log SHA-256: `11bd009126a63a22147a8e75c56e543a3ab2585ec713fd3452b0f09c906e2756`.
+The same installed package passed the joined-root close, detached-secondary
+close, and mixed shutdown controls. Combined cut log SHA-256:
+`5f73fd46191d92d8637aadcfdfb2e578629b150a206374f5ffbfb0b1d072ade2`.
+
+Both unchanged 256 MiB Strict and Writeback refill runs on that install
+still stopped in pass two at 3,145,728 bytes with no complete file.
+Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a3b727`.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
