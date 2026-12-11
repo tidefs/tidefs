@@ -22,3 +22,22 @@ Definition rust (b:bool) := if b then "true" else "false".
 Definition guard := "match (a != Action::Status, q[16..] == token[..]) { (false,false) => " ++ rust (stale Observe false) ++ ", (false,true) => " ++ rust (stale Observe true) ++ ", (true,false) => " ++ rust (stale Pause false) ++ ", (true,true) => " ++ rust (stale Pause true) ++ " }".
 Set Printing Width 1000000.
 Redirect "instance_guard" Eval vm_compute in guard.
+
+(* The launcher prepares this attachment's control before START_DEV but does
+   not give it to the socket server until the kernel confirms serving. An
+   accepted connection without a bound control gets no command dispatch.
+   The serving callback, one-shot synchronized publication and the server's
+   use of only this control are refinement assumptions. *)
+Inductive startup := Starting | Serving | Refused.
+Definition binding {A} (stage : startup) (control : A) : option A :=
+  match stage with Serving => Some control | _ => None end.
+Definition dispatch_request {A B} (control : option A) (request : A -> B) :=
+  match control with None => None | Some c => Some (request c) end.
+
+Theorem unserved_endpoint_cannot_dispatch A B stage (control : A) (request : A -> B) :
+  stage <> Serving -> dispatch_request (binding stage control) request = None.
+Proof. destruct stage; try reflexivity; contradiction. Qed.
+
+Theorem serving_uses_only_bound_control A B (control : A) (request : A -> B) :
+  dispatch_request (binding Serving control) request = Some (request control).
+Proof. reflexivity. Qed.

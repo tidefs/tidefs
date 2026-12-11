@@ -15,6 +15,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -184,12 +185,12 @@ impl Endpoint {
     // no request is applied until this exact backend is ready.
     pub(super) fn reserve(self, ids: [[u8; 16]; 3]) -> io::Result<Server> {
         let (quit, rx) = UnixStream::pair()?;
-        let (ready, binding) = std::sync::mpsc::sync_channel::<NodeJobControl>(1);
+        let binding = Arc::new(OnceLock::new());
+        let control = Arc::clone(&binding);
         let handle = thread::Builder::new()
             .name("tidefs-job-admin".into())
             .spawn(move || {
                 let _name = self.name;
-                let Ok(control) = binding.recv() else { return };
                 loop {
                     let mut fds = [
                         PollFd::new(&rx, PollFlags::IN),
@@ -204,34 +205,33 @@ impl Endpoint {
                         break;
                     }
                     if let Ok((mut s, _)) = self.listener.accept() {
-                        let _ = serve_one(&mut s, &self.token, &ids, &control);
+                        // Close early connections without queuing a command
+                        // for the eventual writer or issuing its instance ID.
+                        if let Some(control) = control.get() {
+                            let _ = serve_one(&mut s, &self.token, &ids, control);
+                        }
                     }
                 }
             })?;
         Ok(Server {
             quit,
-            ready: Some(ready),
+            binding,
             handle: Some(handle),
         })
     }
 }
 pub(super) struct Server {
-    ready: Option<std::sync::mpsc::SyncSender<NodeJobControl>>,
+    binding: Arc<OnceLock<NodeJobControl>>,
     quit: UnixStream,
     handle: Option<thread::JoinHandle<()>>,
 }
 impl Server {
-    pub(super) fn activate(&mut self, control: NodeJobControl) -> io::Result<()> {
-        self.ready
-            .take()
-            .ok_or(bad("already bound"))?
-            .send(control)
-            .map_err(|_| bad("job control stopped"))
+    pub(super) fn activate(&self, control: NodeJobControl) {
+        assert!(self.binding.set(control).is_ok(), "job control already active");
     }
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        self.ready.take();
         let _ = self.quit.shutdown(Shutdown::Both);
         if let Some(h) = self.handle.take() {
             let _ = h.join();

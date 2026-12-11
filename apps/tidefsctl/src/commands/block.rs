@@ -521,7 +521,7 @@ fn attach_canonical(
         Arc::clone(&shutdown),
     )?;
     #[cfg(target_os = "linux")]
-    let mut jobs = match canonical
+    let jobs = match canonical
         .job_socket
         .as_ref()
         .map(|p| reclaim::Endpoint::bind(p)?.reserve([pool_id, member_id, volume_id]))
@@ -550,16 +550,13 @@ fn attach_canonical(
         }
     };
     #[cfg(target_os = "linux")]
-    if let Some(j) = jobs.as_mut() {
-        if let Err(e) = backend
-            .job_control()
-            .map_err(|e| e.to_string())
-            .and_then(|c| j.activate(c).map_err(|e| e.to_string()))
-        {
+    let mut control = match jobs.as_ref().map(|_| backend.job_control()).transpose() {
+        Ok(control) => control,
+        Err(e) => {
             signals.finish();
-            return Err(e);
+            return Err(e.to_string());
         }
-    }
+    };
     let worker = match pack
         .map(|(dir, target)| backend.prepare_pack_service(dir, target, canonical.pack_follow, mirror))
         .transpose()
@@ -570,7 +567,11 @@ fn attach_canonical(
             return Err(e.to_string());
         }
     };
-    let mut activate_pack = |_| {
+    let mut serving = |_| {
+        #[cfg(target_os = "linux")]
+        if let Some((server, control)) = jobs.as_ref().zip(control.take()) {
+            server.activate(control);
+        }
         if let Some(worker) = &worker {
             worker.activate();
         }
@@ -580,7 +581,7 @@ fn attach_canonical(
         shutdown,
         queue_depth,
         drain_deadline_secs,
-        worker.as_ref().map(|_| &mut activate_pack as &mut dyn FnMut(u32)),
+        Some(&mut serving),
     );
     #[cfg(target_os = "linux")]
     drop(jobs);
