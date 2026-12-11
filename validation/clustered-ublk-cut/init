@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -726,7 +726,33 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         done
         fail 'missing same-dataset RAM command'
     fi
-    if [ "$mode" = write-machine-cut ]; then
+    if [ "$mode" = write-zeroout ] || [ "$mode" = read-zeroout ]; then
+        queue=/sys/class/block/ublkb0/queue
+        [ "$(cat "$queue/discard_max_bytes")" = 0 ] &&
+            [ "$(cat "$queue/write_zeroes_max_bytes")" -ge 4096 ] ||
+            fail 'wrong Linux zeroout or discard limits'
+        if [ "$mode" = write-zeroout ]; then
+            trace=/sys/kernel/tracing
+            mount -t tracefs tracefs "$trace" || fail 'mount zeroout tracefs'
+            completions=$trace/events/block/block_rq_complete
+            dev=$(cat /sys/class/block/ublkb0/dev)
+            echo 0 >"$trace/tracing_on"
+            echo "dev == $(( (${dev%:*} << 20) | ${dev#*:} ))" >"$completions/filter"
+            echo 1 >"$completions/enable"
+            echo 1 >"$trace/tracing_on"
+        fi
+        consumer "$mode" /dev/ublkb0 || { cat /holder.log; fail 'exact direct zeroout check'; }
+        if [ "$mode" = write-zeroout ]; then
+            echo 0 >"$trace/tracing_on"
+            # Linux rwbs WZ is REQ_OP_WRITE_ZEROES. The 4 KiB target is at 512-byte sector 2050*8.
+            grep -E "block_rq_complete: ${dev%:*},${dev#*:} F?WZ[A-Z]* \([^)]*\) 16400 \+ 8 .* \[0\]$" "$trace/trace" ||
+                { cat "$trace/trace"; fail 'no successful native zeroout completion'; }
+            echo 'CUT-LINUX-NATIVE-ZEROOUT-COMPLETE'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RETURN-ZEROOUT-WRITER ] ||
+                fail 'missing return after cold voter restart'
+            consumer read-zeroout /dev/ublkb0 || { cat /holder.log; fail 'exact zeroout after voter restart'; }
+        fi
+    elif [ "$mode" = write-machine-cut ]; then
         consumer write "$socket" "$count" && consumer direct-sweep /dev/ublkb0 "$count" ||
             { cat /holder.log; fail 'exact guard before writer machine cut'; }
         exec 3</dev/ublkb0
@@ -1176,7 +1202,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo 'CUT-MIXED-BLOCK-WRITTEN'
         fi
     fi
-    consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }
+    case "$mode" in
+        write-zeroout|read-zeroout) :;;
+        *) consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; };;
+    esac
     if [ "$mode" = write-retire ]; then
         retire() { tidefsctl cluster volume-retire-holder --deployment /deployment.toml \
             --holder "$1" --private-key /cert/writer.key; }

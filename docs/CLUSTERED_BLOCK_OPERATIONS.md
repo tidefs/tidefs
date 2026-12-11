@@ -30,6 +30,13 @@ or [reader attachment](../validation/clustered-ublk-cut/README.md#read-the-recov
 procedure for the device. Read-only attachment requires a working RDMA
 route; it does not fall back to TCP for cold payloads.
 
+The clustered writer exposes a 4 KiB write-through block device. A write
+reports success only after the voters confirm the commit. Linux discard
+(`BLKDISCARD`, including `blkdiscard` without `--zeroout`) is not supported.
+A zeroout (`BLKZEROOUT`) writes zeros to the requested aligned blocks; it
+neither reclaims space nor securely erases the underlying media. If an
+operation does not confirm, do not infer that no write committed.
+
 ## Recover without changing authority
 
 Use the evidence you still have to choose the recovery procedure.

@@ -2,12 +2,14 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -112,6 +114,41 @@ static void direct_block(int fd, uint64_t block, int write, const unsigned char 
         fail("direct readback differs", block);
     }
 }
+static void verify_zeroout(int fd, int zeroed) {
+    const unsigned char zero[BLOCK] = {0};
+    for (uint64_t block = FIRST; block < FIRST + 3; block++) {
+        pattern(block);
+        direct_block(fd, block, 0, zeroed && block == FIRST + 1 ? zero : expected);
+    }
+}
+
+static int zeroout(const char *disk, int cold) {
+    const uint64_t target = FIRST + 1;
+    int fd = open(disk, (cold ? O_RDONLY : O_RDWR) | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux disk", target);
+    if (!cold) {
+        for (uint64_t block = FIRST; block < FIRST + 3; block++) {
+            pattern(block);
+            direct_block(fd, block, 1, expected);
+        }
+        if (fdatasync(fd)) fail("sync initial Linux blocks", target);
+        verify_zeroout(fd, 0);
+        uint64_t range[] = {target * BLOCK, BLOCK};
+        if (ioctl(fd, BLKDISCARD, range) == 0) {
+            errno = EPROTO;
+            fail("unsupported discard completed", target);
+        }
+        if (errno != EOPNOTSUPP) fail("discard did not return EOPNOTSUPP", target);
+        verify_zeroout(fd, 0);
+        puts("CUT-LINUX-DISCARD-REFUSED-UNCHANGED");
+        if (ioctl(fd, BLKZEROOUT, range)) fail("zero one Linux block", target);
+    }
+    verify_zeroout(fd, 1);
+    if (close(fd)) fail("close direct Linux disk", target);
+    puts(cold ? "CUT-LINUX-ZEROOUT-COLD-EXACT" : "CUT-LINUX-ZEROOUT-ACKED-EXACT");
+    return 0;
+}
+
 static uint64_t monotonic_ns(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) fail("clock_gettime", FIRST);
@@ -430,6 +467,10 @@ static int check_last_peer_cell(const char *path, short expected) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
+        return zeroout(argv[2], 0);
+    if (argc == 3 && !strcmp(argv[1], "read-zeroout"))
+        return zeroout(argv[2], 1);
     if (argc == 3 && !strcmp(argv[1], "fuse-payload"))
         return fuse_payload(argv[2]);
     /* FD 4 belongs to init, so its slot stays held after this helper exits. */

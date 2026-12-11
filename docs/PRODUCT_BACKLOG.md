@@ -19448,12 +19448,24 @@ package source predates the runner; this is not cumulative M1–M7 evidence.
 
 ### Clustered block: durable recovery and write cost
 
-**Taken — session four, clustered Linux zeroout and discard admission.**
-Use the deployment-based ublk writer to distinguish unsupported discard
-from committed zeroout. Verify the exact nonzero guards, zeroout result
-and committed handback after a cold voter reopen. Use the existing
-clustered Linux journey; keep voter apply, holder recovery and cache
-performance with their current owners.
+#### Installed Linux zeroout and discard across voter loss
+
+The [deployed Linux ublk writer check](../validation/clustered-ublk-cut/README.md#check-linux-zeroout-and-discard-admission)
+passed with the default Nix package from
+`tidefs/tidefs@0b79bdad6e4c3c70ba1ccde54ffb0a9efc552c7b`. Linux refused
+`BLKDISCARD` without changing the three seeded blocks. Guest tracefs
+identified a successful `WRITE_ZEROES` request for the middle block,
+not a fallback write of zeros. The controller killed all three voter VMs
+before writer drain or flush. The original and a different writer checked
+all three blocks exactly after reopen and returned their grants.
+
+The Rocq model checks refusal, confirmed admission, and the result given
+exact replay; it does not prove that the media or the kernel preserve it.
+The run does not qualify reclamation, physical power loss or performance.
+Qualification log SHA-256:
+`fed67569c11c7491a4542749d0b5e88a7f89af5b0a2d3b5b5b8340a445eda975`.
+Proof-suite log SHA-256:
+`7911a681c05fb5b49403fffabfa04173f8d6c96d0cf69f79a363f01a99f705ee`.
 
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
 peer stream bind the seed and volume geometry; control-only peers cannot join

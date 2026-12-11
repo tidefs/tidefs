@@ -413,7 +413,8 @@ class Lab:
                                     'read-source-return', 'read-start-stop', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner')
+                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
+                'write-zeroout')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -860,6 +861,34 @@ def check_successor(lab, slot, mode, blocks):
             if next_marker is None:
                 return
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
+
+
+def linux_zeroout(lab, votes, leader):
+    lab.spawn(4, 'write-zeroout')
+    lab.wait('Linux discard refusal and exact acknowledged zeroout',
+             lambda: lab.has(4, 'CUT-LINUX-NATIVE-ZEROOUT-COMPLETE'), 120, holders=(4,))
+    require(lab.has(4, 'CUT-LINUX-DISCARD-REFUSED-UNCHANGED') and
+            lab.has(4, 'CUT-LINUX-ZEROOUT-ACKED-EXACT') and 4 in lab.vm,
+            'missing Linux discard refusal, exact zeroout or still-attached writer')
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+    for slot in votes:
+        lab.spawn(slot, 'reopen')
+    lab.wait('fresh majority on the unchanged voter disks', lambda: leader() and
+             all(lab.has(s, 'holder service on') for s in votes), 120)
+    commands = lab.vm[4].stdin
+    commands.write(b'RETURN-ZEROOUT-WRITER\n')
+    commands.flush()
+    lab.wait('original writer verified cold data and returned', lambda: 4 not in lab.vm,
+             120, holders=(4,))
+    require(lab.has(4, 'CUT-LINUX-ZEROOUT-COLD-EXACT') and
+            lab.has(4, 'CUT-HOLDER-DONE write-zeroout'), 'missing cold readback and committed original return')
+    lab.spawn(5, 'read-zeroout')
+    lab.wait('exact cold zeroout and successor return', lambda: 5 not in lab.vm,
+             120, holders=(5,))
+    require(lab.has(5, 'CUT-LINUX-ZEROOUT-COLD-EXACT') and
+            lab.has(5, 'CUT-HOLDER-DONE read-zeroout'), 'missing cold Linux readback or successor return')
+    print('PASS: clustered Linux discard refused unchanged; zeroout and both guards survived voter loss', flush=True)
 
 
 def writer_handoff(lab, elected):
@@ -1433,6 +1462,9 @@ def run(opts, tmp):
             return
         if opts.roster_drift:
             roster_drift(lab, votes)
+            return
+        if opts.linux_zeroout:
+            linux_zeroout(lab, votes, leader)
             return
         if opts.writer_machine_cut:
             writer_machine_cut(lab, votes, leader)
@@ -2253,6 +2285,8 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--linux-zeroout', action='store_true',
+                        help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
                         help='kill the installed seed CLI before its payload sync on a disposable disk')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
@@ -2509,7 +2543,7 @@ def main():
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'member_rebuild',
-                                            'maintenance_hold', 'block_learner', 'block_replace')
+                                            'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check

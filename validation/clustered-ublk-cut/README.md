@@ -1056,6 +1056,24 @@ This verifies refusal without fence evidence. It does not import an external
 fence, recover the dead writer's attachment, or verify post-cut data through
 an admitted successor.
 
+## Check Linux zeroout and discard admission
+
+Run `--linux-zeroout --blocks 2 --member-mib 192` without `--rxe-root` or
+other scenarios. The deployed writer uses Linux ublk to write and verify
+three nonzero, adjacent 4 KiB blocks. The kernel advertises zeroout but no
+discard. `BLKDISCARD` must return `EOPNOTSUPP` and preserve all three
+blocks. `BLKZEROOUT` must complete a native Linux write-zeroes request
+and change only the middle block. The test uses the guest kernel's
+`block_rq_complete` tracepoint to distinguish that request from an ordinary
+write of zero-filled data.
+
+The controller cuts all three voter VMs after readback and before the
+writer drains or issues another flush. It reopens the original voter
+media and journals. The old writer checks the exact three blocks and
+returns its grant; a different enrolled writer opens the volume and
+checks all three again. The fixture checks Linux ioctl and committed data
+behavior. It does not test physical power loss or storage reclamation.
+
 ## Qualify one package across the matrix
 
 On the pinned source revision, build `nix build -L .#packages.x86_64-linux.default`.
@@ -1072,6 +1090,7 @@ checksum fixed. Pass the same CLI, kernel, BusyBox, ublk module and
 | Elected voter loss between direct writes | `--blocks 2 --member-mib 192 --writer-leader-cut` |
 | Direct read refusal and recovery across minority | `--blocks 2 --member-mib 192 --minority-read` |
 | Direct write in minority | `--blocks 1 --member-mib 192 --minority-write` |
+| Linux zeroout and discard refusal across voter restart | `--blocks 2 --member-mib 192 --linux-zeroout` (omit `--rxe-root`) |
 | Warm read and control-route recovery | `--blocks 8 --member-mib 192 --warm-minority-read --reader-control-cut` |
 | Warm read and fresh voter recheck | `--blocks 8 --member-mib 192 --warm-minority-read --read-probe-cut` |
 | RXE partition and queued withdrawal | `--blocks 8 --member-mib 192 --rxe-cut --withdraw` |
