@@ -12420,12 +12420,40 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS contiguous frame write trial.**
-Compare a single bounded lower-file transfer for the five staged edit
-frames against the current per-frame I/O. Preserve whole-run exact
-readback, dependency sync, and ordered descriptor confirmation. Check a
-partial lower write and cold recovery; do not change native block, other
-callers, or the on-media layout.
+### M3/M7: do not coalesce the five native VFS staging writes
+
+The candidate on `tidefs/tidefs@62776b78d` built the same five frames
+into a 20 KiB run, wrote it once, reread and compared every byte, then
+synced dependencies before the unchanged descriptor protocol. The
+mixed workload used 112 acknowledged writes per batch. Three rotated
+runs per arm all recovered exact file contents and lengths after a VM
+cut following the final drain (15 cold reopens).
+
+| Arm | Through drain (MiB/s) | Write p95 (ms) | Sectors / flushes through drain |
+| --- | ---: | ---: | ---: |
+| Sparse control | 0.9267 | 1.5767 | 10,824 / 450 |
+| Sparse candidate | 0.9333 | 1.5533 | 10,824 / 450 |
+| Prepared control | 1.2470 | 1.1464 | 6,344 / 338 |
+| Prepared candidate | 1.2732 | 1.1398 | 6,344 / 338 |
+| OpenZFS | 1.6483 | 0.7516 | 7,208 / 229 median |
+
+Sparse throughput improved by less than 1%, inside observed spread.
+Prepared candidate and OpenZFS spread exceeded 5% for both throughput
+and write p95. No backing I/O reduction justified adding the 40 KiB of
+per-mount scratch space or the new staging path. Keep per-frame staging.
+
+The short-write diagnostic persisted two frames and 137 bytes of the
+third before reporting failure. The write, sync, and retry returned
+`EIO`. The corrected cold check pinned generation 32 and read the exact
+seed contents through read-only FUSE without changing the member. The
+first cold check used the wrong seed expectation and is excluded. Coq
+checked full-transfer acceptance and short-count refusal in the trial's
+`NativeStagedRun.v`. This is not a physical power-loss check.
+
+Benchmark and model: `native-vfs-write-run.oYjeg9`, manifest SHA-256
+`a19918bd3101824923554a19d45531cb32348f9d1cc9f3f613908e9bf0373e8a`.
+Fault rerun: `native-vfs-write-short.l8FmTq`, manifest SHA-256
+`f4876a6760e946bd5e73f3c4341984eab1d884bc06326963d97ef752cfe0e3b9`.
 
 ### M3/M7: reserving ext4 member space does not remove a flush
 
