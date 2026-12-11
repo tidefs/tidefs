@@ -20063,6 +20063,22 @@ minority, and RXE ublk source return and minority all passed. These were
 single fixture runs on virtual media and software RXE, not physical-media
 or cluster performance qualification.
 
+The same installed CLI passed eleven cold checks in the
+[replayable ublk power-cut fixture](../validation/power-cut): four redo
+fold cases, six final-flush cases, and recovery of an acknowledged intent
+prefix after source loss with the original device fenced. The recovered
+bytes and root digests matched the expected generation in every case.
+These are VM cuts and injected failures, not physical power cuts.
+
+The [Pool destroy admission check](../validation/pool-destroy-admission)
+confirmed that a missing or wrong UUID, an incomplete roster, and a live
+owner each caused refusal without changing protected bytes. Confirmed
+destroy preserved the data regions with and without label zeroing. The
+[recovery check](../validation/pool-destroy-recovery) resumed five
+interrupted destroys exactly. The separate loop replacement/rebuild run did not finish: its
+cold ublk reattach poll stopped on a typed retryable `owner_busy` reply.
+That run does not qualify exact cold ublk readback after replacement.
+
 Both 256 MiB singleton loop-member FUSE profiles still failed refill.
 Strict and Writeback each reached 257,687,552 bytes and 61 complete files
 on pass one, then only 3,145,728 bytes and no complete file after truncate.
@@ -20077,6 +20093,8 @@ sustained performance. Refill and comparable performance remain open.
 | Mirror read fault and timing log | `3fb1ec18cd2eccfff83331a87c8f33f18d81d9ed538170fbff1e8e2496ddc2a8` |
 | Combined carrier and refill log | `2879919ee9f1884dee180ca87adc98812a052ba11516294005cacfbf953980e2` |
 | Carrier and refill log digest set | `6ebc7cca85953ff60dafc94e8ed00b709d3070df50d5a2c9857f5189a6b827ab` |
+| Replayable ublk cold-check log | `c205afd432af2684e0b96218468578b84833e787ccbca18537f6c696e9a357a3` |
+| Destroy admission and interrupted retry log | `edf8ec65362c14f2f3444573d2caf6976ce620581a5b885748c9465ddc17345f` |
 
 **Buffered read attribution.** On installed `tidefs/tidefs@a2e486ead003`,
 both cache arms matched the oracle on both passes and exported cleanly.
