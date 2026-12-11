@@ -383,10 +383,30 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery agent, authoritative stage read-only custody.**
-Check Linux remount refusal after a failed post-link inspection leaves an
-authoritative stage in custody. Preserve exact inode guards and an open
-canonical ublk device during retry. No Pool write-barrier or layout change.
+**An authoritative stage no longer holds the tier writable after an inspection error.**
+Pin the anonymous inode read-only before linking it. An inspection error
+still preserves exact same-writer custody, but does not leave a writable
+descriptor open. The existing inode, retained-root and sync checks still
+control whether the owner can publish or clear the stage.
+
+Linux `7.0.0-44-generic` returned `EBUSY` on the separate ext4 tier after
+the old owner hit its first post-link identity error. On the fixed build,
+the tier remounted read-only, a create there returned `EROFS`, and the
+original ublk descriptor still read exact bytes and synced. Once the tier
+was writable again, the same writer rejected substitute names, retired
+its own stale stage and reused member offset 1138688 during 96 more writes
+on the original disk sequence. Separate recovery after `SIGKILL` verified
+live and snapshot bytes. All 13 local authoritative carrier cases and
+six QEMU cuts across single and grouped pack publication passed. Rocq
+checks custody, not Linux remount semantics or device persistence. No
+layout or write barrier changed; this does not establish parity.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI, `ebb003821e5f` | `901c1f91f961041c670d7cced6566c71a1db3e35abb5cbfd098ec5772e8246b7` |
+| Red carrier | `40db575c50e938462c80f94922af0417b6c96064f331d90610526d5211922b18` |
+| Fixed carrier | `603fa9d73abf79c27a3fac41b998147cb8e3580d3e5eb08ba71b7d37f3a12900` |
+| QEMU cuts | `14306d6e569b3f8536ff2b435b3870e85943c70943cf6ab45e2b2d18fe2ff5a3` |
 
 **An authoritative pack stage keeps custody from its successful link.**
 The writer retains the original descriptor before reopening the stage by
