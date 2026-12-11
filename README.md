@@ -308,6 +308,13 @@ including reservations and unlinked files still held open, not Pool media usage.
 existing accounting ledger. The latter is not a measurement of current
 compressed bytes on media.
 
+On the local FUSE mount, do not treat a successful `syncfs(2)` or `sync -f`
+as a durability acknowledgment unless the kernel and owner negotiate
+`FUSE_HAS_SYNCFS`. Without it, Linux can return success without sending
+an owner barrier. Use explicit `fsync(2)` or `fdatasync(2)` for file data
+and `fsync(2)` on the affected directories for namespace updates. See the
+[installed forwarding and owner-loss checks](docs/PRODUCT_BACKLOG.md#mounted-syncfs-carrier-boundary).
+
 Use `tidefsctl snap get tank/home@backup all` for a committed snapshot's
 source identity and generations. A volume snapshot also reports its captured
 capacity and block size, not the current volume geometry.
