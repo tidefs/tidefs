@@ -22935,6 +22935,33 @@ recovery reserve; admission must not treat pooled free bytes as one run.
 Use the saved cuts before a mounted retry, then verify the unchanged six
 copies and cold reopen. Session five retains mounted demand and retry.
 
+**Prepared mounted demand at the saved refusal.** At epoch 5, head
+13,013,562, next member birth 4,822 and next receipt 2,308, both FUSE
+profiles encoded the same successor sizes from the refused write: a
+131,116-byte immutable leaf, a 1,292-byte content parent, and a
+113,285-byte conservative serial bound for the signed transaction and
+Pool selector, including the paged reclaim update. The two payload sizes
+exclude raw framing, ordered references and receipts. This prepares bytes
+at the observed receipt order; it neither grants placement nor carries
+that order across a range change. For admission, charge those additional
+records, the transition and the inventory, then verify every actual
+receipt and the selected predecessor again before publishing the root.
+
+At that same cut, the largest staging run outside the main append range
+was 69,632 bytes. A 253,952-byte inventory staged in the 8,425,472-byte
+main run leaves at most 8,171,520 bytes there. That is 199,680 bytes less
+than the 8,371,200-byte reserve alone. Moving just the data frame away
+cannot solve this geometry if the reserve must remain in that one run.
+[MountedRefillRangeDemand.v](../proofs/local-root/MountedRefillRangeDemand.v)
+checks the capacity implication; it does not prove a range transition.
+
+In private Linux loop tests, killing the owner after this read-only quote
+still recovered the exact 3,932,160-byte prefix and the other files and
+metadata on writable and read-only mounts in both profiles. Some longer
+copy runs also violated the file metadata check, including a Strict run
+with the quote disabled. Keep that check on the sustained gate; neither
+the quote nor the owner-kill test fixes the copy.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
