@@ -6,6 +6,7 @@ import argparse
 import errno
 from pathlib import Path
 import os
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -28,12 +29,20 @@ ranges = []
 for pat in patterns:
     (match,) = [row for row in symbols if len(row) == 4 and row[2] in ('T', 't') and pat in row[3]]
     ranges.append(':'.join(match[:2]))
+if not args.serial_reference:
+    (encoder,) = [row for row in symbols if len(row) == 4 and row[2] == 'T'
+                  and '8encoding20encode_content_chunk17h' in row[3]]
 
 work = Path(tempfile.mkdtemp(prefix='tidefs-copy-sync.', dir=args.scratch.resolve(strict=True)))
 print('fixture:', work, flush=True)
 so = work / 'copy-sync.so'
 sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
         '-o', so, Path(__file__).with_name('copy-sync.c'), '-ldl'], check=True, timeout=30)
+cost_so = work / 'chunk-cost.so'
+if not args.serial_reference:
+    sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fno-builtin',
+            '-fPIC', '-shared', '-o', cost_so,
+            Path(__file__).with_name('chunk-cost.c'), '-ldl'], check=True, timeout=30)
 
 
 class Mirror:
@@ -164,6 +173,10 @@ def run(case, fault):
     marker.touch(exist_ok=False)
     preload = {'LD_PRELOAD': str(so), 'TIDEFS_TEST_MEMBER': case.members[0][1],
                'TIDEFS_TEST_MARKER': str(marker), 'TIDEFS_TEST_SYMBOLS': ','.join(ranges)} if fault else None
+    cost = case.path / 'encoding-events.bin' if not fault and not args.serial_reference else None
+    if cost is not None:
+        preload = {'LD_PRELOAD': str(cost_so), 'TIDEFS_TEST_COST_LOG': str(cost),
+                   'TIDEFS_TEST_ENCODING_RANGE': ':'.join(encoder[:2])}
     case.mount('original', preload)
     m = case.mountpoint
     left = bytes(range(251)) * (chunk // 251 + 1)
@@ -171,6 +184,7 @@ def run(case, fault):
     total = 3 * chunk + 37
     content = left[:chunk] + bytes(chunk) + right[:chunk] + bytes(37)
     fds = []
+    cost_rows = None
     try:
         for name in ('source', 'dst'):
             fds.append(os.open(m / name, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o640))
@@ -193,7 +207,13 @@ def run(case, fault):
             assert marker.read_text() == 'INJECTED-COPY-SEAL-MEMBER-EIO\n'
             assert os.fstat(dst).st_size == 0
         else:
+            # Count only the copy syscall, not source writes or destination fsync.
+            offset = cost.stat().st_size if cost is not None else None
             assert os.copy_file_range(src, dst, total) == total
+            if cost is not None:
+                with cost.open('rb') as log:
+                    log.seek(offset)
+                    cost_rows = list(struct.iter_unpack('=3Q', log.read()))
             os.fsync(dst)
             assert marker.read_text() == ''
         case.cut()  # Keep the writer descriptors open; do not send a later flush.
@@ -205,6 +225,16 @@ def run(case, fault):
     check_image(m, identities, {'source': content, 'dst': b'' if refused else content})
     case.close()
     print(('failed copy preserved destination' if refused else 'acknowledged copy retained exact sparse data') + ': PASS', flush=True)
+    if cost_rows is not None:
+        assert all(op in b'CARZ' for op, _, _ in cost_rows), cost_rows
+        copied = [size for op, _, size in cost_rows if op == ord('C')]
+        allocated = [size for op, _, size in cost_rows if op in b'ARZ']
+        print(f'encoder payload: {len(copied)} copies, {sum(copied)} bytes; '
+              f'{len(allocated)} allocations, {sum(allocated)} requested bytes', flush=True)
+        # Two data chunks, not the intervening hole or the 37-byte trailing hole.
+        assert copied == [chunk] * 2, ('encoder payload copies changed', cost_rows)
+        # The encoded length is 44 header bytes plus the 128 KiB payload.
+        assert allocated == [chunk + 44] * 2, ('encoder payload allocations changed', cost_rows)
     if refused:
         case.mount('retry')
         src = os.open(m / 'source', os.O_RDONLY)
