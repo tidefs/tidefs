@@ -826,7 +826,7 @@ impl PendingTakeover {
         usage: CatalogUse,
         select: impl FnOnce(&PoolView<'_>) -> Result<T, Error>,
     ) -> Result<(Self, T), Error> {
-        let scanned = member.retained_roots(expectation.minimum_generation)?;
+        let scanned = member.takeover_roots(expectation)?;
         let (view, _) = member.walk_retained(&scanned, usage)?;
         let root = view.root;
         expectation.confirm(root.stamp)?;

@@ -240,14 +240,30 @@ impl Scan {
     }
 }
 
-pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, Error> {
+pub(super) fn scan(
+    reader: &MemberReader,
+    floor: u64,
+    recovery_pin: Option<[u8; 32]>,
+) -> Result<RetainedRoots, Error> {
     let mut copies = Vec::with_capacity(SLOTS as usize + 1);
     let backup = reader.layout.backup();
+    let mut unreadable_header = None;
     for slot in 0..SLOTS {
         let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
-        let primary = read_copy_header(reader, rel, offsets[0])?;
-        let secondary = read_copy_header(reader, rel, offsets[1])?;
+        let mut read_header = |off| match read_copy_header(reader, rel, off) {
+            Err(Error::Io(error))
+                if recovery_pin.is_some()
+                    && error.raw_os_error() == Some(libc::EIO)
+                    && unreadable_header.is_none() =>
+            {
+                unreadable_header = Some((rel, error));
+                Ok(None)
+            }
+            result => result,
+        };
+        let primary = read_header(offsets[0])?;
+        let secondary = read_header(offsets[1])?;
         let same = match (&primary, &secondary) {
             (Some((a, x)), Some((b, y))) if a.root.stamp.generation == b.root.stamp.generation => {
                 if x != y {
@@ -299,6 +315,13 @@ pub(super) fn scan(reader: &MemberReader, floor: u64) -> Result<RetainedRoots, E
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
     let top = copies.pop().ok_or(Error::NoPublishedRoot)?;
     let tip = top.record;
+    if let Some((rel, error)) = unreadable_header {
+        // A complete lower root or a mate in another slot does not settle
+        // the failed read. Selection must prove this exact caller-pinned tip.
+        if top.offsets[0] != rel || Some(tip.root.stamp.digest) != recovery_pin {
+            return Err(error.into());
+        }
+    }
     let generation = tip.root.stamp.generation;
     if generation.get() < floor {
         return Err(Error::RootBelowFloor);

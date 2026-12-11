@@ -534,9 +534,18 @@ impl MemberReader {
         Ok(*tip)
     }
 
+    // Only the exclusive cold takeover may replace an unreadable redo
+    // header, and only against an exact pin supplied by the caller.
+    pub(super) fn takeover_roots(&self, expectation: RootExpectation) -> Result<RetainedRoots, Error> {
+        if self.layout.format == super::MemberFormat::Replayable && self.replay_frames {
+            return redo::scan(self, expectation.minimum_generation, expectation.expected_digest);
+        }
+        self.retained_roots(expectation.minimum_generation)
+    }
+
     pub(super) fn retained_roots(&self, minimum: u64) -> Result<RetainedRoots, Error> {
         if self.layout.format == super::MemberFormat::Replayable {
-            return redo::scan(self, minimum);
+            return redo::scan(self, minimum, None);
         }
         // The two parity slots on each side are adjacent. Take the fast
         // path only if both complete reads succeed. A short read or I/O

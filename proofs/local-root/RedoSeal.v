@@ -119,3 +119,21 @@ Theorem stage_rescue_allocator_preserves_retained
 Proof.
   intros F p T. destruct (Nat.eqb_spec p s) as [->|N]; congruence.
 Qed.
+
+(* One unreadable header is not a blank slot. Exclusive cold takeover may
+   repair at that slot only when its intact whole copy is the highest
+   selected root, equals the caller's exact pin, and links to the predecessor.
+   A missing mate, a second read error or a pin to an older root cannot
+   authorize repair. The scan verifies complete copies before ranking them. *)
+Definition cold_header_repair single same_slot exact linked :=
+  forallb (fun x => x) [single; same_slot; exact; linked].
+
+Theorem cold_header_repair_requires_pinned_tip single same_slot exact linked :
+  cold_header_repair single same_slot exact linked = true <->
+  single = true /\ same_slot = true /\ exact = true /\ linked = true.
+Proof. unfold cold_header_repair; cbn. now rewrite !andb_true_iff. Qed.
+
+Theorem cold_header_refuses_fallback single exact linked :
+  cold_header_repair single false exact linked = false /\
+  cold_header_repair single true false linked = false.
+Proof. now destruct single. Qed.
