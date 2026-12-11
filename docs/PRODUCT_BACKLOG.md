@@ -19062,22 +19062,24 @@ member capacities without reopening, then recover the acknowledged live and
 snapshot bytes after a power cut. This does not take over upper-layer write
 admission, either carrier's performance work, or clustered quorum recovery.
 
-**Taken — session three, snapshot retirement verification:** recheck the
-three snapshot reclaim failures against the actual selected queue and the
-released object's exact placement. Keep snapshot protection and the raw
-checkpoint rules unchanged unless the carrier exposes a runtime defect.
+**Verify snapshot release against the selected raw inventory.** The three
+failures reproduced on unchanged `13fd15a46` read a retired queue blob or
+expected explicit raw compaction to tombstone otherwise live objects. The
+regressions now check the exact manifest nomination in the mounted queue,
+its persistence on read-only reopen, and that deleting an origin does not
+nominate work while a clone still retains it. The compaction test checks the
+released manifest's exact physical location and bytes after either deletion
+order, including the historical-slot case. No runtime path changed.
 
-The December 9, 2026 filesystem unit run on unchanged `61f09acaf` passed
-53 snapshot tests and failed three: neither
-`snapshot_deadlist_snapshot_delete_enqueues_candidates_and_persists_work`
-nor `snapshot_deadlist_clone_delete_enqueues_last_shared_root` observed
-new queue entries, and `safe_reclamation_after_releasing_either_snapshot`
-reported zero tombstoned keys where its fixture expected some. The same
-assertions failed on `87b251933` and the mounted snapshot retention
-candidate. This does not show that live data was lost or that released
-space is reusable. For the existing reclamation work, check exact released
-records and the selected checkpoint to tell already-retired records from
-work that was never nominated. Do not waive the protection or reuse checks.
+On Linux, all 59 snapshot-filtered release tests passed. The separate 64 MiB
+loop-device test verified that the mounted checkpoint retired exact raw births
+and receipts while retaining live and pinned data. On fresh loop devices,
+Strict and Writeback FUSE each passed `snapshot destroy`, 16 synced
+create/unlink cycles, owner `SIGKILL`, and read-only reimport: the victim
+stayed absent and the live files and keeper snapshot were byte-exact. Rocq
+rechecked the selected-root model without added axioms. The carrier runs
+exercise but do not formally verify Rust and I/O; neither tests sustained
+near-full refill nor physical power loss.
 
 On a canonical raw singleton, `b6c5a1c0e` puts a removed snapshot or
 clone's immutable objects into the mounted reclaim queue. The earlier
