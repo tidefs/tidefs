@@ -32,6 +32,12 @@ exact pre-cut root, keep the same surviving inode, and recover the expected
 live and snapshot data. Virtual power loss discards the guest and its caches;
 it does not simulate failure of the physical host's drive or flush hardware.
 
+Pass `--reuse` for a separate pair of cuts after publication. The original
+ublk descriptor writes until the selected root names a newly allocated frame
+at the exact former member slot of a packaged frame. The cold boot checks
+that frame, the selected root, the sealed pack, and all live and snapshot
+bytes before reopening for writes.
+
 Pass `--replayable` for five cuts on the real local ublk device: before
 its first redo store, after only the first sector of an intent is durable,
 after an acknowledged `O_DIRECT` write without another checkpoint, and

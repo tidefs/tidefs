@@ -26261,12 +26261,24 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
-**Taken — live-packs delivery, cold recovery after exact pack-source reuse.**
-Extend the canonical two-disk ublk guest cut through a new allocation in
-the exact former local source slot. Keep the original open device until
-the cut, then independently check the live and snapshot bytes and the
-sealed pack. Scope is the authoritative local pack VM transition, not
-ordinary named retirements, native, remote backing, or write timing.
+**Local authoritative packs survive a guest cut after exact source reuse.**
+The `validation/pack-power/run.py --reuse` cases keep the original ublk
+file descriptor and disk sequence open on a 48-frame member arena. In
+both the single-frame and two-frame pack cases the seventh direct write
+published generation 15 and allocated a new root frame at member offset
+1,105,920, the exact former source of the sealed pack. The fresh guest
+verified that allocation from the selected root, all live and snapshot
+bytes, and the unchanged pack bytes, inode and fs-verity before reopening
+for writes. The reopened device accepted another direct write. All six
+existing pack publication cuts also passed. This is KVM guest loss, not
+physical power loss or a performance result.
+
+Test `f3e024da5` was exercised on `1c5c13849ba1`, including the concurrent
+ordinary named native admission changes. Later concurrent changes touch
+other paths. Linux `7.0.0-44-generic`; CLI SHA-256
+`14da2909afc7b6a3205311a85372fdbf838a69e90045e92cb31760f7cf264fd1`;
+cut and cold log archive SHA-256
+`c79e4282a255a39b34c1baf5fe9f5824ae4e7f94ca5c1fd2a2de6d7621f75aa6`.
 
 **Replayable writes and local pack publication passed the same guest cuts.**
 The Linux `7.0.0-44-generic` CLI and test build `12068e62cdc1` (the runtime
