@@ -1453,6 +1453,41 @@ the effect of inode packing, block-map changes, or any single source change.
 | Named block comparison | `1471d2a6a863f21bb44aa893b278eb88a50b57942b488acc94f3d87e2778fd1e` |
 | `generic/001` comparison | `1d52bb8426694d3003f12ec2689bb563eda5ff12ae278c2a9094f5bc28b51521` |
 
+<a id="mounted-syncfs-carrier-boundary"></a>
+
+### Local FUSE syncfs forwarding and copy timing
+
+With the same default CLI from `tidefs/tidefs@4f4bc3cb`, Linux
+`7.0.0-44-generic` returned success without forwarding `SYNCFS`. The
+`7.4.0-070400rc6-generic` diagnostic kernel sent opcode 50 to the owner
+and received a successful reply. No file flush, release, or file or
+directory `fsync` preceded the cut. After the owner was killed with
+both writer descriptors open, a fresh read-only mirror recovered all
+786,470 bytes and both inode identities. This tests owner loss, not a
+VM cut or physical power loss. The QA guest returned to the stock kernel.
+
+The pinned [mirrored `generic/001` runner](../validation/mirrored-generic001/README.md)
+checked the row and independent copy verdict in six alternating runs on
+the diagnostic kernel. Row plus verified drain, in execution order:
+
+| Backend | Pair 1 | Pair 2 | Pair 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| ext4 RAID1 | 21.680 s | 6.063 s | 6.497 s | 6.497 s |
+| TideFS writeback | 161.496 s | 42.758 s | 41.199 s | 42.758 s |
+
+The observed ratio was 6.58× against the 1.25× limit. High first-pair
+variance and I/O pressure rule out a performance acceptance result or
+credit for an improvement over another build. The separate median clean
+close took 9.457 s on TideFS and 0.015 s on ext4 RAID1. This was not an
+OpenZFS comparison.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Default CLI | `45ffdebec17deb00e44b6d7d76f5f7303ad3e96ff881089ddefc25163d673f8a` |
+| Stock syscall without owner request | `797b2d0d13c56e6d727f8b44a9a463c82930ed1dfd8ea25d5772027a6bacac90` |
+| Diagnostic owner request, reply and exact cold data | `613f532265b72498f50dab9b06bc4cc83f189fd3e2bbdfcc4c41b7b93f5faf46` |
+| Six paired row, drain and close results | `a4072e5666d3f1a46bffb95e9e1f7858e39aca2b82b123a0623f58ffc3abe699` |
+
 ### Installed filesystem quota and nonvoting block learner
 
 The default Nix install from `3034212aba40967e2edc74b302cfe4c29c922bef`
