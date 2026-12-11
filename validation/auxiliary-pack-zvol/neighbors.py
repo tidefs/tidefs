@@ -20,7 +20,7 @@ fixture = placement.fixture
 
 
 @contextlib.contextmanager
-def zvol(work, data):
+def zvol(work, data, *, verify_reopen=None):
     image = work / 'vdev.img'
     with image.open('xb') as fd:
         fd.truncate(128 << 20)
@@ -37,6 +37,13 @@ def zvol(work, data):
         fixture.seed(dev, data)
         fixture.command('zpool', 'sync', pool)
         yield dev
+        if verify_reopen is not None:
+            fixture.command('zpool', 'export', pool)
+            active = False
+            fixture.command('zpool', 'import', '-d', loop, pool)
+            active = True
+            fixture.wait_for(dev.is_block_device, lambda: f'no reopened zvol device at {dev}')
+            verify_reopen(dev)
     finally:
         if active:
             fixture.command('zpool', 'export', pool)
