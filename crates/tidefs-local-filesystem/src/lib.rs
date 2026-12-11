@@ -2457,7 +2457,8 @@ struct OpenReadView {
 
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
-type OpenReadViews = [Option<OpenReadView>; ATTACHED_READ_VIEWS + 1];
+const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
+type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
@@ -2782,11 +2783,11 @@ impl SharedPoolDatasetOwner {
 
     fn open_read_slots(&self) -> std::ops::Range<usize> {
         if self.attached { 0..ATTACHED_READ_VIEWS }
-        else { ATTACHED_READ_VIEWS..ATTACHED_READ_VIEWS + 1 }
+        else { ATTACHED_READ_VIEWS..OPEN_READ_VIEWS }
     }
 
     // Remember distinct inodes, never a byte range, chunk location or
-    // payload. Reserve the primary slot independently of attached views.
+    // payload. Reserve primary views independently of attached views.
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
         if !self.supports_open_read() {
             return;

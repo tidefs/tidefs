@@ -148,6 +148,22 @@ Theorem primary_slot_preserves_attached_views {View : Type} next views :
   @primary_slot View next views = (next, snd views).
 Proof. reflexivity. Qed.
 
+Definition admit_primary_inode inode (views : list nat * list nat) :=
+  if length (fst views) <? 2 then (fst views ++ (inode :: nil), snd views) else views.
+
+Theorem primary_inode_admission_keeps_attached_budget inode views :
+  snd (admit_primary_inode inode views) = snd views /\
+  (length (fst views) <= 2 -> length (fst (admit_primary_inode inode views)) <= 2).
+Proof.
+  unfold admit_primary_inode. destruct (length (fst views) <? 2) eqn:B;
+    split; try reflexivity; simpl; try tauto.
+  rewrite length_app. simpl. apply Nat.ltb_lt in B. lia.
+Qed.
+
+Theorem primary_inode_withdrawal_preserves_peer rewritten peer :
+  rewritten <> peer -> filter (fun inode => negb (rewritten =? inode)) (rewritten :: peer :: nil) = (peer :: nil).
+Proof. intro H. simpl. rewrite Nat.eqb_refl, (proj2 (Nat.eqb_neq _ _) H). reflexivity. Qed.
+
 Definition revoke_dataset_views (dataset : nat) (views : list (nat * nat)) :=
   filter (fun view => negb (Nat.eqb (fst view) dataset)) views.
 
