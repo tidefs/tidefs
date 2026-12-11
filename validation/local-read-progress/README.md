@@ -61,6 +61,12 @@ guarded 2 KiB case. Both files are checked after reopen.
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 
+Use `--overwrite-admission append-admission` in the same attached-file
+scenario to hold a 32 KiB `O_APPEND` write at an aligned EOF. The handle
+seeks to zero before the write; reopen checks that the bytes were appended.
+Use `--overwrite-admission append-unaligned --expect-wait` to check the
+unaligned-EOF fallback.
+
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
 prepared at open. Add `--require-overlap` to require this selection to return
