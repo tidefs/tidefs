@@ -3994,11 +3994,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detach bounded primary FUSE direct-read manifest fetch (snajpagent):**
-move the manifest fetch for a clean read without a retained view off-owner.
-Recheck the live inode and receipt birth before selecting payloads, and
-keep the guarded fallback. Hold the member manifest read on Linux and
-verify an attached writer's sync and exact reopen.
+**Bounded primary FUSE direct-read manifest fetch:** on Linux, an attached
+writer synced while the primary file's manifest read was held on an
+`O_RDWR | O_DIRECT` handle. On `ad89339d8` it waited. The 128 KiB control
+still waited, and all mounted cases reopened exactly. The manifest read
+confirms the receipt again after reading the payload; selection under the
+Pool owner rechecks the clean inode, EOF and exact live birth. A focused
+test rejects a replaced birth even when the version and bytes are unchanged.
 
 **Primary-root FUSE direct reads without a retained view:** on Linux, an
 attached writer synced before release of a held member payload read from

@@ -110,6 +110,11 @@ interposer holds a payload read and the attached writer must sync before
 release. Use `--expect-wait` instead on the baseline, or with
 `--short-read aligned` for the guarded 128 KiB control on the candidate.
 
+Add `--reader-manifest` to the reverse stall to hold the primary file's
+manifest body rather than its data payload. Use `--expect-wait` on the
+guarded baseline and `--require-overlap` on the candidate. Keep
+`--expect-wait` for the candidate's `--short-read aligned` control.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
