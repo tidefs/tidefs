@@ -27794,6 +27794,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, check overlapping standalone read pins against reclaim.**
+Use the raw Pool's due checkpoint to test whether individual read completion
+allows reuse when consecutive reads overlap. Do not change runtime policy.
+
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then
 checks both frame pairs and any configured read checksums under the same
