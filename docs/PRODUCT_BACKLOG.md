@@ -24147,6 +24147,28 @@ latest exact-turnover control. Session five retains whole mounted demand,
 admission, and prefix recovery; named volumes and mirrored selection stay
 with their current owners. Do not ship a new layout based on a single retry.
 
+**Matched mounted second refusal: retirement and window placement are separate.**
+After the successful write at 3,932,160, the next 128 KiB write at
+4,063,232 refused at the same epoch and head in Strict and Writeback.
+Killing the owner before close or `fsync` and retrying on fresh copies
+of the saved members reproduced the refusal. Cold writable and read-only
+FUSE verified the complete acknowledged prefix, all 71 sibling payloads,
+metadata, ACLs, xattrs and the guard. On new import the next receipt
+number advanced as expected; the raw epoch, head, and record birth did not.
+
+Read-only Store replay found 4,434 records still held at the exact cut.
+They leave 8,584,204 unoccupied bytes before subtracting metadata or
+alignment costs. The next signed write, the full recovery reserve, the
+stop, and one compact inventory need at least 8,761,328 bytes. An exact
+retirement projection excludes 52 records and raises the upper bound to
+8,808,958 bytes, but those bytes are not writable before selection. That
+projection still has no immediately free landing range outside the low
+window for the intact 131,340-byte data frame. A bounded two-selection
+packing search found no plan on the selected inventory. Do not treat the
+projection as reusable space or reduce the reserve. Use both captured
+cuts to check that disjoint recovery and ordinary append ranges fund a
+fresh complete quote after verified selection, then run the six-copy gate.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in

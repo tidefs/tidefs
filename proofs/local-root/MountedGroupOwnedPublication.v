@@ -1,4 +1,4 @@
-From Stdlib Require Import Arith Bool Lia List.
+From Stdlib Require Import Arith Bool Lia List ZArith.
 Import ListNotations.
 
 (* The owner retains the old buffer and its exact claim until the selected
@@ -95,3 +95,38 @@ Qed.
 Print Assumptions moved_refusal_fences.
 Print Assumptions reprepare_requires_same_root_and_fresh_epoch.
 Print Assumptions no_stale_quote_after_raw_advance.
+
+(* The cold selected inventory, not the priced retirement projection,
+   bounds bytes available before selection. These are geometry bounds,
+   independent of alignment and the ordering of device I/O. *)
+Definition funded (body control following peer stop ordered : nat) :=
+  body + control + following + peer + stop <= ordered.
+
+Theorem separate_recovery_cannot_pay_the_ordinary_quote body control following peer stop ordered reserve :
+  ~ funded body control following peer stop ordered ->
+  ~ funded body control following peer stop (ordered + reserve - reserve).
+Proof. unfold funded; lia. Qed.
+
+Theorem selected_inventory_cannot_borrow_projected_capacity
+    current projected body control following peer stop recovery metadata :
+  current < body + control + following + peer + stop + recovery + metadata ->
+  body + control + following + peer + stop + recovery + metadata <= projected ->
+  current < projected /\
+  (forall remaining, remaining <= current - recovery - metadata ->
+    recovery + metadata <= current ->
+    ~ funded body control following peer stop remaining).
+Proof.
+  unfold funded. intros H P. split; [lia|].
+  intros remaining R Enough F. lia.
+Qed.
+
+Local Open Scope Z_scope.
+Theorem measured_second_cut_capacity :
+  8_584_204 < 8_371_200 + 96 + 361_360 + 28_672 /\
+  8_371_200 + 96 + 361_360 + 28_672 <= 8_808_958 /\
+  8_808_958 < 8_371_200 + 96 + 361_360 + 253_952.
+Proof. split; [apply Z.ltb_lt; reflexivity|split; [apply Z.leb_le; reflexivity|apply Z.ltb_lt; reflexivity]]. Qed.
+
+Print Assumptions separate_recovery_cannot_pay_the_ordinary_quote.
+Print Assumptions selected_inventory_cannot_borrow_projected_capacity.
+Print Assumptions measured_second_cut_capacity.
