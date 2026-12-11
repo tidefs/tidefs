@@ -2532,7 +2532,7 @@ impl SharedPoolOwnerGuard<'_> {
             // final barrier as the ordinary scoped file sync.
             self.open_reads.lock().unwrap().fill(None);
             owner.commit_with_cleanup()?;
-            owner.finish_scoped_sync()?;
+            owner.finish_mounted_sync()?;
         }
         self.serve_raw_file_checkpoint();
         Ok(())
@@ -9575,7 +9575,8 @@ impl PoolDatasetOwner {
         {
             return self.sync_retaining_reclaim_queue();
         }
-        self.sync_all()
+        self.commit_if_dirty()?;
+        self.finish_mounted_sync()
     }
 
     /// Drain the joined root carrier without closing its shared Pool owner.
@@ -16205,7 +16206,7 @@ impl PoolDatasetOwner {
     /// fences the owner without rolling back an already selected root.
     pub(crate) fn commit_mounted_rename_acknowledgement(&mut self) -> Result<()> {
         self.force_commit(())?;
-        self.finish_scoped_sync()
+        self.finish_mounted_sync()
     }
 
     /// Synchronously publish a whole-state replacement for
@@ -16811,7 +16812,7 @@ impl PoolDatasetOwner {
                 .has_pending_namespace_for_dir(inode_id)
     }
 
-    fn finish_scoped_sync(&mut self) -> Result<()> {
+    fn finish_mounted_sync(&mut self) -> Result<()> {
         if let Err(error) = self.store.pool_mut().sync_all() {
             // Commit may already have cleared dirty tracking. An uncertain
             // final barrier cannot be retried through the clean shortcut.
@@ -16873,7 +16874,7 @@ impl PoolDatasetOwner {
             // ReplayEngine::replay_intent_log) provides an additional safety net.
         }
         self.do_commit()?;
-        let result = self.finish_scoped_sync();
+        let result = self.finish_mounted_sync();
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -17120,7 +17121,7 @@ impl PoolDatasetOwner {
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
         self.do_commit()?;
-        let result = self.finish_scoped_sync();
+        let result = self.finish_mounted_sync();
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -17226,7 +17227,7 @@ impl PoolDatasetOwner {
         // content-only store flush cannot substitute for that root authority.
         let _ = self.read_committed_content_layout(inode_id, record)?;
         self.do_commit()?;
-        self.finish_scoped_sync()?;
+        self.finish_mounted_sync()?;
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::Fdatasync,
             LocalAckReceiptTarget::inode(inode_id.get()),
@@ -17298,7 +17299,7 @@ impl PoolDatasetOwner {
         // dirty parent entries, and the target inode.  For now, do_commit()
         // syncs all dirty state. Review debt TFR-008 tracks true scoped sync.
         self.do_commit()?;
-        self.finish_scoped_sync()?;
+        self.finish_mounted_sync()?;
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
