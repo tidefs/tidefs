@@ -204,7 +204,12 @@ impl Client {
     }
 
     async fn recall_round(
-        &self, id: u64, scope: Scope, leaf: &rustls::pki_types::CertificateDer<'_>, grant: Nz, voluntary: bool,
+        &self,
+        id: u64,
+        scope: Scope,
+        leaf: &CertificateDer<'_>,
+        grant: Nz,
+        voluntary: bool,
     ) -> io::Result<Option<Recall>> {
         let (call, reply_kind) = if voluntary {
             (ASK, ROUND)
