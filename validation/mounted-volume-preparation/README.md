@@ -55,6 +55,34 @@ the absent leaf still returns zeros. The runner restores the damaged
 byte, checks readback again, and verifies both carriers after export
 and reopen. The hold measures progress, not uncontended performance.
 
+### Hold the allocation receipt
+
+Run `block-read-allocation-receipt-serial` on the `d63a3f7a8` control and
+`block-read-allocation-receipt-overlap` on installed `7a499b901`. The
+runner locates a committed receipt by the allocation's exact key. It
+holds the first read of that receipt while a separate FUSE file syncs.
+The control waits; the candidate can finish the FUSE sync without
+replying to the held direct block read. The fixture then damages the
+receipt, verifies exact guarded fallback, and damages part of the same
+allocation outside the caller's requested slice. That read must fail
+without changing the caller buffer. Restoring both bytes, exporting and
+reopening must return exact data. Dirty and pending-read controls use
+`block-read-dirty-overlap` and `block-read-pending-overlap`.
+
+These checks passed on Linux `7.0.0-44-generic`. Coq checks the mounted
+walk and detached whole-allocation conditions; the Linux fixture checks
+the actual I/O and errors.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `9de03a6d5eed7f9bb29a41eaecdd751a778eae2fa411c1f2ed579e92b2842685` |
+| Landed installed CLI | `b5ea266b5cbbd00e2cda911cb22edecf648a5306483d5e87e5729c0ed248a4ae` |
+| Landed package NAR | `sha256-L05La4g+9JtiR3zMvCspKbqVQU5L+QpTf2BYCA7hhRk=` |
+| Installed control log | `3328c6fcecda7a73de9c57c8937b983606e1d555367d6dfaf6d0915b916e1d6c` |
+| Landed receipt hold and damage log | `a8ad16f7f712345eabdc5ee5895b2e5718ba1a0b0c5572fe5c7e780b387f5cda` |
+| Landed dirty-read log | `1e42adb93cd3c5256748e94cda9c0e2aa01dcc6e26d9cb61705e3b44820c6453` |
+| Landed pending-read log | `098eeb82bb87f184427fe5d4f3cd55279e72b002e93038fd598ceb3892b257bc` |
+
 ### Matched mounted map and leaf reads
 
 On Linux `7.0.0-44-generic`, the installed `1ecea5f9b` control waited

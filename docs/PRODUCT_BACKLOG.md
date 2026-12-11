@@ -5032,12 +5032,23 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
-**Taken — session six, mounted ublk clean allocation receipt reads.**
-Check one clean published allocation under the existing verified level-zero
-map and leaf. Compare the duplicate receipt read and held-owner behavior to
-the standalone off-owner plan. Preserve exact-length and whole-allocation
-checks, the strict fallback, and sparse and dirty cases. This does not claim
-clean FLUSH, mirrors, write publication, or a cache policy change.
+**A clean mounted ublk read no longer holds the Pool while it reads its allocation receipt.**
+After the verified level-zero map and leaf are confirmed current, a clean
+read from one published allocation can use the existing standalone
+plan. It pins the exact positions and reads the receipt and verifies the
+whole allocation outside the Pool owner. A refusal still takes the guarded
+read. `0285df55e` removes the duplicate receipt observation in this path;
+mirrors, dirty or pending reads, and FLUSH are unchanged.
+
+The exact default Nix install from `7a499b901` let an independent FUSE
+sync finish while the ordinary ublk read held the exact receipt. The
+installed `d63a3f7a8` control waited. Both returned exact data through the
+guarded path with only the receipt unreadable. Damage outside the request
+but inside its allocation failed without changing the user buffer. After
+restoration, clean export and reopen returned exact FUSE and ublk bytes.
+Dirty and pending-read controls also passed. See the [carrier gate and
+package evidence](../validation/mounted-volume-preparation/README.md#hold-the-allocation-receipt).
+This establishes progress under contention, not OpenZFS-class speed.
 
 **Mounted ublk map and leaf reads no longer hold up unrelated FUSE sync.**
 For up to 16 clean blocks within one leaf of a level-zero raw singleton
