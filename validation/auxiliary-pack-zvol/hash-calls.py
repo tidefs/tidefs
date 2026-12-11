@@ -3,8 +3,11 @@
 import argparse
 import importlib.util
 import json
+import mmap
 import os
 from pathlib import Path
+import subprocess as sp
+import time
 
 spec = importlib.util.spec_from_file_location('server_profile', Path(__file__).with_name('profile.py'))
 profile = importlib.util.module_from_spec(spec)
@@ -55,8 +58,8 @@ uprobe:{cli}:{stream_at} {main} {{ @stream_finalize = count(); }}
 '''
 
 
-def run(cli, work):
-    _, packs, args, data = fixture.fixture(cli, work, False)
+def run(cli, work, topology, digest):
+    member, packs, args, data = fixture.fixture(cli, work, False)
     for arm in ('member', 'pack'):
         dest = packs if arm == 'pack' else None
         log = work / f'{arm}.log'
@@ -80,7 +83,8 @@ def run(cli, work):
                     hashes = maps['@hash']
                     assert hashes['volume_data'] == frames, hashes
                     assert bool(hashes.get('pack_header')) == bool(dest), hashes
-                    assert hashes['root_sector'] == hashes['topology'] == 4 * len(offsets), hashes
+                    assert hashes['root_sector'] == 4 * len(offsets), hashes
+                    assert hashes['topology'] == topology * len(offsets), hashes
                     assert hashes['catalog'] == len(offsets), hashes
                     for key in ('volume_index', 'volume_map'):
                         assert hashes[key] >= len(offsets) and hashes[key] % len(offsets) == 0, hashes
@@ -90,6 +94,45 @@ def run(cli, work):
             report = log.read_text()
             assert f'auxiliary pack reads={hits} fallbacks=0 ' in report and ' error=None' in report, report
             assert not list(packs.iterdir()), report
+    if digest:
+        topology_damage(args, work, member, packs, data, digest)
+
+
+def topology_damage(args, work, member, packs, data, digest):
+    block = fixture.BLOCK
+    trace = work / 'altered-topology.trace'
+    log = work / 'altered-topology.log'
+    with fixture.attach(args, log, packs, trace, expect_fenced=True) as disk:
+        fixture.wait_for_packs(packs, log)
+        with fixture.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, block) as page, \
+                member.open('r+b', buffering=0) as backing:
+            assert os.preadv(fd, [page], 0) == block and page[:] == data[:block]
+            candidates = [(at, os.pread(backing.fileno(), block, at)) for at in (block, 2 * block)]
+            assert all(len(s) == block and s.startswith(b'TIDEROOT') for _, s in candidates)
+            at, original = max(candidates, key=lambda x: int.from_bytes(x[1][56:64], 'little'))
+            def checksum(body):
+                result = sp.check_output([digest], input=body, timeout=5)
+                assert len(result) == 32
+                return result
+            assert checksum(original[:-32]) == original[-32:]
+            # Change only the 32-byte topology field, then recompute the
+            # sector checksum. A torn/checksum-invalid sector is not this case.
+            body = bytearray(original[:-32])
+            body[104] ^= 1
+            altered = body + checksum(body)
+            try:
+                assert os.pwrite(backing.fileno(), altered, at) == block
+                start = time.time_ns()
+                fixture.expect_io_error(fd, page)
+                interval = start, time.time_ns()
+            finally:
+                assert os.pwrite(backing.fileno(), original, at) == block
+            fixture.expect_io_error(fd, page)
+    [counts] = fixture.backing_counts(member, packs, trace, [interval], False)
+    assert counts == {'root_pair': 2}, counts
+    with fixture.attach(args, work / 'restored-topology.log') as disk:
+        fixture.measure(disk, data, block, (0,), warm_offsets=())
+    print('Checksummed wrong topology fenced before binding or pack I/O; restored reopen exact.', flush=True)
 
 
 def main():
@@ -97,6 +140,8 @@ def main():
     parser.add_argument('cli', type=Path)
     parser.add_argument('sha')
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--topology-per-read', type=int, choices=(1, 4), default=4)
+    parser.add_argument('--topology-damage', type=Path, help='path to the compiled hash-sector helper')
     opts = parser.parse_args()
     cli = opts.cli.resolve(strict=True)
     work = opts.scratch.resolve()
@@ -107,7 +152,8 @@ def main():
     assert fixture.command('sha256sum', cli).split()[0] == opts.sha
     work.mkdir(mode=0o700)
     print(opts.sha, fixture.command('uname', '-r'), fixture.command('bpftrace', '--version'), flush=True)
-    run(cli, work)
+    run(cli, work, opts.topology_per_read,
+        opts.topology_damage.resolve(strict=True) if opts.topology_damage else None)
     assert not fixture.ublk_present()
 
 
