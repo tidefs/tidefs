@@ -33729,12 +33729,24 @@ each injected span-selector write failure, the native path fenced after
 A mixed catalog containing a filesystem took the retaining path: retries
 at 5,934 acknowledgments returned `ENOSPC` without changing member bytes,
 and the current volume and retained clone reopened exactly. The mounted
-ext4 and singleton handoff regressions passed. Verified package manifest:
-`405621f190d957668a6ebb17f063331b1610a67fbb029f579d6999b7fc7c60c8`.
+ext4 and singleton handoff regressions passed. The exact published
+package at `f792d26b0` repeated all ten checks successfully. Verified
+manifests: candidate
+`405621f190d957668a6ebb17f063331b1610a67fbb029f579d6999b7fc7c60c8`;
+published `b20660453c9eb466068408bcf7dc70daff5a9f99a62373c6010c3b3fe0e332ce`.
 `NativeRetainedVolumeRoots.v` checks conditional reachability protection
 for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
 kernel refinement. Sustained native writes in a mixed catalog, wide
 working sets, native performance parity and physical cuts remain open.
+
+**Taken — session b851, M3 ordinary native block admission stack.**
+The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
+in BLAKE3 while the ordinary block module authenticated a valid Pool
+record. No performance sample was taken. Keep the existing record format
+and exact digests; reduce the kernel stack footprint and rerun the same
+admission and recovery path with the guard still enabled. Scope: ordinary
+native block record authentication and its kernel hash implementation.
+Failure manifest: `c7b2e6ec4da57118a8547617996a7c5df6c7edcc46c081fd0d86c0fc54b2c879`.
 
 **Taken — session b851, M3 ordinary native block steady-state parity.**
 Compare the ordinary native writer and an OpenZFS zvol under identical
