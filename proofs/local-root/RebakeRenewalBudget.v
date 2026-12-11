@@ -44,3 +44,25 @@ Print Assumptions one_short_cannot_stage_again.
 Print Assumptions a_second_renewal_refuses.
 Print Assumptions uncertain_selection_cannot_renew.
 Print Assumptions issued_final_read_cannot_rebind.
+
+(* The owner distinguishes a stale capture under the same owner from a
+   mismatched attempt, replaced evidence, and refusals after a debit. *)
+Inductive OwnerDecision :=
+| StaleBeforeFinalRead | OtherBeforeFinalRead | RefusedAfterFinalDebit
+| Installed | RecoverSelection.
+
+Definition renewal_disposition decision :=
+  match decision with
+  | StaleBeforeFinalRead => (CleanStale, false)
+  | OtherBeforeFinalRead => (OtherRefusal, false)
+  | RefusedAfterFinalDebit => (OtherRefusal, true)
+  | Installed => (Selected, true)
+  | RecoverSelection => (Indeterminate, true)
+  end.
+
+Theorem only_same_owner_stale_before_final_read_can_renew used decision :
+  let '(disposition, issued) := renewal_disposition decision in
+  may_renew used disposition issued <-> used = false /\ decision = StaleBeforeFinalRead.
+Proof. destruct decision; simpl; unfold may_renew; intuition discriminate. Qed.
+
+Print Assumptions only_same_owner_stale_before_final_read_can_renew.

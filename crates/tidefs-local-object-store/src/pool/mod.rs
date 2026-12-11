@@ -767,6 +767,16 @@ impl ReplacementReadCredit {
     }
 }
 
+/// Outcome of the exact staged-root reread. Rejection after charging does
+/// not refund the reserve, even when only the first frame was read.
+#[must_use]
+pub enum ReplacementReread {
+    PairChanged,
+    InsufficientCredit,
+    RejectedAfterDebit,
+    Verified(Vec<u8>),
+}
+
 /// Placement witness for the exact current object on a supported raw Pool.
 /// Compare only against strict evidence obtained under the same Pool owner.
 #[derive(Debug, Eq, PartialEq)]
@@ -15824,12 +15834,17 @@ impl Pool {
         expected: &PlacementReceipt,
         birth: RawReceiptIdentity,
         credit: &mut ReplacementReadCredit,
-    ) -> Result<Option<Vec<u8>>> {
-        let Some(bound) = self.raw_replacement_read_bound(expected, birth) else { return Ok(None); };
+    ) -> Result<ReplacementReread> {
+        let Some(bound) = self.raw_replacement_read_bound(expected, birth) else {
+            return Ok(ReplacementReread::PairChanged);
+        };
         if !credit.charge(bound) {
-            return Ok(None);
+            return Ok(ReplacementReread::InsufficientCredit);
         }
-        Ok(self.read_raw_replacement_pair(expected.object_key, birth, Some(expected))?.map(|(bytes, _)| bytes))
+        match self.read_raw_replacement_pair(expected.object_key, birth, Some(expected))? {
+            Some((bytes, _)) => Ok(ReplacementReread::Verified(bytes)),
+            None => Ok(ReplacementReread::RejectedAfterDebit),
+        }
     }
 
     /// Check one plain singleton dependency with no history fallback. Body

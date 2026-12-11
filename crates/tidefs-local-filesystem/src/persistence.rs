@@ -2191,7 +2191,7 @@ mod prior_manifest_tests {
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{Grant, Validated};
-        use tidefs_pool_runtime::ReplacementReadCredit;
+        use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementReadCredit};
         use crate::recovery::{
             load_canonical_committed_state_for_dataset,
             load_state_from_transaction_pool_for_dataset,
@@ -2502,7 +2502,8 @@ mod prior_manifest_tests {
                 let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
                 let frontiers = runtime.pool().raw_member_next_records();
                 let mut stale_reserve = Default::default();
-                assert!(!runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?);
+                assert_eq!(runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?,
+                    FilesystemReplacementOutcome::WrongOwnerOrAttempt);
                 let ready = runtime
                     .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata)?
                     .expect("new attempt verifies existing staged records");
@@ -2525,12 +2526,13 @@ mod prior_manifest_tests {
                     .unwrap();
                 member.sync_data().unwrap();
 
-                // A stale capture must short-circuit even when its staged
-                // payload would fail strict verification under a live capture.
+                // A capture from the previous owner cannot spend credit,
+                // even if its staged payload was damaged after staging.
                 let exact = runtime.quote_filesystem_replacement_read(&current, &ready).expect("staged root read bound");
                 assert_eq!(exact.reads, 3, "small receipt/body/receipt frames");
                 let mut reserve = exact;
-                assert!(!runtime.publish_filesystem_root_replacement(&before, &old_stage, &mut reserve)?);
+                assert_eq!(runtime.publish_filesystem_root_replacement(&before, &old_stage, &mut reserve)?,
+                    FilesystemReplacementOutcome::WrongOwnerOrAttempt);
                 assert_eq!(reserve, exact);
                 assert!(matches!(
                     runtime.publish_filesystem_root_replacement(&current, &ready, &mut reserve),
@@ -2591,7 +2593,7 @@ mod prior_manifest_tests {
                 assert_ne!(old_receipt.generation, new_receipt.generation);
                 let frontier = runtime.pool().raw_member_next_records();
                 let read_ops = runtime.pool().stats().total_read_ops;
-                assert!(!validated.select(runtime)?);
+                assert_eq!(validated.select(runtime)?, FilesystemReplacementOutcome::EvidenceChanged);
                 assert_eq!(runtime.pool().stats().total_read_ops, read_ops);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontier);
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
@@ -2625,7 +2627,7 @@ mod prior_manifest_tests {
                 } else {
                     None
                 };
-                assert!(validated.select(runtime)?);
+                assert_eq!(validated.select(runtime)?, FilesystemReplacementOutcome::Selected);
                 assert_eq!(runtime.dataset_root(id), Some(&staged));
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
