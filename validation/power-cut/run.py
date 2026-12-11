@@ -680,6 +680,20 @@ def raw_receipt_cold_repair(opts):
 
 
 def ordinary_ublk_fence(opts):
+    if opts.standalone_export in ('retired', 'retired-short', 'retired-rollback-sync'):
+        disk = opts.artifacts / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        markers = ('M2:ublk-retired-before-label-export ',)
+        if opts.standalone_export != 'retired':
+            markers = ('M2:ublk-retired-short-label-write ', 'M2:ublk-retired-short-label-matches')
+        if opts.standalone_export == 'retired-rollback-sync':
+            markers += ('M2:ublk-retired-label-rollback-sync-failed ', 'M2:ublk-retired-label-rollback-unconfirmed')
+        boot(opts, f'volume-fence-{opts.standalone_export}-reopen', disk,
+             expect=(*markers, 'M2:ublk-retired-export-failed', 'M2:ublk-retired-reopened-exact'),
+             forbid=('M2:ublk-retired-export-unexpected-success', 'M2:ublk-retired-short-label-changed'))
+        boot(opts, 'volume-fence-retired-cold', disk, expect=('M2:ublk-retired-cold-exact',))
+        return
     if opts.raw_receipt_cold_repair:
         raw_receipt_cold_repair(opts)
         return
@@ -849,17 +863,10 @@ def ordinary_ublk_fence(opts):
          forbid=('M2:owner-fence-unexpected-success',))
     boot(opts, 'volume-fence-fuse-recover', fs_disk,
          expect=('M2:fuse-owner-status-reopened-exact',))
-    if opts.standalone_export:
-        phase = f'{opts.standalone_export}-export'
-        if opts.standalone_export == 'retired':
-            boot(opts, 'volume-fence-retired-reopen', disk,
-                 expect=('M2:ublk-retired-before-label-export ',
-                         'M2:ublk-retired-export-failed', 'M2:ublk-retired-reopened-exact'),
-                 forbid=('M2:ublk-retired-export-unexpected-success',))
-        else:
-            boot(opts, f'volume-fence-{phase}', disk,
-                 expect=(f'M2:ublk-{phase}-refused', f'M2:ublk-{phase}-closed'),
-                 forbid=('M2:ublk-busy-export-admitted',))
+    if opts.standalone_export == 'busy':
+        boot(opts, 'volume-fence-busy-export', disk,
+             expect=('M2:ublk-busy-export-refused', 'M2:ublk-busy-export-closed'),
+             forbid=('M2:ublk-busy-export-admitted',))
 
 
 def mixed_mirror(opts):
@@ -1071,7 +1078,7 @@ def main():
                    help='damage selected predecessor metadata before successor staging')
     p.add_argument('--raw-inventory-receipt-fence', action='store_true',
                    help='with --raw-inventory-fence, replace one canonical receipt selector instead')
-    p.add_argument('--standalone-export', choices=('busy', 'retired'),
+    p.add_argument('--standalone-export', choices=('busy', 'retired', 'retired-short', 'retired-rollback-sync'),
                    help='also check standalone export refusal or recovery after a label-write failure')
     p.add_argument('--mixed-receipt', choices=('prepare', 'select'),
                    help='cut before any selector or after the first selector becomes durable')

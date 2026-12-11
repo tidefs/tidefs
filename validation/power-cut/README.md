@@ -436,6 +436,15 @@ export to fail, then attach by name in the same boot. The new disk sequence
 must differ; the new disk must return the last synced page and its unchanged
 guard, and the next export must succeed.
 
+Add `--standalone-export retired-short` to let the first export label write
+change a prefix before returning `EIO`. Require both redundant label regions
+to match their pre-export bytes exactly before reattaching. The fresh disk
+must return the acknowledged page and guard, then export cleanly.
+`--standalone-export retired-rollback-sync` also fails the rollback sync.
+The reply must report both the original write error and the unconfirmed
+rollback, even when the bytes already match on readback. Each arm checks
+the acknowledged bytes again in a separate cold guest.
+
 ## Mounted filesystem snapshot retention
 
 ```sh

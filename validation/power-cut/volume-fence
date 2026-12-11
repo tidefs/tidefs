@@ -1083,7 +1083,13 @@ map-reopen)
     exit 0
     ;;
 esac
-if [ "$phase" = retired-reopen ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
+case "$phase" in
+retired-reopen|retired-short-reopen|retired-rollback-sync-reopen)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    export LD_PRELOAD=/checkpoint-cut.so
+    ;;
+esac
 attach
 case "$phase" in
 inject)
@@ -1172,24 +1178,54 @@ busy-export)
     [ ! -e /dev/ublkb0 ]
     echo "M2:ublk-$phase-closed"
     ;;
-retired-reopen)
-    m2-consumer volume-fence-after-refusal /dev/ublkb0
+retired-reopen|retired-short-reopen|retired-rollback-sync-reopen)
+    m2-consumer volume-fence-seed /dev/ublkb0
     before=$($bb cat /sys/class/block/ublkb0/diskseq)
-    : > /fail-retired-export
+    if [ "$phase" != retired-reopen ]; then
+        blocks=$(($($bb cat /sys/block/vda/size) / 8))
+        $bb dd if=/dev/vda of=/label-primary.before bs=4096 count=64 2>/dev/null
+        $bb dd if=/dev/vda of=/label-backup.before bs=4096 skip=$((blocks-64)) count=64 2>/dev/null
+        : > /short-retired-export
+        if [ "$phase" = retired-rollback-sync-reopen ]; then : > /fail-label-rollback-sync; fi
+    else
+        : > /fail-retired-export
+    fi
     if $bb timeout 8 tidefsctl pool export "$pool" >/retired-export.log 2>&1; then
         echo M2:ublk-retired-export-unexpected-success
         exit 1
     fi
     if wait "$owner"; then exit 1; fi
     $bb grep -q 'write label at .*Input/output error' /retired-export.log
+    if [ "$phase" = retired-rollback-sync-reopen ]; then
+        $bb grep -q 'Pool label rollback unconfirmed;.*sync redundant Pool label writes: Input/output error' /retired-export.log
+        echo M2:ublk-retired-label-rollback-unconfirmed
+    else
+        ! $bb grep -q 'Pool label rollback unconfirmed' /retired-export.log
+    fi
     [ ! -e /sys/class/block/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    if [ "$phase" != retired-reopen ]; then
+        $bb dd if=/dev/vda of=/label-primary.after bs=4096 count=64 2>/dev/null
+        $bb dd if=/dev/vda of=/label-backup.after bs=4096 skip=$((blocks-64)) count=64 2>/dev/null
+        if ! $bb cmp -s /label-primary.before /label-primary.after ||
+           ! $bb cmp -s /label-backup.before /label-backup.after; then
+            echo M2:ublk-retired-short-label-changed
+            exit 1
+        fi
+        echo M2:ublk-retired-short-label-matches
+    fi
     echo M2:ublk-retired-export-failed
     attach
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" != "$before" ]
-    m2-consumer volume-fence-verify-after-refusal /dev/ublkb0
+    m2-consumer volume-fence-verify-seed /dev/ublkb0
     $bb timeout 8 tidefsctl pool export "$pool"
     wait "$owner"
     echo M2:ublk-retired-reopened-exact
+    ;;
+retired-cold)
+    m2-consumer volume-fence-verify-seed /dev/ublkb0
+    $bb timeout 8 tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:ublk-retired-cold-exact
     ;;
 *) exit 2;;
 esac
