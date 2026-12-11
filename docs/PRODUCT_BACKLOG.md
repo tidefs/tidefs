@@ -27537,10 +27537,17 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — snajpagent, locate standalone named ublk receipt waits.**
-Hold an exact allocation receipt read on an isolated Linux carrier and
-check sibling progress for the single-block and pinned range paths.
-This does not change read policy, mapping or worker admission.
+**Standalone named ublk still holds the Pool while reading range receipts.**
+On Linux `7.0.0-44-generic`, a release build from `tidefs/tidefs@1bf853c60`
+let a sibling volume read finish while the primary's 4 KiB read waited on
+its exact allocation receipt. The sibling waited behind the Pool owner
+when a 32 KiB read held that same kind of receipt. Holding the payload
+instead let the sibling progress at both request sizes. All four fresh
+fixtures returned the exact requested bytes and both 64 KiB allocations
+after clean reopen. The [Linux gate](../validation/standalone-volume-read-progress/README.md)
+isolates the receipt wait, not intrinsic read latency. No runtime changed.
+CLI SHA-256: `b825b590cfe6593b2bf08c0081a70ec69387491e45579e657f4dc70a7ba74928`.
+Log SHA-256: `712827f05a2233069cdabd25d10113cabd17bf192b95faa64d5002925f8160be`.
 
 **Standalone named ublk releases the Pool during a pinned range read.**
 `9f7cb71ab` uses the mounted carrier's verified range plan when it can pin

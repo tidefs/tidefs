@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold one standalone volume payload read and probe a sibling volume."""
+"""Hold one standalone volume member read and probe a sibling volume."""
 
 import argparse
 import hashlib
@@ -62,7 +62,22 @@ def direct_check(path, data):
         os.close(fd)
 
 
-def run(cli, scratch, require_overlap, primary_blocks):
+def allocation_receipt_offset(image, data):
+    # Match the receipt to the exact seeded allocation's subject key.
+    with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        at = media.find(data)
+        assert at >= 96 and media.find(data, at + 1) == -1, at
+        header = media[at - 96:at]
+        assert header[:8] == b'VLOSREC1' and int.from_bytes(header[24:32], 'little') == len(data)
+        prefix = b'TFSPRC3\0' + header[56:88]
+        receipt = media.find(prefix)
+        assert receipt >= 96 and media.find(prefix, receipt + 1) == -1, receipt
+        assert media[receipt - 96:receipt - 88] == b'VLOSREC1'
+        assert int.from_bytes(media[receipt + 60:receipt + 68], 'little') == len(data)
+        return receipt
+
+
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -185,6 +200,12 @@ def run(cli, scratch, require_overlap, primary_blocks):
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
+        if hold_receipt:
+            receipt_offset = row / 'receipt-offset'
+            receipt_offset.write_text(str(allocation_receipt_offset(image, payload('primary'))))
+            probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
+                              TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
+        held_read = 'allocation receipt' if hold_receipt else 'payload'
         devices = attach(probed_env, "probe")
         first = start_actor("primary", devices["primary"], primary_blocks)
         second = start_actor("sibling", devices["sibling"], 1)
@@ -205,8 +226,8 @@ def run(cli, scratch, require_overlap, primary_blocks):
         if overlap:
             assert second.stdout.readline() == b"verified\n"
         assert overlap == require_overlap, (
-            "sibling read completed during held payload" if overlap
-            else "sibling read waited behind the Pool owner"
+            f"sibling read completed during held {held_read}" if overlap
+            else f"sibling read waited behind the Pool owner during held {held_read}"
         )
         assert first.poll() is None, "held read returned before release"
         os.write(gate, b"g")
@@ -224,8 +245,8 @@ def run(cli, scratch, require_overlap, primary_blocks):
             direct_check(devices[volume], payload(volume))
         stop(devices)
         print(
-            "standalone sibling read completed during held payload"
-            if overlap else "standalone sibling read waited behind the Pool owner",
+            f"standalone sibling read completed during held {held_read}"
+            if overlap else f"standalone sibling read waited behind the Pool owner during held {held_read}",
             flush=True,
         )
         print("exact direct bytes after clean reopen", flush=True)
@@ -252,6 +273,8 @@ if __name__ == "__main__":
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
+        parser.add_argument("--hold-allocation-receipt", action="store_true",
+                            help="hold the first read of the primary allocation's exact receipt")
         args = parser.parse_args()
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, args.primary_blocks)
+            args.require_overlap, args.primary_blocks, args.hold_allocation_receipt)

@@ -24,6 +24,14 @@ case without `--require-overlap` and print `standalone sibling read waited
 behind the Pool owner`. Both reads must return exact bytes, both attachments
 must stop cleanly, and a fresh reopen must verify both 64 KiB allocations.
 
+To hold the first read of the primary allocation's exact receipt instead,
+add `--hold-allocation-receipt`. The fixture finds the receipt by the key
+in the seeded allocation's frame, not by read size. On the tested
+`tidefs/tidefs@1bf853c60` build, the sibling completes during the 4 KiB
+hold (`--require-overlap`), but waits during the 32 KiB hold
+(`--primary-blocks 8`, without `--require-overlap`). With the payload held
+instead of the receipt, the sibling completes at both sizes.
+
 This checks sibling progress during one verified member read. It does not
 measure throughput or latency, retain data across requests, change mapping or
 digest checks, cover writes during the held read, or exercise mounted and
