@@ -3099,9 +3099,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — clipped cold reads at EOF on attached FUSE (snajpagent):**
-serve 128 KiB requests that reach EOF after at least 64 KiB from the existing
-verified chunk window. Confirm the exact reply length and smaller-tail fallback.
+**Clipped cold reads at EOF on attached FUSE:** a 128 KiB request can return
+at least 64 KiB from the existing verified chunk window. On Linux the exact
+64 KiB reply arrived during the member barrier; `61b0e8780` and the 32 KiB
+control waited. Reopen confirmed the exact contents and length.
 
 **Short crossing cold reads on attached FUSE:** a 128 KiB direct read can
 span two verified 128 KiB chunks. Linux passed both stall orders; `c257b921a`
