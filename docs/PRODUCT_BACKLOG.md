@@ -10438,6 +10438,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, seal the singleton serial rebake witness with prepare.**
+Reuse the existing Store protocol for one activation barrier on a settled
+raw member. Keep ordinary checkpoints unchanged and check recovery cuts.
+
 **Rebake's quiet singleton projection includes the selector witness.**
 On `tidefs/tidefs@df94d5e95` plus a scratch probe, two Linux loop runs
 matched 20 ordered member commands at different append offsets. The quote
