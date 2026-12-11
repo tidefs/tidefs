@@ -626,13 +626,21 @@ impl DentryPolicy {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DentryInvalidationState {
     next_generation: u64,
+    #[cfg(test)]
     invalidated_entries: BTreeMap<DentryKey, u64>,
+    #[cfg(test)]
     invalidated_parent_dirs: BTreeMap<u64, u64>,
     observed_entries: BTreeSet<DentryKey>,
     observed_inodes: BTreeSet<u64>,
+    incomplete: bool,
 }
 
 impl DentryInvalidationState {
+    // Per mounted dataset. This tracks notification identities, not cached
+    // replies or outstanding kernel references. Never silently evict one.
+    const MAX_OBSERVATIONS: usize = 4096;
+    const MAX_NAME_BYTES: usize = 255;
+
     fn next_invalidation_generation(&mut self) -> u64 {
         self.next_generation = self.next_generation.saturating_add(1);
         self.next_generation
@@ -640,12 +648,9 @@ impl DentryInvalidationState {
 
     fn invalidate_child(&mut self, parent_inode: u64, name: &[u8]) -> u64 {
         let generation = self.next_invalidation_generation();
-        self.observed_entries
-            .insert(DentryKey::new(parent_inode, name));
-        self.invalidated_entries
-            .insert(DentryKey::new(parent_inode, name), generation);
-        self.invalidated_parent_dirs
-            .insert(parent_inode, generation);
+        self.observe_entry(parent_inode, name);
+        #[cfg(test)]
+        self.record_generation(parent_inode, name, generation);
         generation
     }
 
@@ -657,28 +662,51 @@ impl DentryInvalidationState {
         new_name: &[u8],
     ) -> u64 {
         let generation = self.next_invalidation_generation();
-        self.observed_entries
-            .insert(DentryKey::new(old_parent_inode, old_name));
-        self.observed_entries
-            .insert(DentryKey::new(new_parent_inode, new_name));
-        self.invalidated_entries
-            .insert(DentryKey::new(old_parent_inode, old_name), generation);
-        self.invalidated_entries
-            .insert(DentryKey::new(new_parent_inode, new_name), generation);
-        self.invalidated_parent_dirs
-            .insert(old_parent_inode, generation);
-        self.invalidated_parent_dirs
-            .insert(new_parent_inode, generation);
+        self.observe_entry(old_parent_inode, old_name);
+        self.observe_entry(new_parent_inode, new_name);
+        #[cfg(test)]
+        {
+            self.record_generation(old_parent_inode, old_name, generation);
+            self.record_generation(new_parent_inode, new_name, generation);
+        }
         generation
     }
 
+    #[cfg(test)]
+    fn record_generation(&mut self, parent: u64, name: &[u8], generation: u64) {
+        self.invalidated_entries.insert(DentryKey::new(parent, name), generation);
+        self.invalidated_parent_dirs.insert(parent, generation);
+    }
+
+    fn observation_count(&self) -> usize {
+        self.observed_entries.len() + self.observed_inodes.len()
+    }
+
     fn observe_entry(&mut self, parent_inode: u64, name: &[u8]) {
-        self.observed_entries
-            .insert(DentryKey::new(parent_inode, name));
+        if self.incomplete {
+            return;
+        }
+        if name.len() > Self::MAX_NAME_BYTES {
+            self.incomplete = true;
+            return;
+        }
+        let key = DentryKey::new(parent_inode, name);
+        if self.observation_count() < Self::MAX_OBSERVATIONS {
+            self.observed_entries.insert(key);
+        } else if !self.observed_entries.contains(&key) {
+            self.incomplete = true;
+        }
     }
 
     fn observe_inode(&mut self, ino: u64) {
-        self.observed_inodes.insert(ino);
+        if self.incomplete {
+            return;
+        }
+        if self.observation_count() < Self::MAX_OBSERVATIONS {
+            self.observed_inodes.insert(ino);
+        } else if !self.observed_inodes.contains(&ino) {
+            self.incomplete = true;
+        }
     }
 
     fn observe_directory_entries<'a>(
@@ -704,6 +732,7 @@ impl DentryInvalidationState {
     }
 
     fn clear_observations(&mut self) {
+        // Only a new mount can restore coverage after an untracked reply.
         self.observed_entries.clear();
         self.observed_inodes.clear();
     }
@@ -873,6 +902,8 @@ impl KernelCacheInvalidator for fuser::Notifier {
 }
 
 impl DatasetReplacementHandle {
+    const INCOMPLETE_OBSERVATIONS: &str = "snapshot rollback refused: mounted kernel invalidation history is incomplete; export the Pool, then retry with --devices";
+
     pub(crate) fn install_kernel_cache_invalidator(&self, notifier: fuser::Notifier) {
         *self.kernel_cache_invalidator.lock().unwrap() = Some(Arc::new(notifier));
     }
@@ -972,7 +1003,11 @@ impl DatasetReplacementHandle {
         }
     }
 
-    fn invalidate_kernel_caches(&self, inodes: &BTreeMap<u64, ()>) -> Result<(), String> {
+    fn invalidate_kernel_caches(
+        &self,
+        entries: &[DentryKey],
+        inodes: &BTreeMap<u64, ()>,
+    ) -> Result<(), String> {
         let invalidator = self
             .kernel_cache_invalidator
             .lock()
@@ -981,11 +1016,6 @@ impl DatasetReplacementHandle {
             .as_ref()
             .cloned()
             .ok_or_else(|| "FUSE kernel cache invalidator is unavailable".to_string())?;
-        let entries = self
-            .dentry_invalidations
-            .lock()
-            .map_err(|_| "FUSE dentry invalidation state lock poisoned".to_string())?
-            .observed_entries();
         for entry in entries {
             // A name can be covered by an unrelated mount. Revalidate it on
             // lookup; unhashing the dentry here can detach the mounted tree.
@@ -1027,6 +1057,13 @@ impl DatasetReplacementHandle {
             Ok(engine) => engine,
             Err(_) => return LivePoolAdminResponse::error(1, "live owner engine lock poisoned"),
         };
+        match self.dentry_invalidations.lock() {
+            Ok(state) if state.incomplete => {
+                return LivePoolAdminResponse::error(1, Self::INCOMPLETE_OBSERVATIONS);
+            }
+            Err(_) => return LivePoolAdminResponse::error(1, "FUSE dentry invalidation state lock poisoned"),
+            _ => (),
+        }
         let ctx = RequestCtx {
             uid: 0,
             gid: 0,
@@ -1046,16 +1083,41 @@ impl DatasetReplacementHandle {
                 "snapshot rollback refused: mounted dataset still owns unresolved writeback",
             );
         }
-        let inodes = self.tracked_inodes();
+        let mut inodes = self.tracked_inodes();
         self.retire_committed_dirty_mirrors(&inodes);
         // Fence daemon cache hits before notifying the kernel.  The engine
         // lock remains held, so misses cannot refill from the old generation
         // while the notification and state replacement are in progress.
         self.publish_dataset_fence();
-        if let Err(error) = self.invalidate_kernel_caches(&inodes) {
+        let (entries, observed) = {
+            let observations = match self.dentry_invalidations.lock() {
+                Ok(state) if !state.incomplete => state,
+                Ok(_) => return LivePoolAdminResponse::error(1, Self::INCOMPLETE_OBSERVATIONS),
+                Err(_) => return LivePoolAdminResponse::error(1, "FUSE dentry invalidation state lock poisoned"),
+            };
+            inodes.extend(observations.observed_inodes.iter().map(|&ino| (ino, ())));
+            (observations.observed_entries(), observations.observation_count())
+        };
+        if let Err(error) = self.invalidate_kernel_caches(&entries, &inodes) {
             return LivePoolAdminResponse::error(1, format!("snapshot rollback refused: {error}"));
         }
+        // Kernel notification may block. Do not hold the observation lock
+        // there; compare the append-only history again before publication.
+        let mut observations = match self.dentry_invalidations.lock() {
+            Ok(state) if state.incomplete => {
+                return LivePoolAdminResponse::error(1, Self::INCOMPLETE_OBSERVATIONS);
+            }
+            Ok(state) if state.observation_count() != observed => {
+                return LivePoolAdminResponse::error(1, "snapshot rollback refused: mounted kernel invalidation history changed; retry");
+            }
+            Ok(state) => state,
+            Err(_) => return LivePoolAdminResponse::error(1, "FUSE dentry invalidation state lock poisoned"),
+        };
         let response = engine.live_pool_admin_request(request);
+        if response.as_ref().is_ok_and(|response| response.exit_code == 0) {
+            observations.clear_observations();
+        }
+        drop(observations);
         // Drop clean cache pages again after the attempted state replacement.
         // This catches a page installed by a fault that raced the
         // pre-rollback notification while the engine lock kept its daemon
@@ -1071,12 +1133,6 @@ impl DatasetReplacementHandle {
                 )
             }
         };
-        if response.exit_code == 0 {
-            self.dentry_invalidations
-                .lock()
-                .unwrap()
-                .clear_observations();
-        }
         response
     }
 
@@ -21754,6 +21810,41 @@ mod tests {
         assert_eq!(state.entry_generation(10, b"new.txt"), Some(1));
         assert_eq!(state.parent_generation(9), Some(1));
         assert_eq!(state.parent_generation(10), Some(1));
+    }
+
+    #[test]
+    fn rollback_observation_overflow_is_bounded_and_sticky() {
+        let adapter = fresh_test_adapter();
+        {
+            let mut state = adapter.dentry_invalidations.lock().unwrap();
+            state.observe_entry(1, b"kept");
+            for ino in 1..DentryInvalidationState::MAX_OBSERVATIONS as u64 {
+                state.observe_inode(ino);
+            }
+            state.observe_entry(1, b"kept");
+            state.observe_inode(1);
+            assert!(!state.incomplete);
+            assert_eq!(state.observation_count(), DentryInvalidationState::MAX_OBSERVATIONS);
+            state.invalidate_rename(1, b"kept", 1, b"new");
+            assert!(state.incomplete);
+            assert_eq!(state.observation_count(), DentryInvalidationState::MAX_OBSERVATIONS);
+            assert!(state.observed_entries.contains(&DentryKey::new(1, b"kept")));
+            assert!(!state.observed_entries.contains(&DentryKey::new(1, b"new")));
+        }
+
+        let replacement = adapter.dataset_replacement_handle();
+        let generation = replacement.dataset_generation();
+        for _ in 0..2 {
+            let response = replacement.rollback_snapshot(&snapshot_admin_request(
+                LivePoolAdminCommand::SnapshotRollback,
+                "unused",
+            ));
+            let LivePoolAdminResponseBody::Error { message, .. } = response.body else {
+                panic!("expected a typed rollback refusal");
+            };
+            assert_eq!(message, DatasetReplacementHandle::INCOMPLETE_OBSERVATIONS);
+            assert_eq!(replacement.dataset_generation(), generation);
+        }
     }
 
     #[test]

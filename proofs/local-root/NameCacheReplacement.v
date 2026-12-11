@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Lia.
+From Stdlib Require Import Arith Bool Lia.
 
 (* One cache holds a live victim charge in a shared budget. Insertion
    reserves positive growth before eviction and releases any shrink only
@@ -24,3 +24,35 @@ Qed.
 
 Print Assumptions refused_growth_keeps_residency.
 Print Assumptions replacement_conserves_budget.
+
+(* An observation is recorded once. If a distinct identity cannot fit,
+   live rollback loses its ability to notify every observed kernel entry. *)
+Definition observe (limit count : nat) (incomplete known fits : bool) :=
+  if incomplete then (count, true)
+  else if known then (count, false)
+  else if fits && (count <? limit) then (S count, false)
+  else (count, true).
+
+Definition may_replace (captured observed : nat) (incomplete notified : bool) :=
+  negb incomplete && (captured =? observed) && notified.
+
+Theorem rollback_observations_stay_bounded limit count incomplete known fits :
+  count <= limit -> fst (observe limit count incomplete known fits) <= limit.
+Proof.
+  intros H. unfold observe.
+  destruct incomplete, known, (fits && (count <? limit)) eqn:E; cbn; try lia.
+  apply andb_true_iff in E as [_ E]. apply Nat.ltb_lt in E. lia.
+Qed.
+
+Theorem rollback_observation_loss_is_sticky limit count known fits :
+  observe limit count true known fits = (count, true).
+Proof. reflexivity. Qed.
+
+Theorem rollback_publication_requires_unchanged_complete_history captured observed incomplete notified :
+  may_replace captured observed incomplete notified = true <->
+  incomplete = false /\ captured = observed /\ notified = true.
+Proof. unfold may_replace; rewrite !andb_true_iff, negb_true_iff, Nat.eqb_eq; tauto. Qed.
+
+Print Assumptions rollback_observations_stay_bounded.
+Print Assumptions rollback_observation_loss_is_sticky.
+Print Assumptions rollback_publication_requires_unchanged_complete_history.
