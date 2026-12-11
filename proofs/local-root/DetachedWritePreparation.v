@@ -1144,3 +1144,20 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
   unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
 Qed.
+
+(* The paired read can retain an earlier chunk and the short old tail.
+   Extending the tail's image supplies zeros, not old bytes past EOF. *)
+Theorem paired_short_tail_preserves_old_and_zero_suffix
+    i eof start len captured old patch verified live_birth :
+  (i < start \/ start + len <= i) ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte (mixed_growth_base eof captured) patch start len i =
+  mixed_growth_base eof old i.
+Proof.
+  intros Outside Live Exact.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by exact Outside.
+  unfold mixed_growth_base.
+  destruct (i <? eof); [| reflexivity].
+  apply andb_true_iff in Live as [Read Birth]. now apply Exact.
+Qed.
