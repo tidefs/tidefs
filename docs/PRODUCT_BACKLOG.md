@@ -3676,6 +3676,10 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
+**Taken — aligned FUSE growth with one partial and one replaced old chunk (snajpagent):**
+use one predecessor when another old chunk is supplied in full. Check a
+held manifest read, exact sparse reopen and refusal for two partial old chunks.
+
 **Aligned FUSE growth with three patches to one old chunk:** one range
 check now covers the four-extent case (three old patches and one sparse
 extension). On Linux, root fsync finished during the held predecessor
