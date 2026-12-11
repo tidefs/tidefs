@@ -3170,7 +3170,17 @@ same member. The original receipt verified the object live and after
 read-only reopen; a refill with one changed byte was refused. An unchanged
 receipt can therefore establish readable content under the same placement,
 not prove which physical birth was installed or authorize its retirement.
-The diagnostic does not establish a safe refill protocol.
+The diagnostic does not establish a safe refill protocol. A later Linux
+trial restricted refill to one absent indexed shard on a complete,
+settled raw `2+1` roster. It checked the rebuilt digest, appended and
+flushed only that shard, then reread its exact indexed record from the
+member and confirmed the receipt had not changed. Read-only reopen
+recovered that record, the same receipt and survivor locations, and the
+exact payload. The `256 KiB` trial wrote `128 KiB` of shard data rather
+than `384 KiB`; avoiding survivor writes also avoids consuming their append
+space when they cannot hold a full repair. The trial did not cover that
+space-pressure case, power interruption, or a matched OpenZFS or Ceph
+workload. Production still uses full-stripe repair.
 
 For a missing-shard-only candidate, keep the exact checked survivor births
 protected. A same-target refill would need its own install, flush, exact
