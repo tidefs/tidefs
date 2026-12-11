@@ -1797,20 +1797,16 @@ when a result arrives, defer consumption of it in the same slot. Do not
 queue another attempt behind it. If the demand sample is busy when the
 owner becomes available, discard the result before staging or publishing.
 
-The current [`capture_filesystem_root_replacement`](../../crates/tidefs-pool-runtime/src/lib.rs)
-reads the selected Pool root and re-encodes the live root for comparison.
-A try-lock does not make that read or whole-root encode bounded. Before a
-mounted trial, retain the exact receipt when the Runtime installs the
-selected root. Initialize the same receipt custody from strict import,
-not a separate probe. Give replacements a small capture bound to that
-receipt, the owner incarnation, typed filesystem reference and placement
-epoch. Update the receipt with the root only after the existing
-transition succeeds; invalidate it on uncertainty, replay or topology
-change. Confirm the selected receipt
-from the member with a bounded strict observation before the first staging
-write, and retain the existing fresh final checks. If selected exact
-receipt custody is unavailable, skip this lane rather than use ordinary
-recovery or serialize a full root while holding the mount. Similarly, do
+[`capture_filesystem_root_replacement`](../../crates/tidefs-pool-runtime/src/lib.rs)
+now uses the exact raw selection identity retained at strict import or
+after successful root publication. It checks the current selector and
+indexed pair in memory, without reading or encoding the Pool root or
+walking the catalog. A replaced pair does not become authority, even
+when it holds identical root bytes. Before staging, the Pool rereads
+both selector copies and verifies the exact receipt and root frames;
+no history search is allowed. Final selection still repeats its own
+checks. If this path cannot bind a settled selection, it refuses rather
+than using ordinary recovery. Similarly, do
 not rebuild the candidate by loading the whole predecessor from the
 member under the owner as the old FUSE trial did. Carry the bounded,
 authenticated predecessor rows and source births from the worker into

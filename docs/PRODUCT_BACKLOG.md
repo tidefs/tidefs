@@ -11709,18 +11709,25 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, retain the exact raw selection for bounded rebake capture.**
-Bind the installed root to its selected record without another media read.
-Require a fresh member match before staging; leave mounted dispatch off.
+**Rebake capture uses the installed raw selection.**
+The Runtime retains the exact selector and record identity at import and
+successful publication. Capture no longer reads or encodes the Pool
+root. Reissuing the same root bytes with a new receipt invalidates the
+capture. Staging freshly verifies both selector copies and the bounded
+receipt and root frames. A damaged selected root refused before any
+write on a Linux loop member. Capture issued no member calls. The fresh
+seal used nine reads, one write, and one barrier, versus five reads, one
+write, and one barrier before the stronger check. Mounted dispatch
+remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
+`3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
 **Mounted rebake admission stays out of the foreground queue.**
 The [admission contract](design/foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
 uses one supervised job, gives up on demand or stale evidence, and keeps
-issued work charged through completion. The current capture reads and
-re-encodes the Pool root under the owner; it needs a bounded exact
-receipt handoff before a mount can use it. The shared worker permit also
-needs to leave headroom for foreground work. This is a design change,
-not a mounted service or a new performance result.
+issued work charged through completion. Capture now uses the installed
+selection identity. The shared worker permit still needs to leave
+headroom for foreground work. This is not a mounted service or a new
+performance result.
 
 **The signed rebake fixture seals the chunk and layout together.**
 The Pool supplies the chunk's exact receipt generation to the layout
