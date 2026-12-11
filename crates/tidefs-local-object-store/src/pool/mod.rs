@@ -1970,6 +1970,7 @@ enum BatchParent<'a> {
 
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
+    inventory_owns_mirror_predecessor: bool,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
     before_unscoped: &'a mut dyn FnMut(),
@@ -1981,6 +1982,7 @@ struct PreparedSharedCheckpoint<'a> {
     encoded: Vec<u8>,
     prepared: Vec<(usize, u64)>,
     obsolete: Vec<ObsoletePhysicalPlacement>,
+    inventory_owns_mirror_predecessor: bool,
     before_unscoped: &'a mut dyn FnMut(),
 }
 
@@ -9509,10 +9511,15 @@ impl Pool {
         } else {
             let predecessor = shared.root.predecessor.as_ref().expect("shared mirror has a predecessor");
             let encoded = self.prepare_mirror_checkpoint_receipt(&mut receipt)?;
-            // Queue the old lifetime while it is still the exact current
-            // target. The same strict prepare that seals each root also
-            // seals the receiptless handoff. No selection has happened yet.
-            (encoded, self.persist_pending_obsolete_placements(predecessor, receipt.generation)?)
+            let obsolete = if shared.inventory_owns_mirror_predecessor {
+                // The exact old pair remains in both raw histories. Only a
+                // later verified inventory can omit either member's births.
+                Vec::new()
+            } else {
+                // The strict prepare seals this pending row before selection.
+                self.persist_pending_obsolete_placements(predecessor, receipt.generation)?
+            };
+            (encoded, obsolete)
         };
         let mut prepared = Vec::with_capacity(indices.len());
         for &idx in indices {
@@ -9549,9 +9556,15 @@ impl Pool {
                     reason: "shared mirror prepare lost its direct roster",
                 });
             };
+            let inventory_owns = shared.inventory_owns_mirror_predecessor;
             let seal = |device: &mut Device, first, end| {
-                device.sync_strict_pool_authority()?;
-                device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
+                if inventory_owns {
+                    device.store_mut().sync_raw_checkpoint_prepare()?;
+                    device.store_mut().verify_raw_checkpoint_prefix(first, end)
+                } else {
+                    device.sync_strict_pool_authority()?;
+                    device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
+                }
             };
             Self::run_direct_mirror_member_pair(
                 &self.worker_budget,
@@ -9561,7 +9574,11 @@ impl Pool {
                 |member| seal(member, right_first, right_end),
             )?;
         }
-        Ok(PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped: shared.before_unscoped })
+        Ok(PreparedSharedCheckpoint {
+            bytes, receipt, encoded, prepared, obsolete,
+            inventory_owns_mirror_predecessor: shared.inventory_owns_mirror_predecessor,
+            before_unscoped: shared.before_unscoped,
+        })
     }
 
     /// The caller holds the complete Pool owner and has verified both members.
@@ -9602,12 +9619,15 @@ impl Pool {
         indices: &[usize],
         shared: PreparedSharedCheckpoint<'_>,
     ) -> Result<()> {
-        let PreparedSharedCheckpoint { bytes, receipt, encoded, prepared, obsolete, before_unscoped } = shared;
+        let PreparedSharedCheckpoint {
+            bytes, receipt, encoded, prepared, obsolete, inventory_owns_mirror_predecessor,
+            before_unscoped,
+        } = shared;
         if let [(0, birth)] = prepared.as_slice() {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
             result?;
-            return self.finish_shared_checkpoint_barrier(*birth, before_unscoped);
+            return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
         }
         self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, true)?;
         for &idx in indices {
@@ -9618,6 +9638,9 @@ impl Pool {
         self.finish_obsolete_placement_handoff(&obsolete, &receipt);
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
+        if inventory_owns_mirror_predecessor {
+            return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
+        }
         before_unscoped();
         let final_handoff = match obsolete.as_slice() {
             [left, right] if left.device_index == 0 && right.device_index == 1
@@ -9640,9 +9663,12 @@ impl Pool {
         device.store().raw_member_next_record()
     }
 
-    fn finish_shared_checkpoint_barrier(&mut self, birth: u64, before_unscoped: &mut dyn FnMut()) -> Result<()> {
-        if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
-            && self.devices[0].store().selector_covers_final_barrier(birth)
+    fn finish_shared_checkpoint_barrier(
+        &mut self, indices: &[usize], prepared: &[(usize, u64)], before_unscoped: &mut dyn FnMut(),
+    ) -> Result<()> {
+        if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), indices)
+            && prepared.iter().map(|&(idx, _)| idx).eq(indices.iter().copied())
+            && prepared.iter().all(|&(idx, birth)| self.devices[idx].store().selector_covers_final_barrier(birth))
         {
             self.ensure_writable("complete shared checkpoint barrier")?;
             return self.validate_receipt_generation_high_water();
@@ -10190,12 +10216,16 @@ impl Pool {
     /// Data allowance; only the separately planned checkpoint can use its
     /// own reservation. A successful shared publication includes the final
     /// Pool barrier. An attempted failure fences both raw and Pool writes.
-    /// Notify the caller before any broad barrier or error rollback.
+    /// Notify the caller before any broad barrier or error rollback. Only a
+    /// caller that runs named mirror inventory retirement may leave canonical
+    /// predecessor births there instead of enqueuing a per-write handoff.
+    #[allow(clippy::too_many_arguments)]
     pub fn try_put_canonical_root_with_shared_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         len: usize,
         protected_data: u64,
+        inventory_owns_mirror_predecessor: bool,
         write_started: &mut bool,
         before_unscoped: &mut dyn FnMut(),
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
@@ -10273,7 +10303,10 @@ impl Pool {
         {
             return Ok(false);
         }
-        let mut attempt = SharedCheckpoint { root, encode: &mut encode, write_started, before_unscoped };
+        let mut attempt = SharedCheckpoint {
+            root, inventory_owns_mirror_predecessor: mirror && inventory_owns_mirror_predecessor,
+            encode: &mut encode, write_started, before_unscoped,
+        };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
         );
@@ -23832,8 +23865,9 @@ mod tests {
 
     #[test]
     fn shared_mirror_prepare_selects_only_after_both_exact_prefixes() {
-        for (fault, worker_cap) in [
-            (None, 0), (None, 1), (Some("right append"), 1), (Some("before selection"), 1),
+        for (inventory_owns, fault, worker_cap) in [
+            (false, None, 1), (true, None, 0), (true, None, 1),
+            (true, Some("right append"), 1), (true, Some("before selection"), 1),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let config = two_regular_file_pool_config(dir.path());
@@ -23855,9 +23889,10 @@ mod tests {
             pool.sync_all().unwrap();
             let start = pool.raw_member_next_records();
             let before = pool.devices.iter().map(|d| d.store().full_sync_calls).collect::<Vec<_>>();
+            let old_births = pool.devices.iter().map(|d| d.store().version_locations(root).to_vec()).collect::<Vec<_>>();
             let mut started = false;
             assert!(!pool.try_put_canonical_root_with_shared_dependencies(
-                &entries, 4, u64::MAX, &mut started, &mut || {}, |_| panic!("a held claim refused the plan"),
+                &entries, 4, u64::MAX, inventory_owns, &mut started, &mut || {}, |_| panic!("a held claim refused the plan"),
             ).unwrap());
             assert!(!started);
             assert_eq!(pool.raw_member_next_records(), start);
@@ -23872,7 +23907,7 @@ mod tests {
                 _ => {}
             }
             let result = pool.try_put_canonical_root_with_shared_dependencies(
-                &entries, 4, 0, &mut started, &mut || {}, |frontiers| {
+                &entries, 4, 0, inventory_owns, &mut started, &mut || {}, |frontiers| {
                     assert_eq!(frontiers, start.iter().map(|(guid, next)| (*guid, next + 2)).collect());
                     b"next".to_vec()
                 },
@@ -23884,8 +23919,14 @@ mod tests {
                 (b"prior".to_vec(), prior)
             } else {
                 assert!(result.unwrap());
-                for (member, old) in pool.devices.iter().zip(before) {
-                    assert_eq!(member.store().full_sync_calls, old + 1);
+                for (idx, (member, old)) in pool.devices.iter().zip(before).enumerate() {
+                    assert_eq!(member.store().full_sync_calls, old + u64::from(!inventory_owns));
+                    if inventory_owns {
+                        let store = member.store();
+                        assert_eq!(store.raw_member_next_record(), Some(start[&pool.device_guids[idx]] + 4));
+                        let history = store.version_locations(root);
+                        assert_eq!(&history[..old_births[idx].len()], &old_births[idx]);
+                    }
                 }
                 let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
                 assert_eq!(selected.0, b"next");
@@ -31586,7 +31627,7 @@ mod tests {
         let syncs = pool.raw_primary_store().full_sync_calls;
         let mut started = false;
         let entries = [(reused, &b"retained"[..]), (absent, &b"new"[..]), (absent, &b"new"[..])];
-        assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, 0, &mut started, &mut || {}, |frontiers| {
+        assert!(pool.try_put_canonical_root_with_shared_dependencies(&entries, 8, 0, false, &mut started, &mut || {}, |frontiers| {
             assert_eq!(frontiers.len(), 1);
             let required = *frontiers.values().next().unwrap();
             // Exactly one new dependency and its receipt, not three inputs.
@@ -31603,7 +31644,7 @@ mod tests {
         pool.raw_primary_store_mut().pin_snapshot_extent("after-selector", ReclaimObjectKey([0x51; 32]));
         assert!(!pool.raw_primary_store().selector_covers_final_barrier(start + 3));
         let mut full_barrier = false;
-        pool.finish_shared_checkpoint_barrier(start + 3, &mut || full_barrier = true).unwrap();
+        pool.finish_shared_checkpoint_barrier(&[0], &[(0, start + 3)], &mut || full_barrier = true).unwrap();
         assert!(full_barrier);
         assert_eq!(pool.raw_primary_store().full_sync_calls, syncs + 1);
         let pin_epoch = pool.raw_primary_store().snapshot_extent_pin_set().epoch();
@@ -31640,7 +31681,7 @@ mod tests {
         let mut started = false;
         assert_invalid_options_reason_contains(
             pool.try_put_canonical_root_with_shared_dependencies(
-                &[(leaf, b"new")], 4, 0, &mut started, &mut || {},
+                &[(leaf, b"new")], 4, 0, false, &mut started, &mut || {},
                 |_| panic!("a damaged ceiling must refuse before encoding the root"),
             ),
             "checksum mismatch",
@@ -31667,7 +31708,7 @@ mod tests {
         let start = pool.raw_primary_store().raw_member_next_record().unwrap();
         let large = vec![3; 256 * 1024];
         let mut started = false;
-        assert!(!pool.try_put_canonical_root_with_shared_dependencies(&[(absent, &large)], 3, 0, &mut started, &mut || {}, |_| {
+        assert!(!pool.try_put_canonical_root_with_shared_dependencies(&[(absent, &large)], 3, 0, false, &mut started, &mut || {}, |_| {
             panic!("a bounded refusal must not call the encoder");
         }).unwrap());
         assert!(!started);
@@ -31676,7 +31717,7 @@ mod tests {
         // Observe the completed prepare, then stop before either selector.
         pool.fail_placement_receipt_verification_once = true;
         let result = pool.try_put_canonical_root_with_shared_dependencies(
-            &[(absent, &b"payload"[..])], 3, 0, &mut started, &mut || {}, |_| b"new".to_vec(),
+            &[(absent, &b"payload"[..])], 3, 0, false, &mut started, &mut || {}, |_| b"new".to_vec(),
         );
         assert_invalid_options_reason_contains(result, "test fault: placement receipt verification failed");
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(start + 4));
@@ -31740,7 +31781,7 @@ mod tests {
         });
         let result = pool.try_put_canonical_root_with_shared_dependencies(
             &[(ObjectKey::from_name(b"failed leaf"), b"new payload")],
-            3, 0,
+            3, 0, false,
             &mut started,
             &mut || withdrew = true,
             |_| panic!("a failed leaf must not reach root encoding"),
