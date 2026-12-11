@@ -8598,10 +8598,16 @@ conservative binding rule, not a bounded executor or all valid layouts.
 Trace summary SHA-256:
 `8265bef01a87953c5cb7ca5c076c517480d14162edbb7415047c94634da7a343`.
 
-**Taken — snajpagent, signed rebake dependency sync failure:** inject a
-failure at the ordinary publisher's first member barrier after the tail
-write. Check the live result and fresh signed reopen. Do not change the
-detached body provider or bounded executor.
+**Signed rebake dependency sync failure:** on a Linux loop singleton, the
+ordinary publisher wrote and read back the 96-byte raw tail before an
+injected `EIO` at the first member `fsync` call. Both fault-only runs
+kept the append frontier and selectors unchanged and reopened the signed
+predecessor. Two separate same-owner retries completed the full publish
+and reopened the signed successor, as did both uncut controls. Each
+choice was verified twice with the exact file and retained snapshot; the
+read-only opens did not change the member. No runtime change or physical
+power-loss result. Trace SHA-256:
+`e3fbd201be0fce755d9c865aaf21297f4f2e4d5b3cf8f9bfb56eac61dc54abca`.
 
 Source audit (`tidefs/tidefs@a4228e881`) found that the ordinary signed
 rebake publisher cannot enforce a full device-work quote. Its two full
