@@ -22,6 +22,9 @@ PREFIX = hashlib.shake_256(b"not the requested range").digest(1 << 20)
 SECOND_PAYLOAD = hashlib.shake_256(b"other child committed bytes").digest(1 << 20)
 SECOND_FILE = hashlib.shake_256(b"second inode on the first child").digest(1 << 20)
 HOLE = bytes(len(UPDATE))
+CHUNK = 128 << 10
+SPARSE_START = 3 * CHUNK
+SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
 PLACEMENT = {}
 for which in ("A", "B"):
@@ -39,9 +42,9 @@ def punch(fd, offset, length):
 
 
 def actor(kind, path, offset, keep_open=False):
-    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file"):
+    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse"):
         expected = {"read": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
-                    "read-punched": HOLE, "read-second-file": SECOND_FILE}[kind]
+                    "read-punched": HOLE, "read-second-file": SECOND_FILE, "read-sparse": SPARSE_PAYLOAD}[kind]
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
@@ -88,7 +91,7 @@ def actor(kind, path, offset, keep_open=False):
 
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
-             directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement):
+             directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -168,7 +171,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if sibling_writer:
             ok("dataset", "create", "filesystem", name + "/sibling")
             assert os.path.ismount(write_dir)
-        readable = PREFIX + PAYLOAD if offset else PAYLOAD
+        readable = PREFIX + SPARSE_PAYLOAD if sparse else PREFIX + PAYLOAD if offset else PAYLOAD
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
@@ -182,7 +185,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
         for path, data in files:
             with path.open("xb") as f:
-                f.write(data)
+                if sparse and path == read_dir / "readable":
+                    f.write(PREFIX)
+                    f.seek(offset + SPARSE_START)
+                    f.write(PAYLOAD[:CHUNK])
+                    f.truncate(len(readable))
+                else:
+                    f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
         for directory in set((read_dir, write_dir, other_dir, mnt)):
@@ -218,7 +227,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer = start("punch-writer", writer_path)
         else:
             writer = start("append" if append_writer else "write", writer_path)
-        read_kind = "read-punched" if punch_mode == "reader" else "read-replaced" if replace_child else "read"
+        read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
+                     else "read-sparse" if sparse else "read")
         reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
@@ -447,23 +457,28 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             print(f"second file: read {'completed during stall' if file_completed else 'blocked until release'}")
         if expect_wait:
             assert not completed, "baseline cold read did not wait for the barrier"
-        if replace_child and (not offset or sibling_writer or other_reader):
+        if replace_child and (not offset or sparse or sibling_writer or other_reader):
             assert not completed, "a rewritten child must not use its withdrawn view"
         if directory_sync == "dirty":
             assert not completed, "a dirty directory commit must withdraw the view"
         if punch_mode == "reader":
             assert not completed, "a punched child must not use its withdrawn view"
-        if placement or append_writer or directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file:
+        if placement or append_writer or directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file or sparse:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             assert writer_path.read_bytes() == expected_write
             if placement:
                 assert second_path.read_bytes() == PLACEMENT["write-B"]
-            if directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file:
+            if directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file or sparse:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
+                if sparse and not replace_child:
+                    with (read_dir / "readable").open("rb") as f:
+                        assert os.lseek(f.fileno(), offset, os.SEEK_HOLE) == offset
+                        assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + SPARSE_START
+                        assert os.lseek(f.fileno(), offset + SPARSE_START, os.SEEK_HOLE) == offset + SPARSE_START + CHUNK
                 if punch_mode == "reader" or punch_mode == "writer":
                     hole_path = read_dir / "readable" if punch_mode == "reader" else writer_path
                     with hole_path.open("rb") as f:
@@ -533,12 +548,14 @@ if __name__ == "__main__":
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
         parser.add_argument("--placement", choices=("serialized", "overlap"),
                             help="hold A before member write and check the second file's physical placement")
+        parser.add_argument("--sparse-single-payload", action="store_true",
+                            help="read one materialized chunk between holes in a cold child window")
         args = parser.parse_args()
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
                                   args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
                                   args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
                                   args.second_child, args.second_file, args.append_writer, args.directory_sync,
-                                  args.file_sync, args.punch, args.expect_wait)):
+                                  args.file_sync, args.punch, args.expect_wait, args.sparse_single_payload)):
             parser.error("--placement takes no other scenario options")
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -572,8 +589,12 @@ if __name__ == "__main__":
                            or (args.punch == "writer" and (not args.sibling_writer or args.second_child))
                            or (args.punch == "reader" and (not args.second_child or args.sibling_writer))):
             parser.error("--punch requires a nonzero-offset child: writer with --sibling-writer, reader with --second-child")
-        if args.expect_wait and (not (args.file_sync or args.punch == "writer") or args.require_overlap):
-            parser.error("--expect-wait requires --file-sync or --punch writer without --require-overlap")
+        if args.sparse_single_payload and (args.mode != "child" or not args.nonzero_offset or args.punch
+                                           or args.active_worker_limit is not None):
+            parser.error("--sparse-single-payload requires child --nonzero-offset without --punch or --active-worker-limit")
+        if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse_single_payload)
+                                 or args.require_overlap):
+            parser.error("--expect-wait requires --file-sync, --punch writer or --sparse-single-payload without --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
@@ -582,4 +603,4 @@ if __name__ == "__main__":
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
-                 args.catalog_during_barrier, args.punch, args.second_file, args.placement)
+                 args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse_single_payload)

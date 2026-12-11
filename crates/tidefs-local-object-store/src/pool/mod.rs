@@ -2104,7 +2104,7 @@ impl DetachedMemberRead {
 
     /// Use the same lease for the requested chunks and their exact receipts.
     pub fn prepare(self, keys: &[(ObjectKey, u64, u64)]) -> Result<Option<PreparedMemberReads>> {
-        if !(2..=8).contains(&keys.len()) {
+        if !(1..=8).contains(&keys.len()) {
             return Ok(None);
         }
         let mut budget = 2 * 1024 * 1024_u64;

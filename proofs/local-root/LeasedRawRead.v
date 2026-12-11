@@ -22,6 +22,29 @@ Section PositionedRead.
 End PositionedRead.
 Print Assumptions positioned_buffer_returns_only_verified_payload.
 
+(* One row is sufficient for a sparse window, but never substitutes for
+   receipt verification. Missing rows contribute only zero bytes. *)
+Definition single_row_byte (start stop : nat) (verified : option (nat -> nat)) offset :=
+  match verified with
+  | Some body => Some (if (start <=? offset) && (offset <? stop)
+                       then body (offset - start) else 0)
+  | None => None
+  end.
+
+Theorem single_row_read_keeps_verified_bytes_and_holes start stop body offset :
+  (start <= offset < stop ->
+     single_row_byte start stop (Some body) offset = Some (body (offset - start))) /\
+  (offset < start \/ stop <= offset ->
+     single_row_byte start stop (Some body) offset = Some 0) /\
+  single_row_byte start stop None offset = None.
+Proof.
+  unfold single_row_byte. split.
+  - intros [L R]. now rewrite (proj2 (Nat.leb_le _ _) L), (proj2 (Nat.ltb_lt _ _) R).
+  - split; [intros [L | R]|reflexivity].
+    + now rewrite (proj2 (Nat.leb_gt _ _) L).
+    + now rewrite (proj2 (Nat.ltb_ge _ _) R), andb_false_r.
+Qed.
+
 (* The owner admits the physical record before releasing the lock. A lease
    rules out reuse while held; a valid disjoint append preserves the bytes
    at the admitted address. Publication and fd lifetime are separate. *)

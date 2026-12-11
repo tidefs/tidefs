@@ -55,6 +55,13 @@ Combining it with `--replace-child-before-write` instead checks that a rewrite
 in the reader's own dataset withdraws the view and the old handle returns only
 replacement bytes after release.
 
+Run `child --nonzero-offset --sparse-single-payload --require-overlap` for
+a window containing just one data chunk between holes. The test verifies
+the exact bytes during the held member barrier and the hole boundaries after
+reopen. Use `--expect-wait` instead for the old binary. Add
+`--replace-child-before-write` without `--require-overlap` to verify that
+the old handle waits and returns only the replacement bytes.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
