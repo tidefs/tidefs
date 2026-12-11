@@ -27758,10 +27758,40 @@ physical power loss.
 | Installed-package evidence manifest SHA-256 | `d347ac8087fa6103525eb66a1bdda91df966ae1e56840226d5f79763f67246eb` |
 | Baseline plus candidate witness manifest SHA-256 | `c533c924b17e8b901bbb50623a56504561e769b080b4d891a309a4a4a6da6992` |
 
-**Taken — session b851, M2 installed package correspondence:** run the
-mounted rename and ublk flush/recovery cuts and the frame, receipt and
-root-publication checks from one exact offline-built package revision.
-Scope: `validation/power-cut` canonical singleton history,
-`proofs/{frame-join,local-root}` M2 checks, and `gateware/frame` replay.
-This does not claim ordinary raw Pool recovery, physical power loss or
-on-board FPGA validation.
+### M2: rerun installed two-cut recovery and software–circuit correspondence
+
+The offline-built Nix package from `5cafb479d3306b723d1df3a489abd807e735192e` passed the
+canonical singleton recovery history on pinned Linux 7.0. In QEMU on both
+virtio-blk and emulated NVMe, the first cut followed the mounted FUSE rename
+and ublk flush acknowledgments. The second followed each persisted 88-byte
+takeover descriptor prefix. Reboot recovered the replacement name and
+both flushed blocks, and left the unwritten range zero. Targeted damage to
+copies of the recovered members caused live `EIO` and fresh admission
+refusal in both carriers. The external-boot fixture also rejected a wrong
+UUID and an absent device without changing the image.
+
+From the same source archive and lock files, the disk rotation proof passed
+with both Verus negative controls. The file write, batch, receipt and
+software Join blocks matched their checked definitions. Kôika replay and
+clocked RTL passed 186 frame checks, 24 complete hashes and 2,189 clock
+edges; the scheduled file-backed receipt replay and four audited circuit
+properties also passed. The proofs used Coq 8.20.1, the pinned Verus
+release, the Nix-vendored Cargo sources, and private ext4 scratch for the
+file-backed replay. The product correctly refused tmpfs as backing.
+
+The retained package logs, four post-cut images and proof logs are in
+`m2-exact-correspondence.TSNaNk`. The decompressed images matched the runner's media hashes.
+
+| Exact artifact | Identity |
+| --- | --- |
+| Installed CLI SHA-256 | `c8763e6e1c2a3780a892ec4790db000c31ca1d3bc1306fdcd22ac4b9fc7a1fdd` |
+| Linux 7.0 kernel SHA-256 | `6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9` |
+| Workspace NAR hash | `sha256-mN0njxhchU9DgC06kCD1jevQ/iW1kooOyyDYe76SV3Y=` |
+| Proof and correspondence log SHA-256 | `a0a95db7b826da2a0f8d51e9f0764a48c2e4d43dab3655429c7719707430a69d` |
+| Combined evidence manifest SHA-256 | `95af75af01f2bc651c0985cd99e21a19f01ad5fb6571c68bb1823de7e5807a3c` |
+
+This rerun does not establish ordinary raw Pool recovery or physical
+power loss. To run the physical rows in `validation/power-cut/PHYSICAL.md`,
+use an approved sacrificial NVMe device, an independent console recorder,
+and an independent controller that can cut power to both machine and device.
+The circuit result is simulation, not M6 on-board acceptance.
