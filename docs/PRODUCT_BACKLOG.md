@@ -34540,14 +34540,30 @@ No physical power cut was tested.
 | Stage timing | `816bdf1e0408d715a11e290c0b636166821588f7d75b2ed896c86fc704cf6e97` |
 | Repeated OpenZFS comparison | `11b82bfdcfeaf0c861b5d80cf77c28daa8e06a365730faa49bd6fd950d99ecc5` |
 
-**Taken — session b851, M3 ordinary native append sizing.**
-The foreground writer constructs each object frame to determine its end
-and discards that frame, including its payload checksum. It recomputes
-both during staging. Verify that using the same checked wire range with
-only length in the sizing pass preserves offsets, birth order, overflow
-and no-space refusal. Then measure the native workload without that
-duplicate checksum. Scope: native publication only, not the userspace
-raw store or read verification.
+The exact published package at `tidefs/tidefs@27e5e0cac` passed all
+12 targeted checks. Manifest:
+`44719a997d105622f5be27530b9a7c89705adb605cb774ae2840234beae7a48e`.
+
+**Unshipped — M3 ordinary native append sizing.**
+The offline `tidefs/tidefs@da588604c` candidate used checked lengths rather
+than checksumming payloads during sizing. It passed 12 carrier checks and
+all six timed VM runs recovered exactly. Compared with 5.055 MiB/s and
+0.736 ms on the previous candidate, native reached 5.035 MiB/s and
+0.779 ms p95. OpenZFS reached 11.288 MiB/s and 0.390 ms. Native p95
+spread was 8.05%. This does not justify replacing the installed path.
+The candidate stays off `master`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Checked sizing model | `95f1051814cdab21bca4939c588b66a29dd255a891dcef57707bce4929609f50` |
+| Offline install and carrier checks | `6858894f06b74f19df95d613e551ab6e9a15117efed00c804d2394cfd3a80e02` |
+| Repeated OpenZFS comparison | `59c6e5b7e87b201fe4c21ee27ce50c66ad682041b310a0a82934e6bf1713a7ac` |
+
+**Taken — session b851, M3 ordinary native foreground write timing.**
+Measure elapsed time spent loading and editing the old graph, encoding
+and verifying new frames, and publishing the prepared witness and normal
+selectors. Use the existing sustained native carrier and separate
+checkpoint time. Do not remove any flush or verification to get a timing.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
