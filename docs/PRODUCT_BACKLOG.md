@@ -17710,6 +17710,11 @@ restored header. Damage to one body frame still left its neighbor usable.
 The exact-sector retry on combined read failure also passed. This does
 not establish a latency or throughput improvement.
 
+**Taken — Pool cache delivery:** when a canonical ublk read starts at
+auxiliary pack slot zero, combine its header with the authenticated body
+span. Check actual pack reads, exact fallback and matched warm timings.
+This does not change read binding, pack writing, or cache policy.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
