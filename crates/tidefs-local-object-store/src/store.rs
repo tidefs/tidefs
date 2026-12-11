@@ -10179,11 +10179,12 @@ impl LocalObjectStore {
         // that PUT was subsequently hidden by an ordinary delete.
         mirror_omissions.retain(|key, _| !projected.contains_key(key)
             && !projected.contains_key(&crate::pool::placement_receipt_object_key(*key)));
-        let Some(payload_len) = raw_inventory::encoded_len(&projected, &mirror_omissions) else {
+        let limit = self.capacity_bytes();
+        let inventory_layout = raw_inventory::Layout::for_member(limit);
+        let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {
             return Ok(None);
         };
         let payload_len = payload_len as u64;
-        let limit = self.capacity_bytes();
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
@@ -10256,6 +10257,7 @@ impl LocalObjectStore {
         // Relocation changes addresses, not the set of fixed-width rows.
         // Only the inventory that will be installed needs encoding or a digest.
         let payload = raw_inventory::encode(
+            inventory_layout,
             &projected_index,
             &projected,
             &retained_retirements,
@@ -15579,7 +15581,10 @@ mod block_device_open_tests {
             let mut history = writer.history.clone();
             index.insert(b.key, b);
             history.insert(b.key, vec![b]);
-            let inventory = raw_inventory::encode(&index, &history, &writer.retired_raw_births, floor + 2, &BTreeMap::new())
+            let inventory = raw_inventory::encode(
+                raw_inventory::Layout::for_member(limit),
+                &index, &history, &writer.retired_raw_births, floor + 2, &BTreeMap::new(),
+            )
                 .unwrap().unwrap();
             let descriptor = raw_span::Active::checkpoint_metadata_start(&staging, inventory.len() as u64).unwrap();
             assert!(b_end <= descriptor);
@@ -15644,6 +15649,7 @@ mod block_device_open_tests {
         let descriptor = staging.end - 2 * raw_span::ALIGN;
         assert!(body_start >= staging.start);
         let inventory = raw_inventory::encode(
+            raw_inventory::Layout::for_member(limit),
             &store.index.read().unwrap(), &store.history,
             &store.retired_raw_births, store.next_sequence, &BTreeMap::new(),
         ).unwrap().unwrap();
