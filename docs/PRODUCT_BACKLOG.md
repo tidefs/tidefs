@@ -10688,9 +10688,17 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, reserve both publication budgets in signed singleton rebake.**
-Keep the final typed-root read and Pool commit separate. Refuse either
-shortfall before member I/O in the existing signed acceptance carrier.
+**Signed singleton rebake reserves both publication budgets before I/O.**
+The acceptance carrier checks the final typed-root budget and reserves
+the Pool commit under the same owner. In two Linux loop runs, a one-byte
+final-read shortfall or one missing commit barrier refused without member
+I/O or a debit. A damaged typed root stopped after two reads without any
+write or refund. Funded selection used 22 reads (6,335 bytes), four writes
+(1,772 bytes), and two data barriers, including the final typed-root read.
+Read-only recovery reopened the signed successor and retained snapshot.
+Late damage to an inherited chunk still caused cold filesystem open to
+refuse until the damaged byte was restored. Mounted defaults and worker
+dispatch are unchanged.
 
 **A quiet Linux singleton can fund a canonical replacement under the Pool owner.**
 The opt-in Pool path preserves foreground append credit and debits the
@@ -10703,8 +10711,9 @@ data barriers, with no geometry seeks. Interrupting either barrier
 stopped the attempt without retry or acknowledgment and fenced the
 owner. Read-only reopen found the predecessor after the prepare cut and
 the readable successor after the activation cut. This is not power-loss
-evidence. The staged filesystem reread remains separately funded; no
-mounted caller or background dispatcher uses this path yet.
+evidence. The staged filesystem reread remains separately funded. The
+signed acceptance carrier uses this path, but mounted publication and
+background dispatch do not.
 
 **The prepared-witness seal stops on a short append or tail read.**
 Before writing the witness, the Store checks that the staged prefix ends

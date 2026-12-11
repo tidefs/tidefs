@@ -2450,12 +2450,16 @@ seek for geometry, roll a span, or renew the receipt ceiling. The
 prepared and selected receipt reads and final marker read all count
 against this grant. The typed-root reread still has its own credit.
 
+The signed acceptance carrier checks that the final-read reserve fits,
+then takes the Pool grant under a mutable owner borrow. Only then does it
+debit and issue the final typed-root read through the borrowed Pool. A
+shortfall in either reserve leaves both balances alone. If the read fails
+after admission, neither reserve is refunded and the commit does not run.
+
 This is a fixed synchronous sequence, not a transferable ticket. It
 does not check an independent ordered command list at submission or
-transfer range and completion custody. Wire the funded path through the
-signed filesystem consumer before changing its defaults; do not enable
-background publication on the strength of the Pool-only trace. The
-ordinary serial caller and performance gate remain in place.
+transfer range and completion custody. The ordinary serial caller,
+mounted defaults, and performance gate remain in place.
 
 A scratch projection on two quiet Linux loop members derived the write
 ranges and selector reads from live state. It used the current append
