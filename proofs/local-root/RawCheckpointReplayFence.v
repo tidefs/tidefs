@@ -145,3 +145,25 @@ Proof. reflexivity. Qed.
 Print Assumptions completed_bad_live_frame_closes_writer.
 Print Assumptions incomplete_frame_does_not_close_writer.
 Print Assumptions cold_frame_scan_does_not_change_live_custody.
+
+(* A clean volume sync on the same held raw singleton has no selector
+   writes. Check the existing choice after the member barrier, before
+   acknowledging it. This models the observed result, not the device. *)
+Definition clean_volume_ack (barrier_ok : bool) (observed : replay) : bool :=
+  barrier_ok && match inspect observed with Select => true | _ => false end.
+
+Theorem clean_volume_ack_requires_barrier_and_exact_choice barrier_ok observed :
+  clean_volume_ack barrier_ok observed = true <-> barrier_ok = true /\ observed = Exact.
+Proof. destruct barrier_ok, observed; simpl; intuition discriminate. Qed.
+
+Theorem divergent_clean_volume_choice_fences was_open :
+  clean_volume_ack true Diverged = false /\ writer_open was_open (inspect Diverged) = false.
+Proof. now split. Qed.
+
+Theorem unread_clean_volume_choice_refuses_without_fencing was_open :
+  clean_volume_ack true ReadFailed = false /\ writer_open was_open (inspect ReadFailed) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions clean_volume_ack_requires_barrier_and_exact_choice.
+Print Assumptions divergent_clean_volume_choice_fences.
+Print Assumptions unread_clean_volume_choice_refuses_without_fencing.

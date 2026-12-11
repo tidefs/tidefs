@@ -13045,6 +13045,15 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
+    /// Recheck the live choice after a clean raw singleton barrier. Only a
+    /// completed mismatch fences mutation; neither failure repairs the copy.
+    pub fn verify_clean_raw_volume_receipt(&mut self) -> Result<()> {
+        if self.has_single_raw_checkpoint_inventory() {
+            self.devices[0].store_mut().verify_live_checkpoint_receipt_selector()?;
+        }
+        Ok(())
+    }
+
     /// Flush all devices.
     pub fn sync_all(&mut self) -> Result<()> {
         self.sync_all_members(None)

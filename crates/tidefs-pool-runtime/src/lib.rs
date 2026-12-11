@@ -886,6 +886,11 @@ impl PoolRuntime {
         })
     }
 
+    fn finish_clean_volume_sync(&mut self) -> tidefs_local_object_store::Result<()> {
+        self.finish_local_carrier_sync()?;
+        self.pool.verify_clean_raw_volume_receipt()
+    }
+
     /// Whether the standalone idle worker can retry this checkpoint failure.
     /// A read before publication can be transient. Any mutation uncertainty,
     /// non-read failure, or exhausted caller budget must stop the worker.
@@ -5245,7 +5250,7 @@ impl PoolVolume {
                 )?;
                 self.claim.clear();
             } else {
-                runtime.finish_local_carrier_sync()?;
+                runtime.finish_clean_volume_sync()?;
             }
             return Ok(());
         }
