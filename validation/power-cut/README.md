@@ -684,6 +684,26 @@ The unfunded release must append nothing. Cold reopen checks the exact
 surviving volume names, both write prefixes and a full guard block in a
 retained named volume.
 
+### Physical reuse after mounted named-volume release
+
+Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
+arms sync 120 direct 64 KiB writes to a separate victim volume, then 97 to
+the primary volume. The retained-victim arm must refuse the next new 64 KiB
+write with `ENOSPC`. The release arm destroys the victim after the first 72
+primary writes, while an additional primary write is held unsynced. That
+write must sync on its original descriptor. The test waits for both raw
+inventory selectors to advance, not just for the logical object count to
+fall. It completes the remaining writes and the new allocation without
+closing the primary descriptor or changing the FUSE mount.
+
+The host kills QEMU after both original handles verify their live bytes. It
+compares the new 64 KiB raw frame with offsets and births observed while the
+victim was still live and requires an overwrite of the victim's former
+payload range. A separate boot verifies the full primary volume, mounted
+file and saved file snapshot, confirms that the victim no longer exists,
+and exports the Pool. This is a guest crash test on a local singleton, not
+physical power-loss, mirror, native, cluster or performance qualification.
+
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,
