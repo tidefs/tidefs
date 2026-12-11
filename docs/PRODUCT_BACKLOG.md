@@ -2552,9 +2552,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached three-chunk FUSE EOF append (snajpagent):** extend
-the short-tail append path to two new chunks under the existing credit
-limit; verify exact reopen and guarded refusal outside that bound.
+**Detached three-chunk FUSE EOF append:** fill a short final chunk and up
+to two new chunks under the existing credit limit. On Linux, root fsync
+finished during the held tail payload read for a dense append and during
+the held second manifest receipt read for a sparse append. The matched
+`a316a994d` baseline and four-chunk control waited. Exact bytes and the
+sparse append's trailing hole survived reopen.
 
 **Bounded multi-page FUSE predecessor manifests:** existing detached write
 leases admit manifest payloads up to 8 KiB, with the same receipt cap and
