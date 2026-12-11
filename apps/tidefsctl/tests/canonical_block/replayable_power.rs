@@ -182,7 +182,13 @@ fn acknowledged_block_write() {
             assert!(fs::read(member).unwrap() == before);
             redo_repair = Some((raw, at, first));
         } else if let Some(side) = redo {
-            let rel = tidefs_canonical_frame::redo_layout::relative(base.generation);
+            let age = match side {
+                "expired" => 2,
+                "prior" => 1,
+                _ => 0,
+            };
+            let target = std::num::NonZeroU64::new(base.generation.get() - age).unwrap();
+            let rel = tidefs_canonical_frame::redo_layout::relative(target);
             let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
             let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
             let mut first = [0; 4096];
@@ -194,8 +200,10 @@ fn acknowledged_block_write() {
                 &first, &mut second, ID, MEMBER_BYTES - LABEL_AREA_BYTES, rel,
                 &|bytes: &[u8]| *blake3::hash(bytes).as_bytes(),
             ).unwrap().unwrap();
-            assert_eq!(desc.generation, base.generation);
-            assert_eq!(exact, base.digest);
+            assert_eq!(desc.generation, target);
+            if age == 0 {
+                assert_eq!(exact, base.digest);
+            }
             let row = tidefs_canonical_frame::redo_wire::rows(&first).unwrap()
                 .position(|(at, digest)| at == desc.refs[0].offset && digest == desc.refs[0].digest)
                 .expect("the checkpoint sealed the new catalog");
@@ -222,24 +230,45 @@ fn acknowledged_block_write() {
                 println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
                 return;
             }
-            export.env("LD_PRELOAD", "/cut-before-seal.so");
-            if matches!(side, "arena" | "both") {
-                export.env("TIDEFS_TEST_REDO_ARENA_EIO", arena.to_string());
-            }
-            if matches!(side, "backup" | "both") {
-                export.env("TIDEFS_TEST_REDO_BACKUP_EIO", body.to_string());
-            }
-            if side == "both" {
+            let inject = |cmd: &mut Command| {
+                cmd.env("LD_PRELOAD", "/cut-before-seal.so");
+                if matches!(side, "arena" | "both" | "expired" | "prior") {
+                    cmd.env("TIDEFS_TEST_REDO_ARENA_EIO", arena.to_string());
+                }
+                if matches!(side, "backup" | "both" | "expired" | "prior") {
+                    cmd.env("TIDEFS_TEST_REDO_BACKUP_EIO", body.to_string());
+                }
+            };
+            inject(&mut export);
+            if matches!(side, "both" | "prior") {
                 let before = fs::read(member).unwrap();
                 expect_refused(export, "Input/output error");
                 assert_eq!(fs::read(member).unwrap(), before);
                 println!("\nCOLD-CHECKED {point} refused generation={}", base.generation);
                 return;
             }
-            let damaged = if side == "arena" { arena } else { mirror_row };
-            raw.write_all_at(&[0; 4096], damaged).unwrap();
-            raw.sync_all().unwrap();
-            redo_repair = Some((raw, damaged, kept));
+            if side == "expired" {
+                let before = fs::read(member).unwrap();
+                let mut read_only = export_command(member, VOL, expected, None);
+                read_only.arg("--read-only");
+                inject(&mut read_only);
+                let (server, dev, _) = ublk::wait_for_export(Server(read_only.spawn().unwrap()));
+                let io = direct(&dev);
+                let mut output = Page([0; 4096]);
+                for at in (0..65536).step_by(4096) {
+                    io.read_exact_at(&mut output.0, at).unwrap();
+                    assert_eq!(output.0, if at < 8192 { want } else { [0; 4096] });
+                }
+                drop(io);
+                drop(dev);
+                stop_export(server);
+                assert_eq!(fs::read(member).unwrap(), before);
+            } else {
+                let damaged = if side == "arena" { arena } else { mirror_row };
+                raw.write_all_at(&[0; 4096], damaged).unwrap();
+                raw.sync_all().unwrap();
+                redo_repair = Some((raw, damaged, kept));
+            }
         }
         let mut repaired = None;
         if let Some(side) = media {
@@ -366,6 +395,17 @@ fn acknowledged_block_write() {
                     .unwrap(),
                 old
             );
+            if redo == Some("expired") {
+                let mut exact = vec![0; 65536];
+                exact[..4096].copy_from_slice(&old);
+                assert_eq!(
+                    view.read_volume_snapshot(VOL, snapshot, 0, exact.len()).unwrap(),
+                    exact
+                );
+                exact[..4096].copy_from_slice(&want);
+                exact[4096..8192].copy_from_slice(&old);
+                assert_eq!(view.read_volume(VOL, 0, exact.len()).unwrap(), exact);
+            }
         }
         println!(
             "COLD-CHECKED {point} generation={} digest={digest}",
@@ -531,14 +571,21 @@ fn acknowledged_block_write() {
         #[repr(align(4096))]
         struct TwoPages([u8; 8192]);
         // A wide write uses the sealed redo path, not the intent window.
+        let rotations = if matches!(redo, Some("expired" | "prior")) { 3 } else { 1 };
+        for b in 0..rotations - 1 {
+            let data = TwoPages([0x83 + b as u8; 8192]);
+            assert_eq!(dev.write_at(&data.0, 0).unwrap(), data.0.len());
+            dev.sync_all().unwrap();
+        }
         let data = TwoPages([new[0]; 8192]);
         assert_eq!(dev.write_at(&data.0, 0).unwrap(), data.0.len());
         dev.sync_all().unwrap();
         let mut check = TwoPages([0; 8192]);
         dev.read_exact_at(&mut check.0, 0).unwrap();
         assert_eq!(check.0, data.0);
-        assert_eq!(exact(generation + 1, 0), exact(generation + 1, MEMBER_BYTES - LABEL_AREA_BYTES));
-        println!("POWER-CUT {point} {}", exact(generation + 1, 0));
+        let sealed = generation + rotations;
+        assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
+        println!("POWER-CUT {point} {}", exact(sealed, 0));
         loop {
             thread::park();
         }
