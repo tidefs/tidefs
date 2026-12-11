@@ -27818,6 +27818,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, reserve a standalone raw checkpoint turn.**
+Trace the named ublk read and retirement calls; model a bounded turn that
+stops new read admission without invalidating live pins or changing ack floors.
+
 **Overlapping standalone read pins can defer a due raw checkpoint.**
 In a 64 MiB Linux raw Pool fixture, 16 map-and-leaf reads completed in
 turn with one successor pin still active. The due checkpoint skipped
