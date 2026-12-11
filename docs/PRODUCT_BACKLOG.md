@@ -26143,6 +26143,13 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
+**Taken — live-packs delivery, cold recovery after exact pack-source reuse.**
+Extend the canonical two-disk ublk guest cut through a new allocation in
+the exact former local source slot. Keep the original open device until
+the cut, then independently check the live and snapshot bytes and the
+sealed pack. Scope is the authoritative local pack VM transition, not
+ordinary named retirements, native, remote backing, or write timing.
+
 **Replayable writes and local pack publication passed the same guest cuts.**
 The Linux `7.0.0-44-generic` CLI and test build `12068e62cdc1` (the runtime
 and fixture landed at `1c09cd182`) passed all seven replayable ublk cases
