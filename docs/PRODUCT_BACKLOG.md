@@ -7019,6 +7019,11 @@ selection. The unchanged four-client comparison still refused writable
 `open` with `EAGAIN`. See the [mounted ordering and recovery test](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#file-fsync-behind-the-append).
 No runtime was promoted.
 
+**Taken — snajpagent, writable open during a hosted singleton append:**
+separate nontruncating handle registration from the temporary member
+reservation. Exercise a fresh FUSE open, truncation refusal, failure and
+exact recovery, then rerun the unchanged four-client comparison.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
