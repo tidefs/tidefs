@@ -232,3 +232,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions serial_authority_observation_is_bounded.
 Print Assumptions serial_authority_bad_marker_reads_no_predecessor.
+
+(* One quiet owner-local attempt: three selector observations (3+1+3+3),
+   one prefix write including its tail, tail verification across the prepare
+   barrier, and one activation barrier. Authority frames are priced separately. *)
+Definition quiet_commit frames calls prefix header slot :=
+  {| read_calls := calls + 12; read_bytes := frames + 2 * header + 10 * slot;
+     write_calls := 4; write_bytes := prefix + 3 * slot; barriers := 2 |}.
+
+Example quiet_commit_requires_both_barriers frames calls prefix header slot :
+  fits (quiet_commit frames calls prefix header slot)
+       {| read_calls := calls + 12; read_bytes := frames + 2 * header + 10 * slot;
+          write_calls := 4; write_bytes := prefix + 3 * slot; barriers := 1 |} = false.
+Proof. unfold fits, quiet_commit; cbn. repeat rewrite Nat.leb_refl. reflexivity. Qed.
+
+Print Assumptions quiet_commit_requires_both_barriers.

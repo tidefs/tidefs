@@ -767,6 +767,28 @@ impl ReplacementReadCredit {
     }
 }
 
+/// Member I/O reserved for one canonical commit, excluding the separately
+/// admitted staged filesystem-root reread and any subsequent recovery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplacementCommitCredit {
+    pub read: ReplacementReadCredit,
+    pub writes: u64,
+    pub write_bytes: u64,
+    pub data_barriers: u64,
+}
+
+impl ReplacementCommitCredit {
+    fn charge(&mut self, cost: Self) -> bool {
+        let mut read = self.read;
+        let Some(writes) = self.writes.checked_sub(cost.writes) else { return false; };
+        let Some(write_bytes) = self.write_bytes.checked_sub(cost.write_bytes) else { return false; };
+        let Some(data_barriers) = self.data_barriers.checked_sub(cost.data_barriers) else { return false; };
+        if !read.charge(cost.read) { return false; }
+        *self = Self { read, writes, write_bytes, data_barriers };
+        true
+    }
+}
+
 /// Outcome of the exact staged-root reread. Rejection after charging does
 /// not refund the reserve, even when only the first frame was read.
 #[must_use]
@@ -10325,13 +10347,7 @@ impl Pool {
         if predecessor != *expected {
             return Ok(CanonicalRootReplacement::StalePredecessor);
         }
-        if predecessor.policy != self.properties.redundancy_policy
-            || predecessor.generation > self.reserved_placement_receipt_generation_through
-            || predecessor.epoch > self.placement_epoch
-            || predecessor.targets.len() != 1
-            || self.resolve_receipt_target(&predecessor.targets[0]) != Some(0)
-            || predecessor.targets[0].stored_digest != predecessor.payload_digest
-        {
+        if !self.raw_replacement_predecessor_matches_roster(&predecessor) {
             return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
         }
         let Some(bytes) = read(payload)? else {
@@ -10358,15 +10374,156 @@ impl Pool {
         result
     }
 
+    /// Attempt one quiet singleton commit under this Pool borrow. A refusal
+    /// never calls the serial publisher, drains Store work or extends the
+    /// generation reservation. Once debited, no part of the grant is refunded.
+    /// A caller must have already checked the source and staged dependencies.
+    pub fn replace_canonical_root_with_credit(
+        &mut self,
+        expected: &PlacementReceipt,
+        len: usize,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+        member_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<CanonicalRootReplacement> {
+        use CanonicalRootReplacement::*;
+        self.check_serial_replacement_root(expected)?;
+        if !self.pending_deletions.is_empty()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.properties.low_watermark_bytes != 0
+            || len > 64 * 1024
+        {
+            return Ok(PredecessorNotAdmitted);
+        }
+        if !self.has_reserved_replacement_generation() {
+            return Ok(ReceiptGenerationNotReserved);
+        }
+        let key = expected.object_key;
+        let store = self.raw_primary_store();
+        let Some((old_root, old_receipt)) = store.raw_replacement_predecessor_locations(key)
+            .filter(|(root, receipt)| root.payload_len <= 64 * 1024 && receipt.payload_len <= 4096)
+        else { return Ok(PredecessorNotAdmitted); };
+        let Some(marker) = self.raw_replacement_generation_location(store) else {
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
+            return Err(StoreError::InvalidOptions { reason: "raw replacement generation marker has no exact frame" });
+        };
+        let (capacity, free) = store.pool_member_append_capacity().expect("raw singleton");
+        let free = data_append_credit(capacity, free).saturating_sub(protected_data);
+        let mut receipt = match self.plan_pool_wide_placement_with_credit(
+            IoClass::Data, key, len, &[0], &BTreeMap::from([(0, free)]), false,
+        ) {
+            Ok(receipt) => receipt,
+            Err(StoreError::NoSpace) => return Ok(PredecessorNotAdmitted),
+            Err(error) => return Err(error),
+        };
+        let generation = self.next_placement_receipt_generation;
+        receipt.generation = generation;
+        let receipt_len = receipt.encode()?.len() as u64;
+        let root_bytes = LocalObjectStore::checked_record_total_len_u64(len as u64);
+        let prefix_bytes = root_bytes + LocalObjectStore::checked_record_total_len_u64(receipt_len);
+        let Some(start) = store.quiet_checkpoint_offset(prefix_bytes).filter(|_| prefix_bytes <= free) else {
+            return Ok(PredecessorNotAdmitted);
+        };
+        let first = store.raw_member_next_record().expect("raw singleton");
+        let Some(end_birth) = first.checked_add(2) else { return Ok(PredecessorNotAdmitted); };
+        let planned_root = ObjectLocation { record_offset: start, payload_len: len as u64, ..ObjectLocation::default() };
+        let planned_receipt = ObjectLocation { record_offset: start + root_bytes, payload_len: receipt_len, ..ObjectLocation::default() };
+        let (reads, read_bytes, write_bytes) = LocalObjectStore::quiet_checkpoint_control_cost(prefix_bytes);
+        let mut cost = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads, bytes: read_bytes }, writes: 4, write_bytes, data_barriers: 2,
+        };
+        for loc in [marker, old_receipt, old_root, planned_root, planned_receipt, planned_receipt, marker] {
+            let (reads, bytes) = store.raw_frame_read_bound(loc);
+            cost.read.reads += reads;
+            cost.read.bytes += bytes;
+        }
+        if !credit.charge(cost) {
+            return Ok(PredecessorNotAdmitted);
+        }
+        let Device::Single(device) = &self.devices[0] else { unreachable!("checked raw singleton") };
+        let accounting = device.read_accounting();
+        self.verify_raw_replacement_generation(store, |loc| accounting.observe(store.read_raw_plain_frame_once(loc)))?;
+        let old_wire = accounting.observe(store.read_raw_replacement_receipt_once(old_receipt))?;
+        let predecessor = decode_strict_receipt(&old_wire, key)?;
+        if predecessor != *expected { return Ok(StalePredecessor); }
+        if !self.raw_replacement_predecessor_matches_roster(&predecessor) {
+            return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
+        }
+        let Some(old_bytes) = accounting.observe(store.read_raw_plain_frame_once(old_root))? else {
+            return Ok(PredecessorNotAdmitted);
+        };
+        verify_detached_payload(&old_bytes, &predecessor)?;
+        // The root encodes the frontier before its own append, as on the
+        // established serial path. Only the exact retained Pool may issue it.
+        let payload = encode(BTreeMap::from([(self.device_guid_for_index(0), first)]));
+        if payload.len() != len {
+            return Err(StoreError::InvalidOptions { reason: "encoded canonical root size differs from its grant" });
+        }
+        receipt.payload_digest = digest32(&payload);
+        receipt.targets[0].stored_digest = receipt.payload_digest;
+        self.validate_placement_receipt_publication(&receipt, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
+        let encoded = receipt.encode()?;
+        if encoded.len() as u64 != receipt_len {
+            return Err(StoreError::InvalidOptions { reason: "encoded canonical receipt size differs from its grant" });
+        }
+        self.next_placement_receipt_generation = generation + 1;
+        // Staging is memory only, but a failure may leave successor index
+        // entries. From here on even a pre-write failure fences this owner.
+        *member_write_started = true;
+        let result = (|| {
+            let store = self.devices[0].store_mut();
+            let (root, receipt) = store.stage_quiet_checkpoint(start, prefix_bytes, &payload, &encoded)?;
+            if root.record_offset != planned_root.record_offset || root.payload_len != planned_root.payload_len
+                || receipt.record_offset != planned_receipt.record_offset || receipt.payload_len != planned_receipt.payload_len
+                || root.sequence != first || receipt.sequence.checked_add(1) != Some(end_birth)
+            {
+                return Err(StoreError::InvalidOptions { reason: "staged checkpoint moved beyond its grant" });
+            }
+            store.sync_raw_checkpoint_with_receipt_witness(receipt.sequence, &encoded)?;
+            if accounting.observe(store.read_raw_plain_frame_once(root))?.as_deref() != Some(payload.as_slice()) {
+                return Err(StoreError::InvalidOptions { reason: "funded checkpoint did not persist its root" });
+            }
+            #[cfg(test)]
+            if std::mem::take(&mut self.fail_placement_receipt_verification_once) {
+                return Err(StoreError::InvalidOptions { reason: "test fault: placement receipt verification failed" });
+            }
+            store.activate_quiet_checkpoint(receipt, &encoded)?;
+            if accounting.observe(store.read_raw_replacement_receipt_once(receipt))? != encoded
+                || !store.selector_covers_final_barrier(receipt.sequence)
+            {
+                return Err(StoreError::InvalidOptions { reason: "funded checkpoint did not establish its final authority" });
+            }
+            self.verify_raw_replacement_generation(self.raw_primary_store(), |loc| {
+                accounting.observe(self.raw_primary_store().read_raw_plain_frame_once(loc))
+            })?;
+            Ok(Selected { pool_barrier_complete: true })
+        })();
+        self.finish_single_raw_checkpoint_attempt(len, result.is_ok());
+        result
+    }
+
+    fn raw_replacement_predecessor_matches_roster(&self, predecessor: &PlacementReceipt) -> bool {
+        predecessor.policy == self.properties.redundancy_policy
+            && predecessor.generation <= self.reserved_placement_receipt_generation_through
+            && predecessor.epoch <= self.placement_epoch
+            && matches!(predecessor.targets.as_slice(), [target] if self.resolve_receipt_target(target) == Some(0)
+                && target.stored_digest == predecessor.payload_digest)
+    }
+
+    fn raw_replacement_generation_location(&self, store: &LocalObjectStore) -> Option<ObjectLocation> {
+        store.location_of(receipt_generation_high_water_key())
+            .filter(|location| location.payload_len == RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64
+                && store.raw_frame_read_bound(*location).0 == 1)
+    }
+
     fn verify_raw_replacement_generation(
         &self,
         store: &LocalObjectStore,
         read: impl FnOnce(ObjectLocation) -> Result<Option<Vec<u8>>>,
     ) -> Result<()> {
         let result = (|| {
-            let location = store.location_of(receipt_generation_high_water_key())
-                .filter(|location| location.payload_len == RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64
-                    && store.raw_frame_read_bound(*location).0 == 1)
+            let location = self.raw_replacement_generation_location(store)
                 .ok_or(StoreError::InvalidOptions { reason: "raw replacement generation marker has no exact frame" })?;
             let bytes = read(location)?.ok_or(StoreError::InvalidOptions {
                 reason: "raw replacement generation marker is not plain",
@@ -32673,6 +32830,103 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn funded_replacement_refuses_one_short_and_reopens_exact_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = match std::env::var_os("TIDEFS_TEST_FUNDED_REBAKE_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                let path = PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                PoolConfig {
+                    name: "funded-rebake-test".into(),
+                    root_path: dir.path().join("metadata"),
+                    devices: vec![DeviceConfig {
+                        media_class: Default::default(), path: path.clone(),
+                        backing: DeviceBacking::BlockDevice, class: DeviceClass::Data,
+                        kind: DeviceKind::Block { path }, encryption: None, compression: None,
+                    }],
+                }
+            }
+            _ => single_regular_file_pool_config(dir.path()),
+        };
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let old = vec![0x71; 1000];
+        let next = vec![0x52; 1200];
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, key, &old).unwrap();
+        let before = pool.raw_member_next_records();
+        let wide = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 100, bytes: 100_000 },
+            writes: 100, write_bytes: 100_000, data_barriers: 100,
+        };
+        let mut started = false;
+        let mut dirty = wide;
+        assert_eq!(pool.replace_canonical_root_with_credit(&prior, next.len(), 0, &mut dirty,
+            &mut started, |_| panic!("a dirty owner must not encode")).unwrap(),
+            CanonicalRootReplacement::PredecessorNotAdmitted);
+        assert_eq!(dirty, wide);
+        assert!(!started);
+        assert_eq!(pool.raw_member_next_records(), before);
+        pool.sync_all().unwrap();
+        let before = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        let before_reads = pool.stats().total_read_ops;
+        let before_writes = pool.stats().total_write_ops;
+        let receipt_wire = prior.encode().unwrap();
+        let frame = LocalObjectStore::checked_record_total_len_u64;
+        let root_frame = frame(next.len() as u64);
+        let receipt_frame = frame(receipt_wire.len() as u64);
+        let marker_frame = frame(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64);
+        let exact = ReplacementCommitCredit {
+            read: ReplacementReadCredit {
+                reads: 21, bytes: 992 + frame(old.len() as u64) + root_frame + 3 * receipt_frame + 2 * marker_frame,
+            },
+            writes: 4, write_bytes: 336 + root_frame + receipt_frame, data_barriers: 2,
+        };
+        eprintln!("funded-rebake: refusals begin");
+        for (mut credit, protected) in [
+            (ReplacementCommitCredit { read: ReplacementReadCredit { reads: exact.read.reads - 1, ..exact.read }, ..exact }, 0),
+            (ReplacementCommitCredit { read: ReplacementReadCredit { bytes: exact.read.bytes - 1, ..exact.read }, ..exact }, 0),
+            (ReplacementCommitCredit { writes: exact.writes - 1, ..exact }, 0),
+            (ReplacementCommitCredit { write_bytes: exact.write_bytes - 1, ..exact }, 0),
+            (ReplacementCommitCredit { data_barriers: 1, ..exact }, 0),
+            (exact, u64::MAX),
+        ] {
+            let original = credit;
+            assert_eq!(pool.replace_canonical_root_with_credit(&prior, next.len(), protected, &mut credit,
+                &mut started, |_| panic!("an unfunded commit must not encode")).unwrap(),
+                CanonicalRootReplacement::PredecessorNotAdmitted);
+            assert_eq!(credit, original);
+            assert!(!started);
+            assert_eq!(pool.raw_member_next_records(), before);
+            assert_eq!(pool.next_placement_receipt_generation, generation);
+            assert_eq!(pool.stats().total_read_ops, before_reads);
+            assert_eq!(pool.stats().total_write_ops, before_writes);
+        }
+        eprintln!("funded-rebake: refusals end");
+        let mut credit = exact;
+        eprintln!("funded-rebake: commit begin {exact:?}");
+        let result = pool.replace_canonical_root_with_credit(&prior, next.len(), 0,
+            &mut credit, &mut started, |frontier| {
+                assert_eq!(frontier, before);
+                next.clone()
+            });
+        eprintln!("funded-rebake: commit end");
+        assert_eq!(result.unwrap(), CanonicalRootReplacement::Selected { pool_barrier_complete: true });
+        assert!(started);
+        assert_eq!(credit, ReplacementCommitCredit::default());
+        assert_eq!(pool.next_placement_receipt_generation, generation + 1);
+        let selected = pool.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+        assert_eq!(selected.0, next);
+        assert_eq!(selected.1.generation, generation);
+        drop(pool);
+        let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, key).unwrap(), Some(selected));
+    }
+
     #[test]
     fn serial_replacement_seals_witness_before_activating_normal_selectors() {
         use crate::store::{RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS};

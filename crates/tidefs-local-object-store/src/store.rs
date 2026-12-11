@@ -1126,6 +1126,7 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     prepared_receipt_activation: Option<raw_receipt_selection::PreparedActivation>,
+    funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_read_generation: Arc<AtomicU64>,
@@ -3212,6 +3213,7 @@ impl LocalObjectStore {
             raw_span: expected_identity.map(|_| active),
             raw_receipt_selection: Some(receipt_selection),
             prepared_receipt_activation: None,
+            funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -3582,6 +3584,7 @@ impl LocalObjectStore {
             raw_span: None,
             raw_receipt_selection: None,
             prepared_receipt_activation: None,
+            funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
@@ -8344,6 +8347,66 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// Project the quiet prefix without querying device geometry. Its end
+    /// excludes the tail header, whose space is already withheld by Store.
+    pub(crate) fn quiet_checkpoint_offset(&self, len: u64) -> Option<u64> {
+        (self.compression_config.is_none()
+            && self.prepared_receipt_activation.is_none()
+            && self.prepublication_append_start.is_none()
+            && self.can_share_raw_checkpoint_prefix(len))
+            .then_some(self.current_offset)
+    }
+
+    pub(crate) fn stage_quiet_checkpoint(
+        &mut self, start: u64, len: u64, payload: &[u8], encoded: &[u8],
+    ) -> Result<(ObjectLocation, ObjectLocation)> {
+        let key = crate::pool::Pool::canonical_root_key();
+        let end = start.checked_add(len).ok_or(StoreError::NoSpace)?;
+        if self.quiet_checkpoint_offset(len) != Some(start) {
+            return Err(StoreError::InvalidOptions { reason: "funded raw checkpoint prefix changed" });
+        }
+        self.begin_prepublication_append_batch();
+        self.funded_prefix_end = Some(end);
+        let staged = (|| {
+            let object = self.put_prepublication_pool_internal(key, payload)?;
+            let birth = self.stage_raw_canonical_receipt(encoded)?;
+            let root = self.location_of(key).filter(|loc| loc.sequence == object.sequence);
+            let receipt = self.version_locations(crate::pool::canonical_root_receipt_key()).last().copied()
+                .filter(|loc| loc.sequence == birth);
+            match (root, receipt) {
+                (Some(root), Some(receipt)) if root.record_offset == start && self.current_offset == end => {
+                    Ok((root, receipt))
+                }
+                _ => Err(StoreError::InvalidOptions { reason: "staged checkpoint differs from funded prefix" }),
+            }
+        })();
+        self.funded_prefix_end = None;
+        staged
+    }
+
+    pub(crate) fn quiet_checkpoint_control_cost(prefix_bytes: u64) -> (u64, u64, u64) {
+        let slot = raw_receipt_wire::LEN as u64;
+        // Predecessor triple, sealed witness, activation checks, final triple.
+        (12, 10 * slot + 2 * RECORD_HEADER_LEN_U64,
+            prefix_bytes + RECORD_HEADER_LEN_U64 + 3 * slot)
+    }
+
+    pub(crate) fn activate_quiet_checkpoint(&mut self, receipt: ObjectLocation, encoded: &[u8]) -> Result<()> {
+        let observed = self.read_indexed_raw_frame_once(receipt)?;
+        let birth = Self::verified_raw_receipt_birth(observed.header, &observed.payload)?;
+        let parent = self.raw_receipt_selection.and_then(|choice| choice.receipt());
+        if self.prepared_receipt_activation.is_none() || self.prepublication_tail_verification_deferred
+            || !observed.header.raw_receipt_prepared || observed.header.compression_algorithm != 0
+            || observed.header.raw_receipt_parent != parent.map(|birth| birth.sequence)
+            || observed.payload != encoded
+        {
+            return Err(StoreError::InvalidOptions { reason: "funded receipt does not extend the settled choice" });
+        }
+        self.set_raw_receipt_selection(Some(birth))?;
+        self.set_index_location(receipt.key, receipt);
+        Ok(())
+    }
+
     /// Name the exact staged receipt in its disjoint sector before the
     /// bounded prepare barrier. The new sector cannot select over either
     /// live copy. A matching token survives only successful prepare I/O.
@@ -11054,7 +11117,9 @@ impl LocalObjectStore {
         mode: AppendMode,
     ) -> Result<ObjectLocation> {
         self.ensure_writable("append object record")?;
-        self.repair_raw_selectors()?;
+        if self.funded_prefix_end.is_none() {
+            self.repair_raw_selectors()?;
+        }
         let payload_len = payload_len_u64(payload.len(), self.options.max_object_bytes())?;
         let record = RecordHeader {
             format_version: RECORD_FORMAT_VERSION,
@@ -11072,7 +11137,13 @@ impl LocalObjectStore {
         };
         let record_len =
             checked_record_total_len(record, self.current_segment_id, self.current_offset)?;
-        self.ensure_space(record_len, is_strict_pool_authority_key(key))?;
+        if let Some(end) = self.funded_prefix_end {
+            if self.current_offset.checked_add(record_len).is_none_or(|next| next > end) {
+                return Err(StoreError::NoSpace);
+            }
+        } else {
+            self.ensure_space(record_len, is_strict_pool_authority_key(key))?;
+        }
         let record_offset = self.current_offset;
         let record_range = checked_record_range(record, self.current_segment_id, record_offset)?;
         let payload_offset = record_range.payload_offset;
