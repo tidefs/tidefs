@@ -26520,6 +26520,10 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
+**Taken — Pool cache delivery:** retain the catalog bytes already verified
+by read-only canonical ublk admission instead of reading the same selected
+frame again. Keep fresh catalog, map, and payload verification for reads.
+
 **Read-only canonical ublk reopens authoritative local packs.**
 `block attach --read-only` now accepts `--authoritative-pack-dir` with the
 exact `--expected-root-digest`. The device holds shared member and pack
