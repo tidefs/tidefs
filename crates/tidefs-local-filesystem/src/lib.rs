@@ -11498,7 +11498,7 @@ impl PoolDatasetOwner {
         if self.filesystem.quorum_store.is_some() {
             return false;
         }
-        !self.filesystem.dedup_enabled && !cfg!(feature = "policy-observation")
+        !self.filesystem.dedup_enabled
     }
 
     fn detached_file_image_size(&self, inode: InodeId) -> Option<u64> {
@@ -11512,6 +11512,10 @@ impl PoolDatasetOwner {
         if !matches!(record.kind(), NodeKind::File)
             || record.data_version == base.data_version
             || record.size <= u64::from(grain)
+            // Policy-observed overwrites can prepare bytes without any
+            // ledger quote. Seal still authenticates old allocation and
+            // checks the live ledger, including when a patch fills a hole.
+            || (cfg!(feature = "policy-observation") && record.size != base.size)
         {
             return None;
         }

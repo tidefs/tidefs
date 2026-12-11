@@ -1277,3 +1277,19 @@ Proof.
     captured old replacement) by (try lia; apply Exact).
   unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
 Qed.
+
+(* Same-size writeback may still allocate a hole. The ready bytes carry no
+   ledger quote; the owner authenticates old usage and checks live claims
+   and reserves before passing the seal its current authority. *)
+Definition observation_allows old planned committed replaced limit :=
+  (planned <=? old) || (committed - replaced + planned <=? limit).
+
+Theorem same_size_preparation_cannot_spend_exhausted_obligations
+    old planned committed replaced limit :
+  old < planned -> limit < committed - replaced + planned ->
+  observation_allows old planned committed replaced limit = false.
+Proof.
+  intros Growth Exhausted. unfold observation_allows.
+  rewrite (proj2 (Nat.leb_gt planned old) Growth).
+  now apply Nat.leb_gt.
+Qed.
