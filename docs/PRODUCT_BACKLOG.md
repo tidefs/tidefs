@@ -12301,12 +12301,40 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), native VFS exact hash CPU reduction.**
-Stage the tested zero-chunk shortcut only in the existing native VFS edit
-path, with its Coq model and equivalence test. Recheck the packaged
-consumer against the old module and OpenZFS, with cold exact recovery and
-the post-publication fault before landing. Do not treat this bottleneck
-fix as parity or qualify additional native file functionality with it.
+### M3/M7: use the exact zero-chunk shortcut in native VFS edits
+
+The existing native VFS file edit now substitutes a chaining value only
+when a complete 1 KiB chunk compares equal to zero at the same fixed
+BLAKE3 counter. The scalar fallback, other callers, format, media reads,
+descriptor ordering and fencing are unchanged. `ZeroChunkDigest.v` checks
+the substitution and ordered tree composition; the Rust test compares
+against the original scalar implementation for every single-byte mutation
+position, all 16 chunk combinations and partial sector sizes.
+
+Exact test source `tidefs/tidefs@c4d5c1a81`: mixed overwrites including
+final drain rose from 0.8699 to 0.9337 MiB/s (+7.3%) with 3.24% and 3.15%
+spread. Write p95 fell from 1.6963 to 1.5738 ms, with 2.14% and 4.14%
+spread. Both arms issued 10,824 sectors and 450 flushes through drain.
+OpenZFS reached 1.6531 MiB/s and 0.7699 ms p95; throughput spread was
+6.07%, above the 5% noise cap. Even the slowest OpenZFS run exceeded the
+fastest TideFS run. All 15 cold recoveries returned exact bytes and
+lengths. This is a bottleneck fix, not a qualification for richer native
+functionality or a pass of the native VFS gate.
+
+The packaged CLI and Nix VFS module booted with the packaged kernel and
+passed FUSE-to-native-to-FUSE recovery before backup descriptor write:
+exact staged frames, expected generation 99, and selected bytes and hard
+link recovered. Separate diagnostic modules both fenced the live writer
+and refused generation 33 after a cold reopen following a body corruption
+after primary sync. The first exact-source fault run had its syscall
+marker interrupted by a kernel message; only the separately captured
+rerun counts. The measurement used 7.0.0-44-generic; the installed
+handoff used the 7.0.0 Nix kernel. Neither is a physical power cut.
+
+Measurement pack `native-vfs-zero-integrate.t4sxxQ`, manifest SHA-256
+`a19c9c61326babde4b1e7dd32b82fa2668c86986436f11ae4e2a6b1b00be6488`.
+Fault and packaged handoff pack `native-vfs-zero-gate.T1CI5A`, manifest
+SHA-256 `4de2777a916fa262c48e98a8c6c1bda9996bf90e10c14b76242d98e0fa377d4a`.
 
 ### M3/M7: mixed native VFS overwrites and post-publication corruption
 
