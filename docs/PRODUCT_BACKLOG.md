@@ -23121,6 +23121,24 @@ Handoff `leaf-checksum-20261211/linux-leaf-checksum.tar.gz`, SHA-256
 final mounted evidence SHA-256
 `631a6a6e25dbb9d6b9a2376f96f0dc2271428fe9652d98f1165842b50007a177`.
 
+**Not shipped — use the post-barrier read to verify the batch tail.**
+The private `5e1a520f8`-based trial drops a separate terminator read only
+for a contiguous direct-member batch that needs no selector repair or
+transition. The same positioned read after the member barrier checks the
+zero terminator and the exact records. Payload, receipt and record integrity
+checks remain in place. The trial does not change the disk format.
+
+Three rotating 104 MiB Strict FUSE runs measured median first-copy times of
+0.519 s unchanged, 0.512 s with the trial, and 0.281 s on OpenZFS 2.4.1.
+Refill medians were 0.932, 0.923 and 1.591 s. Strict and one Writeback trial
+recovered exact data and metadata after owner loss and read-only reopen;
+OpenZFS used clean export and read-only import. The small timing difference
+does not justify changing the barrier path. Power loss and the near-full
+six-copy row were not tested. `linux-contiguous-batch-tail.tar.gz` in the
+December 11 raw-release handoff contains the candidate, runs and a Rocq
+model of the tail comparison, not of Rust or media durability (SHA-256
+`fcad21b5d14cb4801454f3b1f7892c669a0f6dc71fd2b80b36a6cacda982d1b8`).
+
 **Not shipped — compose raw record framing from one body hash.** A
 private candidate on `7631a9e8e` bound independently recomputed payload
 digests to the exact header and footer under a separate framing domain.
