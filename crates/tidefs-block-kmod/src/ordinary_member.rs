@@ -48,6 +48,8 @@ mod pool_keys_wire;
 #[allow(dead_code)]
 #[path = "../../tidefs-pool-runtime/src/pool_root_wire.rs"]
 mod pool_root_wire;
+#[path = "../../tidefs-pool-runtime/src/snapshot_root_wire.rs"]
+mod snapshot_root_wire;
 #[allow(dead_code)] // Native and userspace share the wire codec.
 #[path = "../../tidefs-local-object-store/src/store/raw_inventory_wire.rs"]
 mod raw_inventory_wire;

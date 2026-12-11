@@ -50,8 +50,7 @@ mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
 use volume_root_wire::PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN;
-const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
-const SNAPSHOT_ROOT_VERSION: u16 = 2;
+mod snapshot_root_wire;
 const CHECKSUM_LEN: usize = 32;
 const DEFAULT_VOLUME_BLOCK_SIZE: u32 = volume_root_wire::BLOCK;
 const VOLUME_CHUNK_SIZE: usize = volume_root_wire::CHUNK;
@@ -6453,61 +6452,32 @@ fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
 
 fn encode_snapshot_root(root: &SnapshotRoot) -> Vec<u8> {
     let source = root.source_reference;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(SNAPSHOT_ROOT_MAGIC);
-    bytes.extend_from_slice(&SNAPSHOT_ROOT_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&root.snapshot_generation.to_le_bytes());
-    bytes.extend_from_slice(source.dataset_id.as_bytes());
-    bytes.push(source.kind as u8);
-    bytes.extend_from_slice(&source.semantic_generation.to_le_bytes());
-    bytes.extend_from_slice(source.object_key.as_bytes());
-    bytes.extend_from_slice(&source.digest);
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
-    bytes
+    snapshot_root_wire::Snapshot {
+        generation: root.snapshot_generation,
+        source_id: *source.dataset_id.as_bytes(),
+        source_kind: source.kind as u8,
+        source_generation: source.semantic_generation,
+        source_key: *source.object_key.as_bytes(),
+        source_digest: source.digest,
+    }
+    .encode()
+    .to_vec()
 }
 
 fn decode_snapshot_root(bytes: &[u8]) -> Result<SnapshotRoot> {
-    const PAYLOAD_LEN: usize = 8 + 2 + 8 + 16 + 1 + 8 + 32 + 32;
-    if bytes.len() != PAYLOAD_LEN + CHECKSUM_LEN || &bytes[..8] != SNAPSHOT_ROOT_MAGIC {
-        return Err(PoolRuntimeError::InvalidSnapshot(
-            "bad snapshot-root header",
-        ));
-    }
-    if blake3::hash(&bytes[..PAYLOAD_LEN]).as_bytes() != &bytes[PAYLOAD_LEN..] {
-        return Err(PoolRuntimeError::InvalidSnapshot(
-            "snapshot-root checksum mismatch",
-        ));
-    }
-    let mut offset = 8;
-    if take_u16(bytes, &mut offset)? != SNAPSHOT_ROOT_VERSION {
-        return Err(PoolRuntimeError::InvalidSnapshot(
-            "unsupported snapshot-root version",
-        ));
-    }
-    let snapshot_generation = take_u64(bytes, &mut offset)?;
-    let dataset_id = DatasetId::from_bytes(take_array::<16>(bytes, &mut offset)?);
-    let kind = DatasetRootKind::decode(take_u8(bytes, &mut offset)?)?;
-    let semantic_generation = take_u64(bytes, &mut offset)?;
-    let object_key = ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?);
-    let digest = take_array::<32>(bytes, &mut offset)?;
-    if kind == DatasetRootKind::Snapshot {
-        return Err(PoolRuntimeError::InvalidSnapshot(
-            "snapshot source root cannot itself be a snapshot",
-        ));
-    }
+    let wire = snapshot_root_wire::Snapshot::decode(bytes)
+        .map_err(PoolRuntimeError::InvalidSnapshot)?;
     SnapshotRoot::new(
-        snapshot_generation,
+        wire.generation,
         DatasetRootRef {
-            dataset_id,
-            kind,
-            object_key,
-            digest,
-            semantic_generation,
+            dataset_id: DatasetId::from_bytes(wire.source_id),
+            kind: DatasetRootKind::decode(wire.source_kind)?,
+            object_key: ObjectKey::from_bytes32(wire.source_key),
+            digest: wire.source_digest,
+            semantic_generation: wire.source_generation,
         },
     )
 }
-
 
 fn volume_map_encoded_len(children: u64) -> u64 {
     volume_map_wire::map_len(children)
@@ -6560,10 +6530,6 @@ fn volume_map_child_ref(row: volume_map_wire::Reference) -> ImmutableObjectRef {
         object_key: ObjectKey::from_bytes32(row.key),
         digest: row.digest,
     }
-}
-
-fn take_u8(bytes: &[u8], offset: &mut usize) -> Result<u8> {
-    Ok(take_array::<1>(bytes, offset)?[0])
 }
 
 fn take_u16(bytes: &[u8], offset: &mut usize) -> Result<u16> {

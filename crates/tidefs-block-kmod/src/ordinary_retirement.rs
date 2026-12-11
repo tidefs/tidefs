@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Direct retirement for an exclusively held, single named volume. An
+//! Direct retirement on an exclusively held ordinary volume member. An
 //! inventory can drop a pair only when selected ancestry nominates it and
 //! both the live graph and its retained predecessor exclude it.
 use super::{
@@ -12,6 +12,7 @@ use super::{
     pool_root_wire::Root,
     raw_inventory_wire::{Kind, Row},
     record_wire::name_key,
+    snapshot_root_wire, volume_keys_wire as volume_keys,
     volume_map_wire::{self as map, Leaf, Node, Reference},
     volume_root_wire::{self as volume, Volume},
     Member,
@@ -24,6 +25,7 @@ use kernel::{
 // A fresh current volume and one ancestor per write. A damaged, mixed, or
 // too-large history is not a source of retirement authority.
 const BIRTH_LIMIT: usize = 4096;
+const ROOT_LIMIT: usize = 32;
 const KEY_LIMIT: usize = 32_768;
 const BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -143,6 +145,7 @@ impl Seen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Item {
     Root(u64),
+    Snapshot(u64),
     Map(u8),
     Leaf,
     Data(usize),
@@ -153,12 +156,12 @@ fn walk(
     src: &Rows<'_>,
     graph: &mut Seen,
     root: Reference,
-    generation: u64,
+    item: Item,
     protect: bool,
     frontier: u64,
 ) -> Result<bool> {
     let mut pending = KVVec::new();
-    pending.push((root, Item::Root(generation)), GFP_KERNEL)?;
+    pending.push((root, item), GFP_KERNEL)?;
     while let Some((r, item)) = pending.pop() {
         let versions = src.versions(r.key);
         // Missing historical branches may already have retired in a
@@ -187,6 +190,7 @@ fn walk(
         }
         let max = match item {
             Item::Root(_) => volume::LEN,
+            Item::Snapshot(_) => snapshot_root_wire::LEN,
             Item::Map(_) => map::map_len(256) as usize,
             Item::Leaf => map::leaf_len(u64::from(volume::LEAF_BLOCKS)) as usize,
             Item::Data(len) => {
@@ -219,6 +223,32 @@ fn walk(
                     )?;
                 }
             }
+            Item::Snapshot(generation) => {
+                let desc =
+                    snapshot_root_wire::Snapshot::decode(bytes.as_slice()).map_err(|_| dirty())?;
+                if desc.source_kind != 2
+                    || desc.generation != generation
+                    || volume_keys::semantic(
+                        &desc.source_id,
+                        2,
+                        desc.source_generation,
+                        &desc.source_digest,
+                        name_key,
+                    ) != desc.source_key
+                {
+                    return Ok(false);
+                }
+                pending.push(
+                    (
+                        Reference {
+                            key: desc.source_key,
+                            digest: desc.source_digest,
+                        },
+                        Item::Root(desc.source_generation),
+                    ),
+                    GFP_KERNEL,
+                )?;
+            }
             Item::Map(level) => {
                 let node = Node::decode(bytes.as_slice()).map_err(|_| dirty())?;
                 if node.level != level {
@@ -246,14 +276,17 @@ fn walk(
     Ok(true)
 }
 
-fn single_volume(root: &Root<'_>, id: [u8; 16]) -> bool {
+fn supported(root: &Root<'_>) -> bool {
     root.replica.is_none()
         && root.reclaim_cursors.is_empty()
         && root.reclaim_indexes.is_empty()
-        && root.dataset_count() == 1
-        && root
-            .dataset(0)
-            .is_some_and(|r| r.id == id && r.kind == 2 && r.reserved == 0)
+        && root.dataset_count() <= ROOT_LIMIT
+        && root.datasets().all(|r| {
+            matches!(r.kind, 2 | 3)
+                && r.reserved == 0
+                && r.generation != 0
+                && volume_keys::semantic(&r.id, r.kind, r.generation, &r.digest, name_key) == r.key
+        })
 }
 
 #[inline(never)]
@@ -300,8 +333,17 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64) -> Result<Opti
         if i == 0 && bytes.as_slice() != src.base.pool_root.as_slice() {
             return Ok(None);
         }
-        if single_volume(&root, src.base.reference.id) {
-            let r = root.dataset(0).ok_or_else(dirty)?;
+        if !supported(&root) {
+            return Ok(None);
+        }
+        // Unlike the native I/O target, the protection set is every typed
+        // root. A clone's immutable map may also be reached from a snapshot.
+        for r in root.datasets() {
+            let item = if r.kind == 2 {
+                Item::Root(r.generation)
+            } else {
+                Item::Snapshot(r.generation)
+            };
             if !walk(
                 src,
                 graph,
@@ -309,18 +351,12 @@ fn walk_ancestry(src: &Rows<'_>, graph: &mut Seen, selected: u64) -> Result<Opti
                     key: r.key,
                     digest: r.digest,
                 },
-                r.generation,
+                item,
                 i < 2,
                 row.sequence,
             )? {
                 return Ok(None);
             }
-        } else if root.dataset_count() != 0
-            || !root.reclaim_cursors.is_empty()
-            || !root.reclaim_indexes.is_empty()
-            || root.replica.is_some()
-        {
-            return Ok(None);
         }
         if i == 1 {
             retained_receipt = receipt.sequence;
@@ -360,7 +396,7 @@ pub(super) fn project(
     rows: &[Row],
 ) -> Result<Option<KVVec<Row>>> {
     let root = Root::decode(base.pool_root.as_slice()).map_err(|_| dirty())?;
-    if !single_volume(&root, base.reference.id) || protection_present(rows) {
+    if !supported(&root) || protection_present(rows) {
         return Ok(None);
     }
     let canonical = keys::canonical_root_key();

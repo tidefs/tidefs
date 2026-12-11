@@ -33612,22 +33612,39 @@ retry changed no member bytes; cold ublk checked both the current volume
 and the retained clone independently. Mounted ext4 journal recovery and
 the existing clean-checkpoint handoff checks passed too. Package manifest
 SHA-256: `742f9f0ea25da81b15041c2f38d4908e30c042741ac0b1d1ac061f7debe7757a`.
+The exact published `c43ec54e1` package repeated all these outcomes.
+Its verified package manifest SHA-256 is
+`dba7b9c0da98af9e44b2d0536d872523ca5e8c254fa3db03e841a66ff5019bd5`.
 The five closed Coq checks in `NativeNamedRetirement.v` verify the pair
 omission guards, not the kernel implementation or lower-media durability.
 Sustained native writes with snapshots, clones or mixed datasets, wide
 working sets, native performance parity and physical power-cut acceptance
 remain unqualified.
 
-**Taken — session b851, M3 native checkpoint with a retained volume snapshot and clone.**
-On a 64 MiB ordinary raw member, keep a captured volume and its clone
-independently readable while the native owner rewrites one live block
-past the retaining checkpoint's 5,935-write limit. Walk the selected and
-immediate predecessor volume roots, including the typed snapshot source
-and its shared clone data, before retiring any pair. Keep unsupported
-root kinds and pending reclaim state on the retaining path. Verify all
-live and retained bytes after a VM cut, and keep both selector fault arms.
-Scope: native checkpoint protection, the shared snapshot-root wire codec
-and the same-member native/ublk fixture; no userspace checkpoint policy.
+**M3 native checkpoint with a retained volume snapshot and clone.**
+The native writer now scans an ordinary singleton's typed volume and
+snapshot roots. Pool and native share the snapshot descriptor codec.
+A retained snapshot marks its captured source graph, and a clone marks
+its graph even when it shares immutable objects with the snapshot.
+The current and immediate predecessor graphs both protect their reachable
+records. Unsupported graph kinds and pending reclaim state retain records.
+
+The offline package at `e612bb19e` completed 12,288 synced overwrites on
+one 64 MiB member with both a snapshot and a clone. Both span selectors
+reached generation 8. After QEMU SIGKILL, cold native reads matched the
+live volume, and ublk read all 2,048 blocks of each of the live volume,
+original clone, and a fresh clone made from the retained snapshot. For
+each injected span-selector write failure, the native path fenced after
+868 acknowledgments; all three views were exact again after the VM cut.
+A mixed catalog containing a filesystem took the retaining path: retries
+at 5,934 acknowledgments returned `ENOSPC` without changing member bytes,
+and the current volume and retained clone reopened exactly. The mounted
+ext4 and singleton handoff regressions passed. Verified package manifest:
+`405621f190d957668a6ebb17f063331b1610a67fbb029f579d6999b7fc7c60c8`.
+`NativeRetainedVolumeRoots.v` checks conditional reachability protection
+for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
+kernel refinement. Sustained native writes in a mixed catalog, wide
+working sets, native performance parity and physical cuts remain open.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

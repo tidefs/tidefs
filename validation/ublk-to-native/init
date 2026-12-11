@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -155,6 +155,16 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         target=ordinary/retained
         ublk_check ordinary-verify
         echo M3B:ordinary-retained-clone-exact
+        exit 0;;
+    ordinary-native-retained-reopen)
+        ublk_check ordinary_full_recover
+        target=ordinary/retained
+        ublk_check ordinary-verify
+        echo M3B:ordinary-retained-clone-exact
+        tidefsctl snapshot clone create ordinary/captured ordinary/volume@retained --devices /dev/vda
+        target=ordinary/captured
+        ublk_check ordinary-verify
+        echo M3B:ordinary-retained-snapshot-exact
         exit 0;;
     ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
     ordinary-ext4-cut)
@@ -253,13 +263,17 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
     tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
     ublk_check ordinary-seed ordinary-verify
-    if [ "$mode" = ordinary-native-space-cut ]; then
+    if [ "$mode" = ordinary-native-space-cut ] || [ "$mode" = ordinary-native-retained-cut ] || [ "$mode" = ordinary-native-retained-seed ]; then
         tidefsctl snapshot create "$target@retained" --devices /dev/vda
         tidefsctl snapshot clone create ordinary/retained "$target@retained" --devices /dev/vda
         echo M3B:ordinary-snapshot-and-clone-created
     fi
+    if [ "$mode" = ordinary-native-space-cut ]; then
+        tidefsctl filesystem create ordinary/fs --no-mount --devices /dev/vda
+        echo M3B:ordinary-unscanned-filesystem-created
+    fi
     echo M3B:ordinary-write-predecessor-exported
-    if [ "$mode" = ordinary-native-write-error-seed ]; then exit 0; fi
+    if [ "$mode" = ordinary-native-write-error-seed ] || [ "$mode" = ordinary-native-retained-seed ]; then exit 0; fi
     if [ -n "$ordinary_write_refusal" ]; then
         before=$($bb sha256sum /dev/vda)
         nativemode=
@@ -303,7 +317,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         echo M3B:ordinary-native-write-refused-read-only
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
-        if [ "$mode" = ordinary-native-reuse-cut ]; then
+        if [ "$mode" = ordinary-native-reuse-cut ] || [ "$mode" = ordinary-native-retained-cut ]; then
             indexed-cost ordinary-reuse /dev/tidefs
             indexed-cost ordinary-verify-full /dev/tidefs 12288
             echo M3B:ordinary-reuse-live-exact
