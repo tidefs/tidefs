@@ -4061,6 +4061,15 @@ impl Device {
         matches!(self, Self::Single(device) if device.status.state == DeviceState::Online)
     }
 
+    pub(crate) fn verify_raw_witness_prepare(&self, sequence: u64, root: &[u8], receipt: &[u8]) -> Result<()> {
+        let Self::Single(device) = self else {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw witness prepare requires a direct member",
+            });
+        };
+        device.read_accounting.observe(device.store.verify_raw_witness_prepare(sequence, root, receipt))
+    }
+
     pub(crate) fn single_raw_receipt_store(&self) -> Option<&LocalObjectStore> {
         match self {
             Self::Single(device) if device.store.supports_raw_retirement() => Some(&device.store),
