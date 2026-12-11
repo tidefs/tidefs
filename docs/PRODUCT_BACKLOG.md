@@ -29770,13 +29770,26 @@ green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
 Fixed redo fault runner log SHA-256
 `a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
-**Taken — snajpagent, native replayable intent flush.** On the original
-native block descriptor, flush after two acknowledged writes must verify
-both copies of the held intent prefix and fence if either copy is damaged.
-Keep the current flush barrier, explicit checkpoint policy and layout.
-Check damaged primary, damaged backup and healthy controls through a VM
-cut, fresh ublk replay and native handoff. This does not cover ordinary
-named ublk performance, retained redo roots or pack placement.
+**Native replayable block flush verifies the held intent prefix.** The
+unmodified module acknowledged `fsync` after damage to the first of two
+acknowledged intents. The fixed module checks both complete copies before
+the existing lower barrier. Damage to either copy returns `EIO` and
+fences the attachment without writing the member. A healthy flush does
+not fold intents or change the selected root. `IntentWindow` checks this
+ordering under the exclusive writer and exact media observation assumptions.
+
+On Linux `7.0.0-44-generic`, `9be755fef02f` passed all three
+[flush cuts](../validation/pack-power/README.md) on the original direct
+descriptor, including the healthy control. Fresh guests refused native
+admission until ublk recovered both writes, verified all 512 KiB, synced
+another write, and handed back to native read-only access. The same build
+also passed the six native read, append and rotation cuts. Console
+manifest SHA-256 `b389d5eb41c970140bc4e55c0a5a6a4531b37e26659a7b74ea7f819139e8459d`.
+All three flush cuts passed again on the integrated `b6fdd3c60416`
+build. Console manifest SHA-256
+`0b7ff37e767149fe45e7e62d0372a8a84758a6302fa81b407ead13672ba9b4f7`.
+The native profile is snapshot-free. No format, checkpoint or ordinary
+named ublk policy changed, and this does not establish parity.
 
 **Replayable ublk final flush verifies both retained redo backups.**
 The Linux control (`d6f6bb90b496`) reported a successful final flush and
