@@ -11624,6 +11624,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, one protected batch for a signed rebake chunk and layout.**
+Use the Pool's dependent encoder to bind the exact leaf receipt before
+staging. Compare the signed singleton fixture's barriers and refusal
+cases. Do not change mounted dispatch or root selection.
+
 **The signed rebake fixture copies the source outside the Pool owner.**
 A bounded worker reads and encodes the exact source. Before staging, the
 owner checks the capture and all observed record births. On Linux, a
