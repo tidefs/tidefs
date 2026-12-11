@@ -1198,6 +1198,28 @@ alone did not let the 4 KiB writer finish. This pair does not establish a
 general capacity gain. Keep the existing format and test an update that
 publishes only the changed file-mapping range and its path to the root.
 
+#### Grouping allocation records by file offset did not fix the spend
+
+On `5e1a520f8`, a trial grouped allocation records by their starting offset
+in 128 KiB spans, with at most 32 rows per page. It did not change data
+frames or Pool placement. Starting from byte-identical copies of a 96 MiB
+member with the 64 MiB sibling and 16 MiB grant already synced, each 4 KiB
+direct write was followed by `fsync`:
+
+| Allocation layout | Bytes synced | Bytes still reserved at `ENOSPC` |
+| --- | ---: | ---: |
+| Unchanged | 12,460,032 | 4,317,184 |
+| Logical allocation pages | 11,784,192 | 4,993,024 |
+
+Both read-only mounts after owner `SIGKILL` verified the exact prefix, zero
+tail, outstanding reservation and entire sibling. The trial pages were
+present in the stopped member. On a freshly created member the trial also
+stopped early with 4 KiB writes, while 1 MiB writes spent the full grant.
+This pair is not a general performance comparison. Keep the existing
+allocation format. A 4 KiB change still replaces a data frame of up to
+128 KiB; the next comparison must change that payload cost as well as
+bound the mapping update, without losing the unchanged frame slices.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
