@@ -58,12 +58,9 @@ is median throughput and median file p95.
 | 2 | OpenZFS | 448.39 | 0.84 ms |
 
 **Keep the runtime private.** This removes duplicate work without
-closing the performance gap. The next verification trial should run the
-whole raw-frame and receipt verifier on a bounded host read worker, keep
-final file-view authority in the owner, and repeat the corruption and
-custody tests. Treat the production trailer's distinct digest domains as
-required; changing them would be an on-media redesign rather than a
-redundant-pass elimination.
+closing the performance gap. A [follow-up trial](HOSTED-WORKER-READ.md)
+moved raw frame and receipt verification to the shared worker without
+moving final file-view authority.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

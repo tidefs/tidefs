@@ -9147,7 +9147,10 @@ removed those retries in the traced workload without disabling the
 service, but did not prove positive retirement under a pin or beat native
 TideFS. A separate [in-place verifier trial](../validation/performance/hosted-singleton/HOSTED-READ-IN-PLACE.md)
 removed a duplicate checksum pass and refused corrupt worker results, but
-remained slower than native. Keep both candidates private.
+remained slower than native. [Worker-side verification](../validation/performance/hosted-singleton/HOSTED-WORKER-READ.md)
+removed most of the dispatcher verification time without moving final
+reply authority. It also remained slower than native, so none of these
+runtime variants was promoted.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
