@@ -5648,13 +5648,27 @@ and 32,768-file oracles matched twice after immediate owner kill and again
 after clean export and reopen on both QA builds. These are measurements,
 not product speedups.
 
-**Taken — session eight, share raw record digest setup.** Measure and
-remove duplicate BLAKE3 initialization and common prefix work from the
-production record integrity trailer in the local object Store. Keep the
-current digests, format, exact readback, typed refusals and barriers. Use
-the installed default FUSE Linux source prefix and immediate owner-loss
-oracle. This does not claim changes to placement receipts, reclaim
-selection, or raw append ordering.
+**Reuse the raw-record digest setup without changing stored bytes.** The
+Store derives the existing Put and Delete/Retire domain states once, then
+forks an exact per-record prefix before hashing the payload and full
+record independently. Both digests, framing, barriers, and typed errors
+are unchanged. The [prefix model](../proofs/local-root/SharedRawRecordDigestPrefix.v)
+proves equality of the modeled transcripts and refusal result. A separate
+one-shot Rust test compares both actual digests across record kinds and
+block boundaries and checks the record-digest refusal.
+
+An isolated release comparison of the two digest functions used 10.3%
+fewer retired instructions at 385 bytes and 5.3% fewer at 1 KiB. At 4 KiB
+and 32 KiB the reductions were 1.7% and 0.3%. These are function-level
+instruction counts, not measured filesystem throughput. All six default
+FUSE trials recovered the first 1,024 Linux 7.0 files after file and
+directory sync and immediate owner loss. Both passes verified all 1,064
+paths, attributes, 6,195,882 bytes, and the symlink target. Median time
+through the last sync was 41.99 s on `tidefs/tidefs@797fd6b0` and 39.09 s
+on the candidate, but run ranges overlapped and one pair reversed. The
+full-archive gate stays closed. Mounted and instruction log SHA-256:
+`b300f61d130b4938a2c484384fdd93512726c72715ec1ab5e05d58e71fad22ce` and
+`98cf0b3078d2032e82d8f0f52cc19add537a4e2deb36c66b3433fd7db9936b61`.
 
 **Taken — session eight, reuse validation of exact reread singleton receipt
 bytes.** In the strict current-read path of the ordinary one-member raw

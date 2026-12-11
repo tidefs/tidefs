@@ -250,6 +250,72 @@ fn put_reopen_gets_bytes() {
 }
 
 #[test]
+fn raw_digest_prefix_matches_the_independent_wire_transcripts() {
+    use crate::store::{build_integrity_trailer_v2, encode_footer, encode_header, RecordHeader};
+
+    for (kind, domain) in [
+        (RecordKind::Put, "tidefs.put_record.v1"),
+        (RecordKind::Delete, "tidefs.delete_record.v1"),
+        (RecordKind::Retire, "tidefs.delete_record.v1"),
+    ] {
+        for size in [0, 1, 5, 6, 63, 64, 65, 967, 968, 969, 4096, 32768] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let record = RecordHeader {
+                format_version: RECORD_FORMAT_VERSION,
+                raw_window_epoch: 17,
+                raw_receipt_parent: None,
+                raw_receipt_prepared: false,
+                kind,
+                sequence: 42,
+                key: ObjectKey::from_name("raw digest prefix fixture"),
+                payload_len: payload.len() as u64,
+                payload_checksum: checksum64(&payload),
+                compression_algorithm: 0,
+            };
+            let mut header = [0; RECORD_HEADER_LEN];
+            encode_header(&mut header, record);
+            let footer = encode_footer(record);
+
+            // Use one-shot derivation over separately assembled wire bytes,
+            // not the production streaming hasher or its cloned prefixes.
+            let mut prefix = Vec::new();
+            prefix.extend_from_slice(&record.format_version.to_le_bytes());
+            prefix.extend_from_slice(&record.kind.as_u16().to_le_bytes());
+            prefix.extend_from_slice(&record.sequence.to_le_bytes());
+            prefix.extend_from_slice(&record.payload_len.to_le_bytes());
+            prefix.extend_from_slice(&record.payload_checksum.get().to_le_bytes());
+            prefix.extend_from_slice(&record.key.as_bytes32());
+            let mut payload_input = prefix.clone();
+            payload_input.extend_from_slice(&payload);
+            let payload_digest = blake3::derive_key(domain, &payload_input);
+            let mut record_input = prefix;
+            record_input.extend_from_slice(&payload_digest);
+            record_input.extend_from_slice(&(header.len() as u64).to_le_bytes());
+            record_input.extend_from_slice(&header);
+            record_input.extend_from_slice(&payload);
+            record_input.extend_from_slice(&(footer.len() as u64).to_le_bytes());
+            record_input.extend_from_slice(&footer);
+            let record_digest = blake3::derive_key(domain, &record_input);
+            let trailer = build_integrity_trailer_v2(record, &header, &payload, &footer);
+            assert_eq!(trailer.payload_digest.as_bytes32(), payload_digest);
+            assert_eq!(trailer.record_digest.as_bytes32(), record_digest);
+
+            let mut changed = footer;
+            changed[0] ^= 0x80;
+            assert!(matches!(
+                verify_integrity_trailer_v2(&trailer, record, &header, &payload, &changed, 19, 57),
+                Err(StoreError::ProductionIntegrityMismatch {
+                    segment_id: 19,
+                    offset: 105,
+                    field: "record digest",
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[test]
 fn new_records_use_v3_production_integrity_trailer() {
     let root = temp_root("v3-production-integrity-trailer");
     let key = ObjectKey::from_name("alpha");
