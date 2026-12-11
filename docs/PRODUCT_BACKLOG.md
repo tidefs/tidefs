@@ -11129,6 +11129,12 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — session four, filesystem chunk framing:** remove the temporary
+plaintext copy before encoding a filesystem data chunk. Preserve the exact
+wire bytes, compression choices, and refusal behavior; verify the installed
+mirrored FUSE copy and sync path. This does not change the Store framing
+digest, deduplication, reclaim, or any publication barrier.
+
 The default install from `tidefs/tidefs@cfa6b9f0` completed the pinned
 `generic/001` row, its independent copy witness, and clean export. On two
 1 GiB loop members, the loss-free trace joined all 1,807 successful FUSE
