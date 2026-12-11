@@ -757,10 +757,12 @@ startup-queue-refused)
         cat /retry.log
         [ "$rc" = 1 ]
         $bb grep -F 'requested 8 queues of depth 8, kernel granted 2 queues of depth 8; refusing to start' /retry.log
-        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        [ ! -e /dev/ublkb0 ]
+        [ ! -e /dev/ublkc0 ]
     }
     refuse_kernel_shape tidefsctl block attach "$volume" --devices /dev/vda
-    [ ! -e "$claim" ] && [ ! -e "$1/ublk-disk" ]
+    [ ! -e "$claim" ]
+    [ ! -e "$1/ublk-disk" ]
     tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
     echo M2:ublk-standalone-kernel-shape-released
 
