@@ -13480,6 +13480,11 @@ retention when all cells were occupied. Both returned exact bytes and
 committed their grant returns. This reduces startup lock calls in the tested
 layout, not the worst-case scan bound or read latency.
 
+**Taken — Pool cache delivery:** validate simultaneous per-dataset and
+aggregate limits on a shared ext4 auxiliary pack tier through live ublk.
+Check actual kernel charges and retain the existing fallback and retirement
+contract. No runtime policy change.
+
 **Verified — managed ublk respects the host peer RAM slot ceiling.** In the
 [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-host-peer-ram-slot-ceiling),
 the reader took cell 320 when the first 319 were held by kernel range
