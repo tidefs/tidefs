@@ -18267,9 +18267,13 @@ request without lowering median backend time. The probes reduced
 throughput by 5–24%; use the split to locate more work, not to qualify
 latency or a new cache tier. No runtime change.
 
-**Taken — Pool cache delivery:** compare exact serial canonical ublk reads
-with the client and carrier sharing or using separate guest CPUs. Keep a
-default-affinity control; do not change the runtime or named Pool path.
+The [untraced canonical ublk placement comparison](../validation/auxiliary-pack-zvol/README.md#compare-client-and-carrier-placement-without-tracing)
+completed 1,179,648 exact reads across two guest vCPU pairs. Sharing a
+vCPU raised throughput in 47 of 48 matched batches and lowered p95 in
+all 48; splitting across two pinned vCPUs did not reproduce the gain.
+This isolates a placement effect in one serial guest workload, not its
+mechanism, concurrency behavior, or parity with OpenZFS. No runtime or
+pinning policy changed.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
