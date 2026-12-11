@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
     sustained-*) exit 2;;
@@ -71,6 +71,10 @@ if [ "$mode" = refuse ]; then
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
 case "$mode" in pressure-fill|pressure-resize|pressure-hold-*) pressure_seed=yes;; *) pressure_seed=no;; esac
+if [ "$mode" = grant-seed ]; then
+    tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
+    tidefsctl volume create "$pool/v" --size 117440512 --devices "$@"
+fi
 if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = root-close-clean ] || [ "$mode" = root-close-fail ] || [ "$mode" = underwidth-clean ] || [ "$mode" = underwidth-fault ] || [ "$mode" = clean-ublk-clean ] || [ "$mode" = clean-ublk-fault ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
@@ -148,6 +152,25 @@ detach() {
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
     done
 }
+case "$mode" in grant-seed|grant-resume|grant-final)
+    mount_owner "$@"; attach
+    if [ "$mode" = grant-seed ]; then
+        tidefsctl fs mk "$pool/child"
+        blocks=0
+    else
+        blocks=$($bb sed -n 's/.* tidefs_grant_blocks=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+        balance=0; [ "$mode" != grant-resume ] || balance=4194304
+        for ds in "$pool" "$pool/child"; do
+            tidefsctl fs get "$ds" space.reserved --json >/property
+            $bb grep -Eq "\"value\" *: *$balance([,}[:space:]]|$)" /property || { $bb cat /property; exit 1; }
+        done
+        echo "M2:grant-balance $balance"
+    fi
+    for path in /mnt /mnt/child; do $bb grep -q " $path .* - fuse" /proc/self/mountinfo; done
+    m2-consumer "${mode#grant-}" "$blocks"
+    [ "$mode" = grant-final ]; detach; tidefsctl pool export "$pool"; wait "$owner"
+    exit 0;;
+esac
 if [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ]; then
     uuid=$($bb sed -n 's/^  pool_guid=//p' /layout.log | $bb tr -d -)
     runtime=/run/tidefs/pools/$uuid

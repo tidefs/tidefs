@@ -43,7 +43,7 @@ def elf_runtime_paths(cli):
 
 
 def mixed_guest(opts):
-    return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
+    return (opts.mixed_mirror or opts.mirror_grant_cut or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
             or opts.joined_root_close or opts.underwidth_root_close
@@ -80,7 +80,7 @@ def stage(opts, dst):
         elif mixed_guest(opts):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
-            if not (opts.mixed_mirror or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
+            if not (opts.mixed_mirror or opts.mirror_grant_cut or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
                     or opts.underwidth_root_close):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
@@ -143,6 +143,9 @@ def stage(opts, dst):
             (out / name).chmod(0o755)
         (out / 'bin/sh').symlink_to('busybox')
         source = 'mixed-consumer.c' if mixed_guest(opts) else 'consumer.c'
+        if opts.mirror_grant_cut:
+            source = 'mirror-grants.c'
+            injector = None
         run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
@@ -196,7 +199,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
             seconds = 220
         if mode.startswith('mixed-release-'):
             seconds = 90
-        if mode.startswith("mixed-sustained-write:"):
+        if mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
             seconds = 1200
         deadline = time.monotonic() + seconds
         pending = b''
@@ -1183,6 +1186,8 @@ def main():
                        help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
+    modes.add_argument('--mirror-grant-cut', action='store_true',
+                       help='recover and spend partly written mirrored file grants after guest loss')
     modes.add_argument('--mixed-mirror', action='store_true',
                        help='cut a two-member ordinary Pool after file and named-volume sync')
     modes.add_argument('--ordinary-native-checkpoint', type=lambda path: Path(path).resolve(),
@@ -1401,6 +1406,22 @@ def main():
                 if isinstance(path, Path):
                     with path.open('rb') as f:
                         print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+        return
+    if opts.mirror_grant_cut:
+        a, b = (dst / name for name in ('mirror-a.raw', 'mirror-b.raw'))
+        for disk in (a, b):
+            with disk.open('xb') as image:
+                image.truncate(96 << 20)
+        seen = boot(opts, 'mixed-grant-seed:file-first', a, members=(b,),
+                    cut_when=('M2:grant-files-synced 4194304',), expect=('M2:grant-volume-synced ',))
+        blocks = int(next(line.split()[-1] for line in seen if line.startswith('M2:grant-volume-synced ')))
+        if not 0 < blocks < 112:
+            raise RuntimeError(f'invalid acknowledged volume prefix: {blocks}')
+        for mode, spent in [('resume', 4194304), ('final', 8388608)]:
+            boot(opts, f'mixed-grant-{mode}:file-first', a, members=(b,),
+                 extra_cmdline=f'tidefs_grant_blocks={blocks}',
+                 expect=(f'M2:grant-balance {8388608 - spent}', f'M2:grant-recovered {spent} {blocks}'),
+                 cut_when=('M2:grant-files-synced 8388608',) if mode == 'resume' else ())
         return
     if opts.mixed_release_reuse:
         mixed_release_reuse(opts)
