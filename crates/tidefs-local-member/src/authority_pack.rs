@@ -134,7 +134,7 @@ impl AuthorityPack {
         count: u8,
         header: &[u8; FRAME_BYTES],
         frames: &[(FrameRef, [u8; FRAME_BYTES])],
-    ) -> Result<Option<usize>, Error> {
+    ) -> Result<(Option<usize>, bool), Error> {
         let mut obstructed = false;
         for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.published.is_none()) {
             let owned = slot.staged.is_some();
@@ -150,16 +150,11 @@ impl AuthorityPack {
                 }
             };
             if include!("authority_stage_candidate.in") {
-                return Ok(Some(i));
+                return Ok((Some(i), false));
             }
             obstructed = true;
         }
-        // Do not turn a name conflict into authority to retire an otherwise
-        // published pack. Only continue through genuinely vacant slots.
-        if obstructed {
-            return Err(Error::InvalidPack);
-        }
-        Ok(None)
+        Ok((None, obstructed))
     }
     fn inspect_pages(inode: &File, id: MemberIdentity, slots: u8) -> Result<Vec<[u8; 32]>, Error> {
         let m = inode.metadata()?;
@@ -254,19 +249,24 @@ impl AuthorityPack {
             crate::pack_header::encode(self.id.pool, self.id.member, frames)
         }).transpose()?;
         #[cfg(target_os = "linux")]
-        let vacant = match header.as_ref() {
+        let (vacant, obstructed) = match header.as_ref() {
             Some(header) => self.vacant_slot(&slots, count, header, frames)?,
-            None => None,
+            None => (None, false),
         };
         #[cfg(not(target_os = "linux"))]
-        let vacant = slots.iter().position(|s| s.published.is_none());
+        let (vacant, obstructed) = (slots.iter().position(|s| s.published.is_none()), false);
+        // A mismatched stage does not grant custody of either slot. Consider
+        // an already eligible recycle; preserve refusal if none is available.
         let chosen = matching.or(vacant).or_else(|| {
             slots.iter().enumerate().position(|(i, s)| {
-                recycle && unmarked(marks, i as u8)
-                    && s.published.as_ref().is_some_and(|e| e.may_retire)
+                let clear = unmarked(marks, i as u8);
+                let may_retire = s.published.as_ref().is_some_and(|e| e.may_retire);
+                include!("authority_recycle_candidate.in")
             })
         });
-        let Some(i) = chosen else { return Ok(None) };
+        let Some(i) = chosen else {
+            return if obstructed { Err(Error::InvalidPack) } else { Ok(None) };
+        };
         let ordinal = i as u8;
         let name = name(count, ordinal);
         let unmarked = unmarked(marks, ordinal);

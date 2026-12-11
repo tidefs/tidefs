@@ -37,6 +37,7 @@ check external_read crates/tidefs-local-member/src/external_read.in
 check pack_takeover crates/tidefs-local-member/src/pack_takeover.in
 check authority_publish crates/tidefs-local-member/src/authority_publish.in
 check authority_stage_candidate crates/tidefs-local-member/src/authority_stage_candidate.in
+check authority_recycle_candidate crates/tidefs-local-member/src/authority_recycle_candidate.in
 check authority_stage_obsolete crates/tidefs-local-member/src/authority_stage_obsolete.in
 check authority_unlink crates/tidefs-local-member/src/authority_unlink.in
 check pack_prepare_order crates/tidefs-local-member/src/pack_prepare_order.in

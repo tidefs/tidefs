@@ -217,6 +217,36 @@ Proof. destruct meta, header, body; cbn; intuition congruence. Qed.
 Theorem matching_inherited_stage_is_eligible : stage_candidate false false true = true.
 Proof. reflexivity. Qed.
 
+(* A mismatched stage contributes no vacant candidate. Only an explicit
+   recycle of a session-owned, unmarked entry can proceed past it. Exact
+   identity and durable retirement remain separate, mandatory checks. *)
+Definition recycle_candidate recycle unmarked may_retire := recycle && unmarked && may_retire.
+Redirect "authority_recycle_candidate" Eval vm_compute in ("recycle && clear && may_retire"%string).
+Definition choose_slot {A} (matching vacant recycled : option A) :=
+  match matching with Some _ => matching | None =>
+    match vacant with Some _ => vacant | None => recycled end
+  end.
+
+Theorem obstructed_stage_does_not_hide_recyclable_slot A (blocked slot : A) meta header :
+  let vacant := if stage_candidate false false (stage_matches meta header false)
+                then Some blocked else None in
+  let recycled := if recycle_candidate true true true then Some slot else None in
+  choose_slot None vacant recycled = Some slot.
+Proof. destruct meta, header; reflexivity. Qed.
+
+Theorem recycle_candidate_requires_all recycle unmarked may_retire :
+  recycle_candidate recycle unmarked may_retire = true ->
+  recycle = true /\ unmarked = true /\ may_retire = true.
+Proof. unfold recycle_candidate; rewrite !andb_true_iff; intuition. Qed.
+
+Theorem reuse_prefers_matching_then_vacant A (slot : A) vacant recycled :
+  choose_slot (Some slot) vacant recycled = Some slot /\
+  choose_slot None (Some slot) recycled = Some slot.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions obstructed_stage_does_not_hide_recyclable_slot.
+Print Assumptions recycle_candidate_requires_all.
+
 (* A stage is not a placement. Failed promotion or preparation retains
    cleanup custody only for an inode created by
    this writer. The stage and final names are
