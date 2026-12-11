@@ -21959,6 +21959,14 @@ explicit demand, not Rust or I/O. Patches, proof and Linux logs:
 `~/tidefs-session-handoffs/raw-replay-turnover-20261211/linux-replay-turnover.tar.gz`
 (SHA-256 `8c0f128d5d9625895bf0ead96f34682bceed68bd5d29c4834cbbab606eea0760`).
 
+**Taken — session three, preserve reusable body placements during raw
+replay turnover.** Within the raw Store planner, quote a bounded successor
+and its staged inventory against the surviving full body frames and a
+separate following staging opportunity. Compare the candidate and a
+negative control on the ordinary near-full Linux FUSE copy; preserve the
+reserve and existing installer. Session five retains mounted admission,
+retry and actual pending publication construction.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
