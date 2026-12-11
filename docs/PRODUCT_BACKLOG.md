@@ -13624,18 +13624,22 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, file reservations under mirrored volume pressure.**
-On a healthy two-member replica pool, reserve a file in the parent and child,
-fill a named ublk volume to refusal, then spend both reservations in small
-synced writes. Check both file balances and all three datasets after owner
-loss. This covers the mounted FUSE/ublk path, not missing-member repair.
+**Spending parent and child file reservations on a healthy mirror.** On two
+96 MiB members, a sibling ublk volume used to sync 71 MiB before refusal.
+Each file then hit `ENOSPC` after just 724,992 bytes of its 8 MiB reservation
+(`81a196945`). Leaving space for a bounded copy on both members was not
+sufficient: retained records could still leave no room for the next checkpoint.
 
-On `1cdd62860` with two 96 MiB members, the sibling volume synced 71 MiB.
-Each file then synced only 724,992 bytes of its 8 MiB reservation before
-`ENOSPC`. Killing the owner and importing both members recovered both file
-prefixes, the unspent balances, every acknowledged volume block and zeros at
-the refused block. Run `parent_and_child_grants_survive_a_mirrored_volume_fill`
-in `local_operator_lifecycle` to reproduce the unpaid reservations.
+The volume now leaves conversion space on both members, and a synced file
+with a remaining reservation gives the existing reclaim worker a turn. A
+physical move on one member is not credit on its peer. In the mounted
+`parent_and_child_grants_survive_a_mirrored_volume_fill` test the volume
+synced 63 MiB. Both files then wrote and synced all 8 MiB in alternating
+4 and 8 KiB writes. Killing the owner with all three writers open and
+reimporting recovered both files, zero remaining reservations, every synced
+volume block and zeros at the refused block. The single-member control also
+passed. This covers owner loss with both replicas present, not degraded
+writes, physical power loss or a throughput target.
 
 **Spending two file reservations after a sibling volume fills a singleton.**
 On a 96 MiB raw member, the mounted parent and child each reserved and
