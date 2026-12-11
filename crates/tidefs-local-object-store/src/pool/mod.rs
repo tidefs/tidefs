@@ -24834,6 +24834,63 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_file_queue_finishes_only_after_both_inventory_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        for member in &config.devices {
+            std::fs::OpenOptions::new().write(true).open(&member.path).unwrap()
+                .set_len(16 << 20).unwrap();
+        }
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let canonical = Pool::canonical_root_key();
+        let live = ObjectKey::from_name(b"retained snapshot object");
+        let guard = ObjectKey::from_name(b"file queue object with side effects");
+        let retired: Vec<_> = (0..9).map(|i| ObjectKey::from_name([i])).collect();
+        let mut candidates = retired.clone();
+        candidates.push(guard);
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        for key in &retired {
+            pool.put(IoClass::Data, *key, &vec![7; 1 << 20]).unwrap();
+        }
+        pool.put(IoClass::Data, live, b"live").unwrap();
+        pool.put(IoClass::Data, guard, b"needs separate handoff").unwrap();
+        pool.put(IoClass::Data, canonical, b"root").unwrap();
+        pool.sync_all().unwrap();
+        let source = pool.devices[1].store().raw_read_source().unwrap().unwrap();
+        let lease = source.pin_shared().unwrap();
+        let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
+            digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .unwrap();
+        assert!(bytes > 0);
+        assert!(acknowledged.is_empty());
+        for key in &retired {
+            assert!(pool.devices[0].store().location_of(*key).is_none());
+            assert!(pool.devices[1].store().location_of(*key).is_some());
+        }
+        drop(lease);
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
+            digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .unwrap();
+        assert!(bytes > 0);
+        assert_eq!(acknowledged.into_iter().collect::<BTreeSet<_>>(), retired.iter().copied().collect());
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        for key in retired {
+            assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+        }
+        assert_eq!(cold.get(IoClass::Data, live).unwrap().as_deref(), Some(&b"live"[..]));
+        assert_eq!(cold.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"needs separate handoff"[..]));
+    }
+
+    #[test]
     fn raw_mirror_canonical_recovery_accepts_pruned_lagging_grandparent() {
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
