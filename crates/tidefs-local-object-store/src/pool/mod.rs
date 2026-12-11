@@ -17206,7 +17206,7 @@ impl Pool {
                 // No installation has started. An incomplete read gives no
                 // evidence about fit or eligibility at this frontier.
                 if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
-                    self.devices[0].store_mut().refund_unread_raw_checkpoint_attempt(attempt);
+                    self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
                 }
                 Err(error)
             }

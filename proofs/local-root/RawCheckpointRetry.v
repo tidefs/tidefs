@@ -83,13 +83,16 @@ Print Assumptions exhausted_idle_read_budget_stops.
    nominated Pool omission or the exact predecessor ends before staging
    and proves neither no-fit nor mutation uncertainty. Restore the exact
    previous history at this frontier, including its initial absence.
+   A late reader pin also ends the attempt without evidence about placement.
    Other outcomes cannot erase an earlier terminal refusal. *)
 Inductive checkpoint_observation :=
-  IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource | OtherOutcome.
+  IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource
+  | LateReaderPin | OtherOutcome.
 
 Definition finish_attempt {A : Type} (previous marked : option A) observed :=
   match observed with
-  | IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource => previous
+  | IncompletePredecessor | IncompletePoolPlanningRead | IncompleteRelocationSource
+  | LateReaderPin => previous
   | OtherOutcome => marked
   end.
 
@@ -149,3 +152,16 @@ Proof. destruct read_error, remaining; reflexivity. Qed.
 Print Assumptions mounted_retry_preserves_cursor_and_spends_one.
 Print Assumptions mounted_retry_exhausted_does_not_restore_cursor.
 Print Assumptions mounted_retry_never_rewinds_after_fence.
+
+Theorem late_reader_retry_preserves_prior_no_fit request earlier :
+  finish_attempt (Some earlier) (Some (cons request earlier)) LateReaderPin =
+    @Some (list nat) earlier.
+Proof. reflexivity. Qed.
+
+Theorem unmarked_reader_collision_keeps_existing_history
+    (history : option (list nat)) :
+  finish_attempt history history LateReaderPin = history.
+Proof. reflexivity. Qed.
+
+Print Assumptions late_reader_retry_preserves_prior_no_fit.
+Print Assumptions unmarked_reader_collision_keeps_existing_history.

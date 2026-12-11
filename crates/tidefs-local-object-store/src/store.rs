@@ -10205,7 +10205,7 @@ impl LocalObjectStore {
         Some(RawCheckpointAttempt { frontier, previous, retirement })
     }
 
-    pub(crate) fn refund_unread_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
+    pub(crate) fn refund_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
         let history = self.raw_checkpoint_attempt.as_mut().expect("begun checkpoint attempt");
         assert_eq!(history.frontier, attempt.frontier);
         if !attempt.previous {
@@ -10527,10 +10527,10 @@ impl LocalObjectStore {
             // pre-I/O refusal says nothing about geometry at this frontier.
             // Use the state returned by the atomic operation: a second load
             // could miss a pin that the reader has already released.
-            if state & RawReadLease::PIN_MASK != 0
-                && self.raw_checkpoint_attempts().is_some()
-            {
-                self.raw_checkpoint_attempt = None;
+            if state & RawReadLease::PIN_MASK != 0 {
+                if let Some(attempt) = attempt {
+                    self.refund_raw_checkpoint_attempt(attempt);
+                }
             }
             return Ok((0, 0));
         }
@@ -10552,7 +10552,7 @@ impl LocalObjectStore {
             .inspect_err(|error| {
                 if matches!(error, StoreError::Io { .. }) {
                     if let Some(attempt) = attempt.take() {
-                        self.refund_unread_raw_checkpoint_attempt(attempt);
+                        self.refund_raw_checkpoint_attempt(attempt);
                     }
                 }
             })?;
@@ -10565,7 +10565,7 @@ impl LocalObjectStore {
                     // all copies; neither the index nor selectors changed.
                     if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
                         if let Some(attempt) = attempt {
-                            self.refund_unread_raw_checkpoint_attempt(attempt);
+                            self.refund_raw_checkpoint_attempt(attempt);
                         }
                     }
                     return Err(error);
@@ -16630,6 +16630,16 @@ mod block_device_open_tests {
         let dir = tempdir().unwrap();
         let image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        let image = match std::env::var_os("TIDEFS_TEST_CHECKPOINT_PIN_MEMBER") {
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let path = PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                path
+            }
+            None => image,
+        };
         let id = block_test_identity();
         LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
         let open = || {
@@ -16652,9 +16662,11 @@ mod block_device_open_tests {
         for _ in 0..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER {
             assert!(store.begin_raw_online_checkpoint(Some(request)).is_none());
         }
-        for request in 1..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER as u8 {
+        for request in 1..RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER as u8 - 1 {
             assert!(store.begin_raw_online_checkpoint(Some([request; 32])).is_some());
         }
+        let last = Some([RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER as u8 - 1; 32]);
+        let attempt = store.begin_raw_online_checkpoint(last).unwrap();
         assert!(!store.raw_retirement_checkpoint_due());
         assert!(store.begin_raw_online_checkpoint(Some([255; 32])).is_none());
 
@@ -16666,18 +16678,29 @@ mod block_device_open_tests {
         let source = store.raw_read_source().unwrap().unwrap();
         let lease = source.pin_shared().unwrap();
         let record = source.record(guard).unwrap();
-        let before = std::fs::read(&image).unwrap();
-        assert_eq!(store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap(), (0, 0));
+        let read_member = || {
+            let mut bytes = vec![0; 64 << 20];
+            File::open(&image).unwrap().read_exact(&mut bytes).unwrap();
+            bytes
+        };
+        let before = read_member();
+        assert_eq!(store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).unwrap(), (0, 0));
         assert_eq!((store.current_offset, store.next_sequence), frontier);
         assert_eq!(store.raw_span.unwrap().epoch(), epoch);
-        assert_eq!(std::fs::read(&image).unwrap(), before);
+        assert!(read_member() == before);
         assert!(!store.raw_online_checkpoint_due());
         assert_eq!(lease.read(&record).unwrap().as_deref(), Some(&b"retained bytes"[..]));
         drop(lease);
 
-        // No appends or change of protection intervened. The ordinary idle
-        // entry point must be able to retry and publish the free range now.
-        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        // The interrupted request can retry, but no earlier no-fit result
+        // or ordinary suppression at this frontier has been cleared.
+        assert!(!store.raw_online_checkpoint_due());
+        assert!(store.begin_raw_online_checkpoint(Some(request)).is_none());
+        let attempt = store.begin_raw_online_checkpoint(last).unwrap();
+        assert!(!store.raw_retirement_checkpoint_due());
+        assert!(store.begin_raw_online_checkpoint(Some([255; 32])).is_none());
+        let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+        assert!(store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt)).unwrap().0 > 0);
         assert_eq!(store.next_sequence, frontier.1);
         assert!(source.pin_shared().is_none());
         drop(store);
@@ -16704,7 +16727,7 @@ mod block_device_open_tests {
 
         let ordinary = store.begin_raw_online_checkpoint(None).unwrap();
         assert!(!store.raw_online_checkpoint_due());
-        store.refund_unread_raw_checkpoint_attempt(ordinary);
+        store.refund_raw_checkpoint_attempt(ordinary);
         assert!(store.raw_online_checkpoint_due());
 
         let _no_fit = store.begin_raw_online_checkpoint(None).unwrap();
@@ -16712,7 +16735,7 @@ mod block_device_open_tests {
         let second = Some([2; 32]);
         let _no_fit = store.begin_raw_online_checkpoint(first).unwrap();
         let interrupted = store.begin_raw_online_checkpoint(second).unwrap();
-        store.refund_unread_raw_checkpoint_attempt(interrupted);
+        store.refund_raw_checkpoint_attempt(interrupted);
         assert!(!store.raw_online_checkpoint_due());
         assert!(store.begin_raw_online_checkpoint(first).is_none());
         assert!(store.begin_raw_online_checkpoint(second).is_some());
