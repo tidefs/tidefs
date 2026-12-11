@@ -2137,6 +2137,119 @@ mod tests {
         ));
     }
 
+    fn expected_chunk_frame(
+        inode: &InodeRecord,
+        index: u64,
+        algorithm: u16,
+        bytes: &[u8],
+    ) -> Vec<u8> {
+        [
+            &b"VFSCHNK1"[..],
+            &6_u16.to_le_bytes(),
+            &algorithm.to_le_bytes(),
+            &inode.inode_id.get().to_le_bytes(),
+            &inode.data_version.to_le_bytes(),
+            &index.to_le_bytes(),
+            &(bytes.len() as u64).to_le_bytes(),
+            bytes,
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn chunk_frame_plain_bytes_match_the_wire_format() {
+        let mut inode = sample_file_inode(0, BTreeMap::new());
+        inode.data_version = 0x0102_0304_0506_0708;
+        let bytes = vec![0xBC; 128 * 1024 + 29];
+        for input in [&[][..], &bytes[..1], &bytes[..]] {
+            let frame =
+                encode_content_chunk(&inode, 257, input, &ContentCompressionPolicy::default())
+                    .unwrap();
+            assert_eq!(frame, expected_chunk_frame(&inode, 257, 0, input));
+            assert_eq!(chunk_wire_len(input.len() as u64), frame.len() as u64);
+        }
+    }
+
+    #[test]
+    fn chunk_frame_invalid_policy_is_refused_before_codec_dispatch() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let policy = ContentCompressionPolicy {
+            algorithm: ContentCompressionAlgorithm::Zstd,
+            level: 0,
+            min_savings_bytes: 0,
+        };
+        assert!(matches!(
+            encode_content_chunk(&inode, 7, b"plain", &policy),
+            Err(FileSystemError::Unsupported {
+                operation: "encode content with invalid compression policy",
+                reason: "zstd level must be in 1..=22",
+            })
+        ));
+    }
+
+    #[cfg(not(feature = "data-policy"))]
+    #[test]
+    fn chunk_frame_plain_build_refuses_either_compressed_policy() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        for (algorithm, operation, reason) in [
+            (
+                ContentCompressionAlgorithm::Zstd,
+                "encode zstd-compressed content",
+                "zstd content encoding requires the data-policy feature",
+            ),
+            (
+                ContentCompressionAlgorithm::Lz4,
+                "encode lz4-compressed content",
+                "lz4 content encoding requires the data-policy feature",
+            ),
+        ] {
+            let policy = ContentCompressionPolicy {
+                algorithm,
+                level: 1,
+                min_savings_bytes: 99,
+            };
+            assert!(matches!(encode_content_chunk(&inode, 7, b"short", &policy),
+                Err(FileSystemError::Unsupported { operation: got, reason: why })
+                if got == operation && why == reason
+            ));
+        }
+    }
+
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn chunk_frame_compression_uses_strict_savings_without_changing_bytes() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let bytes = vec![b'x'; 4096];
+        for (algorithm, compressed) in [
+            (
+                ContentCompressionAlgorithm::Zstd,
+                zstd::encode_all(bytes.as_slice(), 1).unwrap(),
+            ),
+            (
+                ContentCompressionAlgorithm::Lz4,
+                lz4_flex::block::compress_prepend_size(&bytes),
+            ),
+        ] {
+            let saved = bytes.len() - compressed.len();
+            assert!(saved > 0);
+            let mut policy = ContentCompressionPolicy {
+                algorithm,
+                level: 1,
+                min_savings_bytes: saved - 1,
+            };
+            let accepted = encode_content_chunk(&inode, 7, &bytes, &policy).unwrap();
+            assert_eq!(
+                accepted,
+                expected_chunk_frame(&inode, 7, algorithm.as_u16(), &compressed)
+            );
+            for threshold in [saved, bytes.len() + 1] {
+                policy.min_savings_bytes = threshold;
+                let fallback = encode_content_chunk(&inode, 7, &bytes, &policy).unwrap();
+                assert_eq!(fallback, expected_chunk_frame(&inode, 7, 0, &bytes));
+            }
+        }
+    }
+
     #[test]
     fn manifest_length_bounds_plain_chunk_output() {
         let inode = sample_file_inode(0, BTreeMap::new());
