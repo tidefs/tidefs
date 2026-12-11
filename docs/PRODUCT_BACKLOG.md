@@ -29452,12 +29452,27 @@ The extra reads are bounded by the existing intent window. No format
 change or throughput claim; ordinary Pool and native writes are outside
 this case.
 
-**Taken — snajpagent, replayable ublk reads of acknowledged intents.**
-Check the exact held intent prefix before a read uses its bytes, rather
-than using the RAM overlay as independent authority. Prove refusal before
-returning bytes through the original ublk descriptor when a required copy
-is damaged, then recover the live volume and snapshot in a fresh guest.
-Leave reads outside the pending ranges, ordinary Pool and cold policy alone.
+**Replayable ublk checks held intents before returning their bytes.**
+A read overlapping an acknowledged intent checks the selected base and
+both exact copies of the entire pending prefix under the attachment owner.
+A mismatch fences the owner and returns `EIO` without publishing the read
+or writing the member. A disjoint read does not scan the prefix. This does
+not change write barriers, the disk format, or cold replay policy.
+
+On Linux `7.0.0-44-generic`, the original direct ublk descriptor used to
+return the second acknowledged 4 KiB write even after corruption of the
+first intent. On source `68361386513d`, corrupting either copy refused
+that read and fenced subsequent requests, while a disjoint hole and the
+healthy control read exactly. Each of the three guest cuts used a fresh
+boot to verify the complete 64 KiB live volume and snapshot including
+holes, and to perform another synced write. The existing prefix write
+refusal, final flush and ordinary replayable crash cases also passed
+(17 QEMU kills, 34 boots total); the local-member volume suite passed
+17 tests. Console manifest SHA-256:
+`847e5c02b96334c23d2488e594dec5c35f2bbc3da9b9dff9300f51cfaeb8e09d`.
+The checked `IntentWindow` model covers the live read ordering and range
+intersection, assuming exact media observations. This is not a native
+carrier or performance result.
 
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
