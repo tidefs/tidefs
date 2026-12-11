@@ -8034,33 +8034,46 @@ impl LocalObjectStore {
     /// Use [`LocalObjectStore::get_verified`] for a one-step read with
     /// content-address verification built in.
     pub fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        Ok(self.get_with_stored_checksum(key)?.map(|(bytes, _)| bytes))
+    }
+
+    /// Report a checksum only for unchanged bytes from the verified frame.
+    pub(crate) fn get_with_stored_checksum(
+        &self,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, Option<IntegrityDigest64>)>> {
         if is_strict_pool_authority_key(key) {
             return self.get_pool_internal_replica_consensus(
                 key,
                 "strict pool authority store replica is unavailable",
                 "strict pool authority conflicts across store replicas",
-            );
+            ).map(|result| result.map(|bytes| (bytes, None)));
         }
 
         let result = match self.index_location(&key) {
-            Some(location) => self.read_location(location).map(Some),
+            Some(location) => {
+                let (payload, compression) = self.read_location_stored_payload(location)?;
+                let checksum = (compression == 0).then_some(location.payload_checksum);
+                Self::decode_location_payload(location, payload, compression)
+                    .map(|payload| Some((payload, checksum)))
+            }
             None => {
                 // Fall back to replicas: try each replica for the key.
                 for replica in &self.replicas {
                     if let Ok(Some(payload)) = replica.get(key) {
                         if self.compression_config.is_some() {
                             if let Ok(plain) = tidefs_frame::decompress_frame(&payload) {
-                                return Ok(Some(plain));
+                                return Ok(Some((plain, None)));
                             }
                         }
-                        return Ok(Some(payload));
+                        return Ok(Some((payload, None)));
                     }
                 }
                 Ok(None)
             }
         }?;
         if self.options.verify_read_checksums {
-            if let Some(ref payload) = result {
+            if let Some((ref payload, _)) = result {
                 crate::read_verify::verify_read_payload(key, payload, &self.checksums)?;
             }
         }
