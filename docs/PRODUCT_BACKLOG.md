@@ -1593,6 +1593,12 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
+**Taken — live-packs delivery agent, exact bytes at auxiliary mirror PUT.**
+Give the signed upload the same bounded bytes that the local mirror worker
+verified, not a second read of the staged inode. Check a media change
+between verification and PUT with Linux ublk and signed VersityGW. Keep
+conditional creation, exact GET readback, and local recovery authority.
+
 **Follow keeps a verified prefix when a later pack create returns `EROFS`.**
 The old worker stopped if any pack had already been staged. Follow now
 backs off on the refused create, preserving the prefix for the same
