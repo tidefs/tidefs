@@ -383,11 +383,33 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery, inherited bank stage with a mismatched body.**
-Check an inherited stage's exact payload as well as its header before it can
-hide a different vacant slot. Use the same Linux ublk attachment through
-relocation and physical reuse. Do not repair, remove or adopt the obstructing
-inode; keep owned-stage retry, publication guards and barriers unchanged.
+**A mismatched inherited pack body no longer hides a free bank slot.**
+The vacancy scan now checks the entire inherited stage against the proposed
+pack. A completed mismatch leaves the inode untouched and allows the scan to
+continue. An I/O error still stops the attempt. A match only nominates a
+slot; it does not replace the existing seal, identity checks or publication
+barriers. The bank size and on-disk format are unchanged.
+
+On Linux `7.0.0-44-generic` and ext4 fs-verity, the old carrier stayed at
+generation 8 with a vacant second slot after a byte changed in the second
+frame of an inherited stage. The header, first frame, inode and size were
+unchanged. The optimized `f400ecdf222f` carrier published the exact two-frame
+pack in the vacant slot and left the damaged stage unsealed and unchanged.
+On the same ublk descriptor and disk sequence, 96 more writes allocated a
+previously empty logical range and overwrote the freed member frame at
+1105920. A separate reader after owner SIGKILL recovered exact live and
+snapshot bytes at generation 105. All 16 local authority carrier cases and
+six QEMU cuts across single and grouped publication passed. Rocq checked the
+vacancy rule, not Rust or device persistence. No OpenZFS parity, native,
+S3 or cluster qualification follows from this fix.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive | `77d76491aa29caf1bc4d78e5780bb1823b2257ce7e4d5efdc1b3672ccdfa5959` |
+| Optimized CLI | `9df37229dd95666e04c5c6c3ab692995a698212cd7c0836736170cc4c23b5871` |
+| Old carrier failure | `7b5ae4043928d22a35f66eb4b874ebbd99c6e5109f1dea6b0493c2e79a2e44f8` |
+| Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
+| QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
 **An inherited pack stage no longer hides a free bank slot.**
 After a change of owner, a relocation can pass an incompatible inherited
