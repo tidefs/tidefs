@@ -3703,9 +3703,13 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
-**Taken — aligned FUSE growth with one partial and one replaced old chunk (snajpagent):**
-use one predecessor when another old chunk is supplied in full. Check a
-held manifest read, exact sparse reopen and refusal for two partial old chunks.
+**Aligned FUSE growth with one partial and one replaced old chunk:** only
+the partially covered chunk needs a predecessor read. On Linux, root fsync
+finished during the held manifest read in both chunk orders. The `d57fa9ce8`
+baseline and the two-partial-chunk control waited. Both files and the sparse
+gap matched after reopen. Contiguous growth starting one chunk earlier also
+uses one predecessor when it fully replaces the last old chunk. Preparation
+limits and publication are unchanged.
 
 **Aligned FUSE growth with three patches to one old chunk:** one range
 check now covers the four-extent case (three old patches and one sparse
