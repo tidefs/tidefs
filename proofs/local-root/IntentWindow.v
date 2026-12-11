@@ -288,3 +288,53 @@ Theorem native_barrier_never_retires base prefix sealed :
   admin_checkpoint BarrierOnly sealed base prefix = (base, prefix).
 Proof. now destruct sealed. Qed.
 End NativeAdminCheckpoint.
+
+(* Once the held root and requested base bytes are authenticated, a read
+   outside the pending writes can return those bytes alone. A read that uses
+   pending bytes must first confirm the same base and the whole live prefix.
+   [confirm] represents exact fresh reads of both copies of every held slot,
+   using the same Pair check as live append and fold under the owner lock. *)
+Definition live_overlay_with {A R : Type}
+    (branch : A -> R -> R -> R) (check : A -> R -> R)
+    affects base confirm overlay unchanged :=
+  branch affects (check base (check confirm overlay)) unchanged.
+
+Section ReadOverlay.
+Context {E V : Type}.
+Definition live_overlay affects (base confirm : E + unit) (overlay : V) unchanged :=
+  live_overlay_with (fun a yes no => match a with inr _ => yes | inl _ => no end)
+    (fun a next => match a with inl e => inl e | inr _ => next end)
+    affects base confirm (inr overlay) (inr unchanged).
+
+Theorem live_overlay_exact witness base confirm (overlay unchanged visible : V) :
+  live_overlay (inr witness) base confirm overlay unchanged = inr visible <->
+  base = inr tt /\ confirm = inr tt /\ visible = overlay.
+Proof.
+  unfold live_overlay, live_overlay_with.
+  destruct base as [e|[]], confirm as [e'|[]]; simpl; intuition congruence.
+Qed.
+
+Theorem live_overlay_refuses_before_visible witness (e : E) base confirm (overlay unchanged : V) :
+  (base = inl e \/ base = inr tt /\ confirm = inl e) ->
+  live_overlay (inr witness) base confirm overlay unchanged = inl e.
+Proof. unfold live_overlay, live_overlay_with; intros [->|[-> ->]]; reflexivity. Qed.
+
+Theorem live_overlay_disjoint (skip : E) base confirm (overlay unchanged : V) :
+  live_overlay (inl skip) base confirm overlay unchanged = inr unchanged.
+Proof. reflexivity. Qed.
+End ReadOverlay.
+
+Definition overlap start stop first last :=
+  (start <? stop)%nat && (first <? stop)%nat && (start <? last)%nat.
+
+Theorem live_overlay_intersects start stop first last :
+  overlap start stop first last = true <-> start < stop /\ first < stop /\ start < last.
+Proof. unfold overlap; rewrite !andb_true_iff, !Nat.ltb_lt; tauto. Qed.
+
+Definition live_overlay_code :=
+  live_overlay_with (fun a yes _=>"if "++a++" { "++yes++" }") (fun before after=>before++" "++after)
+  "affects" "if self.base != base { return Err(Error::InvalidVolumeIntent); }"
+  "self.confirm_held(reader)?;" "self.overlay(offset, bytes);" "".
+
+Set Printing Width 2000.
+Redirect "intent-read-overlay" Eval vm_compute in live_overlay_code.

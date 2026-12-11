@@ -182,7 +182,26 @@ impl Batch {
         Ok(())
     }
 
-    pub fn overlay(&self, offset: u64, bytes: &mut [u8]) {
+    // Both endpoints come from the already checked read range. A read of
+    // base bytes alone need not consult unrelated pending writes.
+    pub fn read_overlay(
+        &self,
+        reader: &MemberReader,
+        base: RootStamp,
+        offset: u64,
+        end: u64,
+        bytes: &mut [u8],
+    ) -> Result<(), Error> {
+        let affects = offset < end
+            && self
+                .writes
+                .iter()
+                .any(|w| w.offset < end && offset < w.offset + WRITE_BYTES as u64);
+        include!("intent_read_overlay.inc");
+        Ok(())
+    }
+
+    fn overlay(&self, offset: u64, bytes: &mut [u8]) {
         let end = offset + bytes.len() as u64;
         for w in &self.writes {
             let begin = offset.max(w.offset);

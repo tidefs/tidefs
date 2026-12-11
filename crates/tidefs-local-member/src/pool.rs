@@ -2305,7 +2305,7 @@ impl AttachedVolume {
                 end,
             )?;
             let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
-            read_data(v.capacity, offset, len, |q, piece, out| {
+            let mut bytes = read_data(v.capacity, offset, len, |q, piece, out| {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(false);
                 };
@@ -2356,17 +2356,19 @@ impl AttachedVolume {
                     }
                 }
                 Ok(append_member_piece(reader, Some(p), piece, out)?)
-            })
+            })?;
+            if let Some(intent) = self
+                .owner
+                .intent
+                .as_ref()
+                .filter(|batch| batch.dataset == self.id)
+            {
+                intent.read_overlay(reader, held.stamp, offset, end, &mut bytes)?;
+            }
+            Ok(bytes)
         })();
         match result {
-            Ok(mut bytes) => {
-                if let Some(intent) = &self.owner.intent {
-                    if intent.dataset == self.id {
-                        intent.overlay(offset, &mut bytes);
-                    }
-                }
-                Ok(std::ops::ControlFlow::Continue(bytes))
-            }
+            Ok(bytes) => Ok(std::ops::ControlFlow::Continue(bytes)),
             Err(Stop::Pending(probe)) => Ok(std::ops::ControlFlow::Break(probe)),
             Err(Stop::Storage(e)) => {
                 self.owner.member.fence();
