@@ -19856,6 +19856,41 @@ other geometry fits. Session five will test whether earlier funded
 settlement leaves enough reusable space. Session three retains the raw
 placement and cut checks. Keep the existing control reserve.
 
+**Private inventory move — release the blocked bank before repricing.**
+At the pass-2 Strict cut, the only predecessor-free staging range wide
+enough for the 311,296-byte inventory overlaps the needed append window.
+There is a second aligned 311,296-byte bank, but it contains the selected
+inventory and cannot be overwritten yet. Widening the one-selection
+search does not remove that conflict.
+
+The `b5c820423` fallback first writes the inventory alone, without moving
+retained records. It selects a fresh empty cut with no data append credit.
+After both selectors verify, the old bank can be used to stage an ordinary
+funded publication at a freshly priced frontier. It cannot repeat from an
+empty cut. On offline replay of this exact mounted cut, the first step moves
+no retained frames; the second moves 174 frames totaling 157,573 bytes and
+leaves a 135,168-byte gap for the 131,340-byte body. The control reserve is
+unchanged. This is placement evidence, not a mounted result.
+
+On Linux loop the intermediate cut reopened with exact existing births
+and no publication credit; the separate funded checkpoint then recovered
+the exact detached body and append. The Pool test rejected a stale digest
+and repeated empty cut without writing, and kept the exact canonical
+receipt through the intermediate step. The 32 raw checkpoint tests, both
+refill suites, the existing standby selector cut, release all-targets
+check and Rocq passed. The model checks bank ownership at each selection
+boundary, not the Rust or device I/O.
+
+Session five can import `~/tidefs-session-handoffs/refill-rebank-c813e2302.bundle`
+(base `4c768e5ba`, SHA-256
+`f2aea9858069d2f32d2751337da61eb127e0453b9c97faa8b8d44d5bd4466580`).
+After the ordinary single-selection no-fit, try
+`checkpoint_raw_file_publication_rebank` under the same owner, apply its
+verified retirements, reprice on the new frontier, then retry ordinary
+single selection. Do not retry the data write against the empty cut or
+persist the offline second placement. Check owner loss between the two
+selections as well as the sustained and pinned-copy workloads.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
