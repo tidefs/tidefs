@@ -24,8 +24,9 @@ def trace(work, server, probes):
     raw, errors = work.with_suffix('.jsonl'), work.with_suffix('.stderr')
     script.write_text('interval:ms:100 /!@ready/ { @ready = 1; printf("profile-ready\\n"); }\n'
                       + probes + 'END { clear(@ready); }\n')
+    scope = [] if server is None else ['-p', str(server)]
     with raw.open('xb') as fd, errors.open('xb') as err:
-        child = sp.Popen(['bpftrace', '-q', '-B', 'none', '-f', 'json', '-p', str(server), script],
+        child = sp.Popen(['bpftrace', '-q', '-B', 'none', '-f', 'json', *scope, script],
                          stdin=sp.DEVNULL, stdout=fd, stderr=err)
     try:
         def ready():
