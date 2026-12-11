@@ -5023,6 +5023,13 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
+**Taken — session six, mounted ublk clean allocation receipt reads.**
+Check one clean published allocation under the existing verified level-zero
+map and leaf. Compare the duplicate receipt read and held-owner behavior to
+the standalone off-owner plan. Preserve exact-length and whole-allocation
+checks, the strict fallback, and sparse and dirty cases. This does not claim
+clean FLUSH, mirrors, write publication, or a cache policy change.
+
 **Mounted ublk map and leaf reads no longer hold up unrelated FUSE sync.**
 For up to 16 clean blocks within one leaf of a level-zero raw singleton
 map, mounted ublk uses the existing checked map-and-leaf walk under one
