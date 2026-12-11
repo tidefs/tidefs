@@ -14620,6 +14620,12 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
+**Taken — Pool cache delivery, managed ublk sink miss attribution.** On
+the existing exact repeated/alternating read workload, separate sink
+witness time, sink pair lookup time and elapsed peer receive time. Keep
+the source, voters, authorization and cache policy unchanged. This is
+not a source control investigation under #2719.
+
 **Not qualified — current managed ublk cache against kernel RBD.** Three
 alternating pairs completed on the same nested Linux host with the same
 4 KiB QD1 direct-read consumer and equal 2 GiB member/OSD images. In
