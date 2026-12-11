@@ -2528,7 +2528,7 @@ fn run_existing_mount(
         snapshot_export,
         shutdown,
         session,
-        live_owner,
+        mut live_owner,
         queue_depth_engine,
         background_scheduler,
         mmap_coherency,
@@ -2685,6 +2685,9 @@ fn run_existing_mount(
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),
     };
+    let endpoint_result = live_owner
+        .as_mut()
+        .map_or(Ok(()), live_owner::LiveOwnerHandle::retire_endpoint);
     let export_result = match (import_owner, &carrier_drain_result, &mounted_close_result) {
         (Some(owner), Ok(()), Ok(())) => {
             let current_device_paths = shared_pool_owner.borrow().current_pool_device_paths();
@@ -2728,6 +2731,7 @@ fn run_existing_mount(
     if carrier_drain_result.is_ok()
         && mounted_close_result.is_ok()
         && export_result.is_ok()
+        && endpoint_result.is_ok()
         && !snapshot_export
     {
         if let Some(ref pool_name) = config.pool_name {
@@ -2755,6 +2759,7 @@ fn run_existing_mount(
         &mounted_close_result,
         &artifact_result,
         &export_result,
+        &endpoint_result,
         &lease_release_result,
     ] {
         if let Err(error) = result {
