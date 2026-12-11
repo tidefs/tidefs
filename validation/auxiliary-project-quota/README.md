@@ -61,6 +61,16 @@ two roots and reopened both authoritative members with exact bytes. This
 checks a specific ownership race under external kernel quotas, not shared
 device throughput or native TideFS accounting.
 
+## Keep a verified pack when growth reaches quota
+
+Append `growth-refusal` to run the append test. A 16 KiB project limit
+fits the original pack and directory but not a second pack. The worker
+must keep the original inode through repeated `EDQUOT` and serve the
+appended data from the member. Raise the limit to 28 KiB in the test to
+verify that the new range becomes cached without another write or
+reattachment. The sibling must keep its own pack, and both authoritative
+members must reopen with exact bytes.
+
 ## Reuse a complete pack on refresh
 
 Append `reuse` to the same command. One volume starts with two 12 KiB
