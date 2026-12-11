@@ -22383,6 +22383,25 @@ Patch, commands and Linux results:
 `~/tidefs-session-handoffs/raw-first-transfer-20261211/linux-raw-first-transfer.tar.gz`
 (SHA-256 `d27c135d4a5245d0b2b3865f20256407a9d7b6229e144713dd0e9b976d41ee25`).
 
+**The first refill needs more contiguous space, not just smaller writes.**
+On a private Linux loop build, settling the acknowledged truncate and
+retrying the original 128 KiB write worked without a donor truncate in
+Strict and Writeback. Both profiles recovered the exact data and metadata on
+writable and read-only mounts after owner loss. Giving that same retry 15
+more verified metadata retirements did not widen its usable gap. The second
+near-full copy still left 15 Strict and 13 Writeback files short, versus 11
+in each profile without the extra retirement pass. Do not ship either trial.
+
+The [Rocq bound](../proofs/local-root/MountedStableGeometry.v) uses the
+post-retirement ranges recorded in both profiles. With retained records held
+fixed, only one gap can hold a 131,340-byte data frame. Even if inventories
+cost nothing, and the reserve and terminator are charged only once, that gap
+fits at most 26 of the 32 frames. Counting one measured inventory gives 24.
+Completing the file would need at least 691,682 more useful bytes even in the
+free-inventory case. The bound does not cover moving retained records or
+retiring more objects under a later signed root. Identify the exact blockers
+at the gap edges before testing another layout; keep the existing reserve.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
