@@ -4,7 +4,7 @@ Moving the ordinary body onto the host write lane did not remove any
 owner-side member sync in the single-client comparison. The four-client
 traces show why the remaining work cannot be reduced to the selector:
 filesystem counters and the final Store sync accounted for 36 of 60
-and 43 of 80 owner syncs, respectively. Neither stage moved to the
+and 40 of 80 owner syncs, respectively. Neither stage moved to the
 provider.
 
 ## Matched syscall and FUSE traces
@@ -34,11 +34,12 @@ take the clean path.
 
 | Owner stack phase | Native 1 | Hosted 1 | Native 4 | Hosted 4 | Hosted 4 repeat |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Data/extent and small-file dependency batches | 16 | 16 | 6 | 10 | 8 |
+| Data/extent and small-file dependency batches | 16 | 16 | 15 | 10 | 8 |
 | Canonical dependency batch and final dependency drain | 32 | 32 | 18 | 9 | 8 |
 | Raw checkpoint prepare and two selector copies | 48 | 48 | 27 | 18 | 12 |
 | `commit_space_delta` after root selection | 64 | 64 | 36 | 20 | 16 |
-| Final scoped Store sync | 64 | 64 | 45 | 23 | 16 |
+| Final scoped Store sync | 64 | 64 | 36 | 20 | 16 |
+| Idle reclaim (not a file sync) | 0 | 0 | 0 | 3 | 0 |
 
 The `commit_space_delta` stack includes the filesystem counter object,
 its placement receipt, and strict authority sync. The final scoped sync

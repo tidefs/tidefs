@@ -7102,7 +7102,7 @@ No runtime was promoted.
 
 **Owner sync after the hosted append:** with full body routing, both
 single-client arms still made 224 owner member syncs. At four clients,
-space-counter and final Store work caused 36/60 and 43/80 owner syncs
+space-counter and final Store work caused 36/60 and 40/80 owner syncs
 in the traced hosted runs. Isolate the exact replay and accounting
 contract for growing files rather than adding wait slots or skipping
 barriers. See the [stack and FUSE joins](../validation/performance/hosted-singleton/HOSTED-APPEND-OWNER-SYNC.md).
