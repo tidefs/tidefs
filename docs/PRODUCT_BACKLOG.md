@@ -25904,6 +25904,16 @@ queue and serial fallback on a clean refusal. Independent selected-page
 validation, native admission, and standalone scheduling stay with their
 owners.
 
+**Taken — session three, select raw retirement before the first serial pressure drain.**
+Try one bounded checkpoint selection at the existing full mounted singleton
+pressure turn, after persisting the exact reclaim queue and verifying every
+selectable root. Only a selected inventory may acknowledge an omitted file
+row. Clean refusal leaves the serial drain in charge; an error must not try
+a second mutation path. This does not move the ordinary append threshold or
+change the mirror, selected-page, standalone, or quiescent close paths.
+Compare the same 512 MiB Linux loop overwrite fixture, exact reopen and
+cuts before and after selection if this path is useful.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
