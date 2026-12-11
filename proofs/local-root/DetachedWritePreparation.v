@@ -538,6 +538,17 @@ Proof.
   destruct ((start <=? offset) && (offset <? stop)); auto.
 Qed.
 
+(* A gap between two writes inherits the authenticated predecessor byte. *)
+Theorem separated_overwrites_keep_gap base first second a b c d offset :
+  a < b -> b <= offset -> offset < c -> c < d ->
+  overwrite_range_byte c d (overwrite_range_byte a b base first) second offset = base offset.
+Proof.
+  intros A B C D. unfold overwrite_range_byte.
+  assert ((c <=? offset) = false) as Right by (apply Nat.leb_gt; lia).
+  assert ((offset <? b) = false) as Left by (apply Nat.ltb_ge; lia).
+  rewrite Right, Left, Bool.andb_false_r. reflexivity.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

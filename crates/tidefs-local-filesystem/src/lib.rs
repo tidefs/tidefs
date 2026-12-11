@@ -2554,9 +2554,9 @@ impl DetachedFileImage {
     fn encode(&mut self) -> Result<Option<PreparedFileChunks>> {
         if let Some(predecessors) = self.predecessors.take() {
             let Some((first, right, retained_manifest)) = predecessors.resolve()? else { return Ok(None); };
-            let prepared = if self.record.size == self.base_size {
+            let prepared = if let Some(right) = right {
                 let (start, bytes) = self.extents.segments().next().expect("captured write extent");
-                PreparedFileChunks::encode_partial_chunks(&self.record, first, right, start, bytes, &self.policy)?
+                PreparedFileChunks::encode_crossing(&self.record, first, right, start, bytes, &self.policy)?
             } else {
                 PreparedFileChunks::encode(&self.record, self.extents.segments(), Some(first), &self.policy, true)?
             };
@@ -11429,21 +11429,22 @@ impl PoolDatasetOwner {
     }
 
     fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool, u64)> {
-        let mut segments = buffer.segments();
+        let extents = || buffer.segments().map(|(start, bytes)| (start, bytes.len()));
         let grain = content_chunk_size();
         if next > eof {
-            return short_tail_growth(grain, eof, next, segments.map(|(start, bytes)| (start, bytes.len())))
+            return short_tail_growth(grain, eof, next, extents())
                 .map(|(index, bytes)| (index, false, bytes));
         }
-        let (start, bytes) = segments.next()?;
-        if segments.len() != 0 {
-            return None;
-        }
         let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
-        partial_existing_chunk(grain, eof, next, start, bytes.len())
-                .map(|index| (index, false, charge(index, 1)))
-            .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len())
-                .map(|index| (index, true, charge(index, 2))))
+        let mut sole = extents();
+        if sole.len() == 1 {
+            let (start, len) = sole.next()?;
+            if let Some(index) = partial_chunk_crossing(grain, eof, next, start, len) {
+                return Some((index, true, charge(index, 2)));
+            }
+        }
+        partial_existing_chunk(grain, eof, next, extents())
+            .map(|index| (index, false, charge(index, 1)))
     }
 
     fn prepare_initial_detached_manifest(&self, inode: InodeId) -> Result<Option<InitialPatchManifestRead>> {

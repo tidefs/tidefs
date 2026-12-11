@@ -3107,10 +3107,10 @@ impl PreparedFileChunks {
         Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: predecessor.map(|tail| (tail, None)), retained_manifest: None }))
     }
 
-    pub(crate) fn encode_partial_chunks(
+    pub(crate) fn encode_crossing(
         record: &InodeRecord,
         predecessor: CapturedChunkPredecessor,
-        right: Option<CapturedChunkPredecessor>,
+        right: CapturedChunkPredecessor,
         offset: u64,
         patch: &[u8],
         policy: &ContentCompressionPolicy,
@@ -3118,7 +3118,7 @@ impl PreparedFileChunks {
         let grain = content_chunk_size() as usize;
         let start = (offset % grain as u64) as usize;
         let (first, rest) = patch.split_at(patch.len().min(grain - start));
-        if right.is_some() == rest.is_empty() {
+        if rest.is_empty() {
             return Ok(None);
         }
         let mut prepared = Self {
@@ -3127,13 +3127,8 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let Some(proof) = prepared.push_partial_chunk(record, predecessor, start, first, policy)? else { return Ok(None); };
-        let right_proof = if let Some(right) = right {
-            let Some(proof) = prepared.push_partial_chunk(record, right, 0, rest, policy)? else { return Ok(None); };
-            Some(proof)
-        } else {
-            None
-        };
-        prepared.predecessors = Some((proof, right_proof));
+        let Some(right_proof) = prepared.push_partial_chunk(record, right, 0, rest, policy)? else { return Ok(None); };
+        prepared.predecessors = Some((proof, Some(right_proof)));
         Ok(Some(prepared))
     }
 
@@ -3961,16 +3956,32 @@ pub(crate) fn short_tail_growth(
     (previous_end == next).then_some((index, charge))
 }
 
-// Match a proper subrange of one existing chunk, including either edge.
-pub(crate) fn partial_existing_chunk(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
-    let grain = u64::from(grain);
-    let end = start.checked_add(len as u64)?;
-    let index = start / grain;
-    if eof != next || len == 0 || end > eof || (end - 1) / grain != index {
+// Match separated patches that leave part of one existing chunk unchanged.
+pub(crate) fn partial_existing_chunk(
+    grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
+) -> Option<u64> {
+    if eof != next {
         return None;
     }
+    let grain = u64::from(grain);
+    let (start, len) = extents.next()?;
+    let mut end = start.checked_add(len as u64)?;
+    let index = start / grain;
     let chunk_end = (start - start % grain).saturating_add(grain).min(eof);
-    (start % grain != 0 || end < chunk_end).then_some(index)
+    if len == 0 || end > chunk_end {
+        return None;
+    }
+    let partial = start % grain != 0 || end < chunk_end;
+    for (offset, len) in extents {
+        if offset <= end || len == 0 {
+            return None;
+        }
+        end = offset.checked_add(len as u64)?;
+        if end > chunk_end {
+            return None;
+        }
+    }
+    partial.then_some(index)
 }
 
 pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
@@ -4041,16 +4052,16 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             };
             let exact = match (&prepared.predecessors, request.patches) {
                 (Some((first, None)), _) if tail_growth == Some(first.index) => matches_live(first),
-                (Some((first, right)), [patch]) => {
-                    if let Some(right) = right {
-                        partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-                            == Some(first.index)
-                            && right.index == first.index + 1
-                            && matches_live(first) && matches_live(right)
-                    } else {
-                        partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-                            == Some(first.index) && matches_live(first)
-                    }
+                (Some((first, None)), patches) => {
+                    partial_existing_chunk(grain, predecessor.file_size, size,
+                        patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
+                    ) == Some(first.index) && matches_live(first)
+                }
+                (Some((first, Some(right))), [patch]) => {
+                    partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                        == Some(first.index)
+                        && right.index == first.index + 1
+                        && matches_live(first) && matches_live(right)
                 }
                 (Some(_), _) => false,
                 (None, _) => detached_replacement_bytes(
