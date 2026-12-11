@@ -701,6 +701,15 @@ exercise live retirement of the oversized plan itself or prove physical
 reuse under pressure; the separate 16 MiB test below does that for one
 bounded plan.
 
+Use `--mixed-release-cursor --mixed-release-scrub` to park the head on a
+real read pin instead of the scan limit. The installed owner pauses a live
+volume scrub between owner turns. The test destroys the scrubbed volume
+and an unrelated volume while a primary ublk write holds credit. After
+that write syncs, the later release must make progress before the scrub
+can resume and verify all 16 payload references. The pin and the original
+file and block descriptors stay open through that release. A separate boot
+checks the surviving live data and file snapshot after the guest cut.
+
 ### Physical reuse after mounted named-volume release
 
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both

@@ -33,6 +33,11 @@ held)
         [ "$expected" -gt 1024 ]
         echo "M2:mixed-release-oversized candidates=$expected"
         plans=2
+    elif [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
+        tidefsctl volume destroy "$pool/pinned" > /destroy-pinned.log
+        $bb cat /destroy-pinned.log
+        $bb grep -Eq 'candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=1 secure_erasure=false$' /destroy-pinned.log
+        plans=2
     fi
     tidefsctl volume destroy "$pool/victim" > /destroy-release.log
     $bb cat /destroy-release.log
@@ -66,6 +71,20 @@ drain)
         after=$(object_count)
         if [ "$after" -le "$((before-8))" ]; then
             echo "M2:mixed-release-drained objects=$before:$after"
+            if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
+                [ ! -e /resume-release-scrub ] && kill -0 "$M2_RELEASE_SCRUB_PID"
+                : >/resume-release-scrub
+                for i in $($bb seq 1 80); do
+                    if $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /release-scrub.log; then
+                        $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*16,' /release-scrub.log
+                        echo M2:mixed-release-scrub-exact
+                        exit 0
+                    fi
+                    $bb sleep 0.1
+                done
+                $bb cat /release-scrub.log
+                exit 1
+            fi
             exit 0
         fi
         $bb sleep 0.25
