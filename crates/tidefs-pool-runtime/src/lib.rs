@@ -8572,6 +8572,50 @@ mod tests {
     }
 
     #[test]
+    fn grant_selection_leaves_append_room_for_the_new_floor() {
+        for copies in [1_u8, 2] {
+            for coupled in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let images: Vec<_> = (0..copies).map(|i| {
+                    let path = dir.path().join(format!("member-{i}"));
+                    OpenOptions::new().create_new(true).write(true).open(&path).unwrap()
+                        .set_len((16 + u64::from(i)) << 20).unwrap();
+                    path
+                }).collect();
+                let policy = PoolRedundancyPolicy::Replicated { copies };
+                let mut owner = PoolRuntime::open_block_devices(dir.path(), &images, "tank", policy, &StoreOptions::default()).unwrap();
+                let id = ROOT_DATASET_ID;
+                owner.create_dataset_with_root("root", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+                    SyncGuarantee::Local, 1, b"prior").unwrap();
+                let floor = owner.file_append_floor(4096).unwrap();
+                let free = owner.physical_capacity().unwrap().available_bytes;
+                let mut writer = owner.payload_claim();
+                writer.replace(&owner, free - floor, free - floor).unwrap();
+                owner.check_unwritten_growth(id, 0, 4096, std::iter::empty()).unwrap();
+                let generation = owner.generation();
+                let births = owner.pool.raw_member_next_records();
+                let update = DatasetRootUpdate { dataset_id: id, kind: DatasetRootKind::Filesystem, semantic_generation: 2,
+                    bytes: &[0x63; 2048], unwritten_bytes: 4096 };
+                let transaction = coupled.then_some(&[][..]);
+                let result = owner.publish_metadata_with_roots_and_reclaim(&[update], None, transaction);
+                assert!(matches!(result,Err(PoolRuntimeError::Store(StoreError::NoSpace))), "copies={copies} coupled={coupled}: {result:?}");
+                assert_eq!(owner.generation(), generation);
+                assert_eq!(owner.pool.raw_member_next_records(), births);
+                assert!(!owner.publication_requires_reopen());
+                assert_eq!(writer.reserved_bytes(),free-floor);
+                assert_eq!(owner.filesystem_reserved_bytes(id),0);
+                assert_eq!(owner.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(),b"prior");
+                drop(writer);
+                owner.publish_metadata_with_roots_and_reclaim(&[update], None, transaction).unwrap();
+                drop(owner);
+                let owner=PoolRuntime::open_block_devices_read_only(dir.path(), &images,"tank",policy,&StoreOptions::default()).unwrap();
+                assert_eq!(owner.filesystem_reserved_bytes(id),4096);
+                assert_eq!(owner.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(),update.bytes);
+            }
+        }
+    }
+
+    #[test]
     fn file_claim_cannot_spend_selected_or_dirty_peer_grants() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
