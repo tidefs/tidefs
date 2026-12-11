@@ -20,9 +20,10 @@ This is a private Linux route for one already-selected plain detached
 chunk on a `noatime` mount. Pool metadata lookup and completion
 revalidation still use the owner. The tested ranges are not reused,
 and each post has a fresh result buffer; this is not a reusable
-multi-member slot allocator. Ordinary append records, shared mounted
-write-versus-read saturation, stale-data races with overwrite, and
-matched OpenZFS throughput need separate tests. No product runtime changed.
+multi-member slot allocator. The [mixed-load follow-up](MOUNTED-OPPOSITE-LANES.md)
+checks mounted write-versus-read saturation. Ordinary append records,
+stale-data races with overwrite, and matched OpenZFS throughput still
+need separate tests. No product runtime changed.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
