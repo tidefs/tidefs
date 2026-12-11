@@ -25,8 +25,7 @@ not a power cut or a failure of the provider itself. The four locator
 and three readmission regressions and the clean-export custody regression
 also passed on Linux.
 
-The current mounted singleton still uses the synchronous test path.
-The raw trial does not qualify same-mount ingress, mounted shared reads,
+This raw trial does not qualify same-mount ingress, mounted shared reads,
 recovery after both selector-copy cuts, physical reuse, or performance.
 Return to the FUSE request loop with a pending reply so it can dispatch
 other requests before the body completes. Reserve a disjoint range under
@@ -42,3 +41,6 @@ then repeat the [mounted hold](HOSTED-BODY-WAIT.md) on this carrier.
 | Linux host provider | `e6d77da0594858753dd98313cbc97369df2dd5dc51db32dd10704b00d8a15f9b` |
 | Linux test Pool owner | `f68539979076cf4c530e0521e24a8abdc227f21a85ade1ff52f55bb7c6ec85a5` |
 | Five retained Linux logs (manifest) | `30d1ab928a47e2fc46087ea833a69635f12f33009710862a5c927f012fe5eab7` |
+
+The [mounted follow-up](CURRENT-FUSE-BODY-INGRESS.md) checks one pending
+body and proves that a fresh same-mount request gets through.
