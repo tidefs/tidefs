@@ -33,6 +33,28 @@ use `flush-map-flat-rewrite-read-serial` on the control and
 `stall.c` against an exact map payload offset; use ordinary installed
 binaries without `instrument.py` for these two modes.
 
+For read requests, use `block-read-node-map-overlap` and
+`block-read-node-leaf-overlap` with an ordinary installed build. Each
+case holds one exact member read for a clean direct ublk request under a
+mounted Pool. An unrelated FUSE file must sync before release, and the
+block request must not reply early. Use `-serial` instead of `-overlap`
+on the control, where FUSE waits.
+
+To run the leaf case as root on a disposable Linux host with ordinary
+FUSE, loop devices, and `/dev/ublk-control`, use a private `SCRATCH`
+directory and the installed `CLI`:
+
+```sh
+unshare --mount --propagation private python3 validation/mounted-volume-preparation/run.py "$CLI" "$SCRATCH" block-read-node-leaf-overlap
+```
+
+Both cases warm data, a hole in the populated leaf, and a hole outside
+it. Damage to the map must refuse all three reads. Damage to the leaf
+must refuse the first two without changing the request buffer, while
+the absent leaf still returns zeros. The runner restores the damaged
+byte, checks readback again, and verifies both carriers after export
+and reopen. The hold measures progress, not uncontended performance.
+
 For a committed two-level rewrite, use `flush-map-top` with
 `flush-map-two-rewrite-serial` on the flat-only baseline and
 `flush-map-two-rewrite-overlap` on the candidate. A discard and a write
