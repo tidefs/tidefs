@@ -4341,6 +4341,11 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
+**Taken — detached FUSE growth of existing files with policy observation (snajpagent):**
+move bounded growth of a nonempty predecessor outside the Pool owner while
+keeping live allocation and EOF checks at seal. Test the held predecessor
+receipt, exact sparse reopen, and intervening ledger exhaustion.
+
 **Bounded same-size FUSE overwrites with policy observation:** in a Linux
 release build using `tidefs-local-filesystem/full`, the root `fsync`
 completed during the held second receipt read for a crossing overwrite;
