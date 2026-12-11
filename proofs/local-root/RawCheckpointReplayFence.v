@@ -1,3 +1,5 @@
+From Stdlib Require Import Arith.PeanoNat Lia.
+
 (* A live online checkpoint must not select from a divergent predecessor.
    The Store supplies the comparison and I/O result; this model does not
    validate media, establish Rust refinement, or model a reopen. *)
@@ -189,3 +191,36 @@ Proof. now split. Qed.
 
 Print Assumptions clean_mirror_ack_requires_both_choices.
 Print Assumptions unread_member_cannot_hide_mirror_divergence.
+
+(* A selected empty append run has no zero-stop promise. An old-epoch
+   or incomplete frame that cold replay ignores is still an empty run.
+   Compare the actual cold replay frontier, not the cached zero-length slice. *)
+Inductive first_append := Ignored | Replayed (end_offset : nat) | Unreadable.
+Definition compare_empty_frontier (start : nat) (observed : first_append) : replay :=
+  match observed with
+  | Ignored => Exact
+  | Replayed end_offset => if Nat.eqb end_offset start then Exact else Diverged
+  | Unreadable => ReadFailed
+  end.
+
+Theorem complete_first_append_blocks_turnover start len was_open :
+  let result := inspect (compare_empty_frontier start (Replayed (S (start + len)))) in
+  result = Reopen /\ writer_open was_open result = false.
+Proof.
+  cbv zeta. unfold compare_empty_frontier.
+  assert (H : S (start + len) <> start) by lia.
+  now apply Nat.eqb_neq in H as ->.
+Qed.
+
+Theorem ignored_first_bytes_allow_empty_turnover start :
+  inspect (compare_empty_frontier start Ignored) = Select.
+Proof. reflexivity. Qed.
+
+Theorem unreadable_first_append_stops_turnover_without_fencing start was_open :
+  let result := inspect (compare_empty_frontier start Unreadable) in
+  result = Retry /\ writer_open was_open result = was_open.
+Proof. now split. Qed.
+
+Print Assumptions complete_first_append_blocks_turnover.
+Print Assumptions ignored_first_bytes_allow_empty_turnover.
+Print Assumptions unreadable_first_append_stops_turnover_without_fencing.

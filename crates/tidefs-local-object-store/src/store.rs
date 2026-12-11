@@ -10595,7 +10595,11 @@ impl LocalObjectStore {
         } else {
             RawPositionedIo::Recovery
         };
-        if !active.has_empty_checkpoint(self.current_offset) {
+        let replay_limit = if active.has_empty_checkpoint(self.current_offset) {
+            // No zero stop was installed. Use the same selected window as
+            // cold replay so an unobserved first frame cannot be dropped.
+            self.capacity_bytes()
+        } else {
             self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)
                 .inspect_err(|error| {
                     if online && matches!(error, StoreError::InvalidOptions {
@@ -10604,9 +10608,8 @@ impl LocalObjectStore {
                         self.fence_raw_checkpoint_predecessor();
                     }
                 })?;
-        }
-        // In an untouched checkpoint window the old header may be stale,
-        // not zero. Replay below verifies that it cannot belong to this epoch.
+            self.current_offset
+        };
         let (selected, sealed, previous) = if online {
             active.verify_checkpoint_predecessor(&self.current_file, &self.root, self.capacity_bytes())
                 .inspect_err(|error| {
@@ -10629,7 +10632,7 @@ impl LocalObjectStore {
             &self.root,
             sealed,
             selected,
-            self.current_offset,
+            replay_limit,
             previous,
             true,
             predecessor_read,
