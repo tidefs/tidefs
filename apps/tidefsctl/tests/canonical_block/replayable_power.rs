@@ -59,6 +59,8 @@ fn acknowledged_block_write() {
     let media = point.strip_prefix("replayable-media-");
     let redo = point.strip_prefix("replayable-redo-");
     let final_flush = redo.and_then(|fault| fault.strip_prefix("flush-"));
+    let pending_flush = final_flush.and_then(|fault| fault.strip_prefix("pending-"));
+    let retained_fault = matches!(final_flush, Some("tip" | "prior" | "pending-prior"));
     assert!(media.is_some() || redo.is_some() || matches!(
         point.as_str(),
         "replayable"
@@ -85,6 +87,7 @@ fn acknowledged_block_write() {
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
+    let pending = [0xc4; 4096];
     let want = if preack {
         old
     } else if seal_error {
@@ -167,7 +170,7 @@ fn acknowledged_block_write() {
             println!("\nNATIVE-REFUSED-PENDING {digest}");
         }
         let reader = MemberReader::open(member, ID).unwrap();
-        let expected = if preack || seal_error || redo.is_some() {
+        let expected = if preack || seal_error || (redo.is_some() && pending_flush != Some("prior")) {
             let view = reader.recover_pool(0).unwrap();
             assert_eq!(
                 blake3::Hash::from_bytes(view.stamp().digest)
@@ -389,12 +392,14 @@ fn acknowledged_block_write() {
         }
         if let Some(side) = final_flush {
             let reader = MemberReader::open(member, ID).unwrap();
-            let view = reader.recover_pool(0).unwrap();
-            assert_eq!(view.stamp(), base);
-            assert_eq!(
-                view.missing_root_copies(),
-                Some(u8::from(matches!(side, "tip" | "prior")))
-            );
+            if side == "pending-prior" {
+                assert_eq!(blake3::Hash::from_bytes(base.digest).to_hex().as_str(), digest);
+                assert!(matches!(reader.recover_pool(0), Err(Error::VolumeIntentNeedsReplay)));
+            } else {
+                let view = reader.recover_pool(0).unwrap();
+                assert_eq!(view.stamp(), base);
+                assert_eq!(view.missing_root_copies(), Some(u8::from(retained_fault)));
+            }
         }
         let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
         if let Some((raw, at, exact)) = redo_repair {
@@ -417,7 +422,7 @@ fn acknowledged_block_write() {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, want);
             io.read_exact_at(&mut output.0, 8192).unwrap();
-            assert_eq!(output.0, [0; 4096]);
+            assert_eq!(output.0, if pending_flush.is_some() { pending } else { [0; 4096] });
         }
         if wide || store_error || prefix {
             io.read_exact_at(&mut output.0, 4096).unwrap();
@@ -483,6 +488,9 @@ fn acknowledged_block_write() {
                 );
                 exact[..4096].copy_from_slice(&want);
                 exact[4096..8192].copy_from_slice(&old);
+                if pending_flush.is_some() {
+                    exact[8192..12288].copy_from_slice(&pending);
+                }
                 assert_eq!(view.read_volume(VOL, 0, exact.len()).unwrap(), exact);
             }
         }
@@ -689,10 +697,11 @@ fn acknowledged_block_write() {
         assert_eq!(check.0, data.0);
         let sealed = generation + rotations;
         assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
+        let mut cut_generation = sealed;
         if let Some(side) = final_flush {
             let age = match side {
-                "tip" | "healthy" => 0,
-                "prior" => 1,
+                "tip" | "healthy" | "pending-healthy" => 0,
+                "prior" | "pending-prior" => 1,
                 "expired" => 2,
                 _ => panic!("unknown final flush fixture: {side}"),
             };
@@ -713,7 +722,20 @@ fn acknowledged_block_write() {
             let mut original = [0; 4096];
             raw.read_exact_at(&mut original, arena).unwrap();
             assert_eq!(original, mirror);
-            if side != "healthy" {
+            if pending_flush.is_some() {
+                dev.write_all_at(&Page(pending).0, 8192).unwrap();
+                let slot = tidefs_canonical_frame::intent_wire::position(sealed, 0);
+                let mut a = [0; 8192];
+                let mut b = [0; 8192];
+                raw.read_exact_at(&mut a, slot).unwrap();
+                raw.read_exact_at(&mut b, MEMBER_BYTES - LABEL_AREA_BYTES + slot).unwrap();
+                assert_eq!(&a[..8], b"TIDEVINT");
+                assert_eq!(a, b);
+                let mut live = Page([0; 4096]);
+                dev.read_exact_at(&mut live.0, 8192).unwrap();
+                assert_eq!(live.0, pending);
+            }
+            if !matches!(side, "healthy" | "pending-healthy") {
                 raw.write_all_at(&[0; 4096], backup + 4096).unwrap();
                 raw.sync_all().unwrap();
             }
@@ -724,21 +746,23 @@ fn acknowledged_block_write() {
             let exit = ublk::terminate_export(server);
             let report = fs::read_to_string(log).unwrap();
             let passed = report.contains("shutdown phase: backend flush complete");
-            println!("\nLIVE-REDO-FLUSH {side} passed={passed} exit={exit}");
-            assert!(
-                fs::read(member).unwrap() == damaged,
-                "final flush changed the member"
-            );
-            if matches!(side, "tip" | "prior") {
+            let changed = fs::read(member).unwrap() != damaged;
+            println!("\nLIVE-REDO-FLUSH {side} passed={passed} exit={exit} changed={changed}");
+            assert_eq!(changed, side == "pending-healthy", "{report}");
+            if retained_fault {
                 assert!(
                     !exit.success() && !passed && report.contains("shutdown phase: final flush failed"),
                     "{report}"
                 );
             } else {
                 assert!(exit.success() && passed, "{report}");
+                if side == "pending-healthy" {
+                    cut_generation += 1;
+                    assert_eq!(exact(cut_generation, 0), exact(cut_generation, MEMBER_BYTES - LABEL_AREA_BYTES));
+                }
             }
         }
-        println!("POWER-CUT {point} {}", exact(sealed, 0));
+        println!("POWER-CUT {point} {}", exact(cut_generation, 0));
         loop {
             thread::park();
         }

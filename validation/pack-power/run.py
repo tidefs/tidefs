@@ -27,7 +27,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
             "primary-loss", "sealed-loss", "header-primary", "header-backup", "header-both", "header-other",
             "expired", "prior", "arena", "backup", "both"))
     if replayable_redo_flush:
-        points = tuple(f"replayable-redo-flush-{side}" for side in ("tip", "prior", "expired", "healthy"))
+        points = tuple(f"replayable-redo-flush-{side}" for side in (
+            "pending-prior", "pending-healthy", "tip", "prior", "expired", "healthy"))
     if replayable_prefix:
         points = ("replayable-prefix",)
     if replayable_primary_order:
