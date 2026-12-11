@@ -28195,6 +28195,14 @@ green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
 Fixed redo fault runner log SHA-256
 `a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
+**Taken — live-packs delivery agent, explicit replayable redo body repair.**
+Exercise the pinned canonical Pool repair command after a synced ublk
+checkpoint, guest loss and isolated replayable redo body damage. Verify
+that a successful explicit repair restores both named bodies and that
+native read-only attach can independently verify the same root. Check
+both damage directions and refusal with no verified source. This covers
+the offline canonical repair path, not live write or native admission.
+
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
 the same generation and batch. It can ignore the error only outside the
