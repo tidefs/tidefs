@@ -3,6 +3,7 @@
 """Observe an exact mounted cold read while a different file's fsync is held."""
 import argparse
 import ctypes
+import errno
 import hashlib
 import json
 import mmap
@@ -30,6 +31,7 @@ APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
     "append-unaligned": MANIFEST_PATCH,
     "append-unaligned-small": MANIFEST_PATCH[:2048],
+    "append-enospc": MANIFEST_PATCH,
 }
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -106,8 +108,38 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             elif kind in APPEND_ADMISSION:
                 f.seek(0)
                 payload = APPEND_ADMISSION[kind]
+                if kind == "append-enospc":
+                    before = os.fstat(f.fileno()).st_size
+                    try:
+                        f.write(payload)
+                    except OSError as error:
+                        assert error.errno == errno.ENOSPC, error
+                    else:
+                        raise AssertionError("append did not refuse at admission")
+                    assert os.fstat(f.fileno()).st_size == before
+                    print("ENOSPC", flush=True)
+                    return
                 assert f.write(payload) == len(payload)
                 print("written", flush=True)
+            elif kind == "pressure-writer":
+                written = 0
+                for stride in (len(UPDATE), 4096):
+                    while written < 64 << 20:
+                        start = written % len(UPDATE)
+                        try:
+                            count = f.write(UPDATE[start:start + stride])
+                        except OSError as error:
+                            assert error.errno == errno.ENOSPC, error
+                            break
+                        assert count == stride
+                        written += count
+                    else:
+                        raise AssertionError("disposable Pool did not fill")
+                # The last write was refused even at 4 KiB. Keep the handle
+                # open and wait: the append must refuse before we sync it.
+                assert os.fstat(f.fileno()).st_size == written
+                print(f"funded {written}", flush=True)
+                assert sys.stdin.buffer.read(1) == b"g"
             else:
                 payload = PLACEMENT.get(kind, UPDATE)
                 if kind in PLACEMENT:
@@ -124,6 +156,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission):
     clean_env = dict(os.environ)
+    pressure = overwrite_admission == "append-enospc"
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -133,7 +166,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     name = "qaprog" + secrets.token_hex(4)
     member = row / "member"
     with member.open("xb") as f:
-        f.truncate(256 << 20)
+        f.truncate((64 if pressure else 256) << 20)
     arm, ready, release = (row / key for key in ("arm", "ready", "release"))
     placed_b = row / "placed-b"
     os.mkfifo(release, 0o600)
@@ -210,7 +243,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
-        if overwrite_admission in ("append-unaligned", "append-unaligned-small"):
+        if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc"):
             readable += PREFIX[:4096]
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
@@ -278,6 +311,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer = start("dirsync", write_dir)
         elif punch_mode == "writer":
             writer = start("punch-writer", writer_path)
+        elif pressure:
+            writer = start("pressure-writer", writer_path)
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
@@ -439,9 +474,16 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 time.sleep(.01)
             assert sync_ready.exists(), "writer did not reach its member barrier with the reader held"
             completed = False
+        elif pressure:
+            assert select([writer.stdout], [], [], 10)[0], "root could not use space during manifest read"
+            event = writer.stdout.readline().split()
+            assert len(event) == 2 and event[0] == b"funded", event
+            funded = int(event[1])
+            assert funded > 0
+            completed = True
         else:
             completed = bool(select([second.stdout], [], [], 1.5)[0])
-        if completed:
+        if completed and not pressure:
             assert second.stdout.readline() == b"verified\n"
         if file_reader and not replace_child:
             file_completed = probe_second_file()
@@ -465,13 +507,22 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if hold_sync:
             os.write(sync_gate, b"g")
         os.write(gate, b"g")
+        if pressure:
+            assert select([reader.stdout], [], [], 10)[0], "append did not return after manifest release"
+            assert reader.stdout.readline() == b"ENOSPC\n"
+            assert second_path.read_bytes() == readable
+            writer.stdin.write(b"g")
+            writer.stdin.flush()
         if second_file:
             # Neither reader should issue RELEASE during the barrier.
             for process in (reader, file_reader):
                 process.stdin.write(b"x")
                 process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
-        if overwrite_admission:
+        if pressure:
+            assert writer.stdout.read() == b"verified\n"
+            print(f"append returned ENOSPC before {funded} accepted root bytes were synced")
+        elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
             assert blocker.wait(timeout=15) == 0 and blocker.stdout.readline() == b"verified\n"
@@ -502,7 +553,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             expected_write = b"old"
         if punch_mode == "writer":
             expected_write = PREFIX + HOLE + PAYLOAD
-        assert writer_path.read_bytes() == expected_write
+        def verify_writer():
+            if not pressure:
+                assert writer_path.read_bytes() == expected_write
+                return
+            with writer_path.open("rb") as f:
+                for remaining in range(funded, 0, -len(UPDATE)):
+                    length = min(remaining, len(UPDATE))
+                    assert f.read(length) == UPDATE[:length]
+                assert not f.read(1)
+
+        verify_writer()
         if status_mode or catalog_mode:
             for process in pending_status:
                 stdout, stderr = process.communicate(timeout=15)
@@ -533,7 +594,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         observer = "write" if read_first else "read"
-        if not placement:
+        if not (placement or pressure):
             print(f"{'primary' if primary_reader else mode}: {observer} "
                   f"{'completed during stall' if completed else 'blocked until release'}")
         if other_reader:
@@ -560,16 +621,16 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
-            assert writer_path.read_bytes() == expected_write
+            verify_writer()
             if blocker:
                 assert blocker_path.read_bytes() == UPDATE
             if placement:
                 assert second_path.read_bytes() == PLACEMENT["write-B"]
             if verify_reader:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
-                if overwrite_admission in APPEND_ADMISSION:
+                if overwrite_admission in APPEND_ADMISSION and not pressure:
                     expected_read += APPEND_ADMISSION[overwrite_admission]
-                elif overwrite_admission:
+                elif overwrite_admission in OVERWRITE_ADMISSION:
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
                     expected_read = readable[:offset] + patch + readable[offset + len(patch):]
                 if punch_mode == "reader":
@@ -670,6 +731,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
+            parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
             or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer
