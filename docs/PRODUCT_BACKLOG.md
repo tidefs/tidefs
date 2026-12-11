@@ -10775,9 +10775,17 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, supervise one signed rebake validation through join.**
-Exercise cancellation and a foreground filesystem commit before collection.
-Keep terminal selection and the mounted defaults unchanged.
+**One signed rebake validation holds its worker slot through collection.**
+The acceptance path refuses a second walk while the first is running or
+its result is uncollected. On a Linux loop member, cancellation between
+verified pairs stopped after the first three reads, returned no result
+and held the permit until join. In a separate run, a foreground file
+write and `fsync` advanced the Pool generation while validation was
+paused. The finished walk was rejected as stale without member I/O or
+debiting either publication reserve. Read-only reopen recovered the
+foreground bytes, the unchanged child root and its retained snapshot.
+This does not test cancellation of an in-flight syscall or enable
+mounted dispatch.
 
 **Signed rebake validation can release the Pool owner.** In two Linux
 loop-device acceptance runs, one admitted worker issued 35 positioned

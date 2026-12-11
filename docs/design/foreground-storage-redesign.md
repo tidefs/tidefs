@@ -2470,6 +2470,15 @@ The worker takes no append space and cannot select a root. The owner
 rechecks the exact births after collection. A conflicting foreground
 change makes the result stale; it does not have to wait for publication.
 
+The signed acceptance supervisor charges one worker permit until the
+original walk is joined, even if its result is ready or the request has
+been cancelled. Cancellation stops between receipt pairs and discards
+the result at collection. It does not shorten a submitted read. The
+owner still checks the capture before either terminal reserve is debited.
+This avoids accumulating completed results on small hosts. At larger
+scale, multiplex completion without weakening that bound; do not make
+the per-Pool owner join a worker while it holds the append frontier.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its
