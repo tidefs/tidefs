@@ -28414,11 +28414,23 @@ green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
 Fixed redo fault runner log SHA-256
 `a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
-**Taken — live-packs delivery agent, replayable ublk final flush.**
-Damage only a retained redo backup body after acknowledgment, with both
-headers and the arena intact. Check the actual ublk final flush report and
-separate cold recovery. Keep the existing held-root and durability rules;
-do not change native admission, offline repair, or the on-media format.
+**Replayable ublk final flush verifies both retained redo backups.**
+The Linux control (`d6f6bb90b496`) reported a successful final flush and
+exited zero even though a retained backup sector was erased after a synced
+write. With the fix, damage to the tip or predecessor backup made shutdown
+exit nonzero without changing the member. A healthy member and damage only
+to the expired backup both closed cleanly. After separate guest cuts, all
+four arms recovered the exact pinned root, issued another synced ublk
+write, and verified all 64 KiB of the live volume and snapshot. The seven
+existing replay cuts also passed on the integrated Linux `7.0.0-44-generic`
+build `5310a8876a22`.
+
+`HeldMirrors.redo_bodies_exact` checks the emitted retained-copy loop under
+exclusive custody and authenticated observations. This adds bounded backup
+reads at the existing flush boundary, not a write-path check, barrier, or
+format change. It does not qualify performance or physical power loss.
+Integrated console archive SHA-256:
+`11f2d2dea5475ffcaf5cb7df66e8f929ce9eaa2b23cfd60e1d71ba9805721230`.
 
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
