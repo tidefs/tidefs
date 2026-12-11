@@ -3137,7 +3137,7 @@ fn offline_integrity_accepts_a_verified_root_without_content_objects() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount namespaces and writable TideFS runtime directories"]
-fn offline_integrity_refuses_while_a_read_only_mount_holds_the_claim() {
+fn offline_status_and_integrity_refuse_while_a_read_only_mount_holds_the_claim() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "owned-integrity");
     File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
@@ -3168,17 +3168,26 @@ fn offline_integrity_refuses_while_a_read_only_mount_holds_the_claim() {
 
     // Hide only the live administration directory, not the import claim or
     // the member. Routing cannot reach the owner from this namespace.
-    let refused = Command::new("unshare")
-        .args(["--mount", "--propagation", "private", "sh", "-ec"])
-        .arg("mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/tidefs/pools; exec \"$@\"")
-        .arg("sh")
-        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(check)
-        .arg(&pool.member)
-        .arg("--json")
-        .env(KEY, "42".repeat(32))
-        .output()
-        .unwrap();
+    let hidden = |operation| {
+        Command::new("unshare")
+            .args(["--mount", "--propagation", "private", "sh", "-ec"])
+            .arg("mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/tidefs/pools; exec \"$@\"")
+            .arg("sh")
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", operation, &pool_name, "--devices"])
+            .arg(&pool.member)
+            .arg("--json")
+            .env(KEY, "42".repeat(32))
+            .output()
+            .unwrap()
+    };
+    let status = hidden("status");
+    assert_eq!(status.status.code(), Some(1), "{status:?}");
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report.get("state").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("already imported"), "{report}");
+    let refused = hidden("integrity-check");
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(report["state_source"], "offline-explicit-devices");
@@ -3190,6 +3199,10 @@ fn offline_integrity_refuses_while_a_read_only_mount_holds_the_claim() {
     assert_eq!(digest(&pool), before);
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+    let exported = hidden("status");
+    assert!(exported.status.success(), "{exported:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&exported.stdout).unwrap(), labels);
     assert!(!claim.exists());
 
     let failed = ctl().args(check).arg(&pool.member).arg("--json")
