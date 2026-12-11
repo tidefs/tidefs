@@ -296,6 +296,14 @@ reads its unchanged pack. The test kills the first owner after observing
 live reuse, then separately checks exact member data and the saved snapshot.
 It injects the directory-sync error, not the kernel's allocation accounting.
 
+## Retry after a newly linked pack cannot be read back
+
+Run `link-readback-s3` with `TIDEFS_TEST_VERSITYGW`. This arm completes the
+real link directory sync, pauses, and fails the first body read of the
+linked pack. It uses the same quota, open inode pin, unchanged attachments,
+and signed gateway checks as `link-sync-s3`, which fails the directory
+sync itself instead. The gateway must contain only the exact replacement.
+
 ## Mirror the verified bytes despite a local media change
 
 Run `verified-payload-s3` with `TIDEFS_TEST_VERSITYGW`. The fixture pauses
