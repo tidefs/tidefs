@@ -4098,6 +4098,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded positioned FUSE write crossing clean EOF (snajpagent):**
+detach only the verified manifest fetch for a clean chunked file when a
+bounded positioned write starts below EOF and grows it. Keep dirty growth,
+holes beyond EOF, live capacity and publication on their existing paths.
+Check independent sync and exact prefix, overwritten tail and suffix.
+
 **Bounded buffered overwrite admission on FUSE:** on Linux, an unrelated
 writer synced while a 32 KiB overwrite of an already buffered inode was
 held at its manifest read, on both the primary and attached mounts. The
