@@ -4341,6 +4341,12 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
+**Taken — detached preparation for bounded FUSE overwrites with policy observation (snajpagent):**
+move same-size writeback preparation outside the Pool owner without handing
+it allocation authority. Keep authenticated allocation, live ledger refusal
+and claim recording at seal. Compare the held receipt and exact reopen on
+Linux with policy observation enabled.
+
 **The default package still serializes the second receipt.** Independent
 Linux runs of the default Nix installs from `tidefs/tidefs@5f11be9f` and
 `tidefs/tidefs@ea8bb283` held the second read of the same manifest receipt
