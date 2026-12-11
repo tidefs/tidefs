@@ -516,6 +516,11 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
         start, 2 * grain + 2), None);
     assert_eq!(short_tail_growth(grain as u32, eof as u64, (3 * grain + 1) as u64,
         (3 * grain) as u64, 1), None);
+    let start = eof - 4096;
+    assert_eq!(short_tail_growth(grain as u32, eof as u64, (eof + 4096) as u64,
+        start as u64, 8192), Some(2));
+    assert_eq!(short_tail_growth(grain as u32, eof as u64, eof as u64,
+        start as u64, 4096), None);
 }
 
 #[test]

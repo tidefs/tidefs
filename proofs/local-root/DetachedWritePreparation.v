@@ -473,6 +473,21 @@ Proof.
     + apply Nat.ltb_ge in S. now rewrite (proj2 (Nat.leb_le start offset) S).
 Qed.
 
+Theorem captured_tail_overwrite_through_eof_matches_guarded
+    chunk_start start eof next offset prior captured patch :
+  chunk_start <= offset < next -> start < eof ->
+  (forall i, chunk_start <= i < start -> captured i = prior i) ->
+  overwrite_range_byte start next prior patch offset =
+    if offset <? start then captured offset else patch (offset - start).
+Proof.
+  intros [L R] E H. unfold overwrite_range_byte.
+  assert (B : (offset <? next) = true) by now apply Nat.ltb_lt.
+  rewrite B. destruct (offset <? start) eqn:S.
+  - apply Nat.ltb_lt in S. rewrite (proj2 (Nat.leb_gt start offset) S).
+    symmetry. apply H. lia.
+  - apply Nat.ltb_ge in S. now rewrite (proj2 (Nat.leb_le start offset) S).
+Qed.
+
 Theorem captured_tail_append_third_chunk_matches_guarded
     eof boundary grain next row_offset prior patch :
   eof <= boundary -> boundary + grain + row_offset < next ->

@@ -49,10 +49,11 @@ APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
-TAIL_GAPS = ("extend-tail-gap", "extend-tail-gap-next-chunk")
+SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
+                     "extend-tail-overlap", "extend-tail-overlap-earlier")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
-              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *TAIL_GAPS, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
+              *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
 EXTENSION_START = 2 << 20
 LARGE_OVERWRITES = ("overwrite-large-chunk", "overwrite-large-full", "overwrite-disjoint",
                     "overwrite-disjoint-unaligned")
@@ -115,8 +116,9 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
-    if shape in TAIL_GAPS:
-        start = (352 if shape == "extend-tail-gap" else 400) << 10
+    if shape in SHORT_TAIL_GROWTH:
+        start = {"extend-tail-gap": 352, "extend-tail-gap-next-chunk": 400,
+                 "extend-tail-overlap": 288, "extend-tail-overlap-earlier": 224}[shape] << 10
         return [(start, CHILD[:224 << 10])]
     if shape == "extend-shared-chunk":
         return [(EXTENSION_START + (16 << 10), CHILD[:32 << 10]),
@@ -357,7 +359,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                 previous = prefix + bytes(TAIL_SIZE - len(prefix))
             elif shape in (*APPENDS, *EXTENSIONS):
                 short = (shape.startswith("append-unaligned") or shape == "extend-sparse-unaligned"
-                         or shape in (*TAIL_EXTENSIONS, *TAIL_GAPS))
+                         or shape in (*TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH))
                 previous = PREVIOUS[:TAIL_SIZE] if short else PREVIOUS
                 child_path.write_bytes(previous)
                 fsync(child_path, os.O_RDONLY)
@@ -530,9 +532,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         assert os.lseek(f.fileno(), 128 << 10, os.SEEK_DATA) == next_data
                         if shape == "append-sparse-tail-wide":
                             assert os.lseek(f.fileno(), 384 << 10, os.SEEK_HOLE) == 512 << 10
-            elif shape in TAIL_GAPS:
+            elif shape in SHORT_TAIL_GROWTH:
                 (start, data), = extension(shape)
-                assert child_path.read_bytes() == previous + bytes(start - len(previous)) + data
+                assert child_path.read_bytes() == previous[:start].ljust(start, b"\0") + data
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
                 extents = extension(shape)
@@ -647,7 +649,7 @@ if __name__ == "__main__":
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
                 "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",
-                *APPENDS, *TAIL_GAPS, "extend-sparse", "extend-suffix-over-limit",
+                *APPENDS, *SHORT_TAIL_GROWTH, "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
         elif args.member_read_gate and (args.mode not in ("serial", "overlap")
