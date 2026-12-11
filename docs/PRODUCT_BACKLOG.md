@@ -23064,11 +23064,49 @@ Check the exact member, root and receipt births, parent, bytes, and fail-closed
 rules through named ublk. This does not claim reads, mounted retirement or
 publication, selector geometry, or the ordinary singleton dependency path.
 
-**Taken — live-packs delivery agent, existing witness on bounded singleton ublk.**
-Test the existing disjoint receipt sector on the standalone named singleton
-shared checkpoint: prepare once, then activate both live selectors and verify.
-Preserve mounted and quorum paths, both cold outcomes, fault fencing and live
-reuse. No new layout or migration. Run a matched OpenZFS timing bracket.
+**Not landed — reuse the prepared receipt witness on standalone singleton ublk.**
+The Linux `7.0.0-44-generic` release trial `d4e5ed152` used the existing
+witness sector and the unchanged Pool owner. It left genesis, epoch changes,
+span changes, repair, mounted carriers and quorum writes on their old paths.
+After a whole-guest cut before either selector write, the old pair and new
+witness reopened the exact acknowledged predecessor. After the joint selector
+sync, another cut recovered the exact successor even when both ordinary
+selectors were erased. The prior live-mate loss fenced the owner; selected-body
+damage and loss of all three choices refused without changing the member.
+A separate 4,096-write churn cut verified allocation of a new block on the
+same attachment and exact live and snapshot recovery. The unchanged
+`04248fb97165` control did not reach the shared selector cut: only the first
+ordinary selector crossed that sync. `PreparedReceiptWitness.v` checks the
+choice rule under its disjoint-sector and successful-sync assumptions.
+
+Three interleaved rounds used the same nested NVMe, fresh 64 MiB volume and
+160 direct 4 KiB QD1 writes with `fdatasync` each. All nine arms reopened
+byte-exact, including the guard and untouched sparse bytes.
+
+| Median | Writes/s | p95 | Backing flushes | 512-byte sectors written |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged TideFS | 271.78 | 3.941 ms | 487 | 12,400 |
+| Singleton witness trial | 303.16 | 4.014 ms | 327 | 13,680 |
+| OpenZFS 2.4.1-1 (`sync=standard`) | 812.18 | 1.660 ms | 165 | 5,536 |
+
+The trial saved one flush per write but wrote 1,280 more sectors per arm.
+Throughput improved in two of three rounds; p95 regressed in one and at the
+median. In the matched ext4 `generic/263` and `generic/647` comparison all six
+arms passed, but the TideFS median was **9.86 s vs 5.12 s** for OpenZFS
+(**1.93×**, outside 1.25×). The pre-existing mounted prefix-cut check missed
+its prepare marker on both the unchanged control and this candidate; it is
+not a passing mounted crash result. Keep the singleton runtime unchanged.
+Do not repeat this selector-only change to pursue parity: it would still have
+two ordered member waits and carry more small writes than the baseline.
+
+| Trial evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `99fa099863694ce0d6753b1ab315f623cc7b1c932e9fd5af990e876829a28f2e` |
+| Source archive | `565554209097b3897d7b08d4a498e07426cbf6d41607f5f32300ba1ef7a93ec8` |
+| Witness cuts | `223b4b7b2ac14919d907171a8967cafc14c3a0b950caab5f7f041239cfde2b5d` |
+| Churn and cold recovery | `84175b5d645685d5cc03e32559b079aefefbf90418c6eeec20986c79c39d0e9a` |
+| QD1 comparison | `dda0ab6a459d24ac983e48ef21ac2bdd380c9fc42503e860d2ba8eaea20f4842` |
+| Timed xfstests | `645c67d2b3aa2c0fd4074ae855628babdd64d7f2f0bee7181515188e5c040b35` |
 
 **Landed — separately durable witness for bounded named ublk writes.**
 `9b7de5fc6` puts the third receipt witness in its own sector. In the bounded
