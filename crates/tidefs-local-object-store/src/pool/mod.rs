@@ -9560,9 +9560,9 @@ impl Pool {
                 });
             };
             let inventory_owns = shared.inventory_owns_mirror_predecessor;
-            let seal = |device: &mut Device, first, end| {
+            let seal = |device: &mut Device, birth, first, end| {
                 if inventory_owns {
-                    device.store_mut().sync_raw_checkpoint_prepare()?;
+                    device.store_mut().sync_raw_checkpoint_with_receipt_witness(birth, &encoded)?;
                     device.store_mut().verify_raw_checkpoint_prefix(first, end)
                 } else {
                     device.sync_strict_pool_authority()?;
@@ -9573,8 +9573,8 @@ impl Pool {
                 &self.worker_budget,
                 left,
                 right,
-                |member| seal(member, left_first, left_end),
-                |member| seal(member, right_first, right_end),
+                |member| seal(member, *left_birth, left_first, left_end),
+                |member| seal(member, *right_birth, right_first, right_end),
             )?;
         }
         Ok(PreparedSharedCheckpoint {
