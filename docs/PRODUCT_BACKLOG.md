@@ -9273,16 +9273,22 @@ trial reduced requests, but still verified the whole selected queue on
 every commit. Matched run log SHA-256:
 `78f92b749ed9ac9962b5930927c4690891e984b2c7710e939f04241cb64bc6bc`.
 
-**Taken — session eight, bounded validation batches for selected reclaim pages.**
-Try bounded, ordered batches of fresh predecessor-page verification for the
-ordinary raw singleton mounted commit. Reuse the raw member's checked read
-view. Keep strict receipt observations before and after each payload,
-parent digest and length validation, and the first serial error. Unsupported
-rows keep their existing serial authority. Do not change the format,
-selector, barriers, or product error and corruption boundaries. Check the
-actual damaged-page refusal and default Linux source prefix after owner loss.
-This does not claim mirror or erasure reads, a new cache, wider pages,
-reclaim deltas, physical retirement, or full-archive parity.
+**Not shipped — parallel first receipt reads for selected reclaim pages.**
+The private raw-singleton trial `9651c320` observed the first receipts in
+bounded batches, leaving the payload checks, second receipt reads, and
+error order unchanged. The 1,024-file median fell from 39.98 to 36.08 s,
+but the 4,096-file trial was slower in all three pairs. Median time through
+the last directory sync rose from 240.15 to 381.32 s and median file
+`fsync` p95 rose from 79.06 to 150.14 ms. Two candidate runs lost more CPU
+time to the hypervisor; the low-steal pair was also slower (264.17 vs.
+237.70 s). This does not isolate a precise regression magnitude.
+
+Every fresh mount after immediate owner kill verified both exact passes:
+1,064 paths on the smaller slice and 4,322 on the larger one. A raw-member
+check also preserved the first corruption error and the read accounting
+consumed up to it. Keep the existing serial reader. This was not an
+OpenZFS comparison. Larger-slice run log SHA-256:
+`542dd8cef73a71664d1bb5e628fffb909331bcb28daca7416a0667c158c6487d`.
 
 **Taken — session eight, reuse planner checks within one receipt decode.**
 The strict singleton source-prefix profile spends time decoding placement
