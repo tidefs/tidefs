@@ -15,6 +15,24 @@ for exe in "$1" "$2";do
 done
 case "$4" in builtin) :;; *.zst) zstd -dq -c "$4" >"$D/ublk_drv.ko";; *) cp "$4" "$D/ublk_drv.ko";; esac
 if [ "$#" = 6 ]; then install "$6" "$D/block.ko"; fi
+if [ -n "${TIDEFS_TEST_NVME_MODULE_RELEASE-}" ]; then
+    mkdir "$D/nvme"
+    modprobe --set-version "$TIDEFS_TEST_NVME_MODULE_RELEASE" --show-depends nvme >"$tmp/nvme"
+    while read -r op module rest; do
+        case "$op" in
+            builtin) continue;;
+            insmod) test -z "$rest";;
+            *) exit 2;;
+        esac
+        name=${module##*/}
+        case "$name" in
+            *.ko.zst) name=${name%.zst}; zstd -dq -c "$module" >"$D/nvme/$name";;
+            *.ko) install "$module" "$D/nvme/$name";;
+            *) exit 2;;
+        esac
+        printf '%s\n' "$name"
+    done <"$tmp/nvme" >"$D/nvme/modules"
+fi
 cc -O2 -Wall -Wextra -Werror -static "$here/gate.c" -o "$D/gate"
 cc -O2 -Wall -Wextra -Werror -fPIC -shared "$here/cut-before-seal.c" -o "$D/cut-before-seal.so"
 (cd "$D" && find . -print0 | cpio --null -o -H newc >"$tmp/init.cpio");gzip -1c "$tmp/init.cpio" >"$tmp/init.gz"; (set -C;cat "$tmp/init.gz" >"$out")

@@ -13912,11 +13912,12 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
-**Taken — Pool cache delivery, separate auxiliary NVMe rehearsal:** exercise
-canonical Linux ublk with the auxiliary pack directory on a disposable,
-emulated NVMe namespace and the member on a separate device. Check exact
-fallback after controller loss and a cold reopen without the tier. This
-does not claim physical flash, a performance result, or new placement policy.
+The [auxiliary NVMe rehearsal](../validation/pack-power/#rehearse-loss-of-an-auxiliary-nvme-tier)
+verified a canonical ublk pack hit on a separate emulated namespace. After
+controller removal, an open pack descriptor returned `EIO`; the same ublk
+device read exact bytes and committed a synced write on its virtio member.
+A fresh boot without NVMe reopened the exact root read-only. No runtime
+changed. This does not qualify physical flash performance or power loss.
 
 **Shipped — recheck the admitted auxiliary quota owner before create and link.**
 On Linux ublk with ext4 quotas, changing the owner marker after anonymous

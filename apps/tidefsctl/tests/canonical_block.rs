@@ -24,6 +24,8 @@ fn start_export(member: &Path, floor: u64, limit: Option<u64>) -> Server {
 fn attach(member: &Path, floor: u64) -> (Server, File, PathBuf) {
     ublk::wait_for_export(start_export(member, floor, None))
 }
+#[path = "canonical_block/auxiliary_nvme.rs"]
+mod auxiliary_nvme;
 #[path = "canonical_block/replayable_power.rs"]
 mod replayable_power;
 

@@ -7,7 +7,6 @@ set -eu
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t ext4 /dev/vda /member
-mount -t ext4 /dev/vdb /tier
 if [ -f /ublk_drv.ko ]; then
     insmod /ublk_drv.ko
     echo PACK-POWER:ublk-driver=module
@@ -22,7 +21,24 @@ for word in $(cat /proc/cmdline); do case "$word" in
     reuse=*) export TIDEFS_TEST_PACK_REUSE=${word#reuse=};;
 esac; done
 : "${TIDEFS_TEST_PACK_POWER:?}"
+if [ "$TIDEFS_TEST_PACK_POWER" = auxiliary-nvme ]; then
+    if [ -f /nvme/modules ]; then
+        while IFS= read -r module; do insmod "/nvme/$module"; done </nvme/modules
+    fi
+    if [ -z "${TIDEFS_TEST_POWER_DIGEST-}" ]; then
+        i=0
+        until [ -b /dev/nvme0n1 ]; do
+            [ "$i" -lt 100 ] || exit 1
+            i=$((i + 1))
+            busybox sleep .1
+        done
+        mount -t ext4 /dev/nvme0n1 /tier
+    fi
+else
+    mount -t ext4 /dev/vdb /tier
+fi
 case "$TIDEFS_TEST_PACK_POWER" in
+    auxiliary-nvme) test=auxiliary_nvme::canonical_pack_survives_auxiliary_nvme_loss;;
     replayable-media-*|replayable-redo-*|replayable|replayable-native|replayable-before|replayable-partial|replayable-store-error|replayable-prefix|replayable-checkpoint|replayable-wide-checkpoint|replayable-checkpoint-error|replayable-primary-order) test=replayable_power::acknowledged_block_write;;
     native-replay-intent|native-replay-rotate|native-replay-prefix) test=replayable_power::native_replayable_write_handoff;;
     native-budget) test=replayable_power::native_indexed_checkpoint_budget;;

@@ -109,3 +109,24 @@ recovered bytes and hole using the new digest without changing the member.
 Use `--native-replay-write` for cuts after the first native write
 acknowledgment and after a full intent window rotates. Both cold boots check
 native refusal before ublk replay, then exact native read-only admission.
+
+## Rehearse loss of an auxiliary NVMe tier
+
+If the guest kernel builds NVMe as a module, set
+`TIDEFS_TEST_NVME_MODULE_RELEASE` to the guest kernel's release when you
+build the initrd. Install that release's modules on the test host first.
+Use a CLI whose shared libraries resolve without `LD_LIBRARY_PATH` inside
+the guest. Then run:
+
+```sh
+python3 validation/pack-power/run.py "$kernel" "$work/initrd.gz" "$work" --nvme
+```
+
+The runner creates a virtio disk for the authoritative member and a
+separate emulated NVMe namespace for auxiliary packs. It verifies a pack
+hit, removes only the guest NVMe controller, and checks that an open pack
+descriptor returns `EIO`. The same ublk device must still return exact
+data and commit a synced write. A second boot without the NVMe controller
+opens the exact committed root read-only and verifies both written blocks
+and a hole. This exercises the Linux carrier and device-loss fallback,
+not physical NVMe performance or power loss.

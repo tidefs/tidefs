@@ -8,9 +8,50 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_redo_flush, replayable_prefix, replayable_full_tail, reuse):
+def auxiliary_nvme(kernel, initrd, out, accel):
+    member, tier = (out / f"auxiliary-nvme.{role}" for role in ("member", "tier"))
+    for disk in (member, tier):
+        with disk.open("xb") as f:
+            f.truncate(64 * 1024 * 1024)
+        subprocess.run(["mkfs.ext4", "-q", "-b", "4096", disk], check=True)
+    root = None
+    for phase in ("live", "cold"):
+        cmd = ["qemu-system-x86_64", "-machine", "q35", "-accel", accel,
+               "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio",
+               "-monitor", "none", "-nic", "none", "-m", "1536", "-smp", "2",
+               "-kernel", kernel, "-initrd", initrd, "-append",
+               "console=ttyS0 panic=-1 quiet rdinit=/init point=auxiliary-nvme"
+               + (f" digest={root}" if root else ""),
+               "-drive", f"file={member},format=raw,if=virtio,cache=none"]
+        if phase == "live":
+            cmd += ["-drive", f"file={tier},format=raw,if=none,id=tier,cache=none",
+                    "-device", "nvme,drive=tier,serial=tidefs-aux-rehearsal"]
+        log = out / f"auxiliary-nvme.{phase}.log"
+        with log.open("xb") as f:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=f,
+                                  stderr=subprocess.STDOUT, timeout=120)
+        lines = log.read_text(errors="replace").splitlines()
+        if proc.returncode or "TEST-OK" not in lines:
+            raise RuntimeError(f"{phase}: " + "\n".join(lines[-40:]))
+        if phase == "live":
+            match = next((re.fullmatch(r"AUX-NVME-MEMBER ([0-9a-f]{64})", x)
+                          for x in lines if x.startswith("AUX-NVME-MEMBER ")), None)
+            if not match or not {"AUX-NVME-PACK-VERIFIED", "AUX-NVME-REMOVED-EIO"} <= set(lines):
+                raise RuntimeError("no verified pack, device failure and surviving member root")
+            root = match[1]
+        elif f"AUX-NVME-COLD {root}" not in lines:
+            raise RuntimeError("cold boot did not recover the exact member root")
+        for line in lines:
+            if line.startswith(("AUX-NVME-", "auxiliary pack reads=")):
+                print(line, flush=True)
+
+
+def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, replayable_media, replayable_redo, replayable_redo_flush, replayable_prefix, replayable_full_tail, reuse, nvme):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
+    if nvme:
+        auxiliary_nvme(kernel, initrd, out, accel)
+        return
     points = (
         "replayable-before", "replayable-partial", "replayable", "replayable-store-error",
         "replayable-checkpoint", "replayable-wide-checkpoint", "replayable-checkpoint-error",
@@ -142,6 +183,7 @@ if __name__ == "__main__":
         p.add_argument(name, type=Path)
     p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
     profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--nvme", action="store_true", help="remove an emulated auxiliary NVMe controller, then cold-reopen without it")
     profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")
