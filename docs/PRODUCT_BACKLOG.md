@@ -21088,6 +21088,28 @@ control, 8-write and 16-write owner log SHA-256, respectively:
 `ab336dfdd89512188338418192cf4e469aa555b154e9f672f6c9a428a1c9b3db`,
 `5d986a1220c69aeae33846ad3535641e5d3b83f8cf52154a77072e863d44d84e`.
 
+**An initial checkpoint can leave credit smaller than the first write.**
+On `3ec0d279`, an aligned 128 KiB append to a full file without a truncate
+correctly returned `ENOSPC`. Truncating only the target let it accept
+3 MiB. Truncating one other 4 MiB file first made the target's first
+write refuse, despite both truncates succeeding. Truncating two others
+first let the target take all 4 MiB. Both profiles matched on fresh
+256 MiB loop members. Each truncate case recovered the exact files and
+metadata after a final `fsync` and owner loss. Extra truncates are a
+placement diagnostic, not part of the application contract.
+
+The Strict one-donor trace selected 74,163 Data append bytes against a
+132,642-byte framed write claim. The zero-credit trigger skipped the
+initial relocation search because the direct candidate had positive
+credit. Re-running that search without selecting its result found a
+10,448,896-byte window with 2,077,600 Data bytes before receipt costs.
+It would copy 1,990,567 bytes and does not meet ordinary copy payback.
+The two-donor success also exhausted its window after just one file.
+Use these cuts when matching the mounted quote to the raw placement;
+neither an initial floor change nor a retry alone fixes sustained reuse.
+Strict one-donor owner log SHA-256:
+`7ab651037cb67727289802526be1312ceb47ee8661497af027e7752e63368e11`.
+
 The mounted handoff is not missing a scheduler turn. On a private build
 with the accounting budget, both loop profiles synced the empty file and
 then refused the first 128 KiB write before placement: it needed 132,642
