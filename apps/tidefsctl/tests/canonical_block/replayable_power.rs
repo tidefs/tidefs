@@ -205,11 +205,11 @@ fn acknowledged_block_write() {
             let mut kept = [0; 4096];
             raw.read_exact_at(&mut kept, mirror_row).unwrap();
             assert_eq!(blake3::hash(&kept).as_bytes(), &desc.refs[0].digest);
-            if side == "sealed-loss" {
-                // Both exact headers survived an acknowledged write. Lose
-                // just the named catalog body on each side, without an I/O
-                // error that could otherwise force the old code to refuse.
-                for at in [arena, mirror_row] {
+            if matches!(side, "sealed-loss" | "primary-loss") {
+                // Retain the authenticated primary header after the ack.
+                // Make neither copy usable without injecting a read error.
+                let lost = if side == "primary-loss" { backup } else { mirror_row };
+                for at in [arena, lost] {
                     raw.write_all_at(&[0; 4096], at).unwrap();
                 }
                 raw.sync_all().unwrap();

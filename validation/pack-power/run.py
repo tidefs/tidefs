@@ -24,7 +24,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
             "primary", "backup", "both", "permanent", "vacant"))
     if replayable_redo:
         points = tuple(f"replayable-redo-{side}" for side in (
-            "sealed-loss", "header-primary", "header-backup", "header-both", "header-other",
+            "primary-loss", "sealed-loss", "header-primary", "header-backup", "header-both", "header-other",
             "arena", "backup", "both"))
     if replayable_prefix:
         points = ("replayable-prefix",)
@@ -107,7 +107,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
                         raise RuntimeError("\n".join(lines[-30:]))
                     if replayable_redo:
                         injected = [line for line in lines if line.startswith("INJECTED-REDO-READ-EIO ")]
-                        count = 0 if point.endswith("-sealed-loss") else 2 if point.endswith("-both") else 1
+                        count = 0 if point.endswith("-loss") else 2 if point.endswith("-both") else 1
                         attempts = 3 if point.endswith(("header-primary", "header-backup")) else count
                         if len(set(injected)) != count or len(injected) != attempts:
                             raise RuntimeError(f"{point}: expected {attempts} faults at {count} locations, got {injected}")
