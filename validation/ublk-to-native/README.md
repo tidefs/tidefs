@@ -140,9 +140,14 @@ requires `EOPNOTSUPP` and does not count as recovery.
 To reproduce the missing native attach path for an ordinary named Pool,
 run `--profile ordinary-native-refusal`. This profile creates the Pool on
 a disposable raw virtio disk and verifies the seeded volume across a clean
-ublk detach and reopen. It then requires the CLI and module to leave the
-native device unregistered. A successful refusal check is not a native
-handoff pass.
+ublk detach and reopen. With `bdev_allow_write_mounted=0`, the module
+must reject a member with a writable FD. Once that FD closes, it must
+verify the clean label and Store identity through the claimed member,
+stop before registration, and release the claim. A second boot with
+`bdev_allow_write_mounted=1` must refuse even though the kernel can grant
+an exclusive holder. Both boots check that the member stays unchanged.
+The profile also checks that the raw adapter cannot export the member
+or a surviving individual label. This is not a native handoff pass.
 
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts

@@ -185,6 +185,23 @@ wrappers are missing in Linux 7.0, a small C shim may own the unsafe `bio` /
 `struct block_device` mechanics and export a narrow ABI to Rust. That shim may
 not contain TideFS policy, allocation, transaction, or recovery logic.
 
+### Ordinary block member custody
+
+Ordinary native block admission starts with a caller-provided read-only
+FD. The module retains that open while claiming the lower block device,
+then checks that both opens refer to the same Linux `block_device`. It
+rejects partitions, whole devices with partition aliases, and removable
+media. The claim must actually exclude Linux write opens; kernels booted
+with `bdev_allow_write_mounted=1` cannot supply that protection. The claim
+does not fence another host or changes to the device or backing stack
+through a privileged control plane.
+
+This path currently verifies matching clean singleton Pool labels and the
+Store header identity, rejects a destruction witness and stops before
+registration. The exact Pool import ownership, selected root, named
+volume map, and claim lifetime through queue teardown remain to be tested
+on a registered ordinary native export.
+
 ## POSIX VFS Front-End
 
 The POSIX VFS module owns Linux VFS objects and delegates filesystem semantics

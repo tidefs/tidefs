@@ -29696,3 +29696,25 @@ Guest evidence manifest SHA-256:
 `fbbd7f72f57531bab3d5783ea7740f47e8854b81ed25e587e5197f9242456914`.
 This does not validate native attach; the installed native guard still
 refuses ordinary raw members.
+
+**Landed — ordinary native block member custody before root selection.**
+The module claims the exact read-only whole-device FD before reading the
+label or Store header. It checks Linux write exclusion, requires matching
+exported singleton labels and their Store identity, and refuses a pending
+destruction witness. No data or recovery authority comes from a path
+lookup. This is an admission check, not a registered native volume.
+
+Offline-installed `6063924384c1d44e64d1356f111eaf4e39d5fdd0`, Linux 7.0 KVM:
+`ordinary-native-refusal` rejects an existing writable open, verifies the
+clean held member once the writer closes, then stops before registration
+and releases the claim. A second boot with `bdev_allow_write_mounted=1`
+rejects the claim instead of treating exclusivity as a write fence. Both
+leave the raw member unchanged; ublk verifies all 2,048 blocks across
+seed and clean reopen. The 1,367 Store tests passed with the same three
+known failures filtered, and all 71 Pool label tests passed. Coq checked
+`OpenedMountRoster` and `OfflineExportOwnership`. Guest evidence manifest
+SHA-256: `694210e5278b315eb558557957933cc080845b2058222babd3c2c424d19e54e2`.
+Next: carry the held member into raw selector and exact receipt/root
+verification. Named-map admission, retained custody while serving,
+partition or other privileged changes, and cross-host fencing are not
+established by this result.
