@@ -2509,6 +2509,13 @@ mod prior_manifest_tests {
                     .expect("new attempt verifies existing staged records");
                 assert_eq!(ready.reference(), staged);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
+                // The exact restage need not allocate any new generations.
+                // Use ordinary Data allocation to fund the selection arms.
+                if !runtime.pool().has_reserved_replacement_generation() {
+                    runtime.pool_mut().put(DeviceIoClass::Data,
+                        ObjectKey::from_name(b"foreground generation reservation"), b"ordinary data")?;
+                }
+                let frontiers = runtime.pool().raw_member_next_records();
                 let location = runtime
                     .pool()
                     .raw_primary_store()

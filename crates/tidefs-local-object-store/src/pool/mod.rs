@@ -1944,6 +1944,7 @@ impl ReceiptPublicationDurability {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CanonicalRootReplacement {
     StalePredecessor,
+    ReceiptGenerationNotReserved,
     Selected { pool_barrier_complete: bool },
 }
 
@@ -10300,6 +10301,7 @@ impl Pool {
     /// captured canonical receipt is still selected. A stale result runs no
     /// encoder, append, or barrier. On selection, the caller must finish
     /// the Pool barrier unless the fresh selector already covered it.
+    /// Selection never extends the durable receipt-generation reservation.
     /// Errors keep the ordinary publisher's `root_write_started` contract.
     ///
     /// The caller verifies the source and staged dependencies under the Pool
@@ -10313,9 +10315,17 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<CanonicalRootReplacement> {
-        let Some(predecessor) = self.verify_serial_replacement_root(expected)? else {
+        self.check_serial_replacement_root(expected)?;
+        if !self.has_reserved_replacement_generation() {
+            return Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved);
+        }
+        let Some(predecessor) = self.load_current_placement_receipt_strict(&[0], expected.object_key)?
+            .filter(|receipt| receipt == expected) else {
             return Ok(CanonicalRootReplacement::StalePredecessor);
         };
+        // This call plans only one receipt and keeps the mutable Pool borrow
+        // through its allocation. The ordinary planner still checks the live
+        // ceiling; it cannot extend it for that one receipt.
         let first_birth = self.put_canonical_root_after_dependencies(
             &[], len, Some(protected_data), Some(predecessor), root_write_started, encode,
         )?;
@@ -10325,6 +10335,11 @@ impl Pool {
     }
 
     fn verify_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<Option<PlacementReceipt>> {
+        self.check_serial_replacement_root(expected)?;
+        Ok(self.load_current_placement_receipt_strict(&[0], expected.object_key)?.filter(|receipt| receipt == expected))
+    }
+
+    fn check_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<()> {
         let key = Self::canonical_root_key();
         self.ensure_writable("prepare serial canonical root replacement")?;
         if !self.has_single_raw_checkpoint_inventory()
@@ -10336,7 +10351,19 @@ impl Pool {
                 reason: "canonical root replacement requires exact authority on an online raw singleton",
             });
         }
-        Ok(self.load_current_placement_receipt_strict(&[0], key)?.filter(|receipt| receipt == expected))
+        if !self.raw_store_mutation_allowed.allows_mutation() {
+            return Err(StoreError::InvalidOptions {
+                reason: "placement receipt generation authority is fenced until the pool is reopened",
+            });
+        }
+        Ok(())
+    }
+
+    /// In-memory admission hint for the final replacement read. The Pool
+    /// rechecks it under the owner; a hit is not live marker verification.
+    pub fn has_reserved_replacement_generation(&self) -> bool {
+        let next = self.next_placement_receipt_generation;
+        next != 0 && next != u64::MAX && next <= self.reserved_placement_receipt_generation_through
     }
 
     /// Try a single append and prepare barrier for ordinary immutable Data

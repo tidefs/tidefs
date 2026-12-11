@@ -518,6 +518,7 @@ pub enum FilesystemReplacementOutcome {
     WrongOwnerOrAttempt,
     StaleCapture,
     EvidenceChanged,
+    ReceiptGenerationNotReserved,
     FinalReadNotFunded,
     FinalReadRejected,
     PredecessorChangedAfterFinalRead,
@@ -1425,6 +1426,9 @@ impl PoolRuntime {
                 .ok_or(PoolRuntimeError::InvalidFilesystem(
                     "serial replacement requires a local raw singleton",
                 ))?;
+        if !self.pool.has_reserved_replacement_generation() {
+            return Ok(ReceiptGenerationNotReserved);
+        }
         // Staging appends the typed root after the transaction objects.
         let (_, birth) = staged.records.last().ok_or(PoolRuntimeError::CorruptRoot(
             "staged filesystem root lacks a raw record pair",
@@ -1461,6 +1465,11 @@ impl PoolRuntime {
             },
         ) {
             Ok(CanonicalRootReplacement::StalePredecessor) => Ok(PredecessorChangedAfterFinalRead),
+            // From the admission check through this call, only reads of the
+            // same Pool ran. A refusal here must not look like clean deferral.
+            Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved) => Err(
+                PoolRuntimeError::CorruptRoot("receipt generation changed within serial replacement"),
+            ),
             Ok(CanonicalRootReplacement::Selected { pool_barrier_complete }) => {
                 self.finish_root_publication(next, len, pool_barrier_complete)?;
                 Ok(Selected)
@@ -8896,6 +8905,23 @@ mod tests {
         let frontier = owner.pool.raw_member_next_records();
         let staged = stage(&mut owner, &captured);
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        let bound = owner.quote_filesystem_replacement_read(&captured, &staged).unwrap();
+        let mut final_read = bound;
+        let before = owner.pool.stats();
+        assert_eq!(
+            owner.publish_filesystem_root_replacement(&captured, &staged, &mut final_read).unwrap(),
+            ReceiptGenerationNotReserved,
+        );
+        assert_eq!(final_read, bound);
+        let after = owner.pool.stats();
+        assert_eq!(after.total_read_ops, before.total_read_ops);
+        assert_eq!(after.total_write_ops, before.total_write_ops);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.dataset_root(id), Some(&old));
+        assert!(!owner.publication_requires_reopen());
+
+        owner.pool.put(DeviceIoClass::Data, ObjectKey::from_name(b"foreground generation reservation"),
+            b"ordinary data").unwrap();
         let sizing_calls = POOL_ROOT_ENCODINGS.get();
         assert_eq!(owner.root.member_next_records.len(), owner.pool.raw_member_next_records().len());
         let quoted_len = owner.canonical_root_len;

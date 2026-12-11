@@ -239,6 +239,26 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     );
     let next = root_bytes(&destination, &source, &new_other);
     let frontiers = pool.raw_member_next_records();
+    let before = pool.stats();
+    assert_eq!(
+        pool.replace_canonical_root_if_current(&after_intervention, next.len(), 0, &mut started, |_| {
+            panic!("a replacement without a reserved generation called the encoder")
+        }).unwrap(),
+        CanonicalRootReplacement::ReceiptGenerationNotReserved,
+    );
+    assert!(!started);
+    let after = pool.stats();
+    assert_eq!(after.total_read_ops, before.total_read_ops);
+    assert_eq!(after.total_write_ops, before.total_write_ops);
+    assert_eq!(pool.raw_member_next_records(), frontiers);
+    assert_eq!(selected(&pool).1, after_intervention);
+
+    // An ordinary write can establish a fresh window without selecting a
+    // different canonical root. Use the same predecessor for the success arm.
+    pool.put(IoClass::Data, key(b"foreground generation reservation"), b"ordinary data")
+        .unwrap();
+    assert_eq!(selected(&pool).1, after_intervention);
+    let frontiers = pool.raw_member_next_records();
     assert!(matches!(
         pool.replace_canonical_root_if_current(
             &after_intervention,

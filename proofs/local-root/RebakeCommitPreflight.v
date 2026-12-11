@@ -189,3 +189,29 @@ Section PredecessorPlanning.
 End PredecessorPlanning.
 
 Print Assumptions planning_reuse_does_not_replace_prepare_check.
+
+(* The owner does not replenish the ceiling during optional selection.
+   Foreground allocation uses a separate path. A false gate leaves the
+   caller's final-read reserve (modeled here as one scalar) unchanged. *)
+Definition serial_receipt_fits next limit ceiling :=
+  (0 <? next) && (next <? limit) && (next <=? ceiling).
+
+Definition admit_serial_receipt next limit ceiling (final_reserve : nat) :=
+  ((if serial_receipt_fits next limit ceiling then Some next else None), final_reserve).
+
+Theorem serial_receipt_gate_never_reserves_a_new_window next limit ceiling credit :
+  ceiling < next -> admit_serial_receipt next limit ceiling credit = (None, credit).
+Proof.
+  intro Rollover. unfold admit_serial_receipt, serial_receipt_fits.
+  now rewrite (proj2 (Nat.leb_gt _ _) Rollover), andb_false_r.
+Qed.
+
+Theorem serial_receipt_gate_admits_at_inclusive_ceiling next limit credit :
+  0 < next < limit -> admit_serial_receipt next limit next credit = (Some next, credit).
+Proof.
+  intros [Positive Room]. unfold admit_serial_receipt, serial_receipt_fits.
+  now rewrite (proj2 (Nat.ltb_lt _ _) Positive), (proj2 (Nat.ltb_lt _ _) Room), Nat.leb_refl.
+Qed.
+
+Print Assumptions serial_receipt_gate_never_reserves_a_new_window.
+Print Assumptions serial_receipt_gate_admits_at_inclusive_ceiling.
