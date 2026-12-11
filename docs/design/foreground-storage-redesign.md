@@ -1712,15 +1712,22 @@ source authentication and an encoder that preserves decoded bytes. It
 checks that the move preserves logical data and holes, not that Rust
 implements the model or that a durable root was selected.
 
-Keep this narrow serial path as a reference. It holds the owner through
-29 reads and two staging barriers on the loop fixture. For foreground
-contention or wide checkpoints, do not pay that whole cost under the
-owner for every chunk. Carry exact source births through a bounded copy,
-recheck them before sealing, and keep the existing publication barriers.
-The new layout needs the chunk's actual receipt generation, so combining
-the two staging barriers would require a checked reservation of that
-receipt before encoding the layout. Neither optimization is qualified by
-this test.
+The loop fixture now reads and encodes the source off-owner with one
+worker permit and the same read grant. Each pair holds its own raw pin.
+The permit stays with the worker until collection. Before the first
+staging I/O, the owner checks the original capture and every observed
+birth under the borrow that seals the copy. A changed birth refuses even
+if the new record contains the same bytes. This keeps 19 reads off the
+owner; staging still serializes 10 reads, two writes, and two barriers.
+A foreground append can complete during the source read, but this test
+does not qualify foreground tail latency.
+
+For a cheap single drive or many concurrent checkpoint writers, moving
+reads off-owner does not reduce device work. The next cut is to coalesce
+staging only if the owner can bind the new layout to the chunk's reserved
+receipt generation before either write, with one checked batch and the
+same readback. Keep that seal separate from root selection. Do not spend
+foreground credit or reuse a reservation across an uncertain write.
 
 The signed fixture now prepares existing inode and signed-key slots before
 Pool publication. An extra reference to the inode map refuses without I/O

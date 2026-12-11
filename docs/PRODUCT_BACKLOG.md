@@ -11624,10 +11624,18 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, copy an exact signed rebake source off the Pool owner.**
-Use one existing worker permit and a bounded read grant. Recheck all
-observed births at seal; test foreground progress and stale refusal on
-the signed singleton fixture. Keep mounted dispatch disabled.
+**The signed rebake fixture copies the source outside the Pool owner.**
+A bounded worker reads and encodes the exact source. Before staging, the
+owner checks the capture and all observed record births. On Linux, a
+foreground append synced while the source read was held at the member
+boundary. Reissuing the same signed layout at a different birth made the
+prepared copy refuse without member I/O or an append. The successful
+copy issued 19 reads off-owner. Sealing still held the owner for 10
+reads, two writes, and two barriers. Live data, the foreground append,
+and the retained snapshot reopened exactly. Five file-backed controls
+and three Linux loop cases passed. Mounted dispatch remains disabled.
+Tested at `tidefs/tidefs@51ef8ac19`; run log SHA-256:
+`50a814e752dea9c370830e5af09227b3c61a6253fe89fb7bcc4fe25b4794d48b`.
 
 **The signed rebake fixture stages one chunk from the selected predecessor.**
 It checks the selected typed root, signed inode and layout, and exact
