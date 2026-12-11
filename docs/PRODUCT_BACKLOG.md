@@ -17845,6 +17845,11 @@ repeatable gain or OpenZFS parity. Keep the existing runtime; the
 candidate and probe are on `experiment/auxiliary-opening-span` at
 `tidefs/tidefs@b0adb989d`.
 
+**Taken — Pool cache delivery:** sample on-CPU work on the canonical
+Linux ublk read path, with and without auxiliary packs. Use exact warm
+reads to distinguish pack work from the work both paths still do. This
+does not touch the ordinary named ublk or S3 paths.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
