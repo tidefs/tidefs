@@ -1260,7 +1260,10 @@ before attach, while serving, and after export. The file-backed FUSE and
 ublk check passed direct and inherited read-only access, sibling write and
 resize refusal, clean detach, and a synced writable cold reopen. The
 separate writable control recovered after two same-boot owner kills,
-before slot allocation and after disk start.
+before slot allocation and after disk start. Killing the serving read-only
+owner and reattaching by name recovered the same Linux disk incarnation,
+returned all 64 MiB exactly, and kept both member hashes unchanged across
+owner loss, recovery and clean export.
 
 [`MountLabelActivation`](../proofs/mount-admission/MountLabelActivation.v)
 checks the mode and label transitions, not Rust or media durability. This
@@ -1274,6 +1277,7 @@ makes no physical power-loss or performance claim.
 | Landed mirror console | `ace1f0cced61d4af6a8ac4a0659de3523948d443ef7d36f6a89c5fd00bccdbf1` |
 | Landed FUSE and ublk authority console | `dfe149a388fbeb77b24051020d937c80af3137850cdb9d37ef4a97d1104da385` |
 | Landed writable owner-recovery console | `02bafbae2da14feda73d6d3a0ba411725d65fe1fdbf7b73553b335bb4784b7f4` |
+| Landed read-only same-disk recovery console | `a489d8da5d1dbc26883f98493087cda9ae2b9894676b98f6822625334af17d2b` |
 
 ### One installed package for read-only volumes and raw span fencing
 
