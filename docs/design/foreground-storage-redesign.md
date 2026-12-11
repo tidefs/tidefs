@@ -3211,7 +3211,7 @@ checks that an incomplete selector read cannot authorize descriptor access
 or cause fencing without mismatch evidence. It does not model the kernel or
 media.
 
-#### Reuse named-volume space on a standalone direct raw mirror
+#### Reuse named-volume space on a direct raw mirror
 
 The Pool Runtime traces the current root, its retained snapshots and clones,
 its pending reclaim plans, and the exact detached volume views. The Pool checks
@@ -3231,8 +3231,19 @@ the lagging receipt's own parent need not survive the inventory change.
 checks the omission and parent-match rules given authenticated ancestry, exact
 roster observations and a complete protected set. It does not show that the Rust
 walk found all references or that a real device honored its barriers. The ublk
-cut-and-resume gate checks those boundaries for a fixed working set on Linux
-virtio block. Mounted FUSE retirement is outside that gate.
+cut-and-resume gates check those boundaries for a fixed working set on Linux
+virtio block, including mounted FUSE writes and retained file and volume data.
+
+A bounded local ublk flush can leave the exact predecessor births with both
+inventories instead of appending one reclaim record per member. The standalone
+owner already drives named retirement. The mounted owner opts in only with
+active idle reclaim, no reclaim error, a quiescent filesystem and no legacy
+filesystem root ring. The Pool still checks both direct members, the current
+placement epoch and the prepare bounds. An ineligible flush keeps the original
+path. Both exact selector pairs must verify before acknowledgement, and a
+selector pair covers the final barrier only if both Stores have no other
+barrier work. A held detached volume view or an over-budget retained graph can
+still defer inventory retirement.
 
 If both members still hold the pair when a checkpoint is planned, the selected
 inventory records the omitted object's exact placement receipt digest along with
