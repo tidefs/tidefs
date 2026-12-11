@@ -496,3 +496,43 @@ Print Assumptions removed_unstarted_slot_releases_fresh_claim.
 Print Assumptions failed_startup_preserves_claim.
 Print Assumptions unstarted_refusal_cannot_release_takeover.
 Print Assumptions sibling_error_withholds_standalone_export.
+
+(* The serving loop has returned and releases its queue before kernel cleanup.
+   A fresh mounted slot is guarded from ADD through cleanup. STOP is distinct
+   from waiting for all block references to go away. Given an exact DEAD
+   slot, an async removal may retire the carrier without proving that the
+   last old descriptor closed. Linux's delivery and slot identity are premises. *)
+Inductive QueueEnd := BeforeStart | RequestedStop | LostServingQueue.
+Inductive SlotCleanup := ExistingCleanup | RetireDeadAsync | RetainUnprovedSlot.
+
+Definition select_slot_cleanup (ended : QueueEnd) (fresh_guard exact_dead : bool)
+    : SlotCleanup :=
+  match ended, fresh_guard with
+  | LostServingQueue, true =>
+      if exact_dead then RetireDeadAsync else RetainUnprovedSlot
+  | _, _ => ExistingCleanup
+  end.
+
+Theorem failed_queue_never_waits_for_descriptor exact_dead :
+  select_slot_cleanup LostServingQueue true exact_dead <> ExistingCleanup.
+Proof. destruct exact_dead; discriminate. Qed.
+
+Theorem asynchronous_cleanup_requires_failed_exact_fresh_slot ended guard dead :
+  select_slot_cleanup ended guard dead = RetireDeadAsync ->
+  ended = LostServingQueue /\ guard = true /\ dead = true.
+Proof. destruct ended, guard, dead; simpl; try discriminate; auto. Qed.
+
+Definition released_cleanly (cleanup : SlotCleanup) (stopped sync_delete flushed : bool) :=
+  match cleanup with
+  | ExistingCleanup => stopped && sync_delete && flushed
+  | _ => false
+  end.
+
+Theorem async_retirement_is_not_clean_close dead stopped sync_delete flushed :
+  released_cleanly (select_slot_cleanup LostServingQueue true dead)
+    stopped sync_delete flushed = false.
+Proof. now destruct dead. Qed.
+
+Print Assumptions failed_queue_never_waits_for_descriptor.
+Print Assumptions asynchronous_cleanup_requires_failed_exact_fresh_slot.
+Print Assumptions async_retirement_is_not_clean_close.
