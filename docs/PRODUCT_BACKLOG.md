@@ -1897,6 +1897,13 @@ verified the explicit member read-only. A wrong authentication key still
 refuses, and both inspections leave the entire member byte-identical. An
 uninitialized member with no published filesystem root is still refused.
 
+**Taken — session three, offline Pool integrity-check exclusion.** The
+ordinary explicit-device verifier must hold existing local Pool import
+exclusion from admission through its read-only check. Test a read-only
+FUSE snapshot with no administration endpoint, clean offline verification,
+and failure cleanup. Keep live routing, authentication, member bytes,
+and the operator's separate canonical-member verifier unchanged.
+
 At `d1bc40f6d`, the installed default Nix `tidefsctl` (SHA-256
 `c42b5b77e01339e3e1d688708441d81465aa29e706e256c32b7ce6a1803a5f2a`)
 passed the local explicit-member FUSE/ublk VM workload after the rebase.
