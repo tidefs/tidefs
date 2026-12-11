@@ -7027,6 +7027,11 @@ WRITE with `EAGAIN` while the single waiting-write slot was occupied. See the
 [mounted open and request trace](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md#writable-open-while-an-append-is-held).
 No runtime was promoted.
 
+**Taken — snajpagent, bounded hosted singleton write depth:** admit up
+to three distinct waiting 64 KiB writes behind one reserved append;
+preserve ordering with parked file syncs. Run the unchanged four-client
+comparison and verify cancellation, saturation, and fault recovery.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
