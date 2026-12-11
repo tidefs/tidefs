@@ -26802,11 +26802,15 @@ mod tests {
             &[0; RECORD_FOOTER_LEN_U64 as usize],
             "the old bytes must not conceal a complete footer",
         );
-        for (cut, indexed, verified) in [
-            (0, false, false),
-            (footer_end - RECORD_FOOTER_LEN_U64 / 2, false, false),
-            (footer_end, true, false),
-            (len, true, true),
+        assert!(old[footer_end as usize..].iter().all(|&b| b == 0));
+        let trailer_half = (len - footer_end) / 2;
+        for (cut, indexed, verified, ordinary_readable) in [
+            (0, false, false, true),
+            (footer_end - RECORD_FOOTER_LEN_U64 / 2, false, false, true),
+            (footer_end, true, false, true),
+            (footer_end + 1, true, false, false),
+            (footer_end + trailer_half, true, false, true),
+            (len, true, true, true),
         ] {
             let mut torn = old.clone();
             torn[..cut as usize].copy_from_slice(&complete[..cut as usize]);
@@ -26825,9 +26829,26 @@ mod tests {
                 assert_eq!(strict.unwrap(), Some((payload.clone(), receipt.clone())));
             } else {
                 assert!(strict.is_err());
+                // The strict Pool API normalizes member failures. Check the
+                // exact member error separately; ordinary reads distinguish them.
+                let shard = pool.devices[idx].get(shard_key);
+                if cut == footer_end {
+                    assert!(matches!(shard, Err(StoreError::UnwrittenIntegrityTrailer { location }) if location == birth), "{shard:?}");
+                } else if cut == footer_end + trailer_half {
+                    assert!(matches!(shard, Err(StoreError::ProductionIntegrityMismatch { field: "record digest", .. })), "{shard:?}");
+                } else if indexed {
+                    assert!(matches!(shard, Err(StoreError::CorruptHeader { .. })), "{shard:?}");
+                } else {
+                    assert_eq!(shard.unwrap(), None);
+                }
             }
-            assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
-            eprintln!("EC_REFILL_PREFIX bytes={cut} indexed={indexed} strict_verified={verified}");
+            let ordinary = pool.get(class, key);
+            if ordinary_readable {
+                assert_eq!(ordinary.unwrap().as_deref(), Some(payload.as_slice()));
+            } else {
+                assert!(matches!(ordinary, Err(StoreError::CorruptHeader { .. })));
+            }
+            eprintln!("EC_REFILL_PREFIX bytes={cut} indexed={indexed} strict_verified={verified} ordinary_readable={ordinary_readable}");
         }
 
         // The trailer-only tear may be read around, but repair must not
