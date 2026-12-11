@@ -2713,12 +2713,26 @@ package and matched workload; removing the guard is not an acceptance test.
 Held-read run: `bc1ddc7dc7e41ca96dc43d5bff255a99d3295b0be199356e786f2bbc81f70050`.
 Stack attribution and exact reopen: `0728d86b20e86ed80e8ad307fce9b81ecbb7ca80ba4e124a0a1a37eeada39a97`.
 
-**Taken — session four, buffered patch descriptors.** Share one borrowed
-patch list between the local writeback caller and mounted content publisher.
-Check the default package on ordinary FUSE partial overwrite and sparse
-reopen. This does not change policy admission, detached reads, placement,
-root publication, or copy-file-range seals. The observer remains under the
-Pool owner; the feature guard stays until separately justified.
+**Shared buffered patch descriptors.** Mounted writeback uses one list of
+borrowed offsets and byte spans for accounting and placement, including
+retries. This removes one descriptor allocation and projection per
+nonempty batch; it does not change payload copying, policy admission,
+placement, or root publication. Rocq checked descriptor order and values,
+assuming allocation succeeds; it does not prove runtime performance.
+
+The default Nix package built from `ac62bbeedc4934bed8bdc337fc70b6cd094d25bf`
+(CLI SHA-256 `eb8e38667b5ccbe629b391fec29337bda7c55f651c4dc33b4b2a34a131638335`)
+reopened exact partial writes and recovered acknowledged sparse files after
+an owner kill and offline restore on Linux `7.0.0-44-generic`. The 5 KiB
+predecessor-manifest overwrite and three-chunk append also reopened exact
+after both `close` and `fsync`. Root `fsync` waited behind the held member
+read in all four cases. The narrower build's overlap does not apply to the
+default package: policy observation still keeps preparation under the Pool
+owner. No throughput gain or OpenZFS parity was measured.
+Guarded reopen log SHA-256:
+`d927c9d72db41dc23bf655c7853e09bfd7a5c3cdf846227ca461766372f21194`.
+Sparse recovery log SHA-256:
+`12ebeafd67fd76f8f89e34c2f5316ea5a2f10f10dad7b284dd52ca03e7bbcfb9`.
 
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
