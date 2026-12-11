@@ -8988,10 +8988,11 @@ selector read fenced the owner. The matched four-client run improved
 throughput but regressed file p95; the runtime stays private. See the
 [recovery and matched evidence](../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md).
 
-**Taken — snajpagent, host write lane on the current raw singleton:**
-port the ordinary body append to the current inventory and selector
-without restoring the private detached range. Verify the actual mounted
-route on disposable Linux media; no runtime promotion without gates.
+**Host write lane on the current raw singleton, private:** ordinary
+mounted writes shared real host capacity across distinct Pool owners on
+the current wire. Exact process-cut recovery passed, but the worker's
+per-body `fdatasync` was additive and single-client performance regressed.
+Keep the runtime private; see the [mounted and matched evidence](../validation/performance/hosted-singleton/CURRENT-HOSTED-ORDINARY-WRITE.md).
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.

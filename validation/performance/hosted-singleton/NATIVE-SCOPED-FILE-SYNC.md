@@ -81,8 +81,8 @@ OpenZFS still delivered about 3.4 times the four-client throughput. These
 runs establish the syscall reduction, not a reliable latency win. Keep
 the runtime private. If revisiting it, isolate the cost of the new
 selector reads from queue and commit batching with a longer paired run.
-A separate priority is to run the hosted write path against the current
-raw inventory and selector without restoring the older media format.
+The [shared write trial](CURRENT-HOSTED-ORDINARY-WRITE.md) did that without
+changing the wire. Its per-body sync cost kept the port private.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
