@@ -1581,10 +1581,13 @@ fn checksum64_empty_input_is_not_zero() {
 }
 
 #[test]
-fn checksum64_prediction_stability() {
-    // Guard against unintended algorithm changes
-    let c = checksum64(b"stability-test-v1");
-    assert_eq!(c.get(), 0x300BDA1610CC9B7F);
+fn checksum64_payload_vectors() {
+    // Guard the context string, output width and byte order, including
+    // exact lengths that differ only by trailing zero bytes.
+    assert_eq!(checksum64(b"").get(), 0xa31f_05e7_0673_0161);
+    assert_eq!(checksum64(b"stability-test-v1").get(), 0xfea5_b020_ceab_a253);
+    assert_eq!(checksum64(b"abc").get(), 0x6bd5_738c_b01c_16e1);
+    assert_eq!(checksum64(b"abc\0\0").get(), 0xf42e_f7da_f99a_18a9);
 }
 
 // ── segment_file_name unit tests ─────────────────────────────────────
