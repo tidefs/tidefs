@@ -25661,6 +25661,14 @@ throughput was 41.692 vs. 41.616 MiB/s (control vs. candidate); median p95
 was 63.888 vs. 63.132 ms. No material speed change or OpenZFS parity claim.
 The integrated release build reran the mounted owner-loss case successfully.
 
+**Taken — session three, fund one bounded foreground retirement slice.**
+Try the existing singleton close retirement and queue-successor admission
+on the bounded mounted commit path. Keep the current protection walk,
+predecessor queue, reserve, and member barriers. Leave pressured reclaim,
+mirrors, redirects, and idle scheduling unchanged. Compare the same 512
+synced overwrites with the current Linux FUSE path and OpenZFS; check cold
+file and snapshot bytes and both sides of queue selection before shipping.
+
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
 batch for overwrites of already allocated file bytes on the ordinary raw
