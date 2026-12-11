@@ -1183,3 +1183,21 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
   reflexivity.
 Qed.
+
+(* The paired walk charges three full grains and only the logical length
+   of the last chunk. Unwritten bytes between the new writes stay zero. *)
+Theorem aligned_paired_two_new_chunks_fit grain last :
+  0 < grain -> 3 * grain + last < 4 * grain <-> last < grain.
+Proof. lia. Qed.
+
+Theorem aligned_paired_two_new_chunks_preserve_hole
+    i eof left left_len right right_len old a b :
+  eof <= left -> left + left_len <= i < right ->
+  partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof old)
+    a left left_len) b right right_len i = 0.
+Proof.
+  intros Eof Gap.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+Qed.

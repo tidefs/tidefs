@@ -3138,18 +3138,23 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let grain = content_chunk_size();
-        // At most one touched chunk is outside the captured pair. Find it
-        // from the supplied bytes without walking any untouched gaps.
+        // An overwrite can include one full replacement outside the pair.
+        // Growth handles its new chunks separately, in dirty extent order.
         let pair = [left.index(), right.index()];
-        let mut replacement = extents.clone().find_map(|(start, bytes)| {
-            let mut index = start.div_ceil(u64::from(grain));
-            for captured in pair {
-                if index == captured {
-                    index += 1;
+        let growing = record.size > base_size;
+        let mut replacement = if growing {
+            None
+        } else {
+            extents.clone().find_map(|(start, bytes)| {
+                let mut index = start.div_ceil(u64::from(grain));
+                for captured in pair {
+                    if index == captured {
+                        index += 1;
+                    }
                 }
-            }
-            patch_covers_chunk(grain, record.size, index, start, bytes.len()).then_some(index)
-        });
+                patch_covers_chunk(grain, record.size, index, start, bytes.len()).then_some(index)
+            })
+        };
         let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy);
         let mut proofs = [None, None];
         for (proof, captured) in proofs.iter_mut().zip([left, right]) {
@@ -3168,15 +3173,23 @@ impl PreparedFileChunks {
             if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
                 return Ok(None);
             }
-        } else if record.size > base_size && (record.size - 1) / u64::from(grain) > pair[1] {
-            // Only a new chunk beyond both seeds needs a zero-based image.
-            let index = (record.size - 1) / u64::from(grain);
-            if content_chunk_start(grain, index)? < base_size {
-                return Ok(None);
-            }
-            let len = content_chunk_len(grain, record.size, index)? as usize;
-            if encode(CapturedChunkPredecessor::Hole { index, len })?.is_none() {
-                return Ok(None);
+        } else if growing {
+            let stride = u64::from(grain);
+            let mut first_new = base_size.div_ceil(stride);
+            for (start, bytes) in extents.clone() {
+                let end = (start + bytes.len() as u64).div_ceil(stride);
+                for index in first_new.max(start / stride)..end {
+                    let source = if patch_covers_chunk(grain, record.size, index, start, bytes.len()) {
+                        CapturedChunkPredecessor::Replaced { index }
+                    } else {
+                        let len = content_chunk_len(grain, record.size, index)? as usize;
+                        CapturedChunkPredecessor::Hole { index, len }
+                    };
+                    if encode(source)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                first_new = first_new.max(end);
             }
         }
         let [Some(left), Some(right)] = proofs else { return Ok(None); };
@@ -4093,8 +4106,9 @@ pub(crate) fn partial_existing_chunk(
 
 // Two touched chunks with at least one partial side, or three touched
 // chunks with exactly one full replacement. Growth permits two partial
-// old chunks and at most one new chunk. A growing short tail counts as
-// one of the two captured chunks even if no extent touches it.
+// old chunks and at most one new chunk (two for aligned EOF and a short
+// final chunk). A growing short tail counts as one captured chunk even
+// if no extent touches it.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
@@ -4105,7 +4119,7 @@ pub(crate) fn partial_chunk_pair(
     }
     let tail = eof / stride;
     let short_tail = eof % stride != 0;
-    let mut chunks = [(0, false); 3];
+    let mut chunks = [(0, false); 4];
     let mut count = 0;
     let mut previous_end = None;
     let chunk_bytes = |index: u64| (next - index * stride).min(stride);
@@ -4143,6 +4157,11 @@ pub(crate) fn partial_chunk_pair(
                     && new == (next - 1) / stride =>
             {
                 Some((left, right, 2 * stride + chunk_bytes(new)))
+            }
+            &[(left, false), (right, false), (first, _), (last, _)]
+                if !short_tail && right < tail && tail <= first && chunk_bytes(last) < stride =>
+            {
+                Some((left, right, 3 * stride + chunk_bytes(last)))
             }
             _ => None,
         };
