@@ -5,14 +5,14 @@ Import ListNotations.
 (* Receipt authority and unique shard indices are checked before using the
    stripe. The model assumes correct classification of member errors and
    correct report of the whole reconstructed payload's digest. *)
-Inductive observation := Verified | Unavailable | BodyChecksumError | Fatal.
+Inductive observation := Verified | Unavailable | BodyChecksumError | MemberReadError | Fatal.
 
 Definition usable obs :=
   match obs with Verified => true | _ => false end.
 
 Definition allowed ordinary obs :=
   match obs with
-  | BodyChecksumError => ordinary
+  | BodyChecksumError | MemberReadError => ordinary
   | Fatal => false
   | _ => true
   end.
@@ -162,3 +162,32 @@ Example ordinary_reconstruction_does_not_authorize_repair_of_torn_trailer :
 Proof. split; reflexivity. Qed.
 
 Print Assumptions an_unwritten_trailer_can_only_be_ignored_with_exact_framing.
+
+(* An unreadable indexed shard on a direct raw member is an erasure only
+   when serving ordinary noncanonical data. The implementation establishes
+   the live index, member identity, and media-error class before this rule.
+   No bytes are available from the failed read itself. *)
+Definition classify_member_io indexed_direct_raw same_member media_eio :=
+  if indexed_direct_raw && same_member && media_eio then MemberReadError else Fatal.
+
+Theorem classified_member_io_requires_exact_read indexed same_member media_eio :
+  classify_member_io indexed same_member media_eio = MemberReadError ->
+  indexed = true /\ same_member = true /\ media_eio = true.
+Proof. unfold classify_member_io. now destruct indexed, same_member, media_eio. Qed.
+
+Theorem ordinary_member_error_uses_only_survivors k before after digest_matches :
+  permits_read true k (before ++ MemberReadError :: after) digest_matches =
+  permits_read true k (before ++ Unavailable :: after) digest_matches.
+Proof. unfold permits_read. now repeat rewrite forallb_app, filter_app. Qed.
+
+Theorem strict_refuses_member_error k before after digest_matches :
+  permits_read false k (before ++ MemberReadError :: after) digest_matches = false.
+Proof. unfold permits_read. rewrite forallb_app. simpl. now destruct (forallb (allowed false) before). Qed.
+
+Example two_failed_reads_cannot_serve_a_two_data_shard_stripe :
+  permits_read true 2 [MemberReadError; MemberReadError; Verified] true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions classified_member_io_requires_exact_read.
+Print Assumptions ordinary_member_error_uses_only_survivors.
+Print Assumptions strict_refuses_member_error.
