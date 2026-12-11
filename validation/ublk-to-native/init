@@ -42,6 +42,20 @@ for arg in $($bb cat /proc/cmdline); do case "$arg" in
     tidefs_m3b_height_base=*) height_base=${arg#*=};;
     tidefs_m3b_digest=*) checkpoint_digest=${arg#*=};;
 esac; done
+if [ "$mode" = ordinary-custody-unfenced ]; then
+    before=$($bb sha256sum /dev/vda)
+    exec 9</dev/vda
+    if $bb insmod /block.ko ordinary_member_fd=9 > /refusal 2>&1; then exit 46; fi
+    $bb grep -F 'Operation not supported' /refusal
+    $bb dmesg | $bb grep -F 'ordinary member: Linux did not exclude write opens'
+    [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    exec 9<&-
+    exec 8<>/dev/vda
+    exec 8<&-
+    [ "$($bb sha256sum /dev/vda)" = "$before" ]
+    echo M3B:ordinary-custody-unfenced-refused
+    exit 0
+fi
 if [ "$mode" = ordinary-native-refusal ]; then
     export HOME=/root
     # The disposable virtio disk is the ordinary raw Pool member, not the
@@ -110,6 +124,23 @@ if [ "$mode" = ordinary-native-refusal ]; then
         echo "M3B:ordinary-raw-refused-$1"
     }
     before=$($bb sha256sum /dev/vda)
+    ordinary_refused() {
+        if $bb insmod /block.ko ordinary_member_fd=9 > /refusal 2>&1; then exit 44; fi
+        $bb grep -F "$1" /refusal
+        [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    }
+    exec 9</dev/vda
+    exec 8<>/dev/vda
+    ordinary_refused 'Device or resource busy'
+    exec 8<&-
+    echo M3B:ordinary-held-writer-refused
+    ordinary_refused 'Operation not supported'
+    $bb dmesg | $bb grep -F 'ordinary member custody and identity verified; named root recovery unavailable'
+    echo M3B:ordinary-clean-held-identity-verified
+    exec 9<&-
+    exec 8<>/dev/vda
+    exec 8<&-
+    echo M3B:ordinary-custody-released-after-refusal
     # Preserve both on-disk labels. Put a single sector from one copy on
     # an otherwise blank fixture file to isolate each probe.
     $bb ln -s /dev/vda "$probe"

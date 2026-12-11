@@ -262,22 +262,14 @@ pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
 /// object-store record scanning.
 const BLOCK_DEVICE_DATA_REGION_OFFSET: u64 = raw_receipt_wire::FORMAT_OFFSET;
 
-/// Magic bytes for the identity-bound block-device data-region format header.
-const BLOCK_DATA_MAGIC: [u8; 8] = *b"TFSBLK2\0";
-/// Size of the block-device format header.
 const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = raw_receipt_wire::FORMAT_HEADER_LEN;
-/// Block-device format version.
-const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
-const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
-// Reserve the last 512-byte sector before the raw span selectors for local
-// label retirement. It is outside either discovery label area and outside
-// the Store header and object log. Import never treats it as a discovery root.
-const DESTROY_INTENT_OFFSET: u64 = raw_span::SELECTOR - 512;
+use raw_member_wire::DESTROY_INTENT_OFFSET;
 const _: () = assert!(DESTROY_INTENT_OFFSET >=
     BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
 
 mod raw_framing_window;
 mod raw_inventory;
+mod raw_member_wire;
 mod raw_receipt_selection;
 use blake3;
 mod raw_receipt_wire;
@@ -286,13 +278,6 @@ mod raw_span_wire;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
 
-fn block_format_digest(bytes: &[u8]) -> blake3::Hash {
-    // Reject superseded development media before interpreting descriptors.
-    let mut hash = blake3::Hasher::new();
-    hash.update(b"tidefs:raw-member:span-inventory-and-receipt-witness");
-    hash.update(bytes);
-    hash.finalize()
-}
 /// Well-known file name for the store format manifest (JSON).
 const FORMAT_MANIFEST_FILE_NAME: &str = "format_manifest";
 const SPACE_ACCOUNTING_MANIFEST: &[u8] = b"__space_acct_manifest";
@@ -2082,51 +2067,14 @@ impl LocalObjectStore {
     }
 
     fn encode_block_format_header(identity: BlockStoreIdentity) -> [u8; 80] {
-        let mut encoded = [0u8; BLOCK_DATA_FORMAT_HEADER_SIZE as usize];
-        encoded[0..8].copy_from_slice(&BLOCK_DATA_MAGIC);
-        encoded[8..12].copy_from_slice(&BLOCK_DATA_FORMAT_VERSION.to_le_bytes());
-        encoded[12..16].copy_from_slice(&(BLOCK_DATA_FORMAT_HEADER_SIZE as u32).to_le_bytes());
-        encoded[16..32].copy_from_slice(&identity.pool_guid);
-        encoded[32..48].copy_from_slice(&identity.device_guid);
-        let checksum = block_format_digest(&encoded[..BLOCK_DATA_FORMAT_CHECKSUM_OFFSET]);
-        encoded[BLOCK_DATA_FORMAT_CHECKSUM_OFFSET..].copy_from_slice(checksum.as_bytes());
-        encoded
+        raw_member_wire::encode(identity)
     }
 
     fn decode_block_format_header(encoded: &[u8; 80]) -> Result<BlockFormatHeaderState> {
-        if encoded.iter().all(|byte| *byte == 0) {
-            return Ok(BlockFormatHeaderState::Blank);
-        }
-        if encoded[0..8] != BLOCK_DATA_MAGIC {
-            return Err(StoreError::InvalidOptions {
-                reason: "block-device store format header has invalid or retired magic",
-            });
-        }
-        if u32::from_le_bytes(encoded[8..12].try_into().unwrap()) != BLOCK_DATA_FORMAT_VERSION
-            || u32::from_le_bytes(encoded[12..16].try_into().unwrap())
-                != BLOCK_DATA_FORMAT_HEADER_SIZE as u32
-        {
-            return Err(StoreError::InvalidOptions {
-                reason: "block-device store format header has an incompatible version or size",
-            });
-        }
-        if encoded[BLOCK_DATA_FORMAT_CHECKSUM_OFFSET..]
-            != *block_format_digest(&encoded[..BLOCK_DATA_FORMAT_CHECKSUM_OFFSET]).as_bytes()
-        {
-            return Err(StoreError::InvalidOptions {
-                reason: "block-device store format header checksum mismatch",
-            });
-        }
-        let mut pool_guid = [0u8; 16];
-        pool_guid.copy_from_slice(&encoded[16..32]);
-        let mut device_guid = [0u8; 16];
-        device_guid.copy_from_slice(&encoded[32..48]);
-        Ok(BlockFormatHeaderState::Current(BlockFormatHeader {
-            identity: BlockStoreIdentity {
-                pool_guid,
-                device_guid,
-            },
-        }))
+        raw_member_wire::decode(encoded).map(|id| match id {
+            None => BlockFormatHeaderState::Blank,
+            Some(identity) => BlockFormatHeaderState::Current(BlockFormatHeader { identity }),
+        }).map_err(|reason| StoreError::InvalidOptions { reason })
     }
 
     fn read_block_format_header(

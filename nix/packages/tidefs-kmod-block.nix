@@ -37,6 +37,12 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-types-pool-label-core"
       || rel == "crates/tidefs-types-pool-label-core/src"
       || rel == "crates/tidefs-types-pool-label-core/src/pool_label_signature.rs"
+      || rel == "crates/tidefs-types-pool-label-core/src/label_wire.rs"
+      || rel == "crates/tidefs-local-object-store"
+      || rel == "crates/tidefs-local-object-store/src"
+      || rel == "crates/tidefs-local-object-store/src/store"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_member_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs"
       || rel == "crates/tidefs-block-kmod"
       || lib.hasPrefix "crates/tidefs-block-kmod/" rel;
   };

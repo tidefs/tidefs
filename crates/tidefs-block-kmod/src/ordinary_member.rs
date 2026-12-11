@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Whole-device custody and checked label/Store identity for ordinary media.
+//! This admission does not yet select a committed root or register a disk.
+
+use crate::blake3;
+use core::{ffi::c_void, ptr::NonNull};
+use kernel::{
+    error::{code, from_err_ptr},
+    prelude::*,
+};
+
+// Read-only admission shares these codecs; their other callers also write them.
+#[allow(dead_code)]
+#[path = "../../tidefs-types-pool-label-core/src/label_wire.rs"]
+mod label_wire;
+#[allow(dead_code)]
+#[path = "../../tidefs-local-object-store/src/store/raw_member_wire.rs"]
+mod raw_member_wire;
+#[allow(dead_code)]
+#[path = "../../tidefs-local-object-store/src/store/raw_receipt_wire.rs"]
+mod raw_receipt_wire;
+
+use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
+use raw_receipt_wire::BlockStoreIdentity;
+
+unsafe extern "C" {
+    fn tidefs_claim_ordinary_member(fd: u32, bytes: *mut u64) -> *mut c_void;
+    fn tidefs_release_ordinary_member(file: *mut c_void);
+    fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
+}
+
+struct Member {
+    file: NonNull<c_void>,
+    bytes: u64,
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        // SAFETY: this is the only owner of the restricted file reference.
+        unsafe { tidefs_release_ordinary_member(self.file.as_ptr()) }
+    }
+}
+
+impl Member {
+    fn claim(fd: u32) -> Result<Self> {
+        let mut bytes = 0;
+        // SAFETY: valid mutable out parameter; C performs the fd lookup in the caller.
+        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_member(fd, &mut bytes) })?;
+        Ok(Self {
+            file: NonNull::new(file).ok_or(code::EIO)?,
+            bytes,
+        })
+    }
+
+    fn read_exact(&self, at: u64, out: &mut [u8]) -> Result<()> {
+        if at
+            .checked_add(out.len() as u64)
+            .is_none_or(|end| end > self.bytes)
+        {
+            return Err(code::EIO);
+        }
+        // SAFETY: the live claim is borrowed; the checked slice may be filled once.
+        let n = unsafe {
+            tidefs_read_ordinary_member(self.file.as_ptr(), at, out.as_mut_ptr(), out.len())
+        };
+        if n != out.len() as isize {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+}
+
+fn dirty() -> Error {
+    Error::from_errno(-(kernel::bindings::EUCLEAN as i32))
+}
+
+pub(super) fn unsupported() -> Error {
+    Error::from_errno(-(kernel::bindings::EOPNOTSUPP as i32))
+}
+
+const LABEL_PREFIX: usize = 4096;
+
+fn clean_label(bytes: &[u8], capacity: u64) -> Result<PoolLabelV1> {
+    let label = label_wire::decode_label(bytes).map_err(|_| dirty())?;
+    let known = features::DEVICE_CLASS_AWARE
+        | features::DEVICE_HEALTH_STATE
+        | features::SPARE_POLICY_SUPPORTED
+        | features::POOL_REDUNDANCY_POLICY
+        | features::DEVICE_LAYOUT_V1
+        | features::TOPOLOGY_ROSTER_V1;
+    if label.pool_state != PoolState::Exported
+        || label.device_index != 0
+        || label.device_count != 1
+        || !label.device_class.is_data_bearing()
+        || label.pool_guid == [0; 16]
+        || label.device_guid == [0; 16]
+        || label.pool_name_str().is_empty()
+        || label.device_capacity_bytes != capacity
+        || label.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+        || label.features_incompat != features::POOL_LABEL_V1
+        || label.features_ro_compat != 0
+        || label.features_compat & !known != 0
+        || label.device_health != 0
+        || label.system_area_size == 0
+        || label
+            .system_area_pointer
+            .checked_add(label.system_area_size)
+            != Some(raw_receipt_wire::FORMAT_OFFSET)
+    {
+        return Err(unsupported());
+    }
+    Ok(label)
+}
+
+pub(super) fn check(fd: u32) -> Result<()> {
+    let member = Member::claim(fd)?;
+    let data_limit = member
+        .bytes
+        .checked_sub(POOL_LABEL_SIZE as u64)
+        .ok_or(dirty())?;
+    if data_limit <= raw_receipt_wire::DATA_START || member.bytes % 512 != 0 {
+        return Err(dirty());
+    }
+    let mut scratch = KVVec::from_elem(0u8, 2 * LABEL_PREFIX, GFP_KERNEL)?;
+    let (a, b) = scratch.as_mut_slice().split_at_mut(LABEL_PREFIX);
+    member.read_exact(0, a)?;
+    member.read_exact(data_limit, b)?;
+    // Exact agreement includes extensions and prevents accepting either of
+    // two different individually well-formed labels as clean export authority.
+    if a != b {
+        return Err(dirty());
+    }
+    let label = clean_label(a, member.bytes)?;
+    let mut header = [0; raw_receipt_wire::FORMAT_HEADER_LEN as usize];
+    member.read_exact(raw_receipt_wire::FORMAT_OFFSET, &mut header)?;
+    if raw_member_wire::decode(&header).map_err(|_| dirty())?
+        != Some(BlockStoreIdentity {
+            pool_guid: label.pool_guid,
+            device_guid: label.device_guid,
+        })
+    {
+        return Err(dirty());
+    }
+    let mut destroy = [0; 32];
+    member.read_exact(raw_member_wire::DESTROY_INTENT_OFFSET, &mut destroy)?;
+    if destroy != [0; 32] {
+        return Err(dirty());
+    }
+    Ok(())
+}

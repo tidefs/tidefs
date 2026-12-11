@@ -114,6 +114,7 @@ module! {
     description: "TideFS block-volume kernel driver (blk-mq)",
     license: "GPL",
     params: {
+        ordinary_member_fd: i32 { default: -1, description: "Read-only FD of a whole ordinary Pool member; refuses until the named root is supported", },
         canonical_member_fd: i32 { default: -1, description: "Read-only FD of the original canonical member file" , },
         pack_fd: i32 { default: -1, description: "Load a sealed ext4 pack from this caller FD and enable live replica moves", },
         pack_sectors: u64 { default: 0, description: "Exact logical volume capacity for a read-only dense pack", },
@@ -132,6 +133,8 @@ mod pack_pages;
 mod pack_move;
 #[path = "src/canonical_volume.rs"]
 mod canonical_volume;
+#[path = "src/ordinary_member.rs"]
+mod ordinary_member;
 enum Image {
     Memory(pack_image::PackImage),
     Live(pack_move::Live),
@@ -325,6 +328,24 @@ unsafe extern "C" fn tidefs_block_ioctl(
 
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
+        let ordinary_fd = *module_parameters::ordinary_member_fd.value();
+        if ordinary_fd != -1 {
+            // SAFETY: module configuration is immutable after parameter parsing.
+            let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
+            if ordinary_fd < 0 || cluster || canonical_volume::writable::requested()
+                || *module_parameters::canonical_member_fd.value() != -1 || !canonical_volume::spec().is_empty()
+                || *module_parameters::pack_fd.value() != -1 || *module_parameters::pack_sectors.value() != 0
+                || [*module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
+                    *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value()] != [0; 4]
+            {
+                return Err(code::EINVAL);
+            }
+            // Until the named volume map is verified, never fall back to the
+            // unnamed raw adapter or register a disk from this path.
+            ordinary_member::check(ordinary_fd as u32)?;
+            pr_info!("ordinary member custody and identity verified; named root recovery unavailable\n");
+            return Err(ordinary_member::unsupported());
+        }
         if canonical_volume::writable::requested() {
             let fd = *module_parameters::canonical_member_fd.value();
             let spec = canonical_volume::spec();

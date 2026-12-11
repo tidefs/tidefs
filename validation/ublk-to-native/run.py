@@ -269,6 +269,8 @@ def exercise(opts, dst, profile):
     if profile != 'ordinary-native-refusal':
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
+    if profile == 'ordinary-native-refusal':
+        boot(opts, dst, disk, 'ordinary-custody-unfenced')
     if profile in PENDING_HEIGHT_CUTS:
         recovery = profile.removesuffix('cut') + 'recovery'
         seed_generation = None
@@ -312,6 +314,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', opts.kernel,
             '-initrd', opts.boot_image, '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 tidefs_m3b={profile}'
+            + (' bdev_allow_write_mounted=0' if profile == 'ordinary-native-refusal' else '')
+            + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
             + (' tidefs_m3b_without_tail=1' if opts.without_index_seeding and profile == 'native-ext4-cut' else '')
@@ -353,12 +357,16 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
+                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-clean-held-identity-verified',
+                   'M3B:ordinary-custody-released-after-refusal',
                    'M3B:blank-raw-export-control', 'M3B:ordinary-raw-refused-live',
                    'M3B:ordinary-raw-refused-primary', 'M3B:ordinary-raw-refused-backup',
                    'M3B:ordinary-raw-member-unchanged',
                    'M3B:ordinary-native-not-registered-member-still-exported', 'M3B:exit=0']
         if lines.count('M3B:promotion-exact rows=20 blocks=2048') != 2:
             raise SystemExit(f'ordinary ublk did not verify both generations; see {console}')
+    if profile == 'ordinary-custody-unfenced':
+        markers = ['M3B:ordinary-custody-unfenced-refused', 'M3B:exit=0']
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
@@ -513,7 +521,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None):
                 inputs.append(opts.dm_flakey)
         if opts.height_recut:
             inputs.extend((HERE / 'height-recut.c', opts.boot_image))
-        if profile == 'ordinary-native-refusal':
+        if profile in ('ordinary-native-refusal', 'ordinary-custody-unfenced'):
             inputs.extend((HERE / 'init', HERE / 'indexed-cost.c', opts.boot_image))
         if profile in ('native-ext4-cut', 'native-ext4-recovery'):
             inputs.extend((*opts.ext4_tools, HERE / 'ext4-files.c', opts.boot_image))
