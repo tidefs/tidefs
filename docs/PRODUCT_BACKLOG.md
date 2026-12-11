@@ -28791,8 +28791,27 @@ compilation. Coq 8.20.1 checked both new `OpenedMountRoster` properties
 with no open assumptions after adapting the standard-library prefix.
 Evidence manifest SHA-256: `f1d3a5b26226f0f52cf5c8e5dfe70839657dba28200a159bb9daec3297e97c22`.
 
-**Taken — session b851, M3 member handles for named block writer custody:**
-use the admitted member handles for writable recovery and clean export of
-ordinary standalone ublk and vhost-user-blk. Cover replacement of a former
-path after admission. Preserve the existing label format, recovery checks,
-and mounted FUSE topology handoff; do not extend native or cluster export.
+### M3: keep admitted Pool members through standalone block writer shutdown
+
+Ordinary standalone ublk and vhost-user-blk use the held members for
+writable recovery, first topology-roster publication, and clean label
+export. Export selects the complete label family again on those same
+members and verifies it before releasing the Pool claim. The writer holds
+a fixed roster. The mounted FUSE topology handoff and the disk format are
+unchanged. This does not fence another writer with direct media access or
+provide ordinary named native export.
+
+The offline package from `d2efc8a307e13648f226102c14e5c73223fec257` passed
+`validation/guest-block/named.py --replace-member-path`: ordinary ublk and
+the Linux 7.0 KVM guest completed writes and exported while the replacement
+file occupied the former path. It was unchanged. The direct and inherited
+read-only checks and guest reset passed; a fresh ublk owner read all 2,048
+blocks exactly. The separate `ordinary-native-refusal` profile also passed.
+
+All 135 Pool-import tests passed. The path-replacement regression also
+covered initial topology generation 0 advancing to 1, exact recovery of the
+new root, and claim release. Reinstating only the writable path reopen made
+that test fail on Store identity. Coq 8.20.1 checked the three new
+`OpenedMountRoster` properties with no open assumptions after adapting the
+standard-library import prefix. Evidence manifest SHA-256:
+`7b0401e170013b6c489929276cde63ea4c5ec233e3e854f32591bcb032fd57f2`.
