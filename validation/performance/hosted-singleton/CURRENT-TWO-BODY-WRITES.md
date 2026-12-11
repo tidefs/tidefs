@@ -23,13 +23,9 @@ update. The hold was before A entered the real barrier; this tests
 other requests' progress, not the kernel's behavior when the device
 itself is stalled.
 
-The candidate is not ready to ship. A same-inode rename returned `EIO`
-while the provider held a body; the same empty-file rename succeeded and
-survived reopen without a provider job. An earlier build also returned
-`EIO` for concurrent `chmod`. The cause is not established by this
-trial. The reserve still supports only two one-use slots; no cross-Pool
-mounted capacity, signed-range reuse, shared mounted reads, or matched
-OpenZFS performance is claimed.
+The candidate is not ready to ship. The reserve still supports only two
+one-use slots; no cross-Pool mounted capacity, range reuse, shared
+mounted reads, or matched OpenZFS performance is claimed.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -40,3 +36,36 @@ OpenZFS performance is claimed.
 | Linux `tidefsctl` | `155ec43cc8a40a538fdb6f73def7466a1e7eda679ae54066a4b54cd054aea308` |
 | Linux provider | `1a7fce8578966769e7e2415a28d4ff2cc96f6f6930e3bbf691fe5da3f48a06ab` |
 | Retained log manifest | `b3242b00f68a47fd40524ac55040b2e527bcf8d90c2b3e781ec9ee50093a540a` |
+
+
+## Namespace control
+
+The first rename probe released the body from the same process that was
+waiting for `rename` to return. The probe took 27.792 s; by the time the
+rename reached the FUSE callback, the hold shim had exited with its
+watchdog code 194. The engine returned `EIO` and the original name was
+still present. That run does not show a rename changing the selected root
+and then failing. An earlier `chmod` probe used the same release pattern.
+
+With the metadata syscall in a separate process, the fixture could
+release the body without waiting for metadata to return:
+
+| Operation | Target | Before release | After release and cold reopen |
+| --- | --- | --- | --- |
+| `rename` | Pending inode | Syscall had started; no FUSE rename callback | Write and rename succeeded; new name held exact written bytes |
+| `chmod` | Pending inode | Syscall had started; no FUSE setattr callback | Write and chmod succeeded; mode and bytes were exact |
+| `rename` | Different inode | Callback and syscall completed while A was still held | New name, empty file, and A's written bytes were exact |
+| `chmod` | Different inode | Callback and syscall completed while A was still held | Mode and A's written bytes were exact |
+
+Same-inode delay is observable before userspace dispatch on this carrier;
+this test does not identify a particular kernel lock or generalize to all
+metadata operations. There was no change to rename, chmod, or publication
+behavior. The independent release removes the fixture's circular wait.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic build | `4ab31f9098c9723a20a9278041debf99f669827c` |
+| Paired fixture | `6446225ad22ec7b0404f9f579bb59d1619738917` |
+| Linux `tidefsctl` | `933d45660c5415c6eca4e9a36d7c0b004bc05f8af22c3d2d90aca867ab13891f` |
+| Provider | `1a7fce8578966769e7e2415a28d4ff2cc96f6f6930e3bbf691fe5da3f48a06ab` |
+| Retained log manifest | `fcb374fa2a60e08cb32fd68976fbe221efeebe1e582711886f5c3c2e612b9be3` |

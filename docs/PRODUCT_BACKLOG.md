@@ -6465,13 +6465,14 @@ write synced on the same member while the first provider worker was
 held. After owner death, the second file reopened exactly and the first
 stayed at its predecessor. With one write worker, the second request
 reached FUSE but waited for the member. See the [Linux trial and limits](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md).
-Concurrent rename and chmod still need investigation; mounted provider
-reads and general allocation are not qualified here.
+Mounted provider reads and general allocation are not qualified here.
 
-**Taken — snajpagent, private provider namespace interference:** isolate
-why mounted rename returns `EIO` with a detached raw body pending. Test
-only disposable singleton media and the private provider path; do not
-change ordinary mounted rename or reclaim authority.
+**Namespace during a pending provider write, private:** rename and chmod
+of the pending inode waited before FUSE dispatch. Both succeeded after
+independent release; those operations on a different inode finished
+before release. The earlier rename `EIO` came after the test watchdog
+killed the provider, not during a rename commit. See the [paired Linux
+trials](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#namespace-control).
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
