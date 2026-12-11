@@ -73,8 +73,8 @@ impl Span {
 }
 
 /// A handle's pending mutations of one leaf. Read the base mapping once;
-/// keep only changed blocks, and pack their nonzero data into bounded immutable
-/// allocations at flush. Zero edits remain explicit until the root commits.
+/// keep only changed blocks, and pack mapped data into bounded immutable
+/// allocations at flush. `None` removes a mapping; zero bytes may also stay mapped.
 #[derive(Default)]
 pub(super) struct DirtyLeaf {
     pub base: Vec<Span>,

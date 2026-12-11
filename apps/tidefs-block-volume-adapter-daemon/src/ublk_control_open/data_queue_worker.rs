@@ -892,11 +892,13 @@ impl DataQueueWorker {
             }
             Err(err) => return Err(err),
         };
-        match backend.write_zeroes(
-            range.start_block,
-            range.block_count,
-            self.geometry.block_size_bytes,
-        ) {
+        let size = self.geometry.block_size_bytes;
+        let zero = if raw_flags & UBLK_IO_F_NOUNMAP != 0 {
+            backend.write_zeroes_no_unmap(range.start_block, range.block_count, size)
+        } else {
+            backend.write_zeroes(range.start_block, range.block_count, size)
+        };
+        match zero {
             Ok(()) => {
                 if raw_flags & UBLK_IO_F_FUA != 0 {
                     self.flush_barrier(backend, BarrierType::FuaWrite)?;

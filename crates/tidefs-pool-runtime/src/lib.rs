@@ -3561,7 +3561,7 @@ struct VolumeLeafChanges<'a> {
 pub struct PlannedMountedVolumeWrite<'volume, 'data> {
     volume: &'volume mut PoolVolume,
     start_block: u64,
-    operation: MountedVolumeWrite<'data>,
+    operation: VolumeEdit<'data>,
     planned: Option<PrivateVolumeChanges<'data>>,
 }
 
@@ -3587,12 +3587,9 @@ impl<'volume, 'data> CapturedMountedVolumeWrite<'volume, 'data> {
         let mut planned = write.planned.take().unwrap_or_default();
         for (range, bytes) in leaves {
             let leaf = decode_fresh_volume_leaf(bytes)?;
-            let changes = plan_volume_leaf_changes(&leaf, range.start, range.count, |i| {
-                match &write.operation {
-                    MountedVolumeWrite::Data(data) => data.block((range.consumed + i) * volume_ranges::BLOCK),
-                    MountedVolumeWrite::Zero(_) => None,
-                }
-            });
+            let changes = plan_volume_leaf_changes(
+                &leaf, range.start, range.count, range.consumed, &write.operation,
+            );
             planned.push((range.index, changes, Some(leaf)));
         }
         planned.sort_unstable_by_key(|entry| entry.0);
@@ -3601,17 +3598,19 @@ impl<'volume, 'data> CapturedMountedVolumeWrite<'volume, 'data> {
     }
 }
 
-enum MountedVolumeWrite<'a> {
+enum VolumeEdit<'a> {
     Data(ClassifiedVolumeWrite<'a>),
-    Zero(u64),
+    Zero { count: u64, preserve_mappings: bool },
 }
 
 fn plan_volume_leaf_changes<'a>(
     source: &volume_ranges::DirtyLeaf,
     start: u16,
     count: usize,
-    mut data: impl FnMut(usize) -> Option<&'a [u8]>,
+    consumed_blocks: usize,
+    operation: &VolumeEdit<'a>,
 ) -> VolumeLeafChanges<'a> {
+    static ZERO_BLOCK: [u8; volume_ranges::BLOCK] = [0; volume_ranges::BLOCK];
     let previous_edits = source.edits.len();
     let previous_payloads = source.edits.values().filter(|v| v.is_some()).count();
     let mut edits = previous_edits;
@@ -3619,8 +3618,16 @@ fn plan_volume_leaf_changes<'a>(
     let mut blocks = Vec::with_capacity(count);
     for i in 0..count {
         let block = start + i as u16;
-        let bytes = data(i);
         let prev = source.edits.get(&block);
+        let bytes = match operation {
+            VolumeEdit::Data(data) => data.block((consumed_blocks + i) * volume_ranges::BLOCK),
+            VolumeEdit::Zero { preserve_mappings: true, .. }
+                if prev.map_or_else(|| source.contains_base(block), Option::is_some) =>
+            {
+                Some(&ZERO_BLOCK[..])
+            }
+            VolumeEdit::Zero { .. } => None,
+        };
         let keep = bytes.is_some() || source.contains_base(block);
         edits = edits - usize::from(prev.is_some()) + usize::from(keep);
         payloads = payloads - usize::from(prev.is_some_and(Option::is_some))
@@ -3638,8 +3645,8 @@ fn plan_volume_leaf_changes<'a>(
 impl<'volume, 'data> PlannedMountedVolumeWrite<'volume, 'data> {
     fn fresh_leaf_ranges(&self) -> impl Iterator<Item = VolumeLeafRange> + '_ {
         let count = match &self.operation {
-            MountedVolumeWrite::Data(data) if data.nonzero.is_some() => Some((data.payload.len() / volume_ranges::BLOCK) as u64),
-            MountedVolumeWrite::Zero(count) => Some(*count),
+            VolumeEdit::Data(data) if data.nonzero.is_some() => Some((data.payload.len() / volume_ranges::BLOCK) as u64),
+            VolumeEdit::Zero { count, .. } => Some(*count),
             _ => None,
         };
         let ranges = count.filter(|_| self.volume.root.map_root.is_some())
@@ -3685,14 +3692,11 @@ impl<'volume, 'data> PlannedMountedVolumeWrite<'volume, 'data> {
             self.volume.check_flush_predecessor(runtime, false)?;
         }
         let edit = match self.operation {
-            MountedVolumeWrite::Data(write) => Some(self.volume.admit_write(
+            VolumeEdit::Data(write) => Some(self.volume.admit_write(
                 runtime, self.start_block, write, self.planned,
             )?),
-            MountedVolumeWrite::Zero(count) if self.planned.is_none() => {
-                return self.volume.zero_blocks(runtime, self.start_block, count);
-            }
-            MountedVolumeWrite::Zero(count) => self.volume.admit_zero(
-                runtime, self.start_block, count, self.planned,
+            VolumeEdit::Zero { count, preserve_mappings } => self.volume.admit_zero(
+                runtime, self.start_block, count, preserve_mappings, self.planned,
             )?,
         };
         drop(guard);
@@ -4363,28 +4367,42 @@ impl PoolVolume {
         start_block: u64,
         write: ClassifiedVolumeWrite<'data>,
     ) -> PlannedMountedVolumeWrite<'volume, 'data> {
-        let planned = if write.nonzero.is_some() {
-            self.plan_private_volume_changes(
-                start_block, (write.payload.len() / volume_ranges::BLOCK) as u64,
-                |at| write.block(at),
-            )
+        let count = (write.payload.len() / volume_ranges::BLOCK) as u64;
+        let bounded = write.nonzero.is_some();
+        let operation = VolumeEdit::Data(write);
+        let planned = if bounded {
+            self.plan_private_volume_changes(start_block, count, &operation)
         } else {
             None
         };
-        PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Data(write), planned }
+        PlannedMountedVolumeWrite { volume: self, start_block, operation, planned }
     }
 
     /// Plan bounded zero or discard against the same authenticated private maps.
     pub fn plan_mounted_zero(
         &mut self, start_block: u64, block_count: u64,
     ) -> PlannedMountedVolumeWrite<'_, 'static> {
-        let planned = self.plan_private_volume_changes(start_block, block_count, |_| None);
-        PlannedMountedVolumeWrite { volume: self, start_block, operation: MountedVolumeWrite::Zero(block_count), planned }
+        self.plan_mounted_range_zero(start_block, block_count, false)
+    }
+
+    /// Plan a Linux no-unmap zeroout without turning holes into allocations.
+    pub fn plan_mounted_zero_mapped(
+        &mut self, start_block: u64, block_count: u64,
+    ) -> PlannedMountedVolumeWrite<'_, 'static> {
+        self.plan_mounted_range_zero(start_block, block_count, true)
+    }
+
+    fn plan_mounted_range_zero(
+        &mut self, start_block: u64, block_count: u64, preserve_mappings: bool,
+    ) -> PlannedMountedVolumeWrite<'_, 'static> {
+        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings };
+        let planned = self.plan_private_volume_changes(start_block, block_count, &operation);
+        PlannedMountedVolumeWrite { volume: self, start_block, operation, planned }
     }
 
     fn plan_private_volume_changes<'data>(
         &self, start_block: u64, block_count: u64,
-        mut data: impl FnMut(usize) -> Option<&'data [u8]>,
+        operation: &VolumeEdit<'data>,
     ) -> Option<PrivateVolumeChanges<'data>> {
         let vacant = volume_ranges::DirtyLeaf::default();
         let planned: Vec<_> = self.bounded_leaf_ranges(start_block, block_count)?.into_iter()
@@ -4392,9 +4410,9 @@ impl PoolVolume {
             .filter_map(|range| {
                 let leaf = self.dirty_ranges.get(&range.index)
                     .or_else(|| self.root.map_root.is_none().then_some(&vacant))?;
-                let changes = plan_volume_leaf_changes(leaf, range.start, range.count, |i| {
-                    data((range.consumed + i) * volume_ranges::BLOCK)
-                });
+                let changes = plan_volume_leaf_changes(
+                    leaf, range.start, range.count, range.consumed, operation,
+                );
                 Some((range.index, changes, None))
             }).collect();
         (!planned.is_empty()).then_some(planned)
@@ -4443,7 +4461,7 @@ impl PoolVolume {
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
-        self.admit_edit(runtime, offset, payload.len(), Some(write), planned)
+        self.admit_edit(runtime, offset, payload.len(), VolumeEdit::Data(write), planned)
     }
 
     pub fn zero_blocks(
@@ -4452,7 +4470,21 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<()> {
-        if let Some(edit) = self.admit_zero(runtime, start_block, block_count, None)? {
+        self.apply_range_zero(runtime, start_block, block_count, false)
+    }
+
+    /// Stage zeros in effective mappings, leaving existing holes unchanged.
+    pub fn zero_mapped_blocks(
+        &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
+    ) -> Result<()> {
+        self.apply_range_zero(runtime, start_block, block_count, true)
+    }
+
+    fn apply_range_zero(
+        &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
+        preserve_mappings: bool,
+    ) -> Result<()> {
+        if let Some(edit) = self.admit_zero(runtime, start_block, block_count, preserve_mappings, None)? {
             self.apply_admitted_edit(edit);
         }
         Ok(())
@@ -4460,7 +4492,7 @@ impl PoolVolume {
 
     fn admit_zero<'a>(
         &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
-        planned: Option<PrivateVolumeChanges<'a>>,
+        preserve_mappings: bool, planned: Option<PrivateVolumeChanges<'a>>,
     ) -> Result<Option<AdmittedVolumeEdit<'a>>> {
         runtime.ensure_writable_owner("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
@@ -4478,7 +4510,8 @@ impl PoolVolume {
         if len == 0 {
             return Ok(None);
         }
-        self.admit_edit(runtime, offset, len, None, planned).map(Some)
+        let operation = VolumeEdit::Zero { count: block_count, preserve_mappings };
+        self.admit_edit(runtime, offset, len, operation, planned).map(Some)
     }
 
     /// Authenticate mappings and reserve the successor's append cost before
@@ -4488,7 +4521,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         offset: u64,
         len: usize,
-        data: Option<ClassifiedVolumeWrite<'a>>,
+        operation: VolumeEdit<'a>,
         planned: Option<PrivateVolumeChanges<'a>>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS};
@@ -4511,9 +4544,9 @@ impl PoolVolume {
                 (None, None) => decode_fresh_volume_leaf(self.load_fresh_leaf_bytes(runtime.pool(), index)?)?,
             };
             let changes = changes.unwrap_or_else(|| {
-                plan_volume_leaf_changes(existing.unwrap_or(&fresh), start, count, |i| {
-                    data.as_ref().and_then(|write| write.block(consumed + i * BLOCK))
-                })
+                plan_volume_leaf_changes(
+                    existing.unwrap_or(&fresh), start, count, consumed / BLOCK, &operation,
+                )
             });
             next_bytes = self.volume_leaf_append_bound(runtime, next_bytes, &changes)?;
             let edited = changes.after.0 != 0;

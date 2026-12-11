@@ -213,6 +213,16 @@ pub trait BlockVolumeStorageBackend {
         block_size_bytes: usize,
     ) -> Result<(), BackendError>;
 
+    /// Honor Linux NOUNMAP when this backend tracks sparse mappings.
+    fn write_zeroes_no_unmap(
+        &mut self,
+        start_block: usize,
+        block_count: usize,
+        block_size_bytes: usize,
+    ) -> Result<(), BackendError> {
+        self.write_zeroes(start_block, block_count, block_size_bytes)
+    }
+
     /// Return the block volume geometry.
     fn geometry(&self) -> BlockDeviceGeometry;
 
@@ -758,6 +768,7 @@ impl PoolVolumeBackend {
         start_block: usize,
         block_count: usize,
         block_size_bytes: usize,
+        preserve_mappings: bool,
     ) -> Result<(), BackendError> {
         self.ensure_clustered_authority()?;
         if self.read_only {
@@ -774,12 +785,19 @@ impl PoolVolumeBackend {
                 runtime
                     .checkpoint_standalone_raw_retirement()
                     .map_err(map_pool_runtime_error)?;
-                volume
-                    .zero_blocks(&runtime, start_block, block_count)
-                    .map_err(map_pool_runtime_error)
+                if preserve_mappings {
+                    volume.zero_mapped_blocks(&runtime, start_block, block_count)
+                } else {
+                    volume.zero_blocks(&runtime, start_block, block_count)
+                }
+                .map_err(map_pool_runtime_error)
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
-                let zero = volume.plan_mounted_zero(start_block, block_count);
+                let zero = if preserve_mappings {
+                    volume.plan_mounted_zero_mapped(start_block, block_count)
+                } else {
+                    volume.plan_mounted_zero(start_block, block_count)
+                };
                 apply_mounted_volume_edit(owner, zero, self.clustered_authority.is_none(), "zero Pool volume blocks")
             }
         }
@@ -958,7 +976,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         block_count: usize,
         block_size_bytes: usize,
     ) -> Result<(), BackendError> {
-        self.zero_blocks(start_block, block_count, block_size_bytes)
+        self.zero_blocks(start_block, block_count, block_size_bytes, false)
     }
 
     fn write_zeroes(
@@ -967,7 +985,16 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         block_count: usize,
         block_size_bytes: usize,
     ) -> Result<(), BackendError> {
-        self.zero_blocks(start_block, block_count, block_size_bytes)
+        self.zero_blocks(start_block, block_count, block_size_bytes, false)
+    }
+
+    fn write_zeroes_no_unmap(
+        &mut self,
+        start_block: usize,
+        block_count: usize,
+        block_size_bytes: usize,
+    ) -> Result<(), BackendError> {
+        self.zero_blocks(start_block, block_count, block_size_bytes, self.clustered_authority.is_none())
     }
 
     fn geometry(&self) -> BlockDeviceGeometry {
