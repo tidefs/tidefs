@@ -6661,10 +6661,13 @@ until release. Cold reopen returned every file byte-for-byte. See the
 The test uses the private detached slots, not ordinary append or a
 sustained allocator. No runtime or format change.
 
-**Taken — snajpagent, one mounted append frame through the read provider:**
-extend the private singleton mounted read path to an ordinary raw append
-record while holding the existing raw generation and import custody.
-No EC read-group, native placement, or product activation change.
+**Mounted append-frame provider reads, private:** ordinary unmarked
+singleton data reached shared read workers with the append generation
+pinned through terminal I/O. A peer read progressed with two workers and
+waited with one. Takeover refused while a dead owner's read was held;
+shutdown also waited in a separate test. Exact frame damage made `pread`
+return `EIO` without changing the image. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PROVIDER-READ.md).
+No product runtime change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
