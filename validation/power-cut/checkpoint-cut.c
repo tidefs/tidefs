@@ -137,20 +137,40 @@ int rename(const char *old, const char *new)
     return real(old, new);
 }
 
+static _Thread_local int short_export_fd = -1;
+static _Thread_local int export_rollback_fd = -1;
+
 ssize_t write(int fd, const void *buf, size_t count)
 {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     if (!real) _exit(20);
-    if (count > 297 && !memcmp(buf, "VBFS", 4) &&
+    if (fd == short_export_fd) {
+        short_export_fd = -1;
+        if (unlink("/fail-label-rollback-sync") == 0) export_rollback_fd = fd;
+        mark("ublk-retired-short-label-write", 0, 0);
+        errno = EIO;
+        return -1;
+    }
+    if (count > 408 && !memcmp(buf, "VBFS", 4) &&
         ((const unsigned char *)buf)[297] == 1 &&
-        unlink("/fail-retired-export") == 0) {
+        (access("/fail-retired-export", F_OK) == 0 ||
+         access("/short-retired-export", F_OK) == 0)) {
         struct stat opened, member;
         if (fstat(fd, &opened) || stat("/dev/vda", &member) ||
             !S_ISBLK(opened.st_mode) || opened.st_rdev != member.st_rdev ||
             access("/sys/class/block/ublkb0", F_OK) == 0 ||
             access("/sys/class/ublk-char/ublkc0", F_OK) == 0)
             _exit(51);
-        mark("ublk-retired-before-label-export", 0, 0);
+        if (unlink("/short-retired-export") == 0) {
+            // Change the state byte, not the later checksum. Fail the
+            // continuation of this short write, not the first write call.
+            if (real(fd, buf, 320) != 320) _exit(52);
+            short_export_fd = fd;
+            return 320;
+        } else {
+            if (unlink("/fail-retired-export")) _exit(52);
+            mark("ublk-retired-before-label-export", 0, 0);
+        }
         errno = EIO;
         return -1;
     }
@@ -354,6 +374,12 @@ int fsync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(43);
+    if (fd == export_rollback_fd) {
+        export_rollback_fd = -1;
+        mark("ublk-retired-label-rollback-sync-failed", 0, 0);
+        errno = EIO;
+        return -1;
+    }
     const char *fault = "/fail-mixed-drain-sync";
     if (access(fault, F_OK) != 0 && syscall(SYS_gettid) != getpid()) {
         /* The main thread closes FUSE; only a carrier worker can consume
