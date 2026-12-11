@@ -12492,6 +12492,11 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), installed guest handback matrix.**
+Use one fresh installed package for pinned virtiofs successor and pinned
+guest-block drain with host handback, plus named block reset and the named
+virtiofs admission probe. No change to clustered or ordinary FUSE owners.
+
 ### M2: hand off the two-cut test to a physical NVMe bench
 
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
