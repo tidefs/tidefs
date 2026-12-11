@@ -402,3 +402,26 @@ Print Assumptions no_dispatch_before_disk_publication.
 Print Assumptions pending_retirement_requires_exact_token.
 Print Assumptions published_disk_never_uses_pending_retirement.
 Print Assumptions startup_replacement_never_loses_record.
+
+(* Queue bounds are decided by ublk's ADD_DEV specification before this
+   owner is allowed to change either boot-local custody or Pool media.
+   The same request check precedes registration with a reachable owner.
+   A valid request still owes the independent disk checks in admit. *)
+Inductive AttachAdmission := FreshPool | StalePool | LivePool.
+Inductive AdmissionEffect := ChangeCustody | RetireStaleSlot | RecoverWritablePool
+                           | RegisterLiveExport.
+
+Inductive QueueAdmittedEffect (queue_valid : bool)
+    : AttachAdmission -> AdmissionEffect -> Prop :=
+  | arm_valid_pool : queue_valid = true -> QueueAdmittedEffect queue_valid FreshPool ChangeCustody
+  | replace_valid_pool : queue_valid = true -> QueueAdmittedEffect queue_valid StalePool ChangeCustody
+  | retire_valid_stale_slot : queue_valid = true -> QueueAdmittedEffect queue_valid StalePool RetireStaleSlot
+  | recover_valid_fresh_pool : queue_valid = true -> QueueAdmittedEffect queue_valid FreshPool RecoverWritablePool
+  | recover_valid_stale_pool : queue_valid = true -> QueueAdmittedEffect queue_valid StalePool RecoverWritablePool
+  | register_valid_export : queue_valid = true -> QueueAdmittedEffect queue_valid LivePool RegisterLiveExport.
+
+Theorem invalid_queue_has_no_admission_effect owner effect :
+  ~ QueueAdmittedEffect false owner effect.
+Proof. intro H. inversion H; discriminate. Qed.
+
+Print Assumptions invalid_queue_has_no_admission_effect.
