@@ -2364,6 +2364,20 @@ mod tests {
         assert!(!report.shutdown_graceful);
         assert!(!report.drain_timed_out);
         assert!(!report.final_flush_completed);
+        let mut refused = report.clone();
+        refused.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::AddDevFailed;
+        refused.add_dev_error = Some("allocation lock contended".into());
+        assert!(matches!(finish_named_device(refused.clone(), false, true),
+            Err(NamedUblkError::Carrier(_))));
+        refused.fresh_allocation_refused = true;
+        assert!(matches!(finish_named_device(refused.clone(), false, true),
+            Err(NamedUblkError::StartupRefused(error))
+                if error.to_string().contains("allocation lock contended")));
+        assert!(matches!(finish_named_device(refused.clone(), false, false),
+            Err(NamedUblkError::Carrier(_))));
+        refused.start_dev_uring_cmd_attempted = true;
+        assert!(matches!(finish_named_device(refused, false, true),
+            Err(NamedUblkError::Carrier(_))));
         let mut removed = report;
         removed.ublk_device_pair_created = true;
         removed.ublk_device_pair_deleted = true;

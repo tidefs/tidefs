@@ -798,7 +798,7 @@ startup-host-refused)
     echo M2:ublk-host-retry-exact
     exit 0
     ;;
-startup-queue-refused|startup-queue-open-refused)
+startup-queue-refused|startup-queue-open-refused|startup-allocation-refused)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
     attach
@@ -841,9 +841,9 @@ startup-queue-refused|startup-queue-open-refused)
     tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
     echo M2:ublk-standalone-kernel-shape-released
 
-    if [ "$phase" = startup-queue-open-refused ]; then
-        export LD_PRELOAD=/checkpoint-cut.so
-    fi
+    case "$phase" in
+        startup-queue-open-refused|startup-allocation-refused) export LD_PRELOAD=/checkpoint-cut.so;;
+    esac
     mount_pool
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
@@ -859,6 +859,23 @@ startup-queue-refused|startup-queue-open-refused)
         [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
         ! $bb grep -Fq 'tidefs ublk carrier: serving ' /mount.log
         echo M2:ublk-named-queue-open-refused-and-removed
+    fi
+    if [ "$phase" = startup-allocation-refused ]; then
+        rc=0
+        $bb timeout 12 m2-consumer with-ublk-allocation-lock tidefsctl volume attach "$volume" --queue-depth 8 >/retry.log 2>&1 || rc=$?
+        $bb cat /retry.log
+        [ "$rc" = 1 ]
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        echo M2:ublk-named-allocation-lock-refused
+        : > /fail-named-slot-pin
+        rc=0
+        $bb timeout 12 tidefsctl volume attach "$volume" --queue-depth 8 >/slot-pin.log 2>&1 || rc=$?
+        $bb cat /slot-pin.log
+        [ "$rc" = 1 ] && [ ! -e /fail-named-slot-pin ]
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+        ! $bb grep -Fq 'tidefs ublk carrier: serving ' /mount.log
+        m2-consumer fuse-seed /mnt
+        echo M2:ublk-named-slot-pin-refused-and-removed
     fi
     tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
     tries=0
@@ -884,6 +901,15 @@ startup-queue-refused|startup-queue-open-refused)
     m2-consumer volume-sibling-check /dev/ublkb0 Z
     close_disk
     tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    if [ "$phase" = startup-allocation-refused ]; then
+        $bb grep -Fq 'ublk slot allocation or numeric detach is in progress' /retry.log
+        $bb grep -Fq 'pin new ublk slot 0: Input/output error' /slot-pin.log
+        mount_pool
+        m2-consumer fuse-first-readonly /mnt
+        tidefsctl pool export "$pool"
+        wait "$owner"
+        echo M2:ublk-named-allocation-honest-errors-and-exact-reopen
+    fi
     echo M2:ublk-queue-retry-reopened-exact
     exit 0
     ;;

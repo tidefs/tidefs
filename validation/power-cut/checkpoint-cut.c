@@ -122,6 +122,14 @@ int open64(const char *path, int flags, ...)
 {
     int (*real)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
     if (!real) _exit(92);
+    if (!strcmp(path, "/sys/class/ublk-char/ublkc0") && (flags & O_ACCMODE) == O_RDONLY &&
+        !unlink("/fail-named-slot-pin")) {
+        struct stat slot;
+        if (stat(path, &slot) || !S_ISDIR(slot.st_mode)) _exit(92);
+        mark("ublk-named-slot-pin-injected", 0, EIO);
+        errno = EIO;
+        return -1;
+    }
     if (!strcmp(path, "/dev/ublkc0") && (flags & O_ACCMODE) == O_RDWR &&
         !unlink("/fail-named-queue-open")) {
         struct stat node;

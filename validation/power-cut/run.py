@@ -1155,7 +1155,7 @@ def main():
                        help='scrub a live and retained volume after damage to one copy')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'no-safe-stop'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
@@ -1791,7 +1791,7 @@ def main():
             boot(opts, 'volume-fence-startup-host-refused', disk,
                  expect=('M2:ublk-host-refused-without-custody', 'M2:ublk-host-retry-exact'))
             return
-        if opts.ordinary_ublk_startup in ('queue-refused', 'queue-open-refused'):
+        if opts.ordinary_ublk_startup in ('queue-refused', 'queue-open-refused', 'allocation-refused'):
             marks = ('M2:ublk-invalid-queue-left-pool-unchanged',
                      'M2:ublk-standalone-kernel-shape-released',
                      'M2:ublk-mounted-kernel-shape-refused-and-removed',
@@ -1801,6 +1801,11 @@ def main():
                 marks += ('M2:ublk-named-queue-open-injected ',
                           'M2:ublk-named-queue-open-refused-and-removed',
                           'M2:ublk-named-queue-open-honest-error-and-clean-export')
+            if opts.ordinary_ublk_startup == 'allocation-refused':
+                marks += ('M2:ublk-named-allocation-lock-refused',
+                          'M2:ublk-named-slot-pin-injected ',
+                          'M2:ublk-named-slot-pin-refused-and-removed',
+                          'M2:ublk-named-allocation-honest-errors-and-exact-reopen')
             boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=marks)
             return
         markers = ['M2:ublk-startup-owner-killed-before-slot']

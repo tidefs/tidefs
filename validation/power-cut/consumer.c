@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -995,7 +996,12 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
     int record = strcmp(argv[1], "write") == 0;
-    if (strcmp(argv[1], "syncdir") == 0 && argc == 3) {
+    if (strcmp(argv[1], "with-ublk-allocation-lock") == 0) {
+        // Keep the real allocation lock held until the attach client exits.
+        int fd = open("/dev/ublk-control", O_RDONLY);
+        CHECK(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0);
+        CHECK(execvp(argv[2], &argv[2]) == 0);
+    } else if (strcmp(argv[1], "syncdir") == 0 && argc == 3) {
         int dir = open(argv[2], O_RDONLY | O_DIRECTORY);
         CHECK(dir >= 0);
         CHECK(fsync(dir) == 0);
