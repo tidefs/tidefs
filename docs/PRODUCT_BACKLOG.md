@@ -24048,6 +24048,40 @@ needs the same canonical authority, a newer selected epoch and no
 regression in either high-water mark. This is a model of the retry guard,
 not verification of media writes or a proof of sustained reuse.
 
+**A wider live prefix needs separate copy destinations.**
+On a 64 MiB Linux loop member, an injected interruption after the first
+verified selector write in each stage fenced that writer. A read-only
+reopen selected the successor at each cut and verified the exact prefix;
+a new writer repaired the selector pair and could proceed. The focused
+case and all 39 raw checkpoint tests passed. This did not tear a sector
+or cut power. Handoff: `linux-two-selection-prefix-split.tar.gz`, SHA-256
+`428061e5ea2656e9938e14850aace3dc2c650a59550866087430cb25cd117e56`.
+
+Fresh 256 MiB Strict and Writeback loop fixtures at `e3112da28` refused
+the 128 KiB write at byte 1,703,936 when each preceding grain had been
+synced. Both recovered the entire synced prefix, siblings, guard, modes,
+owners, ACLs and xattrs after owner kill. These are not the epoch-6 cuts
+above: both selected epoch 32, with 468 retained records in the low
+candidate interval and only 253,952 bytes in the selected inventory bank.
+The low-prefix move refused without changing either image. A single
+contiguous staging plan found only by supplying a demand floor would
+move 8,327,507 bytes to fund this order of append demand.
+
+On disposable copies, a fixed two-selection layout moved 90 exact records
+into separate free ranges, 609,427 bytes in Strict and 609,919 in
+Writeback. The first inventory stood on its own; the second kept its
+metadata and stop intact until selection. Both cold Store reopens found
+361,376 bytes of append credit above the same reserve and stop. A fresh
+writable FUSE mount accepted the refused write and `fsync`; after owner
+kill, read-only FUSE verified exactly 1,835,008 bytes and unchanged sibling
+and guard state. The interval proof covers disjoint byte ranges, not
+Rust, automatic placement, or durable I/O. The fixed layout is not a
+runtime change or a six-copy result. Next qualify a destination for the
+following write from its new live frontier, rather than assuming the
+retired compact bank alone can fund it. Handoff:
+`linux-captured-scatter-retry.tar.gz`, SHA-256
+`6a63a5f8d62fc9153df5f11ff56cd539ba6b3636a25012bfd64d4ade252d7c22`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
