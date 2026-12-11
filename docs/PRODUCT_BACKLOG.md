@@ -28235,3 +28235,10 @@ Evidence manifest SHA-256: `110cba8536519620bfb3e7741af2a0b3efd1bf7db80ca159a8b9
 
 This binds the labels on the import handles; it does not pin the runtime's
 separate path opens, establish a native ownership handoff, or qualify M3.
+
+**Taken — session b851, M3 member handles for named block admission:**
+use the admitted member handles for the ordinary standalone ublk and
+vhost-user-blk access probe and read-only open. Bind root selection to the
+same handles that passed the roster check. Cover replacement of a former
+path after admission. This does not change the on-disk format, add native
+export, or take ownership of writable topology changes.
