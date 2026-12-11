@@ -22,8 +22,7 @@ publication. The worker did not select the canonical root.
 
 An early build let idle reclaim treat a temporary append reservation as a
 recovery error. The tested build leaves idle reclaim pending instead and
-allows a clean file close without crossing the reserved frontier. A pending
-same-Pool append still does not queue a successor. This test does not qualify
+allows a clean file close without crossing the reserved frontier. This baseline does not queue a successor. This test does not qualify
 same-Pool write scaling, prepared-batch reuse, or matched OpenZFS
 throughput. The follow-up below covers specific failure and publication cuts. No product runtime or
 format changed.
@@ -59,3 +58,34 @@ native writable recovery after the mismatch. No runtime was promoted.
 | --- | --- |
 | Private cut fixture | `e38c82ba002871e79430e1cbef5cad1a90a98633` |
 | Retained cut log manifest | `abea1bda5e2a26a9543a638c858b835631100fc27afac7414faaae66609b6e28` |
+
+## One same-Pool successor
+
+One marker-qualified 64 KiB FUSE WRITE can now wait in a private adapter
+slot while a predecessor owns the raw append position. The waiter retains
+its reply, bytes, original handle and inode versions. It holds no member
+range, receipt generation, or owner lock. After the predecessor succeeds,
+the adapter rechecks the waiter before it asks the Pool to reserve again.
+The two physical appends still run in order.
+
+| Disposable Linux case | Observation |
+| --- | --- |
+| Predecessor held at its provider result | The second WRITE reached the queue, a guard read completed, and the member digest was unchanged. A third already-open writer received `EAGAIN`. |
+| Release the exact predecessor result | The shared worker wrote the successor at byte 404,288, exactly where the first prefix's zero tail began. Both original syscalls returned 65,536 without application retry. After both fsyncs and owner loss, cold reopen returned both payloads byte for byte; the third file stayed empty. |
+| Provider observation mismatch | Both requests received `EIO`. The worker saw no successor submission. Label export was withheld and cold reopen preserved the two empty files. |
+| Interrupt the waiter before release | The original syscall returned `EINTR` while the first write was still held. The successor never reached the provider; after the first fsync, cold reopen returned just the first payload. |
+
+The four earlier publication cuts also passed with this runtime. The Rocq
+model checks that a full slot preserves its waiter and that a live request
+can reserve only at an idle frontier; cancelled requests and fenced
+frontiers cannot reserve. It does not model Linux dispatch or persistence.
+No runtime was promoted. The trial does not qualify generic request shapes,
+multiple waiting writes, or same-Pool throughput against OpenZFS.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `0fcbe821394327511f85efe944102fdd9cababaf` |
+| Private fixture | `875fb9b226cede43124d71894122041850a3c9e3` |
+| Linux `tidefsctl` | `d41442518021aaee962fe7418b742e45498062064e0327d4ca90f62dc54d8078` |
+| Linux provider | `2c9473fb88f4befd9f1ded3b37d4bf3b9fd857580d9fb5eb171d4fb0fd352799` |
+| Retained log manifest | `fa8d5b41d32c0ac9824ad4ee5965662ffc4a1717ab711fe59fa0ad41cd31876f` |
