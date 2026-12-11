@@ -278,6 +278,9 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             // before publishing a receipt; a zero result is now admissible.
             self.fenced = true;
             self.validate_paths(at, &mut work, &hash)?;
+            // IntentWindow.live_append_checks_entire_prefix: recovery
+            // needs the preceding records before it can reach the new one.
+            self.confirm_held_intents(&mut log, end, &hash)?;
             let n = self.log.len;
             let [image, observed] = &mut *log.images;
             intent_wire::encode_into(
@@ -407,6 +410,34 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         Ok(())
     }
 
+    fn confirm_held_intents(
+        &mut self,
+        log: &mut ReplayScratch<'_>,
+        end: u64,
+        hash: &impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        let base = self.base();
+        let [encoded, readback] = &mut *log.images;
+        for (n, &offset) in self.log.offsets[..self.log.len].iter().enumerate() {
+            intent_wire::encode_into(
+                base,
+                n,
+                intent_wire::Write {
+                    dataset: self.volume.id,
+                    offset,
+                    bytes: &log.writes[n],
+                },
+                encoded,
+                hash,
+            );
+            intent_wire::Pair::new(base, n, end)
+                .ok_or(GraphError::InvalidGraph)?
+                .confirm(&mut Port(&mut self.port), encoded, readback)
+                .map_err(intent_error)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::type_complexity)]
     #[inline(never)]
     fn stage_checkpoint(
@@ -427,27 +458,9 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         ),
         OpenError,
     > {
-        let base = self.base();
         let plan = Plan::touched(self.log.offsets[..self.log.len].iter().copied())?;
         let upper = self.reserve_plan(&plan, end, work, hash)?;
-        let [encoded, readback] = &mut *log.images;
-        for (n, &offset) in self.log.offsets[..self.log.len].iter().enumerate() {
-            intent_wire::encode_into(
-                base,
-                n,
-                intent_wire::Write {
-                    dataset: self.volume.id,
-                    offset,
-                    bytes: &log.writes[n],
-                },
-                encoded,
-                hash,
-            );
-            intent_wire::Pair::new(base, n, end)
-                .ok_or(GraphError::InvalidGraph)?
-                .confirm(&mut Port(&mut self.port), encoded, readback)
-                .map_err(intent_error)?;
-        }
+        self.confirm_held_intents(log, end, hash)?;
         let [image, readback, scratch] = &mut *work.graph.sectors;
         let reserved = self.frontier + upper as u64 * BLOCK;
         let mut batch = Batch {
