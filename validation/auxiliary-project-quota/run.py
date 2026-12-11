@@ -40,6 +40,8 @@ MIRROR_STOP = MIRROR_STOP_PUT or sys.argv[4:] == ['mirror-stop-get']
 MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
+DETACH_MISSING = sys.argv[4:] == ['detach-missing']
+DETACH_REFUSE = DETACH_MISSING or sys.argv[4:] == ['detach-refused']
 LINK_READBACK = sys.argv[4:] == ['link-readback-s3']
 LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3'] or LINK_READBACK
 LINK_SYNC = sys.argv[4:] == ['link-sync'] or LINK_SYNC_S3
@@ -60,7 +62,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, CONTRACT, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, SHARED, CONTRACT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -929,6 +931,48 @@ def pack_at(volume, first_payload):
     return until(locate, lambda: f'no pack beginning with {first_payload:#x}')
 
 
+def detach_refusal(left, right):
+    tail = 2 * BLOCK
+    with right.attached('detach-neighbor', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq = right.diskseq
+        with left.attached('detach-uncertain', follow=True) as (a, log):
+            head = pack_at(left, 0x21)
+            later = until(lambda: next(iter(left.packs() - {head}), None), log.read_text)
+            assert_pack_reads(head, a, 0x21)
+            assert_pack_reads(later, a, 0x42, tail)
+            assert left.packs() == {head, later} and quota(left.project) == 7 * BLOCK
+            later_id = later.stat().st_ino
+            if DETACH_MISSING:
+                # Fault injection on disposable local media. The live map
+                # holds the original inode; the member is untouched.
+                head.unlink()
+            else:
+                with head.open('r+b', buffering=0) as backing:
+                    byte = os.pread(backing.fileno(), 1, 0)
+                    assert len(byte) == 1
+                    assert os.pwrite(backing.fileno(), bytes([byte[0] ^ 1]), 0) == 1
+            exact(a, 0x21)
+            exact(a, 0x42, tail)
+        report = log.read_text()
+        print(report, end='', flush=True)
+        assert 'shutdown phase: backend flush complete' in report
+        assert later.exists() and later.stat().st_ino == later_id, 'detach retired the next pack after unconfirmed custody'
+        assert 'auxiliary pack detach retirement stopped:' in report and ' retired=0 ' in report, report
+        assert ('auxiliary pack retirements refused: 1' in report) == (not DETACH_MISSING), report
+        assert left.packs() == ({later} if DETACH_MISSING else {head, later})
+        assert quota(left.project) == (4 if DETACH_MISSING else 7) * BLOCK
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq
+        with left.attached('detach-reopen', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, BLOCK)
+            exact(a, 0x42, tail)
+    with right.attached('detach-neighbor-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: clean detach stopped before the next pack; both members reopened exact', flush=True)
+
+
 def follow_reuse(left, right):
     tail = 2 * BLOCK
     failure = None
@@ -1728,7 +1772,7 @@ for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
         exact(disk, value)
-        if (REUSE or PREFIX) and v is left:
+        if (REUSE or PREFIX or DETACH_REFUSE) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
 
@@ -1782,6 +1826,10 @@ if RETIRE_HEADER:
 
 if RETIRE_SYNC:
     retry_retirement_sync(left, right)
+    sys.exit(0)
+
+if DETACH_REFUSE:
+    detach_refusal(left, right)
     sys.exit(0)
 
 if SHARED:
