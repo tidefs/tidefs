@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Serial acceptance carrier. This is not a mounted dispatch path.
+//! Signed acceptance carrier. This is not a mounted dispatch path.
 use super::*;
 use crate::content::{
     decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout,
 };
-use tidefs_local_object_store::pool::RawReceiptIdentity;
+use tidefs_local_object_store::pool::{RawReceiptIdentity, ReplacementReadSource};
 use tidefs_pool_runtime::{
     FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
     StagedFilesystemReplacement,
@@ -39,6 +39,18 @@ impl<'a> Validated<'a> {
         auth: RootAuthenticationKey,
         grant: &mut Grant,
     ) -> Result<Self> {
+        let final_read = Self::reserve_final_read(runtime, captured, staged, grant)?;
+        Self::walk(captured, staged, auth, grant, final_read, |key, body, control| {
+            runtime.pool().read_raw_replacement_dependency(key, body, control)
+        })
+    }
+
+    pub(crate) fn reserve_final_read(
+        runtime: &PoolRuntime,
+        captured: &FilesystemRootReplacement,
+        staged: &StagedFilesystemReplacement,
+        grant: &mut Grant,
+    ) -> Result<ReplacementReadCredit> {
         let final_read = runtime
             .quote_filesystem_replacement_read(captured, staged)
             .ok_or_else(|| refuse("staged root read unavailable"))?;
@@ -49,6 +61,39 @@ impl<'a> Validated<'a> {
             return Err(refuse("staged root reread exceeds its reserve"));
         };
         grant.final_read = ReplacementReadCredit { reads, bytes };
+        Ok(final_read)
+    }
+
+    pub(crate) fn read_off_owner(
+        source: ReplacementReadSource,
+        captured: &'a FilesystemRootReplacement,
+        staged: &'a StagedFilesystemReplacement,
+        auth: RootAuthenticationKey,
+        grant: &mut Grant,
+        final_read: ReplacementReadCredit,
+        after_first_pair: impl FnOnce(),
+    ) -> Result<Self> {
+        let mut after_first_pair = Some(after_first_pair);
+        Self::walk(captured, staged, auth, grant, final_read, |key, body, control| {
+            let pair = source.read_dependency(key, body, control)?;
+            if pair.is_some() {
+                if let Some(after_first_pair) = after_first_pair.take() {
+                    after_first_pair();
+                }
+            }
+            Ok(pair)
+        })
+    }
+
+    fn walk(
+        captured: &'a FilesystemRootReplacement,
+        staged: &'a StagedFilesystemReplacement,
+        auth: RootAuthenticationKey,
+        grant: &mut Grant,
+        final_read: ReplacementReadCredit,
+        mut read_pair: impl FnMut(ObjectKey, &mut ReplacementReadCredit, &mut ReplacementReadCredit)
+            -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>>,
+    ) -> Result<Self> {
         let mut evidence = Vec::new();
         let mut read = |key, metadata| {
             let body = if metadata {
@@ -56,9 +101,7 @@ impl<'a> Validated<'a> {
             } else {
                 &mut grant.content
             };
-            let (bytes, receipt, birth) = runtime
-                .pool()
-                .read_raw_replacement_dependency(key, body, &mut grant.control)?
+            let (bytes, receipt, birth) = read_pair(key, body, &mut grant.control)?
                 .ok_or_else(|| refuse("dependency unavailable within rebake grant"))?;
             evidence.push((key, birth));
             Ok((bytes, receipt))

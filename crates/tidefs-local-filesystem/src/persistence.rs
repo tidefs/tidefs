@@ -2495,7 +2495,7 @@ mod prior_manifest_tests {
                 .any(Option::is_some)
         };
         assert!(has_view());
-        let late_damage = child
+        let (ready, source, permit, mut remaining, final_read, inherited, mut commit) = child
             .scoped_file_change(false, |owner| {
                 assert!(!has_view(), "withdraw before publishing the root");
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
@@ -2651,8 +2651,56 @@ mod prior_manifest_tests {
                 assert!(!runtime.publication_requires_reopen());
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
+                let source = runtime.pool().replacement_read_source()?.expect("bounded raw source");
+                let permit = runtime.pool().worker_budget().try_reserve(1).expect("one shared worker");
                 let mut remaining = exact_grant;
-                let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
+                let final_read = Validated::reserve_final_read(runtime, &current, &ready, &mut remaining)?;
+                Ok((ready, source, permit, remaining, final_read, (inherited, old), funded_commit))
+            })
+            .unwrap();
+        let staged_candidate = &ready;
+        let capture = &current;
+        let foreground_key = ObjectKey::from_name(b"foreground append during signed-only validation");
+        let mut validated = std::thread::scope(|scope| {
+            let (started, active) = std::sync::mpsc::sync_channel(0);
+            let (release, proceed) = std::sync::mpsc::channel();
+            let worker = scope.spawn(move || {
+                eprintln!("off-owner-rebake: validation begin");
+                let checked = Validated::read_off_owner(source, capture, staged_candidate, auth, &mut remaining, final_read, move || {
+                    eprintln!("off-owner-rebake: first pair checked");
+                    started.send(()).unwrap();
+                    proceed.recv().unwrap();
+                });
+                eprintln!("off-owner-rebake: validation end");
+                (checked, remaining)
+            });
+            active.recv().unwrap();
+            // No borrow of the owner crosses the worker boundary. An
+            // unrelated foreground append and sync can finish between pairs.
+            let mut owner = child.borrow_mut();
+            let runtime = owner.pool_runtime_mut("foreground while validation is posted").unwrap();
+            let before = runtime.pool().raw_member_next_records();
+            eprintln!("off-owner-rebake: foreground begin");
+            runtime.pool_mut().put(DeviceIoClass::Data, foreground_key, b"foreground guard").unwrap();
+            runtime.pool_mut().sync_all().unwrap();
+            eprintln!("off-owner-rebake: foreground end");
+            assert_ne!(runtime.pool().raw_member_next_records(), before);
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            drop(owner);
+            release.send(()).unwrap();
+            let (checked, left) = worker.join().unwrap();
+            for balance in [left.metadata, left.content, left.control, left.final_read] {
+                assert_eq!(balance, ReplacementReadCredit::default());
+            }
+            checked.unwrap()
+        });
+        drop(permit);
+        let (inherited, old) = inherited;
+        let late_damage = child
+            .scoped_file_change(false, |owner| {
+                assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
+                let runtime = owner.pool_runtime_mut("select off-owner signed rebake")?;
+                let member = std::fs::OpenOptions::new().write(true).open(&devices[0]).unwrap();
                 let late_damage = if damage_after_validation {
                     let birth = runtime.pool().raw_receipt_identity(DeviceIoClass::Data, inherited_chunk);
                     assert!(birth.is_some());
@@ -2663,7 +2711,6 @@ mod prior_manifest_tests {
                 } else {
                     None
                 };
-                let mut commit = funded_commit;
                 eprintln!("signed-funded-rebake: commit begin");
                 let outcome = validated.select(runtime, &mut commit)?;
                 eprintln!("signed-funded-rebake: commit end {commit:?}");
@@ -2759,6 +2806,7 @@ mod prior_manifest_tests {
         }
         let fs = open_child_read_only().unwrap();
         let runtime = fs.pool_runtime();
+        assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
         assert_eq!(runtime.dataset_root(id), Some(&staged));
         assert_eq!(fs.stat("/data").unwrap(), new_inode);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
