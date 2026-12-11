@@ -21862,6 +21862,48 @@ all existing Store work. Check readmission, mixed FUSE/ublk and a matched
 mirrored OpenZFS bracket. This does not claim ordinary object retirement,
 checkpoint placement, or the general publication path.
 
+The initial installed `5cb5a0141` candidate passed the 16 MiB mirror-cut,
+readmission, clean close and 4,096-sync reuse cases. At the first cut the
+members had independent inventory epochs `(2,188196)` and `(1,0)`. After
+readmission the same attachment accepted a new allocation and resumed
+through 4,096 synced overwrites. A second whole-guest cut recovered exact
+live and snapshot bytes. The independent 128 MiB mirror also completed
+4,096 overwrites, selected inventory `(6,42291200)` on both members, and
+reopened with exact live and snapshot bytes. An isolated read failure
+while verifying singleton inventory omission remained retryable. The two
+selector-cut directions refused a deliberately damaged lagging prepare,
+then reopened exact after its restore. A first selector write error and
+second selector sync error each refused and fenced the flush after joining
+the peer. Mixed FUSE/ublk recovery also kept exact bytes and exported cleanly.
+
+The three matched Linux KVM rounds used 160 direct 4 KiB QD1 overwrites per
+arm, each followed by `fdatasync`, with a whole-volume check after clean
+reopen and the same two `cache=none` backing members. Backing flushes fell
+from 1,600 to 960, writes from 2,880 to 1,920, and sectors from 17,664 to
+14,512 in every pair. Median throughput and p95 were 70.519 writes/s and
+20.710 ms versus 45.199 and 32.826 on `bd3d1d0c9`. OpenZFS 2.4.1-1
+measured 109.752 and 18.147; throughput ranged from 50.329 to 206.989.
+The candidate won all three rounds against its parent, not against OpenZFS.
+This is not product acceptance or performance parity.
+
+| Initial candidate, Linux `7.0.0-44-generic` | Identity |
+| --- | --- |
+| Default installed CLI SHA-256 | `545b09ba684c2a424e1c9820deb276cae13b63b375c3ddd3a77647b7332929de` |
+| Parent CLI SHA-256 | `bb419a125308dd446a747e16e254963844e734d07229a6c42e9bd6276e113937` |
+| Paired timing log SHA-256 | `b188652ff6a75d46bca98bf69da9e86301f8be099b138cb748f5cf2fd6e45531` |
+| Readmission and reuse log SHA-256 | `5d42d9e561028b1229210ee3319b4761e1edd960ed34908c1cc6f9dc5e870393` |
+| 128 MiB reuse and cut log SHA-256 | `d231bf7ce74912567dd06f4b43dac69f88c15b472f5e9c29489513512ea77bbb` |
+| Selector cut and error log SHA-256 | `315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677` |
+
+Before integration, `477425c08` keeps the full handoff on the first write
+from an older topology receipt and in a Pool bound to a voter quorum. A
+local sibling can write in such a Pool, but named retirement is disabled
+Pool-wide. The checked Rocq models cover retained exact births and the
+conditions for both selector pairs to substitute for the full drain. They
+do not prove the Rust implementation or Linux storage persistence. The
+install and the carrier gates for the guarded revision are separate from
+the initial measurements above.
+
 **One barrier for the final direct-mirror handoff.** `af7a68cbd` leaves
 both selector pairs, serial final drains, and post-barrier readback in
 place. On the bounded direct-mirror path, each Store can append one exact
