@@ -369,6 +369,55 @@ but did not establish OpenZFS parity. This tests warm reads across
 independent pools, not shared Pool allocation, tenant quota enforcement,
 physical-media isolation, or cluster admission. No runtime policy changed.
 
+### Check a durable writer beside a paced reader
+
+Run the writer comparison on an isolated Linux guest with ublk and OpenZFS:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/durable-neighbor.py \
+  /absolute/path/to/tidefsctl \
+  c3de44237d8c9599a7601d85decf45569e3861ca8e605891d5575c978c87828c \
+  /absolute/path/to/new-scratch --cpus 2 4
+```
+
+Each batch rewrites 128 direct 4 KiB blocks in a fixed shuffled order,
+calling `fdatasync` after each write. The writer and reader use independent
+Pools on the same guest ext4 backing. The reader stays attached and warm
+in the idle control. In the busy arm it offers one direct 128 KiB read per
+millisecond and skips missed slots. The clients use separate guest cores.
+Each TideFS carrier shares its client's core; the test does not pin
+OpenZFS kernel workers. The runner alternates order across three rotations
+and verifies every read and every writer's contents after reopening.
+
+On Linux `7.0.0-44-generic`, TideFS `tidefs/tidefs@2e3e437df` and OpenZFS
+(userspace `2.2.2`, module `2.4.1`) completed 2,304 synced writes and
+10,691 measured peer reads. The packed runs recorded the exact number of
+frame hits with zero fallbacks. Each cell below shows the three results
+in rotation order, then their median in parentheses.
+
+| Reader source | State | Writer writes/s | Writer p95 (ms) | Peer reads/s |
+| --- | --- | --- | --- | --- |
+| OpenZFS zvol | Idle | 307.0 / 165.8 / 252.0 (252.0) | 5.66 / 13.22 / 11.58 (11.58) | — |
+| OpenZFS zvol | Busy | 212.0 / 215.2 / 276.3 (215.2) | 8.41 / 9.50 / 7.30 (8.41) | 801 / 761 / 879 (801) |
+| TideFS member | Idle | 89.6 / 81.8 / 82.3 (82.3) | 16.49 / 20.20 / 23.86 (20.20) | — |
+| TideFS member | Busy | 63.8 / 66.6 / 60.9 (63.8) | 24.25 / 27.86 / 28.11 (27.86) | 713 / 745 / 773 (745) |
+| TideFS pack | Idle | 75.3 / 85.4 / 69.4 (75.3) | 22.78 / 23.22 / 28.05 (23.22) | — |
+| TideFS pack | Busy | 49.8 / 68.9 / 62.3 (62.3) | 42.64 / 26.67 / 30.81 (30.81) | 679 / 800 / 741 (741) |
+
+With a busy reader, TideFS's median `pwritev` p95 was 23.99 ms for
+member reads and 27.08 ms for pack reads. The separate `fdatasync`
+calls measured 2.95 and 3.48 ms. These component percentiles do not
+add to the overall p95. The timing identifies the write call as the
+larger component but does not locate the cause inside the carrier.
+
+Guest CPU steal ranged from 7.2% to 22.7%, and OpenZFS throughput and p95
+spread exceeded the 5% acceptance limit. The busy arms also completed
+different read rates at the same offered rate. This run does not show a
+repeatable writer benefit from pack hits, establish parity, or qualify a
+cache policy change. Log SHA-256:
+`7c64dce14f0b36d8b8645feee550520596597c5d37602229fa624586aac738bd`.
+
 ### Share one device between the paced readers
 
 Run the same workload on two disjoint halves of one 512 KiB volume:

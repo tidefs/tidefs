@@ -19274,10 +19274,14 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
-**Taken — Pool cache delivery:** measure direct 4 KiB write-and-flush latency
-with an idle or paced 128 KiB reader on a separate local Pool. Compare
-canonical member and verified pack reads against matched OpenZFS zvols.
-No cache, writer, or carrier behavior changes.
+The [durable writer and paced reader comparison](../validation/auxiliary-pack-zvol/README.md#check-a-durable-writer-beside-a-paced-reader)
+completed 2,304 direct 4 KiB writes with separate `fdatasync` and exact
+reopens. With the 128 KiB reader busy, the writer's median p95 was 27.86 ms
+beside member reads, 30.81 ms beside verified pack hits, and 8.41 ms on
+the OpenZFS reference. Guest CPU steal was 7.2–22.7%, reference spread
+exceeded 5%, and achieved read rates differed. The run did not show a
+repeatable writer benefit from packs or qualify a policy change. The
+TideFS write call had a higher p95 than the following `fdatasync` call.
 
 The [same-device paced read test](../validation/auxiliary-pack-zvol/README.md#share-one-device-between-the-paced-readers)
 returned exact bytes for 512,000 direct reads. A busy 128 KiB peer
