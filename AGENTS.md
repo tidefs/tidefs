@@ -116,6 +116,9 @@ growth is not an outcome.
 Keep commits scoped and bisectable, with imperative subjects. Review the diff
 and actual carrier checks. Reconcile concurrent changes from `origin/master`,
 rerun affected checks, and push a normal non-forced fast-forward to `master`.
+Use the [TideFS push guard](CONTRIBUTING.md#push-guard) for every push, including
+bare relays. Set and verify the approved human Git author and committer before
+committing. Do not invent a session identity or bypass the hook.
 Verify that upstream contains the landed commits. Keep known unfinished product
 work in the repository; local commits alone aren't delivered.
 

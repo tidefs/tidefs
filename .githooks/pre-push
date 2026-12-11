@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check raw author and committer fields before publishing TideFS commits."""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MASTER = b'refs/heads/master'
+APPROVED = {(b'Pavel Snajdr', b'snajpa@snajpa.net')}
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def git(*args):
+    # Child Git processes must not consume the hook's ref-update stream.
+    return subprocess.check_output(['git', *args], stdin=subprocess.DEVNULL)
+
+
+def check_push(remote_url, updates):
+    # Read the objects Git would send, not local substitutions for them.
+    require(git('rev-parse', '--is-shallow-repository').strip() == b'false',
+            'fetch complete history before pushing')
+    grafts = Path(os.fsdecode(git('rev-parse', '--git-path', 'info/grafts').strip()))
+    require('GIT_GRAFT_FILE' not in os.environ and not grafts.exists(),
+            'remove local graft overrides before pushing')
+    width = len(git('hash-object', '--stdin').strip())
+    oid = re.compile(rb'[0-9a-f]{%d}' % width)
+    zero = b'0' * width
+    master = None
+    for update in updates:
+        fields = update.split()
+        require(len(fields) == 4, 'could not read the Git push update')
+        _, local, ref, old = fields
+        target = os.fsdecode(ref)
+        require(oid.fullmatch(local) and oid.fullmatch(old),
+                f'{target}: invalid object ID in push update')
+        if local == zero:
+            require(ref != MASTER, 'do not delete master')
+            continue
+        tip = git('rev-parse', '--verify', local + b'^{commit}').strip()
+        if old == zero:
+            require(ref != MASTER, 'master must already exist')
+            if master is None:
+                advertised = git('ls-remote', '--exit-code', '--refs', '--', remote_url, MASTER)
+                fields = advertised.split()
+                require(len(fields) == 2 and fields[1] == MASTER and oid.fullmatch(fields[0]),
+                        'could not identify the destination master; fetch and retry')
+                master = fields[0]
+            old = master
+        base = git('rev-parse', '--verify', old + b'^{commit}').strip()
+        if ref == MASTER:
+            try:
+                git('merge-base', '--is-ancestor', base, tip)
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 1:
+                    raise
+                raise ValueError('master requires a fast-forward from the advertised tip') from None
+        raw = git('log', '--no-show-signature', '--no-color', '--no-notes', '-z',
+                  '--format=%H%x00%an%x00%ae%x00%cn%x00%ce', base + b'..' + tip, '--')
+        if not raw:
+            continue
+        parts = raw.split(b'\0')
+        require(parts[-1] == b'' and (len(parts) - 1) % 5 == 0,
+                f'{target}: incomplete Git identity output')
+        for i in range(0, len(parts) - 1, 5):
+            commit, author, email, committer, committer_email = parts[i:i + 5]
+            require(oid.fullmatch(commit), f'{target}: invalid commit ID in identity output')
+            for field, identity in (('author', (author, email)),
+                                    ('committer', (committer, committer_email))):
+                require(identity in APPROVED,
+                        f'{target}: {commit.decode()} has unapproved {field} '
+                        f'{os.fsdecode(identity[0])!r} <{os.fsdecode(identity[1])!r}>')
+
+
+if __name__ == '__main__':
+    os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
+    try:
+        require(len(sys.argv) == 3, 'run this check as the Git pre-push hook')
+        check_push(sys.argv[2], sys.stdin.buffer)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'TideFS push refused: {error}', file=sys.stderr)
+        sys.exit(1)

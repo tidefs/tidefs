@@ -132,6 +132,55 @@ Use scoped, bisectable commits with imperative subjects. Update from
 directly to `master` with a normal non-forced fast-forward. Verify remote
 ancestry. Do not bypass configured host or repository safeguards.
 
+### Push guard
+
+Install the TideFS pre-push hook before **any** TideFS push. This applies to
+worktrees, automation, and bare publishing relays. Do not use `--no-verify`
+or a client that skips Git hooks. This is a local check, not a GitHub rule;
+cloning the repository does not install it.
+
+From the root of a fresh TideFS checkout with Python 3 available, run:
+
+```sh
+git config --local core.hooksPath .githooks
+git config --show-origin --get core.hooksPath
+```
+
+If a clone already runs a hook, have the existing hook invoke the TideFS
+check with Git's original two arguments and input. Do not disable other
+checks. On a bare relay, install the same executable from a verified
+TideFS revision into the relay's hook directory, and check its configured
+path before publishing.
+
+Use the operator-approved human Git name and email for both the author and
+the committer. To use the established TideFS maintainer identity when
+authorized to do so:
+
+```sh
+git config --local user.name 'Pavel Snajdr'
+git config --local user.email 'snajpa@snajpa.net'
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+```
+
+The guard checks both fields, without `.mailmap` substitutions, for every
+commit the push adds to the destination ref. A new ref is checked against
+the destination's advertised `master`. If an identity is wrong, correct the
+unpublished commits and push again. If a distinct identity is legitimate,
+the maintainer must approve and update the guard before it can be used.
+Do not add an exception to make an already-created commit pass. Fetch enough
+history to verify the outgoing range. The guard refuses non-fast-forward
+updates to `master`.
+
+## December 11, 2026 master history repair
+
+The operator approved a one-time identity repair. It replaced `dedb9b26` with
+`1a8b6cbf` on `master` without changing the file tree. If your clone still
+uses the old ancestry, fetch the repaired branch and rebase **only** your
+unpublished commits onto it. Do not merge the old `master` back in or force
+push it. Preserve a local backup before moving an existing branch. Earlier
+QA records retain the original commit IDs identifying the builds tested.
+
 ## Secrets
 
 GitHub and this public repository are not TideFS secret stores. Do not commit
