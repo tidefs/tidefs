@@ -2036,6 +2036,29 @@ Neither result qualifies local FUSE or closes the copy and rename work.
 Series log SHA-256:
 `584cfb05a934413811f613e94712db2d173771c22c3326fa707023834da44efc`.
 
+### Mirrored copy and rename fault recovery on the shipped lookup build
+
+The installed `tidefs/tidefs@bb681ef02926c76809ad8ce0a185a4dc40b6be2e`
+passed both injected member-sync error cases through ordinary Writeback FUSE
+on Linux `7.0.0-44-generic`. Each used two fresh 1 GiB loop members.
+
+- [Sparse copy](../validation/mirrored-copy-seal/README.md): The seal error
+  left the destination empty with its original inode. A fresh owner retried,
+  synced, and recovered exact contents and hole boundaries after owner loss.
+  The no-fault control also recovered after destination sync and owner loss.
+- [Rename](../validation/mounted-rename-final-sync/README.md): The final sync
+  error refused later directory `fsync` and rename on the same owner. Fresh
+  read-only import found the selected first rename with exact inode and
+  bytes. The second rename stayed absent. The acknowledged control recovered
+  after owner loss without a later sync. The original fixture's commit
+  symbol had been inlined; a binary-specific probe bound the error to the
+  verified call to `Pool::sync_all` after `force_commit` returned. The
+  TideFS package and the recovery assertions were unchanged.
+
+These are owner-loss checks, not physical power cuts or performance results.
+Copy log SHA-256: `886220e4f1c62adf7547c6a8a7a7eb4e4811e36a589dc726fdaf571423a8e63e`.
+Rename log SHA-256: `3a1bd4fb2c0259e8bdd6a872a1a9e65c0b631a78640d942cd177da6ef635564f`.
+
 ### Where the mirrored FUSE copy chain spends time
 
 A separate stock-kernel trace of the installed `87f53f6c` binary used the
