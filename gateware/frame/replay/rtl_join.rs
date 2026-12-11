@@ -990,7 +990,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         id,
         2 * LABEL_AREA_BYTES + ((2 + cases.len()) * FRAME_BYTES) as u64,
     )?;
-    let mut session = store.receipt_session(NonZeroU64::new(0xabcd000123451234).unwrap())?;
+    let first = NonZeroU64::new(0xabcd000123451234).unwrap();
+    let fresh = NonZeroU64::new(first.get() + 1).unwrap();
+    let mut session = store.receipt_session(first)?;
     let (old_read, old_bytes, retired) = abort_outstanding_read(&mut rtl, &mut session, key)?;
     // Preparing consumes an identity but not a command queue position.
     let positions = session.command_positions();
@@ -1212,7 +1214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(rtl.close_admission(id.get())?);
             session.observe_close(id)?;
             assert_eq!(rtl.request, Some(read), "close cancelled the pending read");
-            assert!(!rtl.arm(11)?);
+            assert!(!rtl.arm(fresh.get())?);
             assert!(!rtl.release(id.get())?);
         }
         for wrong in [base - 32, base + 1, base + 4096, u64::MAX] {
@@ -1395,7 +1397,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None,
                 "unread completion permitted release"
             );
-            assert!(!rtl.arm(11)?);
+            assert!(!rtl.arm(fresh.get())?);
         }
         let completion = session.poll_completion()?.unwrap();
         rtl.return_completions(&session)?;
@@ -1457,7 +1459,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or_else(|| io::Error::other("returned writer before release"))?;
     let release = session.release_request()?.expect("queues did not drain");
     assert!(!rtl.release(release.get() ^ 1)?);
-    assert!(!rtl.arm(11)?);
+    assert!(!rtl.arm(fresh.get())?);
     assert!(rtl.release(release.get())?);
     session.observe_release(release)?;
     assert!(!rtl.release(release.get())?);
@@ -1466,7 +1468,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_finish()
         .ok()
         .ok_or_else(|| io::Error::other("released session kept writer"))?;
-    let fresh = NonZeroU64::new(11).unwrap();
     let mut next = writer.receipt_session(fresh)?;
     let p = next.prepare(key, b"same writer after clean release")?;
     let binding = p.binding();
@@ -1526,6 +1527,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let id2 = next.release_request()?.unwrap();
     assert!(rtl.release(id2.get())?);
     next.observe_release(id2)?;
+    let positions = rtl.published;
+    assert!(
+        !rtl.arm(release.get())?,
+        "reopened the first released session"
+    );
+    assert!(!rtl.arm(id2.get())?, "reopened the second released session");
+    assert_eq!(
+        rtl.published, positions,
+        "refused arm reset the command ring"
+    );
+    assert!(rtl.request.is_none() && rtl.completion.is_none());
     assert_eq!(
         rtl.read_word(id2, 0x58).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
@@ -1534,10 +1546,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rtl.consumer(&next),
         Err(Error::ReceiptSessionDraining)
     ));
+    let writer = next
+        .try_finish()
+        .ok()
+        .ok_or_else(|| io::Error::other("second writer not drained"))?;
+    // Refusal must not poison the slot or require a reset for the next legal
+    // handoff. The unchanged media is still owned by this same writer.
+    let third = NonZeroU64::new(id2.get() + 1).unwrap();
+    let mut next = writer.receipt_session(third)?;
+    assert!(rtl.arm(third.get())?);
+    assert_eq!(rtl.consumer(&next)?, 0);
+    next.begin_drain()?;
+    assert_eq!(next.close_request()?, Some(third));
+    assert!(rtl.close_admission(third.get())?);
+    next.observe_close(third)?;
+    assert_eq!(next.release_request()?, Some(third));
+    assert!(rtl.release(third.get())?);
+    next.observe_release(third)?;
     drop(
         next.try_finish()
             .ok()
-            .ok_or_else(|| io::Error::other("second writer not drained"))?,
+            .expect("third session released writer"),
     );
     let reopened = MemberReader::open(&path, id)?;
     assert_eq!(

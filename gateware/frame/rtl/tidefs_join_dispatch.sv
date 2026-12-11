@@ -113,8 +113,10 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
     if (!enabled || armed_now) receipt_consumer<=0;
     else if (receipt_take || receipt_discard) receipt_consumer<=receipt_consumer+64'd1;
   end
+  // Clean release retains the unsigned epoch floor. Never reopen any older
+  // incarnation, not just the one that most recently released the slot.
   assign armed_now=healthy && arm && !close_req && !release_req && lifecycle==DISARMED &&
-                   control_session!=0 && control_session!=session_id && offer[389] && !command_valid;
+                   control_session>session_id && offer[389] && !command_valid;
   assign closed_now=service && close_req && !arm && !release_req && addressed && lifecycle==OPEN &&
                     command_consumer==published_position;
   // The host requests release only after its own queue and storage drain.
