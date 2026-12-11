@@ -10260,7 +10260,11 @@ impl LocalObjectStore {
                     data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
                 };
                 let overhead = limit - credit(limit);
-                (credit(direct) == 0).then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
+                // A few bytes above reserve cannot carry ordinary file
+                // writes. Apply the same useful floor to the direct plan
+                // as to the one-time activation copy.
+                (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
+                    .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
             } else {
                 None
             };
