@@ -481,11 +481,34 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — live-packs delivery agent, local authoritative bank recycling past an unrelated stage.**
-An incompatible stage in a vacant ordinal must not hide another slot whose
-pack is owned by this writer and unreferenced by both retained roots. Verify
-the original ublk descriptor, unchanged foreign stage and pinned snapshot,
-physical member reuse and cold recovery. No new backing or format.
+**An unrelated stage no longer blocks eligible authoritative bank recycling.**
+When no existing pack matches and no vacant slot is usable, `recycle-one`
+can still consider a pack owned by this writer and unreferenced by both
+retained roots. The writer does not change the unrelated stage. A read or
+inspection error still stops the attempt; retirement still requires the
+exact inode, current retained marks, and directory sync. `compact-one`
+does not gain retirement authority. No format or write-path change.
+
+On Linux `7.0.0-44-generic` with ext4 fs-verity, the old release build
+stalled at generation 12 even after the predecessor released its mark.
+The tested `ad688f14d29c` build preserved the unrelated stage and pinned
+pack while replacing the second pack eight times. Ninety-six writes on
+the original direct ublk descriptor and disk sequence allocated a new
+logical range and overwrote the old member frame at byte 1,138,688. A
+separate reopen after owner `SIGKILL` recovered exact live and snapshot
+bytes at generation 130. All 18 local authority cases and eight QEMU cuts
+(prepare, rename, publication and physical reuse, with single and grouped
+packs) passed. Rocq checked candidate selection and custody guards, not
+Linux persistence. This is not OpenZFS parity or native, S3, or cluster
+reuse qualification.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive | `3b16b50542019521a9bbc6fd0965d1e1aebfbadb5650af558304d0483eee5caf` |
+| Optimized CLI | `1af00bf3c5b4b1e076a29e324292c88744d52a93a0e94b0a03228139a8e7db9a` |
+| Old carrier | `5d4055c05657d137bcf859ebfcae7fd9b114224be61a67fbe6855d311826c452` |
+| Fixed carrier | `27ba4c50b8cc49f2699f439e35425d4cafe6fceb00df73806a004e87beade082` |
+| QEMU console digest manifest | `36950561a993613dc63b076e812c4102ae99e179f2ffdaeecfa5eb528ead0ba8` |
 
 **An inherited pack stage no longer hides a free bank slot.**
 After a change of owner, a relocation can pass an incompatible inherited
