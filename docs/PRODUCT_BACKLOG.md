@@ -3993,6 +3993,11 @@ replacement; all files matched after reopen. This does not bypass a guarded
 request already blocking the same FUSE session. Reclaim and broader mutations
 retain their existing withdrawal rules.
 
+**Taken — FUSE growth within the old tail with a full earlier replacement (snajpagent):**
+prepare two partial predecessors and one fully supplied earlier chunk outside
+the Pool owner when growth ends within the old tail chunk. Keep exact
+publication, the preparation byte cap and the three-partial refusal.
+
 **Short-tail FUSE growth with a full old replacement:** one lease reads
 the earlier partial chunk and the short old tail. The full old replacement
 and short new chunk need no predecessor reads. On Linux, root fsync finished
