@@ -880,7 +880,10 @@ fn detached_three_chunk_overwrite_with_two_partial_ends_refuses_stale_image() {
     assert_eq!(measure(extents), Some((0, 2, (3 * g) as u64)));
     let [left, middle, right] = extents;
     assert_eq!(measure([left, (middle.0, g - 1), right]), None);
-    assert_eq!(measure([left, middle, (right.0 + g, right.1)]), None);
+    assert_eq!(measure([left, middle, (right.0 + g, right.1)]), Some((0, 3, (3 * g) as u64)));
+    let sparse = [left, (middle.0 + g, middle.1), (right.0 + g, right.1)];
+    assert_eq!(measure(sparse), Some((0, 3, (3 * g) as u64)));
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(4 * g, &sparse);
 }
 
 #[test]

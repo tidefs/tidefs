@@ -108,6 +108,9 @@ or `--manifest-gate chunk-receipt` to hold the left predecessor receipt.
 three separate writes. Use the same receipt hold and compare `serial` on
 the baseline with `overlap` on the candidate. The three-partial control
 still waits.
+`overwrite-full-middle-sparse` leaves an untouched hole before the fully
+supplied chunk. Use the same receipt hold and verify that the hole is still
+unmapped after reopen.
 With `--manifest-gate first`, `overwrite-three-full-left` and
 `overwrite-three-full-right` each fully supply two chunks and leave one
 partial. Use `serial` on the baseline and `overlap` on the candidate.
