@@ -42,5 +42,46 @@ then repeat the [mounted hold](HOSTED-BODY-WAIT.md) on this carrier.
 | Linux test Pool owner | `f68539979076cf4c530e0521e24a8abdc227f21a85ade1ff52f55bb7c6ec85a5` |
 | Five retained Linux logs (manifest) | `30d1ab928a47e2fc46087ea833a69635f12f33009710862a5c927f012fe5eab7` |
 
+## Keep the import through a delegated read
+
+In two Linux pairs, an unguarded provider read outlived its owner: a
+fresh read-only import succeeded while the provider was still held
+before reading the member. Passing the exact open import record with
+the read request made that import refuse until the provider finished.
+
+The scratch build used the current Pool importer at
+`tidefs/tidefs@ed39ef000` and the private provider from
+`tidefs/tidefs@1d5f02ab7`. Each arm used fresh 64 MiB file-backed raw
+singletons, two read workers and one write worker. The fixture held one
+64 KiB positioned read in the provider and verified that an independent
+Pool returned exact bytes through the other read worker. It then killed
+the reader process and tried a fresh import before releasing the held
+read. The guarded arm transferred `PoolImportOwner::retain_member_io`'s
+open file description with the member and result buffer. The control
+transferred only the member and result buffer.
+
+After release, the original provider read returned and fresh read-only
+imports verified the exact predecessor and object in both arms. Member
+hashes were unchanged. The control demonstrates missing custody, not
+corruption from a concurrent write: the fresh import was read-only.
+The trial covers the shared provider and import boundary, not a FUSE
+reply, completion-slot reuse, or reopening after provider failure.
+
+For mounted EC, keep an exact import reference for every posted member
+read until terminal I/O. Independently keep the raw leases and result
+credit until collection or discard. A canceled reply cannot release
+those resources while any member is still pending. Reuse the shared
+read workers rather than adding one per mount. The next mounted trial
+must also preserve both strict receipt observations and verify the
+filesystem frame. No product runtime changed, and this result does not
+qualify a performance gain.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Scratch provider | `5370afea2ff6b8f5baea42160ce350291432cb84a47cc486718c405297de2d07` |
+| Linux client fixture | `9994f241ab1b60032e57c0c30bb1b3ba025a34ceea84c23e8063c377df9ba61d` |
+| Run log | `8501fbf96e8e99194f49ed8e95402e47bd75608d239857a2e9123b0d53442dbf` |
+| Provider and owner logs | `806dc8b207541b75612ca4bdb1d9fa3f498d3d505ebdcaf657cd93b89385efab` |
+
 The [mounted follow-up](CURRENT-FUSE-BODY-INGRESS.md) checks one pending
 body and proves that a fresh same-mount request gets through.
