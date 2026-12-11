@@ -871,6 +871,13 @@ impl RawReadSource {
         lease.resume().then_some(lease)
     }
 
+    pub(crate) fn receipt_pair(&self, key: ObjectKey, receipt: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        let index = self.index.read().unwrap();
+        let payload = *index.get(&key)?;
+        let copy = *index.get(&receipt)?;
+        (payload.sequence < copy.sequence).then_some((payload, copy))
+    }
+
     pub(crate) fn record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
         // The detached Pool path hashes payloads against a validated exact
         // receipt in addition to the raw record's integrity checks.
@@ -943,6 +950,16 @@ impl RawReadLease {
             (pins == 0 || (pins == 1 && self.units == 1)).then(|| state + self.units)
         }).is_ok();
         self.held
+    }
+
+    pub(crate) fn frame_read_bound(&self, location: ObjectLocation) -> (u64, u64) {
+        LocalObjectStore::indexed_frame_read_bound(location, self.data_end)
+    }
+
+    pub(crate) fn read_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
+        assert!(self.held, "raw member read requires a held generation");
+        let record = LocalObjectStore::read_indexed_frame_once(&self.current_file, &self.path, self.data_end, location)?;
+        Ok((record.header.compression_algorithm == 0).then_some(record.payload))
     }
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
@@ -12246,7 +12263,11 @@ impl LocalObjectStore {
     /// Upper bound for the positioned requests and framed bytes of one
     /// admitted single-attempt read. A split older frame may use less.
     pub(crate) fn raw_frame_read_bound(&self, location: ObjectLocation) -> (u64, u64) {
-        let reads = if Self::small_raw_frame_len(location, self.capacity_bytes()).is_some() { 1 } else { 2 };
+        Self::indexed_frame_read_bound(location, self.capacity_bytes())
+    }
+
+    fn indexed_frame_read_bound(location: ObjectLocation, end: u64) -> (u64, u64) {
+        let reads = if Self::small_raw_frame_len(location, end).is_some() { 1 } else { 2 };
         (reads, Self::checked_record_total_len_u64(location.payload_len))
     }
 
@@ -12260,10 +12281,11 @@ impl LocalObjectStore {
 
     fn read_indexed_raw_frame_once(&self, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         debug_assert!(self.supports_raw_retirement());
+        Self::read_indexed_frame_once(&self.current_file, &self.root, self.capacity_bytes(), location)
+    }
+
+    fn read_indexed_frame_once(file: &File, path: &Path, end: u64, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         Self::validate_indexed_payload_offset(location)?;
-        let file = &self.current_file;
-        let path = &self.root;
-        let end = self.capacity_bytes();
         let read = RawPositionedIo::SingleAttempt;
         let record = match Self::try_read_small_raw_record_with(file, path, location, end, read) {
             Some(result) => result?,

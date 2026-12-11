@@ -78,3 +78,22 @@ Theorem bracketed_frame_read_limit copy_whole body_whole :
 Proof. destruct copy_whole, body_whole; unfold final_reads, frame_reads; lia. Qed.
 
 Print Assumptions bracketed_frame_read_limit.
+
+(* Off-owner validation borrows a worker and a raw read pin, never a
+   write frontier. Losing the reply does not end custody. Collection
+   returns evidence only for a live request after terminal completion. *)
+Inductive validation := Reading (live : bool) | ReadTerminal (live : bool) | Collected.
+Definition cancel_read v :=
+  match v with Reading _ => Reading false | ReadTerminal _ => ReadTerminal false | Collected => Collected end.
+Definition collect_read v :=
+  match v with ReadTerminal live => (Collected, live) | _ => (v, false) end.
+Definition needs_worker_slot v :=
+  match v with Collected => false | _ => true end.
+
+Theorem cancellation_neither_releases_the_worker_nor_returns_evidence live :
+  needs_worker_slot (cancel_read (Reading live)) = true /\
+  collect_read (cancel_read (Reading live)) = (Reading false, false) /\
+  collect_read (cancel_read (ReadTerminal live)) = (Collected, false).
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions cancellation_neither_releases_the_worker_nor_returns_evidence.

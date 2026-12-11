@@ -2069,6 +2069,99 @@ enum MemberReadPin {
     Shared,
 }
 
+/// Location source for optional signed validation, not a publication authority.
+/// Keep the same Pool imported until the worker has been joined. Each pair
+/// holds a read pin, not the append frontier, and must be rechecked by the owner.
+pub struct ReplacementReadSource {
+    member: DetachedMemberSource,
+    reserved_through: u64,
+}
+
+impl ReplacementReadSource {
+    pub fn read_dependency(
+        &self, key: ObjectKey, body: &mut ReplacementReadCredit, control: &mut ReplacementReadCredit,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>> {
+        if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key) {
+            return Ok(None);
+        }
+        let Some(lease) = self.member.raw.pin_shared() else { return Ok(None); };
+        let Some((payload, receipt)) = self.member.raw.receipt_pair(key, placement_receipt_object_key(key)) else {
+            return Ok(None);
+        };
+        let birth = RawReceiptIdentity { member: self.member.device_guid, topology: self.member.placement_epoch, payload, receipt };
+        if !birth.fits_replacement_reader()
+            || !charge_replacement_pair(birth, body, control, |loc| lease.frame_read_bound(loc))
+        {
+            return Ok(None);
+        }
+        let result = read_replacement_pair(key, birth, None, self.reserved_through, |location| {
+            self.member.accounting.observe(lease.read_plain_frame_once(location))
+        })?;
+        Ok(result.map(|(bytes, receipt)| (bytes, receipt, birth)))
+    }
+}
+
+impl RawReceiptIdentity {
+    fn fits_replacement_reader(self) -> bool {
+        self.payload.payload_len <= Pool::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
+            && self.receipt.payload_len <= 4096
+    }
+}
+
+fn replacement_pair_bound(birth: RawReceiptIdentity, bound: impl Fn(ObjectLocation) -> (u64, u64)) -> ReplacementReadCredit {
+    let (body_reads, body_bytes) = bound(birth.payload);
+    let (receipt_reads, receipt_bytes) = bound(birth.receipt);
+    ReplacementReadCredit { reads: body_reads + 2 * receipt_reads, bytes: body_bytes + 2 * receipt_bytes }
+}
+
+fn charge_replacement_pair(
+    birth: RawReceiptIdentity, body: &mut ReplacementReadCredit, control: &mut ReplacementReadCredit,
+    bound: impl Fn(ObjectLocation) -> (u64, u64),
+) -> bool {
+    let total = replacement_pair_bound(birth, bound);
+    let payload = ReplacementReadCredit { reads: 1, bytes: birth.payload.payload_len };
+    let mut body_after = *body;
+    let mut control_after = *control;
+    if !body_after.charge(payload) || !control_after.charge(ReplacementReadCredit {
+        reads: total.reads - payload.reads,
+        bytes: total.bytes - payload.bytes,
+    }) {
+        return false;
+    }
+    *body = body_after;
+    *control = control_after;
+    true
+}
+
+fn read_replacement_pair(
+    key: ObjectKey, birth: RawReceiptIdentity, expected: Option<&PlacementReceipt>, reserved_through: u64,
+    read: impl Fn(ObjectLocation) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+    let Some(first) = read(birth.receipt)? else { return Ok(None); };
+    let receipt = decode_strict_receipt(&first, key)?;
+    if expected.is_some_and(|expected| expected != &receipt)
+        || birth.payload.payload_len != receipt.payload_len
+    {
+        return Ok(None);
+    }
+    let [target] = receipt.targets.as_slice() else { return Ok(None); };
+    if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+        || receipt.epoch > birth.topology
+        || receipt.generation > reserved_through
+        || target.device_guid != birth.member
+    {
+        return Ok(None);
+    }
+    let Some(payload) = read(birth.payload)? else { return Ok(None); };
+    verify_detached_payload(&payload, &receipt)?;
+    if read(birth.receipt)?.as_ref() != Some(&first) {
+        return Err(StoreError::InvalidOptions {
+            reason: "staged placement receipt changed during final read",
+        });
+    }
+    Ok(Some((payload, receipt)))
+}
+
 /// Single-member lookup authority for a stable, disjoint dataset view.
 /// The caller owns logical admission and must withdraw this source before
 /// changing that dataset, topology, or receipt visibility.
@@ -16178,23 +16271,28 @@ impl Pool {
         })
     }
 
+    pub fn replacement_read_source(&self) -> Result<Option<ReplacementReadSource>> {
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.devices[0].is_online_direct_member()
+            || self.mutation_requires_reopen()
+        {
+            return Ok(None);
+        }
+        Ok(self.detached_member_source()?.map(|member| ReplacementReadSource {
+            member, reserved_through: self.reserved_placement_receipt_generation_through,
+        }))
+    }
+
     fn raw_replacement_pair(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
         let mut pair = None;
         self.visit_raw_replacement_records(std::iter::once(key), |_, birth| {
             pair = Some(birth);
-            birth.payload.payload_len <= Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
-                && birth.receipt.payload_len <= 4096
+            birth.fits_replacement_reader()
         }).then_some(pair).flatten()
     }
 
     fn raw_replacement_pair_bound(&self, birth: RawReceiptIdentity) -> ReplacementReadCredit {
-        let member = self.raw_primary_store();
-        let (body_reads, body_bytes) = member.raw_frame_read_bound(birth.payload);
-        let (receipt_reads, receipt_bytes) = member.raw_frame_read_bound(birth.receipt);
-        ReplacementReadCredit {
-            reads: body_reads + 2 * receipt_reads,
-            bytes: body_bytes + 2 * receipt_bytes,
-        }
+        replacement_pair_bound(birth, |loc| self.raw_primary_store().raw_frame_read_bound(loc))
     }
 
     /// Quote the current exact pair without issuing member I/O.
@@ -16240,18 +16338,9 @@ impl Pool {
         control: &mut ReplacementReadCredit,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>> {
         let Some(birth) = self.raw_replacement_pair(key) else { return Ok(None); };
-        let total = self.raw_replacement_pair_bound(birth);
-        let payload = ReplacementReadCredit { reads: 1, bytes: birth.payload.payload_len };
-        let mut body_after = *body;
-        let mut control_after = *control;
-        if !body_after.charge(payload) || !control_after.charge(ReplacementReadCredit {
-            reads: total.reads - payload.reads,
-            bytes: total.bytes - payload.bytes,
-        }) {
+        if !charge_replacement_pair(birth, body, control, |loc| self.raw_primary_store().raw_frame_read_bound(loc)) {
             return Ok(None);
         }
-        *body = body_after;
-        *control = control_after;
         Ok(self.read_raw_replacement_pair(key, birth, None)?.map(|(bytes, receipt)| (bytes, receipt, birth)))
     }
 
@@ -16266,29 +16355,7 @@ impl Pool {
         let read = |location| {
             accounting.observe(self.raw_primary_store().read_raw_plain_frame_once(location))
         };
-        let Some(first) = read(birth.receipt)? else { return Ok(None); };
-        let receipt = decode_strict_receipt(&first, key)?;
-        if expected.is_some_and(|expected| expected != &receipt)
-            || birth.payload.payload_len != receipt.payload_len
-        {
-            return Ok(None);
-        }
-        let [target] = receipt.targets.as_slice() else { return Ok(None); };
-        if receipt.policy != self.properties.redundancy_policy
-            || receipt.epoch > self.placement_epoch
-            || receipt.generation > self.reserved_placement_receipt_generation_through
-            || target.device_guid != birth.member
-        {
-            return Ok(None);
-        }
-        let Some(payload) = read(birth.payload)? else { return Ok(None); };
-        verify_detached_payload(&payload, &receipt)?;
-        if read(birth.receipt)?.as_ref() != Some(&first) {
-            return Err(StoreError::InvalidOptions {
-                reason: "staged placement receipt changed during final read",
-            });
-        }
-        Ok(Some((payload, receipt)))
+        read_replacement_pair(key, birth, expected, self.reserved_placement_receipt_generation_through, read)
     }
 
     /// Visit each indexed pair in a bounded serial replacement batch under
