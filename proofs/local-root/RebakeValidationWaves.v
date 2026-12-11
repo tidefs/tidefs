@@ -65,3 +65,16 @@ Proof. intros TooLarge Fits. specialize (Fits d). lia. Qed.
 Print Assumptions waves_and_final_read_fit_original_grant.
 Print Assumptions exhausted_dimension_refuses_next_wave.
 Print Assumptions final_cannot_borrow_unused_worker_credit.
+
+(* One raw frame uses either one positioned read or a header and tail.
+   A failed transfer cannot issue a retry. The full framed size bounds
+   the bytes in either arrangement, including on an early failure. *)
+Definition frame_reads (whole : bool) := if whole then 1 else 2.
+Definition final_reads copy_whole body_whole :=
+  2 * frame_reads copy_whole + frame_reads body_whole.
+
+Theorem bracketed_frame_read_limit copy_whole body_whole :
+  3 <= final_reads copy_whole body_whole <= 6.
+Proof. destruct copy_whole, body_whole; unfold final_reads, frame_reads; lia. Qed.
+
+Print Assumptions bracketed_frame_read_limit.

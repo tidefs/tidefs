@@ -28,6 +28,7 @@ use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, Pro
 use tidefs_local_object_store::pool::{
     Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy, PreparedMemberReads, RawReceiptIdentity,
 };
+pub use tidefs_local_object_store::pool::ReplacementReadCredit;
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
     ObjectKey, PlacementReceipt, StoreError, StoreOptions,
@@ -1369,15 +1370,28 @@ impl PoolRuntime {
         }))
     }
 
+    /// Quote the staged typed-root reread without touching the member.
+    /// Reserve this separately from signed dependency validation and the
+    /// canonical selector. Selection rechecks the exact pair and the cost.
+    pub fn quote_filesystem_replacement_read(
+        &self,
+        staged: &StagedFilesystemReplacement,
+    ) -> Option<ReplacementReadCredit> {
+        let (_, birth) = staged.records.last()?;
+        self.pool.raw_replacement_read_bound(&staged.receipt, *birth)
+    }
+
     /// Select one already verified and staged filesystem-root replacement.
     /// The caller still owns semantic validation, staging admission, mounted
     /// view withdrawal, and the lifetime of the predecessor's allocations.
     /// `Ok(false)` means the capture no longer names this selected owner/root,
-    /// or the replacement no longer names the exact records read back at staging.
+    /// or the staged records or final reread cannot be admitted. Once the
+    /// final read starts, its reserve is spent even if selection fails.
     pub fn publish_filesystem_root_replacement(
         &mut self,
         captured: &FilesystemRootReplacement,
         staged: &StagedFilesystemReplacement,
+        final_read_credit: &mut ReplacementReadCredit,
     ) -> Result<bool> {
         self.ensure_publishable()?;
         if !self.is_current_filesystem_replacement(captured)
@@ -1413,7 +1427,7 @@ impl PoolRuntime {
         let (_, birth) = staged.records.last().ok_or(PoolRuntimeError::CorruptRoot(
             "staged filesystem root lacks a raw record pair",
         ))?;
-        let Some(bytes) = self.pool.reread_raw_replacement(&staged.receipt, *birth)? else {
+        let Some(bytes) = self.pool.reread_raw_replacement(&staged.receipt, *birth, final_read_credit)? else {
             return Ok(false);
         };
         if make_dataset_root_ref(
@@ -8586,6 +8600,15 @@ mod tests {
         }
     }
 
+    fn publish_serial_fixture(
+        owner: &mut PoolRuntime,
+        captured: &FilesystemRootReplacement,
+        staged: &StagedFilesystemReplacement,
+    ) -> Result<bool> {
+        let mut reserve = owner.quote_filesystem_replacement_read(staged).unwrap_or_default();
+        owner.publish_filesystem_root_replacement(captured, staged, &mut reserve)
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn serial_replacement_refuses_shadowed_staged_metadata() {
@@ -8614,7 +8637,7 @@ mod tests {
         assert_eq!(strict(&owner, typed_root.object_key), root_before);
         assert_eq!(strict(&owner, key), metadata_before);
         let frontier = owner.pool.raw_member_next_records();
-        assert!(!owner.publish_filesystem_root_replacement(&captured, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &captured, &staged).unwrap());
         assert!(stage(&mut owner).unwrap().is_none());
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
         assert_eq!(owner.dataset_root(id), Some(&old));
@@ -8637,7 +8660,7 @@ mod tests {
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([31; 16]);
         let previous = b"selected predecessor root";
-        let replacement_bytes = b"staged successor root";
+        let replacement_bytes = vec![0x73; 2048];
         owner
             .create_dataset_with_root(
                 "filesystem",
@@ -8657,7 +8680,7 @@ mod tests {
             .stage_filesystem_replacement_root(
                 &captured,
                 2,
-                replacement_bytes,
+                &replacement_bytes,
                 &[(metadata, b"transaction dependency")],
             )
             .unwrap()
@@ -8683,10 +8706,29 @@ mod tests {
         );
         let frontier = owner.pool.raw_member_next_records();
         let prior_generation = owner.root.generation;
+        let guid = *frontier.keys().next().unwrap();
+        let read_ops = |owner: &PoolRuntime| owner.pool.member_observations(&guid).unwrap().store.read_ops;
+        let reads_before = read_ops(&owner);
+        let exact = owner.quote_filesystem_replacement_read(&staged).unwrap();
+        assert_eq!(exact.reads, 4, "two small receipts and one split body");
+        assert!(exact.bytes > replacement_bytes.len() as u64);
+        assert_eq!(read_ops(&owner), reads_before);
+        for short in [
+            ReplacementReadCredit { reads: exact.reads - 1, ..exact },
+            ReplacementReadCredit { bytes: exact.bytes - 1, ..exact },
+        ] {
+            let mut reserve = short;
+            assert!(!owner.publish_filesystem_root_replacement(&captured, &staged, &mut reserve).unwrap());
+            assert_eq!(reserve, short);
+            assert_eq!(read_ops(&owner), reads_before);
+        }
+        let mut reserve = exact;
         assert!(matches!(
-            owner.publish_filesystem_root_replacement(&captured, &staged),
+            owner.publish_filesystem_root_replacement(&captured, &staged, &mut reserve),
             Err(PoolRuntimeError::Store(_)),
         ));
+        assert_eq!(reserve, ReplacementReadCredit::default());
+        assert_eq!(read_ops(&owner), reads_before + 2, "failed body had no final receipt read");
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
         assert_eq!(owner.root.generation, prior_generation);
         assert_eq!(owner.dataset_root(id), Some(&old));
@@ -8762,9 +8804,9 @@ mod tests {
         let staged = stage(&mut owner, &captured);
         let next = staged.reference();
         let frontiers = owner.pool.raw_member_next_records();
-        assert!(!owner.publish_filesystem_root_replacement(&stale, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &stale, &staged).unwrap());
         let other_attempt = owner.capture_filesystem_root_replacement(id).unwrap();
-        assert!(!owner.publish_filesystem_root_replacement(&other_attempt, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &other_attempt, &staged).unwrap());
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
 
         // The unreceipted append leaves strict logical reads unchanged,
@@ -8773,7 +8815,7 @@ mod tests {
         assert_eq!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, next.object_key).unwrap(),
             Some((bytes.to_vec(), staged.receipt.clone())));
         let shadowed = owner.pool.raw_member_next_records();
-        assert!(!owner.publish_filesystem_root_replacement(&captured, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &captured, &staged).unwrap());
         assert_eq!(owner.pool.raw_member_next_records(), shadowed);
         assert_eq!(owner.dataset_root(id), Some(&old));
         assert!(!owner.publication_requires_reopen());
@@ -8781,7 +8823,7 @@ mod tests {
         // A new logical receipt cannot authorize the old staging result either.
         owner.pool.put(DeviceIoClass::Data, next.object_key, bytes).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
-        assert!(!owner.publish_filesystem_root_replacement(&captured, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &captured, &staged).unwrap());
         let staged = stage(&mut owner, &captured);
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
 
@@ -8789,7 +8831,7 @@ mod tests {
         let credit = owner.physical_capacity().unwrap().available_bytes;
         sibling_claim.replace(&owner, credit, credit).unwrap();
         assert!(matches!(
-            owner.publish_filesystem_root_replacement(&captured, &staged),
+            publish_serial_fixture(&mut owner, &captured, &staged),
             Err(PoolRuntimeError::Store(StoreError::NoSpace))
         ));
         assert_eq!(sibling_claim.reserved_bytes(), credit);
@@ -8800,11 +8842,10 @@ mod tests {
 
         let mut owner = reopen(owner);
         assert_eq!(owner.dataset_root(id), Some(&old));
-        assert!(!owner
-            .publish_filesystem_root_replacement(&captured, &staged)
+        assert!(!publish_serial_fixture(&mut owner, &captured, &staged)
             .unwrap());
         let captured = owner.capture_filesystem_root_replacement(id).unwrap();
-        assert!(!owner.publish_filesystem_root_replacement(&captured, &staged).unwrap());
+        assert!(!publish_serial_fixture(&mut owner, &captured, &staged).unwrap());
         let frontier = owner.pool.raw_member_next_records();
         let staged = stage(&mut owner, &captured);
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
@@ -8817,17 +8858,16 @@ mod tests {
                 "injected post-publication sync",
             ));
             assert!(matches!(
-                owner.publish_filesystem_root_replacement(&captured, &staged),
+                publish_serial_fixture(&mut owner, &captured, &staged),
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(_))
             ));
             assert!(matches!(
-                owner.publish_filesystem_root_replacement(&captured, &staged),
+                publish_serial_fixture(&mut owner, &captured, &staged),
                 Err(PoolRuntimeError::PublicationRequiresReopen)
             ));
         }
         #[cfg(not(feature = "root-sync-fault"))]
-        assert!(owner
-            .publish_filesystem_root_replacement(&captured, &staged)
+        assert!(publish_serial_fixture(&mut owner, &captured, &staged)
             .unwrap());
 
         assert_eq!(POOL_ROOT_ENCODINGS.get() - sizing_calls, 1);

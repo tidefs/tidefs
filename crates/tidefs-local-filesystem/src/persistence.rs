@@ -2480,7 +2480,8 @@ mod prior_manifest_tests {
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
                 let runtime = owner.pool_runtime_mut("select serial rebake fixture")?;
                 let frontiers = runtime.pool().raw_member_next_records();
-                assert!(!runtime.publish_filesystem_root_replacement(&current, &old_stage)?);
+                let mut stale_reserve = Default::default();
+                assert!(!runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?);
                 let ready = runtime
                     .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata)?
                     .expect("new attempt verifies existing staged records");
@@ -2505,9 +2506,13 @@ mod prior_manifest_tests {
 
                 // A stale capture must short-circuit even when its staged
                 // payload would fail strict verification under a live capture.
-                assert!(!runtime.publish_filesystem_root_replacement(&before, &old_stage)?);
+                let exact = runtime.quote_filesystem_replacement_read(&ready).expect("staged root read bound");
+                assert_eq!(exact.reads, 3, "small receipt/body/receipt frames");
+                let mut reserve = exact;
+                assert!(!runtime.publish_filesystem_root_replacement(&before, &old_stage, &mut reserve)?);
+                assert_eq!(reserve, exact);
                 assert!(matches!(
-                    runtime.publish_filesystem_root_replacement(&current, &ready),
+                    runtime.publish_filesystem_root_replacement(&current, &ready, &mut reserve),
                     Err(tidefs_pool_runtime::PoolRuntimeError::Store(_)),
                 ));
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
@@ -2516,7 +2521,10 @@ mod prior_manifest_tests {
 
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
-                assert!(runtime.publish_filesystem_root_replacement(&current, &ready)?);
+                assert_eq!(reserve, Default::default());
+                let mut reserve = exact;
+                assert!(runtime.publish_filesystem_root_replacement(&current, &ready, &mut reserve)?);
+                assert_eq!(reserve, Default::default());
                 // Install only this fixture's inode, generation, and exact new
                 // metadata writes. Leave lifecycle, accounting, and sibling state alone.
                 owner.filesystem.state.generation = next.generation;
