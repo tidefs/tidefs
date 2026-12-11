@@ -44,6 +44,7 @@ static struct mirror_prepare {
     dev_t device;
     uint64_t birth, generation;
     pid_t sync_tid;
+    int filesystem_transaction;
 } mirror_prepare[2] = {{.fd = -1}, {.fd = -1}};
 
 // Hold the old owner only after its successful export reply was written.
@@ -310,6 +311,7 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     int want_prefix = count_root || access("/mixed-single-prefix", F_OK) == 0;
     size_t root = 0, records = 0;
     const unsigned char *dependency = NULL;
+    int filesystem_transaction = 0;
     uint64_t first_birth = le64_at(buf + 16);
     // Walk only complete physical record frames. A user payload that
     // contains matching magic cannot arm the checkpoint witness. A mirror
@@ -330,6 +332,8 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
                     memcmp(candidate + HEADER + 8, dependency + 56, 32)) return;
             } else {
                 dependency = candidate;
+                if (len >= 8 && !memcmp(candidate + HEADER, "VLFSHEAD", 8))
+                    filesystem_transaction = 1;
             }
             root += OVERHEAD + len;
             ++records;
@@ -362,6 +366,7 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
             mirror_prepare[member] = (struct mirror_prepare){
                 .fd = fd, .device = opened.st_rdev,
                 .birth = le64_at(row + 16), .generation = le64_at(row + HEADER + 48),
+                .filesystem_transaction = filesystem_transaction,
             };
             pthread_mutex_unlock(&mirror_lock);
         }
@@ -856,6 +861,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                     left.generation != right.generation)
                     _exit(74);
                 mark("mixed-mirror-both-pairs-synced", offset, left.generation);
+                if (left.filesystem_transaction && right.filesystem_transaction)
+                    mark("mixed-mirror-filesystem-dependencies-synced", offset, left.generation);
                 mark(left.sync_tid == right.sync_tid ? "mixed-mirror-one-prepare-thread" :
                      "mixed-mirror-two-prepare-threads", left.sync_tid, (uint64_t)right.sync_tid);
             }

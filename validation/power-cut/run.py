@@ -87,6 +87,8 @@ def stage(opts, dst):
                 (out / 'mixed-receipt-witness').touch()
             if opts.require_mirror_batch:
                 (out / 'require-mirror-batch').touch()
+            if opts.require_mirror_filesystem_prepare:
+                (out / 'require-mirror-filesystem-prepare').touch()
             if opts.mirror_prepare_workers is not None:
                 (out / 'mirror-prepare-workers').write_text(str(opts.mirror_prepare_workers) + '\n')
             if opts.mixed_erasure:
@@ -960,6 +962,8 @@ def mixed_mirror(opts):
             'select': 'M2:mixed-first-member-selected ',
         }[opts.mixed_receipt]
         witness = ('M2:mixed-mirror-both-pairs-synced ',) if opts.require_mirror_batch else ()
+        if opts.require_mirror_filesystem_prepare and order == 'file-first':
+            witness += ('M2:mixed-mirror-filesystem-dependencies-synced ',)
         if opts.mirror_prepare_workers == 0:
             witness += ('M2:mixed-mirror-one-prepare-thread ',)
         elif opts.mirror_prepare_workers == 1 and order == 'volume-first':
@@ -1199,6 +1203,8 @@ def main():
                    help='erase both synced selection copies on the mounted ublk member before cold recovery')
     p.add_argument('--require-mirror-batch', action='store_true',
                    help='require both canonical pairs to be appended in one write each and synced before selection')
+    p.add_argument('--require-mirror-filesystem-prepare', action='store_true',
+                   help='require each FUSE-first prepare to contain its transaction superblock and receipt')
     p.add_argument('--mirror-prepare-workers', type=int, choices=(0, 1),
                    help='with --require-mirror-batch, check the inline path (0) or the separate ublk prepare worker (1)')
     p.add_argument('--standalone-target-probe', action='store_true',
@@ -1234,6 +1240,8 @@ def main():
         p.error('--reuse-mirror requires --ordinary-ublk-reuse without raw read faults')
     if opts.require_mirror_batch and not (opts.mixed_mirror and opts.mixed_receipt and not opts.mixed_erasure):
         p.error('--require-mirror-batch requires a replicated --mixed-mirror with --mixed-receipt')
+    if opts.require_mirror_filesystem_prepare and not opts.require_mirror_batch:
+        p.error('--require-mirror-filesystem-prepare requires --require-mirror-batch')
     if opts.mixed_receipt_witness and not (opts.require_mirror_batch and opts.mixed_receipt == 'select'):
         p.error('--mixed-receipt-witness requires --mixed-mirror --mixed-receipt select --require-mirror-batch')
     if opts.mirror_prepare_workers is not None and not opts.require_mirror_batch:

@@ -659,7 +659,8 @@ int main(int argc, char **argv) {
         puts("M2:mixed-file-volume-acked"); fflush(stdout);
         for (;;) pause(); /* no close, export, or unmount before the cut */
     }
-    const int prefix_gate = !access("/ordinary-ublk-prefix", F_OK);
+    const int prefix_gate = !access("/ordinary-ublk-prefix", F_OK) ||
+        (!volume_first && !access("/require-mirror-filesystem-prepare", F_OK));
     // These boots follow a cut taken only after the warm write completed.
     prefix_warmed = prefix_gate && !interrupt;
     if (fstat(f, &st) || st.st_size != FILE_PAGES*PAGE) fail("file geometry");
