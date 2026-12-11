@@ -19299,6 +19299,13 @@ package source predates the runner; this is not cumulative M1–M7 evidence.
 
 ### Clustered block: durable recovery and write cost
 
+**Taken — session four, clustered Linux zeroout and discard admission.**
+Use the deployment-based ublk writer to distinguish unsupported discard
+from committed zeroout. Verify the exact nonzero guards, zeroout result
+and committed handback after a cold voter reopen. Use the existing
+clustered Linux journey; keep voter apply, holder recovery and cache
+performance with their current owners.
+
 The voter now owns the labelled Pool in data mode. Its journal and authenticated
 peer stream bind the seed and volume geometry; control-only peers cannot join
 that domain. Reopen verifies the selected Pool data and compares the applied
