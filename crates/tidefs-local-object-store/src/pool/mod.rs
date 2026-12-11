@@ -25852,6 +25852,107 @@ mod tests {
         assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((payload, receipt)));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_refill_replays_torn_and_complete_prefixes() {
+        use crate::RECORD_FOOTER_LEN_U64;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-refill-prefix".into(),
+            root_path: dir.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"raw erasure refill prefix");
+        let payload: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = pool.put_with_receipt(class, key, &payload).unwrap();
+        let location = |pool: &Pool, target: &PlacementReceiptTarget| {
+            let idx = pool.resolve_receipt_target(target).unwrap();
+            let key = placement_shard_object_key(key, target.shard_index);
+            pool.devices[idx].store().location_of(key)
+        };
+        let victim = &receipt.targets[0];
+        let idx = pool.resolve_receipt_target(victim).unwrap();
+        let shard_key = placement_shard_object_key(key, victim.shard_index);
+        let survivor_locations: Vec<_> = receipt.targets[1..]
+            .iter().map(|target| location(&pool, target).unwrap()).collect();
+        assert!(pool.devices[idx].delete_pool_internal(shard_key).unwrap());
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let path = &config.devices[idx].path;
+        let predecessor = dir.path().join("before-refill.img");
+        fs::copy(path, &predecessor).unwrap();
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let before = pool.raw_member_next_records();
+        let (guid, birth) = trial_refill_absent_erasure_shard(&mut pool, key, |_, _| {}).unwrap();
+        assert_eq!(guid, victim.device_guid);
+        assert_eq!(birth.sequence, before[&guid]);
+        let after = pool.raw_member_next_records();
+        let mut one_append = before.clone();
+        *one_append.get_mut(&guid).unwrap() += 1;
+        assert_eq!(after, one_append);
+        drop(pool);
+
+        // Use the writer's actual frame and the previous bytes beyond
+        // each cut, not an encoded stand-in or a manufactured zero tail.
+        let member = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let len = LocalObjectStore::checked_record_total_len_u64(birth.payload_len);
+        let footer_end = birth.payload_offset - birth.record_offset
+            + birth.payload_len + RECORD_FOOTER_LEN_U64;
+        let mut complete = vec![0; len as usize];
+        member.read_exact_at(&mut complete, birth.record_offset).unwrap();
+        let mut old = vec![0; complete.len()];
+        fs::File::open(predecessor).unwrap().read_exact_at(&mut old, birth.record_offset).unwrap();
+        assert_eq!(
+            &old[footer_end as usize - RECORD_FOOTER_LEN_U64 as usize..footer_end as usize],
+            &[0; RECORD_FOOTER_LEN_U64 as usize],
+            "the old bytes must not conceal a complete footer",
+        );
+        for (cut, indexed, verified) in [
+            (0, false, false),
+            (footer_end - RECORD_FOOTER_LEN_U64 / 2, false, false),
+            (footer_end, true, false),
+            (len, true, true),
+        ] {
+            let mut torn = old.clone();
+            torn[..cut as usize].copy_from_slice(&complete[..cut as usize]);
+            member.write_all_at(&torn, birth.record_offset).unwrap();
+            member.sync_data().unwrap();
+
+            let pool = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            assert_eq!(pool.placement_receipt_for_key(class, key).unwrap().as_ref(), Some(&receipt));
+            assert_eq!(pool.raw_member_next_records(), if indexed { after.clone() } else { before.clone() });
+            assert_eq!(location(&pool, victim), indexed.then_some(birth));
+            for (target, survivor) in receipt.targets[1..].iter().zip(&survivor_locations) {
+                assert_eq!(location(&pool, target), Some(*survivor));
+            }
+            let strict = pool.get_with_current_receipt(class, key);
+            if verified {
+                assert_eq!(strict.unwrap(), Some((payload.clone(), receipt.clone())));
+            } else {
+                assert!(strict.is_err());
+                // Open/indexing is not an authenticity verdict. For the
+                // trailer-only tear even the logical read fails closed.
+                if indexed {
+                    assert!(matches!(pool.get(class, key), Err(StoreError::CorruptHeader { .. })));
+                } else {
+                    assert_eq!(pool.get(class, key).unwrap().as_deref(), Some(payload.as_slice()));
+                }
+            }
+            eprintln!("EC_REFILL_PREFIX bytes={cut} indexed={indexed} strict_verified={verified}");
+        }
+    }
+
     #[test]
     fn erasure_repairing_read_obeys_committed_deletion() {
         let root = temp_dir("erasure-repairing-read-deleted");
