@@ -4113,6 +4113,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detached manifest fetch at a partial buffered FUSE truncate (snajpagent):**
+move only the verified manifest read for a buffered cut through a chunk.
+Keep the surviving tail's rewrite, live space accounting and publication
+guarded. Check independent sync and exact shrink and zero regrowth.
+
 **Detached manifest fetch at buffered FUSE truncate admission:** on Linux,
 an unrelated writer synced during the held manifest read of a chunk-aligned
 `ftruncate`, on both the primary and attached mounts. The `7f047a07c`
