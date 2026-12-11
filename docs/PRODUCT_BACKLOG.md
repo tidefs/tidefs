@@ -18508,6 +18508,11 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
+**Taken — Pool cache delivery:** measure paced 4 KiB reads beside 128 KiB
+reads on the same canonical ublk queue at depths one and eight. Match the
+offered workload on one zvol and separate member reads from pack hits.
+No queue, affinity, or cache policy change is planned for this comparison.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
