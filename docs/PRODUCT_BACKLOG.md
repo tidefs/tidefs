@@ -21297,6 +21297,14 @@ arms recovered the exact zero-length target, other files and metadata after
 scan to make up for it. The next selection still needs a placement that
 funds the mounted write, mandatory publication and a further handoff.
 
+**Taken — session three, useful first raw handoff:** test whether the
+bounded first inventory activation can fund an ordinary whole-file
+replacement and leave room for the next checkpoint. Compare its legal
+placements at the first retirement boundary, not a wider search after
+exhaustion. Preserve the existing reserve, staging safety, copy ceiling,
+and ordinary post-activation payback. Session five retains mounted
+publication pricing and retry policy.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
