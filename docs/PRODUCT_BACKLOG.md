@@ -3978,9 +3978,12 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
-**Taken — Pool cache delivery:** release the mounted whole-file cache's
-resident tables after invalidation drains the cache. Check the real Linux
-FUSE path without changing payload limits, eviction, or read authority.
+**Release drained whole-file cache tables.** On [Linux FUSE](../validation/mounted-ram-admission/#verify-release-of-drained-whole-file-cache-tables),
+closing 64 cached files released the payload charge in both builds. The
+control kept 112 hash-table slots and 64 queue slots after the last close;
+the fix released both tables. Reopening returned exact bytes, and the
+sibling partition's charge was unchanged. No payload limit, eviction
+policy, or read-authority change.
 
 **Inode-scoped withdrawal of parked FUSE read views:** a typed file write,
 flush or sync withdraws the affected inode's bindings without dropping clean

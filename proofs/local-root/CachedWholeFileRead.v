@@ -47,3 +47,23 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions current_complete_view_is_exact.
 Print Assumptions completed_mutation_refuses_previous_eof.
+
+(* Backing table storage does not authorize a read or contribute a payload
+   charge. Both tables can be replaced only after the resident set drains. *)
+Definition release_drained_tables {Entry : Type}
+    (resident : list Entry) (buckets queue : nat) :=
+  match resident with
+  | [] => (resident, (0, 0))
+  | _ => (resident, (buckets, queue))
+  end.
+
+Theorem release_tables_preserves_resident_set {Entry} (rows : list Entry) buckets queue :
+  fst (release_drained_tables rows buckets queue) = rows.
+Proof. destruct rows; reflexivity. Qed.
+
+Theorem drained_tables_hold_no_capacity {Entry} buckets queue :
+  snd (release_drained_tables ([] : list Entry) buckets queue) = (0, 0).
+Proof. reflexivity. Qed.
+
+Print Assumptions release_tables_preserves_resident_set.
+Print Assumptions drained_tables_hold_no_capacity.

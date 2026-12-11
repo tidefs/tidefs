@@ -161,6 +161,35 @@ the sibling's charge without changing the root's post-mount charge.
 The host slot stayed reserved until Pool export. These are retained
 cache weights, not process RSS or a latency measurement.
 
+## Verify release of drained whole-file cache tables
+
+On an isolated Linux guest with `/dev/fuse` and mount permission, run:
+
+```sh
+cargo test --locked -p tidefs-posix-filesystem-adapter-daemon --lib \
+  mounted_release_frees_drained_read_cache_tables -- --ignored --nocapture
+```
+
+The test holds open 64 files with exact 4 KiB payloads. It checks the
+dataset charge as the handles close, then reopens one file to verify
+exact bytes and a fresh cache fill. A separate dataset's charge stays
+unchanged. The control builds the same test with only table release
+reverted.
+
+On Linux `7.0.0-44-generic`, both builds reached 112 hash-table slots and
+64 queue slots. After the last close, the control retained both tables
+despite reporting zero charged payload. The fix dropped both capacities
+to zero, including after the refill and close. A full invalidation also
+releases the tables; a unit test covers that path. These capacities do
+not measure process RSS or latency.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Fixed Linux FUSE test log | `c9651b382fd060014446884a961ac5ee4dcb7e735bc098d3d11e98caa721e3c2` |
+| Matched control log | `1fcca5cd3b85683413c1f0ddcb71ac190cea49629997610da5f5cff38dec0eea` |
+| Linux FUSE test log after rebase | `e69172c399c9c9ff142a32d6d913362a0690e3f724b20c2fdfa00667a14ec3b8` |
+| Read-cache unit test log after rebase | `8447dcfe361cfef955096eb8822c389414e7ffa19b43af132c801611f46245a5` |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

@@ -282,7 +282,11 @@ impl ReadCache {
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
         if let Some(bytes) = self.discard(ino) {
-            self.order.retain(|&i| i != ino);
+            if self.data.is_empty() {
+                self.release_tables();
+            } else {
+                self.order.retain(|&i| i != ino);
+            }
             self.release(bytes);
         }
     }
@@ -298,10 +302,19 @@ impl ReadCache {
     /// Remove every derived whole-file entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
-        self.data.clear();
-        self.order.clear();
+        self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
         self.release(bytes);
+    }
+
+    fn release_tables(&mut self) {
+        self.data = HashMap::new();
+        self.order = VecDeque::new();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn table_capacities(&self) -> (usize, usize) {
+        (self.data.capacity(), self.order.capacity())
     }
 
     /// Return the inode ids represented by the current derived cache.
@@ -320,6 +333,29 @@ impl Drop for ReadCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_and_invalidating_the_last_entry_release_tables() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let mut cache = ReadCache::new(8);
+        cache.set_budget(governor.clone(), dataset);
+        for ino in 1..=8 {
+            cache.insert(ino, b"payload", 1);
+        }
+        assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 56);
+        for ino in 1..8 {
+            cache.invalidate(ino);
+        }
+        assert_eq!(cache.get(8), Some(&b"payload"[..]));
+        cache.invalidate(8);
+        assert_eq!(cache.table_capacities(), (0, 0));
+        assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+        cache.insert(8, b"updated", 2);
+        cache.clear();
+        assert_eq!(cache.table_capacities(), (0, 0));
+        assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+    }
 
     #[test]
     fn denied_growth_keeps_victims_and_reuses_their_charge_on_refill() {

@@ -36754,6 +36754,69 @@ mod tests {
         assert_eq!(drained, 0, "empty table retained backing storage");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_release_frees_drained_read_cache_tables() {
+        use std::{io::Read, os::unix::fs::FileExt};
+
+        let AdapterFixture { mut adapter, _root } = adapter_fixture();
+        let cache = Arc::clone(&adapter.page_cache);
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let sibling = [2; 16].into();
+        governor.admit_for_partition(sibling, BudgetCategory::DataCache, 4096).unwrap();
+        adapter.retain_payload = cache.lock().unwrap().set_budget(governor.clone(), dataset);
+        let mount = tempfile::tempdir().unwrap();
+        let session = fuser::spawn_mount2(adapter, mount.path(), &[]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+
+        let used = || governor.partition_used(dataset, BudgetCategory::DataCache);
+        let wait_for = |expected| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if used() == expected { break; }
+                assert!(std::time::Instant::now() < deadline, "charge {}, expected {expected}", used());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut files = Vec::new();
+        for i in 1..=64u8 {
+            let path = mount.path().join(format!("payload-{i:02}"));
+            let data = [i; 4096];
+            std::fs::write(&path, data).unwrap();
+            let mut reader = std::fs::File::open(&path).unwrap();
+            let mut actual = [0; 4096];
+            reader.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, data);
+            files.push((reader, path, i));
+        }
+        wait_for(64 * 4096);
+        let peak = cache.lock().unwrap().table_capacities();
+        assert!(peak.0 >= 64 && peak.1 >= 64);
+        files.truncate(1);
+        wait_for(4096);
+        let (reader, path, byte) = files.pop().unwrap();
+        let mut actual = [0; 4096];
+        reader.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, [byte; 4096]);
+        drop(reader);
+        wait_for(0);
+        let drained = cache.lock().unwrap().table_capacities();
+        assert_eq!(governor.partition_used(sibling, BudgetCategory::DataCache), 4096);
+        let mut reader = std::fs::File::open(path).unwrap();
+        reader.read_exact(&mut actual).unwrap();
+        assert_eq!(actual, [byte; 4096]);
+        wait_for(4096);
+        drop(reader);
+        wait_for(0);
+        let refilled = cache.lock().unwrap().table_capacities();
+        session.join();
+        eprintln!("whole-file cache table capacities: peak={peak:?}, drained={drained:?}, after refill and release={refilled:?}");
+        assert_eq!(drained, (0, 0));
+        assert_eq!(refilled, (0, 0));
+    }
+
     // ── Dispatch getattr / setattr unit tests (#3566) ──────────────────
 
     fn attr_test_adapter() -> (FuseVfsAdapter, PathBuf) {
