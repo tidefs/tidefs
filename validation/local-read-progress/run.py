@@ -665,8 +665,6 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
-        if args.overwrite_admission in APPEND_ADMISSION and args.primary_reader:
-            parser.error("append admission rows require an attached file")
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
             or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer
