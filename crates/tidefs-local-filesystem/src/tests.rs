@@ -7399,6 +7399,10 @@ fn safe_reclamation_after_releasing_either_snapshot() {
         let mut fs = open();
         let released = fs.snapshot_summary(deleted).unwrap().source_root;
         let slot = fs.object_keyspace().root_slot(released.slot);
+        let manifest = fs.object_keyspace().transaction_manifest(released.transaction_id);
+        let raw = fs.store.pool().raw_primary_store();
+        let old_location = raw.location_of(manifest).expect("released snapshot manifest is placed");
+        let old_manifest = raw.get_at_location(old_location).unwrap();
         let slot_bytes = encode_root_commit(&root_commit_from_summary(&released));
         let raw = fs.store.pool_mut().raw_primary_store_mut();
         assert!(raw.version_locations_of(slot).is_empty());
@@ -7420,14 +7424,16 @@ fn safe_reclamation_after_releasing_either_snapshot() {
         drop(fs);
         let mut fs = open();
         let compacted = fs.safe_reclaim_unprotected_objects().unwrap();
-        if historical_slot {
-            assert!(compacted.store.exact_locations_preserved);
-        } else {
-            assert!(compacted.store.tombstoned_unprotected_keys > 0);
-        }
+        assert!(compacted.store.exact_locations_preserved);
+        // Explicit raw compaction selects an inventory; it does not omit
+        // otherwise live records without exact retirement evidence.
+        assert_eq!(compacted.store.tombstoned_unprotected_keys, 0);
         drop(fs);
 
         let mut fs = open();
+        let raw = fs.store.pool().raw_primary_store();
+        assert_eq!(raw.location_of(manifest), Some(old_location));
+        assert_eq!(raw.get_at_location(old_location).unwrap(), old_manifest);
         if historical_slot {
             let raw = fs.store.pool().raw_primary_store();
             assert!(raw.location_of(slot).is_none());

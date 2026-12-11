@@ -1529,9 +1529,8 @@ fn sort_snapshot_summaries(summaries: &mut [SnapshotSummary]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use std::env;
-    use tidefs_reclaim_queue_core::DeadObjectReclaimQueue;
+    use crate::{ReclaimQueueEntry, ReclaimQueueFamily};
     use tidefs_recovery_loop::RecoveryPolicy;
     use tidefs_types_reclaim_queue_core::ObjectKey as ReclaimObjectKey;
 
@@ -1593,49 +1592,35 @@ mod tests {
         fs.deadlist_local_live_roots().expect("verified live roots").len() - 1
     }
 
-    fn receipt_bound_dead_object_queue_keys(fs: &LocalFileSystem) -> BTreeSet<ReclaimObjectKey> {
-        receipt_bound_dead_object_queue_keys_from_store(fs.store.pool().raw_primary_store())
+    fn mounted_queue_rows(fs: &LocalFileSystem) -> Vec<(ReclaimObjectKey, ReclaimQueueEntry)> {
+        assert!(crate::checkpoint_retirement_enabled(fs.store.pool()));
+        fs.filesystem.reclaim_queue.lock().unwrap().entries()
     }
 
-    fn receipt_bound_dead_object_queue_keys_from_store(
-        store: &tidefs_local_object_store::LocalObjectStore,
-    ) -> BTreeSet<ReclaimObjectKey> {
-        let Some(bytes) = store
-            .get_named(b"tidefs-dead-object-reclaim-queue")
-            .expect("read persisted dead-object queue")
-        else {
-            return BTreeSet::new();
-        };
-        DeadObjectReclaimQueue::decode(&bytes)
-            .expect("decode persisted dead-object queue")
-            .all_entries()
-            .into_iter()
-            .map(|entry| entry.object_id)
-            .collect()
+    fn snapshot_manifest_queue_key(fs: &LocalFileSystem, name: &str) -> ReclaimObjectKey {
+        let source = fs.snapshot_summary(name).unwrap().source_root;
+        let manifest = fs.object_keyspace().transaction_manifest(source.transaction_id);
+        assert!(fs.store.pool().raw_primary_store().location_of(manifest).is_some());
+        ReclaimObjectKey(*manifest.as_bytes())
     }
 
-    fn receipt_bound_dead_object_queue_keys_from_default_pool(
-        dir: &std::path::Path,
-    ) -> BTreeSet<ReclaimObjectKey> {
-        use tidefs_local_object_store::StoreOptions;
-        setup_auth_env();
-        let pool =
-            LocalFileSystem::default_development_pool(dir, &StoreOptions::default(), None, None)
-                .expect("reopen default development pool");
-        receipt_bound_dead_object_queue_keys_from_store(pool.raw_primary_store())
+    fn isolate_snapshot_manifest_nomination(fs: &LocalFileSystem, name: &str) -> ReclaimObjectKey {
+        let manifest = snapshot_manifest_queue_key(fs, name);
+        // A live-root update may already have nominated this manifest before
+        // the deleting mutation. Remove only that nomination so the test
+        // observes what the deletion itself nominates, not earlier work.
+        fs.filesystem
+            .reclaim_queue
+            .lock()
+            .unwrap()
+            .delete_batch(&[manifest].into_iter().collect())
+            .unwrap();
+        manifest
     }
 
-    fn receipt_bound_dead_object_queue_depth(fs: &LocalFileSystem) -> usize {
-        receipt_bound_dead_object_queue_keys(fs).len()
-    }
-
-    fn persisted_dead_object_queue_exists(fs: &LocalFileSystem) -> bool {
-        fs.store
-            .pool()
-            .raw_primary_store()
-            .get_named(b"tidefs-dead-object-reclaim-queue")
-            .expect("read persisted dead-object queue")
-            .is_some()
+    fn mounted_queue_row(fs: &LocalFileSystem, key: ReclaimObjectKey) -> Option<ReclaimQueueEntry> {
+        assert!(crate::checkpoint_retirement_enabled(fs.store.pool()));
+        fs.filesystem.reclaim_queue.lock().unwrap().get(&key)
     }
 
     fn catalog_clone_flag(fs: &LocalFileSystem, name: &str) -> bool {
@@ -1853,89 +1838,67 @@ mod tests {
 
     #[test]
     fn snapshot_deadlist_snapshot_delete_enqueues_candidates_and_persists_work() {
-        let dir = temp_dir();
-
-        let delete_enqueued_queue_keys = {
-            let mut fs = new_fs(&dir);
-            seed_file(&mut fs, "/old.txt", b"snapshot-only data");
-            fs.sync_all().expect("sync before snapshot");
-
-            fs.create_snapshot("dead-snap").expect("snapshot");
-
-            let pinned_extent = ReclaimObjectKey([0xA5; 32]);
-            fs.store
-                .pool_mut()
-                .raw_primary_store_mut()
-                .pin_snapshot_extent("dead-snap", pinned_extent);
-            assert!(fs
-                .store
-                .pool()
-                .raw_primary_store()
-                .snapshot_extent_pin_set()
-                .is_pinned(&pinned_extent));
-            let before_delete_queue_keys = receipt_bound_dead_object_queue_keys(&fs);
-
-            let summary = fs.delete_snapshot("dead-snap").expect("delete snapshot");
-            assert_eq!(summary.name, "dead-snap");
-            assert!(!fs.dataset_catalog().contains("root@dead-snap"));
-            assert_eq!(retained_snapshot_count(&mut fs), 0);
-            let after_delete_queue_keys = receipt_bound_dead_object_queue_keys(&fs);
-            let delete_enqueued_queue_keys = after_delete_queue_keys
-                .difference(&before_delete_queue_keys)
-                .copied()
-                .collect::<BTreeSet<_>>();
-            assert!(
-                !delete_enqueued_queue_keys.is_empty(),
-                "snapshot deletion must enqueue released-root candidates"
-            );
-            assert!(persisted_dead_object_queue_exists(&fs));
-            assert!(!fs
-                .store
-                .pool()
-                .raw_primary_store()
-                .snapshot_extent_pin_set()
-                .is_pinned(&pinned_extent));
-            // Simulate crash-after-queue-sync: close handles without letting
-            // Drop::do_commit() run a clean-close background reclaim tick.
-            fs.stop_background_scheduler();
-            fs.recovery_policy = RecoveryPolicy::ReadOnly;
-            drop(fs);
-            delete_enqueued_queue_keys
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = dir.path().join("metadata");
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let open = |policy| {
+            LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &metadata,
+                std::slice::from_ref(&member),
+                "tidefs",
+                tidefs_local_object_store::pool::PoolRedundancyPolicy::default(),
+                crate::StoreOptions::default(),
+                crate::RootAuthenticationKey::demo_key(),
+                policy,
+            ).unwrap()
         };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.stop_background_scheduler();
+        seed_file(&mut fs, "/old.txt", b"snapshot-only data");
+        fs.sync_all().unwrap();
+        fs.create_snapshot("dead-snap").unwrap();
+        fs.truncate_file("/old.txt", 0).unwrap();
+        fs.write_file("/old.txt", 0, b"new live bytes").unwrap();
+        fs.sync_all().unwrap();
+        let manifest = isolate_snapshot_manifest_nomination(&fs, "dead-snap");
 
-        {
-            let reopened_queue_keys = receipt_bound_dead_object_queue_keys_from_default_pool(&dir);
-            let missing_queue_keys = delete_enqueued_queue_keys
-                .difference(&reopened_queue_keys)
-                .copied()
-                .collect::<Vec<_>>();
-            assert!(
-                missing_queue_keys.is_empty(),
-                "snapshot-deadlist work must survive store reopen; missing candidates: {missing_queue_keys:?}"
-            );
-        }
+        let pinned_extent = ReclaimObjectKey([0xA5; 32]);
+        fs.store.pool_mut().raw_primary_store_mut().pin_snapshot_extent("dead-snap", pinned_extent);
+        let pinned = |fs: &LocalFileSystem| fs.store.pool().raw_primary_store()
+            .snapshot_extent_pin_set().is_pinned(&pinned_extent);
+        assert!(pinned(&fs));
+        assert_eq!(mounted_queue_row(&fs, manifest), None);
+        let summary = fs.delete_snapshot("dead-snap").unwrap();
+        assert_eq!(summary.name, "dead-snap");
+        assert!(!fs.dataset_catalog().contains("root@dead-snap"));
+        assert_eq!(retained_snapshot_count(&mut fs), 0);
+        let nomination = ReclaimQueueEntry::new(manifest, -1, ReclaimQueueFamily::FilesystemMetadata);
+        assert_eq!(mounted_queue_row(&fs, manifest), Some(nomination));
+        assert!(!pinned(&fs));
+        // Observe the selected queue, not work that a clean close might publish.
+        fs.filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
 
-        {
-            let mut reopened = reopen_fs(&dir);
-            reopened.stop_background_scheduler();
-            assert!(!reopened.dataset_catalog().contains("root@dead-snap"));
-            assert_eq!(retained_snapshot_count(&mut reopened), 0);
-            assert!(persisted_dead_object_queue_exists(&reopened));
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let reopened = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(mounted_queue_row(&reopened, manifest), Some(nomination));
+        assert!(!reopened.dataset_catalog().contains("root@dead-snap"));
+        assert!(!pinned(&reopened));
+        assert_eq!(reopened.read_file("/old.txt").unwrap(), b"new live bytes");
     }
 
     #[test]
     fn snapshot_deadlist_origin_delete_with_live_clone_skips_shared_root() {
         let dir = temp_dir();
         let mut fs = new_fs(&dir);
+        fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/base.txt", b"shared clone root");
         fs.sync_all().expect("sync before snapshot");
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("live-clone", "origin").expect("clone");
-        let baseline_queue_depth = receipt_bound_dead_object_queue_depth(&fs);
+        let manifest = isolate_snapshot_manifest_nomination(&fs, "origin");
+        assert_eq!(mounted_queue_row(&fs, manifest), None);
         assert_eq!(retained_snapshot_count(&mut fs), 2);
 
         let deleted = fs.delete_snapshot("origin").expect("delete origin");
@@ -1943,11 +1906,10 @@ mod tests {
         assert!(!fs.dataset_catalog().contains("root@origin"));
         assert!(fs.dataset_catalog().contains("root@live-clone"));
         assert_eq!(retained_snapshot_count(&mut fs), 1);
-        assert_eq!(
-            receipt_bound_dead_object_queue_depth(&fs),
-            baseline_queue_depth
-        );
+        assert_eq!(mounted_queue_row(&fs, manifest), None);
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("live-clone", "/base.txt").unwrap(), b"shared clone root");
 
+        drop(fs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1955,29 +1917,29 @@ mod tests {
     fn snapshot_deadlist_clone_delete_enqueues_last_shared_root() {
         let dir = temp_dir();
         let mut fs = new_fs(&dir);
+        fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/base.txt", b"clone final root");
         fs.sync_all().expect("sync before snapshot");
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("final-clone", "origin").expect("clone");
-        let baseline_queue_depth = receipt_bound_dead_object_queue_depth(&fs);
+        fs.write_file("/base.txt", 0, b"live").unwrap();
+        fs.sync_all().unwrap();
+        let manifest = isolate_snapshot_manifest_nomination(&fs, "origin");
+        assert_eq!(mounted_queue_row(&fs, manifest), None);
 
         fs.delete_snapshot("origin").expect("delete origin first");
-        assert_eq!(
-            receipt_bound_dead_object_queue_depth(&fs),
-            baseline_queue_depth
-        );
+        assert_eq!(mounted_queue_row(&fs, manifest), None);
 
         let deleted = fs.delete_clone("final-clone").expect("delete clone");
         assert_eq!(deleted.name, "final-clone");
         assert!(!fs.dataset_catalog().contains("root@final-clone"));
         assert_eq!(retained_snapshot_count(&mut fs), 0);
-        assert!(
-            receipt_bound_dead_object_queue_depth(&fs) > baseline_queue_depth,
-            "last shared-root delete must enqueue released-root candidates"
-        );
-        assert!(persisted_dead_object_queue_exists(&fs));
+        assert_eq!(mounted_queue_row(&fs, manifest), Some(
+            ReclaimQueueEntry::new(manifest, -1, ReclaimQueueFamily::FilesystemMetadata),
+        ));
 
+        drop(fs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1985,12 +1947,13 @@ mod tests {
     fn snapshot_deadlist_held_snapshot_refusal_does_not_enqueue() {
         let dir = temp_dir();
         let mut fs = new_fs(&dir);
+        fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/held.txt", b"held snapshot");
         fs.sync_all().expect("sync before snapshot");
         fs.create_snapshot("held").expect("snapshot");
         fs.hold_snapshot("held").expect("hold snapshot");
-        let baseline_queue_depth = receipt_bound_dead_object_queue_depth(&fs);
+        let before = mounted_queue_rows(&fs);
 
         let err = fs.delete_snapshot("held").expect_err("held delete refused");
         assert!(matches!(
@@ -1999,11 +1962,9 @@ mod tests {
         ));
         assert!(fs.dataset_catalog().contains("root@held"));
         assert_eq!(retained_snapshot_count(&mut fs), 1);
-        assert_eq!(
-            receipt_bound_dead_object_queue_depth(&fs),
-            baseline_queue_depth
-        );
+        assert_eq!(mounted_queue_rows(&fs), before);
 
+        drop(fs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
