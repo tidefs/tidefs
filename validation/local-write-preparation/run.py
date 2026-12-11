@@ -54,7 +54,8 @@ DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
                     "extend-mixed-same-chunk")
 MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
-ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier")
+ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier",
+                     "extend-aligned-crossing-with-patch", "extend-aligned-crossing-with-prior-chunk")
 ALIGNED_CROSSING_GAPS = ("extend-aligned-crossing-gap", "extend-aligned-crossing-gap-wide")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
@@ -197,6 +198,9 @@ def extension(shape):
         earlier = [(32 << 10, CHILD[32 << 10:64 << 10])] if shape == "extend-mixed-two-partial" else []
         return [*earlier, (start, CHILD[start:256 << 10]), tail]
     if shape in ALIGNED_CROSSINGS:
+        if shape.startswith("extend-aligned-crossing-with-"):
+            start = (272 if shape.endswith("-patch") else 144) << 10
+            return [(start, CHILD[:16 << 10]), (352 << 10, CHILD[16 << 10:112 << 10])]
         start = (352 if shape == "extend-aligned-crossing" else 224) << 10
         return [(start, CHILD[:(448 << 10) - start])]
     if shape in ALIGNED_CROSSING_GAPS:

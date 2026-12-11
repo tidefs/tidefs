@@ -731,6 +731,21 @@ fn detached_aligned_crossing_with_later_extent_keeps_the_existing_limit() {
         &[(start, 3 * g / 4), (later, g / 2)]);
 }
 
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_crossing_and_early_patch_share_one_predecessor() {
+    let g = content_chunk_size() as usize;
+    let eof = 3 * g;
+    let crossing = (eof - g / 4, 3 * g / 4);
+    let patch = (2 * g + g / 8, g / 8);
+    let charge = |(offset, len): (usize, usize)| aligned_growth_with_old_patch(
+        g as u32, eof as u64, (eof + g / 2) as u64,
+        [(offset as u64, len), (crossing.0 as u64, crossing.1)].into_iter());
+    assert_eq!(charge(patch), Some((2, (g + g / 2) as u64)));
+    assert_eq!(charge((patch.0 - g, patch.1)), None);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[patch, crossing]);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
