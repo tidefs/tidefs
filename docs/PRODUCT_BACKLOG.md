@@ -6225,10 +6225,13 @@ frame could not return body bytes. The [Linux fixture](../validation/performance
 uses the test-only Pool path; FUSE, independent read leases, and
 allocator custody are not wired.
 
-**Taken — snajpagent, one mounted detached chunk:** bind one actual
-filesystem dependency to the verified raw locator on a private singleton
-build. Test ordinary FUSE reads, cold replay and retained protection.
-No product route, allocator policy, or reclaim changes.
+**One mounted detached chunk, private:** a buffered FUSE write selected
+a filesystem manifest backed by one detached frame. The file reopened
+byte-exact in both mount modes. After overwrite, only the saved snapshot
+retained that frame; targeted damage refused the census and snapshot scrub
+without changing the image or the other filesystem's readable data.
+See the [mounted trial](../validation/performance/hosted-singleton/MOUNTED-DETACHED-CHUNK.md).
+The pilot still synchronizes under the owner and does not reuse ranges.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
