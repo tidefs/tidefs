@@ -1788,6 +1788,28 @@ performance.
 | Release, physical reuse, and cold reopen | `bee012ddbf2ba203b1b9be954b818fcf14a7ae81a0173fee7d6426db5db0c4f1` |
 | Clustered RXE reader shutdown and successor | `7ca7f15d0dfac342df915d00feb1957f8dd5aae520216002862d0ae310307e29` |
 
+### Kernel queue refusal and inventory cuts on one install
+
+An independent default Nix install from `tidefs/tidefs@245647e8` ran both
+fixtures on Linux `7.0.0-44-generic` in KVM. The mounted owner refused the
+two queues granted by Linux when it requested eight and removed the unstarted
+ublk device. A valid attach, synced write, detach, and clean export followed.
+A fresh standalone owner read the synced pages exactly.
+
+The QA host reboot interrupted the initial inventory run. The same installed
+binary reran both inventory arms from fresh 16 MiB singleton images. The
+first cut left selector generations `2/2`; the cut after the first selector
+sync left `2/3`. Each fresh boot verified the acknowledged volume prefix,
+holes, mounted file, and snapshot before allocating again. A third boot
+verified the new bytes and exported cleanly in each arm. These runs do not
+qualify mirrored reuse, sustained refill, performance, or physical power loss.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `14c69e61312c38ee51b72736f729756a9a4acd162b528839a6b6d8e0213dc12c` |
+| Queue refusal and exact retry | `c6aa1a4b16a17cefb24fc4f6f6b8539a8a0256bd1fbba432e02743a1cac62ee5` |
+| Fresh inventory cut rerun | `0df632b5f41d434b374bd1ba173a3c5d5411418c855e2b570d08764ef2ce4f97` |
+
 ### Installed filesystem quota and nonvoting block learner
 
 The default Nix install from `3034212aba40967e2edc74b302cfe4c29c922bef`
