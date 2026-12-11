@@ -919,6 +919,13 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
+**Taken — live-packs delivery agent, clean ordinary ublk selected receipt body.**
+Test a clean flush on the same standalone raw singleton after the
+selected receipt body is damaged but all three selectors remain exact.
+Require the clean flush to agree with cold refusal for the selected
+record, without changing clean barriers, receipt format, or dirty
+publication. This does not cover detached preparation or strict reads.
+
 **Clean ordinary ublk flush rechecks both members of a complete raw mirror.**
 On Linux `7.0.0-44-generic`, the prior release acknowledged a clean
 flush after erasure of a confirmed selector on the second member. The
