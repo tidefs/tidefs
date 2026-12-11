@@ -1945,6 +1945,23 @@ enum PoolOpenMode {
     MissingMemberRebuild,
 }
 
+/// Read projection of an existing Pool under a carrier's import claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmittedReadView {
+    /// Resolve access before permitting the writer's recovery.
+    VolumeProbe,
+    /// Serve an already read-only volume without repair.
+    ReadOnly,
+}
+
+/// One exact open raw member and its selected label bytes from import.
+pub struct AdmittedReadMember {
+    /// Installed member opened and verified by the import owner.
+    pub file: fs::File,
+    /// Exact label copy chosen and verified by the import owner.
+    pub selected_label: Vec<u8>,
+}
+
 impl PoolOpenMode {
     const fn has_read_only_namespace(self) -> bool {
         !matches!(self, Self::Writable)
@@ -4202,7 +4219,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::Writable)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::Writable, None)
     }
 
     /// Open an existing Pool topology for side-effect-free inspection.
@@ -4217,7 +4234,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::ReadOnlyExisting)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::ReadOnlyExisting, None)
     }
 
     /// Inspect the committed access policy before a writable filesystem
@@ -4228,7 +4245,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe, None)
     }
 
     /// Inspect the exact labelled roster for standalone volume admission.
@@ -4244,6 +4261,7 @@ impl Pool {
             properties,
             options,
             PoolOpenMode::StandaloneVolumeProbe,
+            None,
         )
     }
 
@@ -4264,7 +4282,25 @@ impl Pool {
             properties,
             options,
             PoolOpenMode::MissingMemberRebuild,
+            None,
         )
+    }
+
+    /// Recover a non-mutating Pool view from the exact roster admitted by
+    /// the caller. The caller must retain its import claim until all I/O is
+    /// terminal. Paths are roster keys and diagnostics, not I/O authority.
+    pub fn open_admitted_read_view(
+        config: PoolConfig,
+        properties: PoolProperties,
+        options: &StoreOptions,
+        view: AdmittedReadView,
+        members: BTreeMap<PathBuf, AdmittedReadMember>,
+    ) -> Result<Self> {
+        let mode = match view {
+            AdmittedReadView::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
+            AdmittedReadView::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+        };
+        Self::open_with_mode(config, properties, options, mode, Some(members))
     }
 
     fn open_with_mode(
@@ -4272,17 +4308,33 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
         mode: PoolOpenMode,
+        admitted: Option<BTreeMap<PathBuf, AdmittedReadMember>>,
     ) -> Result<Self> {
         if mode.opens_writable_devices() {
             properties.validate_local_placement_policy()?;
         }
-        let selected_label_bytes = if let Some((selected_configs, selected_labels)) =
+        let (selected_label_bytes, admitted_files) = if let Some(admitted) = admitted {
+            if config.devices.len() != admitted.len()
+                || config.devices.iter().map(|device| &device.path).collect::<BTreeSet<_>>().len()
+                    != admitted.len()
+                || !config.devices.iter().all(|device| admitted.contains_key(&device.path))
+            {
+                return Err(StoreError::InvalidOptions {
+                    reason: "admitted read members do not match the Pool roster",
+                });
+            }
+            let (labels, files): (BTreeMap<_, _>, BTreeMap<_, _>) = admitted
+                .into_iter()
+                .map(|(path, member)| ((path.clone(), member.selected_label), (path, member.file)))
+                .unzip();
+            (labels, Some(files))
+        } else if let Some((selected_configs, selected_labels)) =
             select_highest_complete_pool_topology(&config)?
         {
             config.devices = selected_configs;
-            selected_labels
+            (selected_labels, None)
         } else {
-            BTreeMap::new()
+            (BTreeMap::new(), None)
         };
         let mut properties = properties;
         if mode.has_read_only_namespace() {
@@ -4824,7 +4876,7 @@ impl Pool {
             PoolOpenMode::ReadOnlyExisting
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe => {
-                open_devices_read_only_existing(&config, options, &identities)?
+                open_devices_read_only_existing(&config, options, &identities, admitted_files)?
             }
         };
         let reserved_placement_receipt_generation_through =
@@ -17376,6 +17428,7 @@ fn open_devices_read_only_existing(
     config: &PoolConfig,
     options: &StoreOptions,
     identities: &[BlockStoreIdentity],
+    mut admitted_files: Option<BTreeMap<PathBuf, fs::File>>,
 ) -> Result<Vec<Device>> {
     if identities.len() != config.devices.len() {
         return Err(StoreError::InvalidOptions {
@@ -17399,8 +17452,16 @@ fn open_devices_read_only_existing(
             }
             let mut device_options = options.clone();
             device_options.max_segment_bytes = device_config.media_class.default_segment_size();
-            let device =
-                Device::open_single_block_read_only_existing(path, device_options, *identity)?;
+            let device = if let Some(files) = &mut admitted_files {
+                let file = files.remove(path).ok_or(StoreError::InvalidOptions {
+                    reason: "no admitted read handle for the configured Pool member",
+                })?;
+                Device::open_single_block_read_only_existing_file(
+                    file, path.clone(), device_options, *identity,
+                )?
+            } else {
+                Device::open_single_block_read_only_existing(path, device_options, *identity)?
+            };
             let device = if let Some(ref encryption) = device_config.encryption {
                 Device::open_encrypted(device, encryption.clone())
             } else {
@@ -17601,7 +17662,9 @@ fn normalize_imported_device_layout(
         return Ok(*layout);
     }
 
-    let raw_capacity = byte_addressable_device_raw_capacity(device_config)?;
+    let (_, raw_capacity) = device.store().retained_byte_member().ok_or(
+        StoreError::InvalidOptions { reason: "Pool member lost its raw Store backing" },
+    )?;
     if layout.device_size_bytes == raw_capacity {
         // PoolCreator labels store the raw media length; Pool internals use
         // the object store's usable span with the trailing label excluded.
@@ -17676,11 +17739,13 @@ fn validate_device_layout_policy_record(layout: &DeviceLayoutV1) -> Result<Devic
     Ok(policy)
 }
 
+#[cfg(test)]
 fn byte_addressable_device_raw_capacity(device_config: &DeviceConfig) -> Result<u64> {
     let device_root = device_root_path(device_config);
     byte_addressable_path_raw_capacity(&device_root)
 }
 
+#[cfg(test)]
 fn byte_addressable_path_raw_capacity(device_root: &Path) -> Result<u64> {
     let mut file = fs::File::open(&device_root).map_err(|source| StoreError::Io {
         operation: "pool_open_device_raw_capacity_open",

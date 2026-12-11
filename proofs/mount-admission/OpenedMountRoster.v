@@ -32,3 +32,26 @@ Section Mount.
       [exfalso; apply Different; eapply activation_requires_every_opened_identity; eassumption|reflexivity].
   Qed.
 End Mount.
+
+(* The adapter supplies the verified handle, not the result of a second
+   lookup by path. Assume the held handle still refers to the same medium
+   while ownership is retained. Root validation is an independent step. *)
+Section MemberRead.
+  Context {Handle Path Root : Type}.
+  Variable read_root : Handle -> option Root.
+
+  Definition admitted_read (held : option Handle) (_ : Path -> option Handle) :=
+    match held with
+    | Some handle => read_root handle
+    | None => None
+    end.
+
+  Theorem held_read_ignores_path_replacement held before after :
+    admitted_read held before = admitted_read held after.
+  Proof. reflexivity. Qed.
+
+  Theorem selected_root_requires_held_member held paths root :
+    admitted_read held paths = Some root ->
+    exists handle, held = Some handle /\ read_root handle = Some root.
+  Proof. destruct held; simpl; intros H; [eexists; eauto|discriminate]. Qed.
+End MemberRead.

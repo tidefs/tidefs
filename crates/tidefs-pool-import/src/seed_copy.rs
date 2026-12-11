@@ -142,6 +142,7 @@ pub fn copy_seed<T>(
         device_path: source.to_path_buf(),
         device_index: 0,
         label_offset: 0,
+        admitted_label: None,
         file: source_file,
     };
     let header = source_handle

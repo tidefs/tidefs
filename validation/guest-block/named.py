@@ -202,6 +202,11 @@ def run(opts, scratch):
         ctl(kind, 'set', name, 'access.readonly=on', *devices)
         before = digest()
         vm(label, True)
+        with ublk(label + '-host-ro') as dev, dev.open('rb', buffering=0) as f:
+            assert Path('/sys/class/block', dev.name, 'ro').read_text().strip() == '1'
+            expected = bytearray(8 << 20)
+            expected[BLOCK:2 * BLOCK] = b'A' * BLOCK
+            assert f.read(len(expected)) == expected, label
         assert digest() == before, label
         ctl(kind, 'set', name, 'access.readonly=-', *devices)
         print('NAMED-GUEST-READONLY', label, flush=True)

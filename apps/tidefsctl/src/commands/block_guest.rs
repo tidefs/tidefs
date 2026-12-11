@@ -90,14 +90,11 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     let redundancy = PoolRedundancyPolicy::from_label_policy(config.redundancy_policy);
     let options = StoreOptions::default();
     let mut withhold_export = false;
+    use tidefs_local_object_store::pool::AdmittedReadView;
     let served = (|| {
         let (id, readonly) = {
-            let probe = PoolRuntime::open_block_devices_for_volume_probe(
-                &meta,
-                devices,
-                &target.pool,
-                redundancy,
-                &options,
+            let probe = super::open_admitted_volume_read_view(
+                &owner, &meta, &options, AdmittedReadView::VolumeProbe,
             )
             .map_err(|e| format!("inspect canonical Pool: {e}"))?;
             let volume = probe
@@ -106,15 +103,12 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
             (volume.dataset_id(), volume.export_read_only())
         };
         let runtime = if readonly {
-            PoolRuntime::open_block_devices_read_only(
-                &meta,
-                devices,
-                &target.pool,
-                redundancy,
-                &options,
+            super::open_admitted_volume_read_view(
+                &owner, &meta, &options, AdmittedReadView::ReadOnly,
             )
         } else {
             PoolRuntime::open_block_devices(&meta, devices, &target.pool, redundancy, &options)
+                .map_err(|error| error.to_string())
         }
         .map_err(|e| format!("open canonical Pool: {e}"))?;
         let backend = PoolVolumeBackend::open_standalone(runtime, &target.dataset, false)
