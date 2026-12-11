@@ -210,7 +210,7 @@ fn mirror_outage_bounds_retries_without_blocking_local_pack_install() {
         true,
         Some(Arc::new(S3Mirror::new(&format!("http://{addr}/bucket"), "us-east-1", &cred).unwrap())),
     ).unwrap();
-    let st = wait(&w, |p| p.installed);
+    let st = wait(&w, |p| p.installed && p.remote_retry_pending == PACKS);
     assert_eq!(st.sealed_packs, PACKS as u64);
     assert_eq!(st.remote_failures, PACKS as u64);
     assert_eq!(st.remote_retry_pending, PACKS);

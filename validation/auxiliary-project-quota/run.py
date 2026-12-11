@@ -73,8 +73,8 @@ SYS_RESOURCE = 1 << 24
 BLKDISCARD = 0x1277
 
 
-def until(fn, detail):
-    deadline = time.monotonic() + 15
+def until(fn, detail, seconds=15):
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         value = fn()
         if value:
@@ -230,7 +230,7 @@ def installed(volume, disk, value, old=None):
     return p
 
 
-def assert_pack_reads(p, disk, value, offset=0):
+def assert_pack_reads(p, disk, value, offset=0, seconds=15):
     # A name alone precedes verified readback. The worker's own verification
     # can open the file once; observe repeated opens through direct reads.
     api = ctypes.CDLL(None, use_errno=True)
@@ -250,7 +250,7 @@ def assert_pack_reads(p, disk, value, offset=0):
             seen += sum(int.from_bytes(events[i+4:i+8], sys.byteorder) == 0x20
                         for i in range(0, len(events), 16))
             return seen >= 2
-        until(reads_pack, lambda: f'not reading from {p}')
+        until(reads_pack, lambda: f'not reading from {p}', seconds)
     finally:
         os.close(watch)
 
@@ -1560,6 +1560,9 @@ def mirror_stop(left, right):
                     curl, = {int(pid) for task in Path(f'/proc/{left.pid}/task').iterdir()
                              for pid in (task / 'children').read_text().split()}
                     assert Path(f'/proc/{curl}/exe').resolve() == Path('/usr/bin/curl').resolve()
+                    assert_pack_reads(local, a, 0x21, seconds=3)
+                    assert Path(f'/proc/{curl}').exists(), 'curl left before the local read'
+                    print(f'original ublk descriptor reads installed local pack during held {phase}', flush=True)
                     write(a, 0x63, 2 * BLOCK)
                     exact(a, 0x21)
                     exact(a, 0x63, 2 * BLOCK)
