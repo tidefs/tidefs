@@ -18574,10 +18574,13 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
-**Taken — Pool cache delivery:** measure paced 4 KiB reads beside 128 KiB
-reads on the same canonical ublk queue at depths one and eight. Match the
-offered workload on one zvol and separate member reads from pack hits.
-No queue, affinity, or cache policy change is planned for this comparison.
+The [same-device paced read test](../validation/auxiliary-pack-zvol/README.md#share-one-device-between-the-paced-readers)
+returned exact bytes for 512,000 direct reads. A busy 128 KiB peer
+increased foreground 4 KiB p95 on the canonical ublk device even when
+every packed read hit. Depth eight reduced busy foreground p95 in
+most matched trials, but tails varied sharply and the zvol reference
+exceeded the 5% noise allowance. This does not qualify a default queue
+depth change or a new cache tier. Runtime behavior is unchanged.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check

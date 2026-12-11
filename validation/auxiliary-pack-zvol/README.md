@@ -369,6 +369,57 @@ but did not establish OpenZFS parity. This tests warm reads across
 independent pools, not shared Pool allocation, tenant quota enforcement,
 physical-media isolation, or cluster admission. No runtime policy changed.
 
+### Share one device between the paced readers
+
+Run the same workload on two disjoint halves of one 512 KiB volume:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/shared-queue.py \
+  /absolute/path/to/tidefsctl \
+  cad46b86d1fd1e79c46ab23bfa8593dbcc6a040cadc470e659463ba3d72b6541 \
+  /absolute/path/to/new-scratch --cpus 2 4 --slots 4096
+```
+
+The foreground client offers a 4 KiB read every 500 µs. The busy peer
+offers a 128 KiB read every 1 ms. The two clients run on different guest
+vCPUs, with the single TideFS carrier pinned to the foreground vCPU.
+The zvol runs with the same client placement; its kernel workers are
+not pinned by the test. The idle and busy batches share one warm device.
+Five trials rotate the order of the member and pack arms at ublk queue
+depths one and eight, and the zvol arm. The runner checks every reply,
+compares the packed arm's exact frame-hit count, and verifies a fresh
+read-only TideFS attachment after the runs.
+
+On Linux `7.0.0-44-generic`, TideFS at `tidefs/tidefs@921b93f6f` and
+OpenZFS (userspace `2.2.2`, module `2.4.1`) returned 512,000 exact
+measured reads over two vCPU pairs. All 20 packed attachments recorded
+85,197 frame hits each, including warmup, with no fallbacks. Median
+foreground p95 in milliseconds from the planned slot to completion:
+
+| Source | Queue depth | vCPUs 2/4, idle → busy | vCPUs 1/3, idle → busy |
+| --- | ---: | ---: | ---: |
+| OpenZFS zvol | unchanged | 0.211 → 0.208 | 0.258 → 0.257 |
+| TideFS member | 1 | 0.303 → 0.582 | 0.324 → 12.731 |
+| TideFS member | 8 | 0.299 → 0.554 | 0.301 → 0.963 |
+| TideFS pack | 1 | 0.327 → 0.848 | 0.338 → 55.687 |
+| TideFS pack | 8 | 0.302 → 0.583 | 0.348 → 5.609 |
+
+With a busy peer, depth eight had lower foreground p95 than depth one
+in nine of ten member trials and eight of ten packed trials. On vCPUs
+1/3 at depth one, the packed arm's median dispatch p95 was 55.206 ms
+and median service p95 was 0.848 ms. Dispatch includes catch-up time
+after a missed slot; it does not isolate a kernel queue wait. All arms
+completed near the capped 2,000 foreground reads/s, which does not
+measure maximum throughput. Guest-wide CPU steal was 0.08–4.14%, but
+zvol p95 spread exceeded 5% on both pairs. This shows interference on
+warm, file-backed devices, not physical-media latency, dataset quota
+isolation, or evidence for a new default queue depth.
+
+Log SHA-256: `4a3e61d1697de14f264d8c1e8cc09b3a94c48d2df6ef141e161701890c650581`
+for vCPUs 2/4 and `ebbadbcbc7c947486e5c965beb96d667a7bf5db02d3c477e286fbb8eb7399bce`
+for vCPUs 1/3.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
