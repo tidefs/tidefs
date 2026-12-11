@@ -13329,9 +13329,13 @@ missing name preserved the open file's exact bytes, and those bytes
 survived export and reopen. Reply TTLs and kernel reference accounting
 are unchanged.
 
-**Taken — Pool cache delivery:** release the attribute reply table's excess
-capacity as expirations and invalidations return its inode weight. Keep the
-same TTL, admission, and kernel references.
+**FUSE releases backing capacity as cached attribute replies are removed.**
+On Linux `7.0.0-44-generic`, changing the modes of 128 directories through
+FUSE left the control's table at 224 slots even after its last reply was
+removed. The fixed table shrank from 224 slots to 56 with nine replies left,
+then to zero when empty. Both builds returned the exact modes and released
+the same inode weight without changing the sibling's charge. TTLs, admission,
+and kernel reference handling are unchanged. Table capacity is not process RSS.
 
 Ordinary FUSE attribute replies now share the per-dataset inode RAM
 allowance with the inode ARC. In matched mounts with one host slot, the

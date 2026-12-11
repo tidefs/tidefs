@@ -36709,6 +36709,57 @@ mod tests {
         assert_eq!(retained, 0, "kernel lookups retained prune frequency records");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_setattr_reclaims_sparse_attr_table() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let AdapterFixture { mut adapter, _root } = adapter_fixture();
+        // Keep the burst live until the kernel invalidates it through SETATTR.
+        adapter.dentry_policy.positive_attr_ttl = Duration::from_secs(60);
+        let cache = Arc::clone(&adapter.getattr_cache);
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let sibling = [2; 16].into();
+        governor.admit_for_partition(sibling, InodeState, 256).unwrap();
+        cache.lock().unwrap().set_budget(governor.clone(), dataset);
+        let mount = tempfile::tempdir().unwrap();
+        let session = fuser::spawn_mount2(adapter, mount.path(), &[]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+
+        let paths = (0..128).map(|i| mount.path().join(format!("attr-{i:03}"))).collect::<Vec<_>>();
+        for path in &paths {
+            std::fs::create_dir(path).unwrap();
+        }
+        let (live, peak) = cache.lock().unwrap().table_size();
+        // Linux can populate the mount root as well as the new directories.
+        assert!((paths.len()..=paths.len() + 1).contains(&live));
+        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
+        for path in &paths[..120] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
+        }
+        let (live, sparse) = cache.lock().unwrap().table_size();
+        assert!((8..=9).contains(&live));
+        let sparse_live = live;
+        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
+        for path in &paths[120..] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
+        }
+        std::fs::set_permissions(mount.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (live, drained) = cache.lock().unwrap().table_size();
+        assert_eq!(live, 0);
+        assert_eq!(governor.partition_used(dataset, InodeState), 0);
+        assert_eq!(governor.partition_used(sibling, InodeState), 256);
+        for path in &paths {
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
+        }
+        session.join();
+        eprintln!("attribute table capacity: peak={peak}, {sparse_live} live={sparse}, empty={drained}");
+        assert!(sparse <= peak / 2, "sparse table retained peak storage");
+        assert_eq!(drained, 0, "empty table retained backing storage");
+    }
+
     // ── Dispatch getattr / setattr unit tests (#3566) ──────────────────
 
     fn attr_test_adapter() -> (FuseVfsAdapter, PathBuf) {

@@ -13,6 +13,7 @@ const WEIGHT: u64 = 256;
 #[derive(Default)]
 pub(crate) struct GetattrCache {
     entries: HashMap<u64, (FuseAttrOut, Instant)>,
+    peak_entries: usize,
     next_prune: Option<Instant>,
     budget: Option<(Governor, BudgetPartitionKey)>,
     bypass: bool,
@@ -42,10 +43,7 @@ impl GetattrCache {
         if self.next_prune.is_some_and(|at| at <= now) {
             let before = self.entries.len();
             self.entries.retain(|_, (_, expiry)| *expiry > now);
-            self.release(before - self.entries.len());
-            if self.entries.len() * 2 < before {
-                self.entries.shrink_to_fit();
-            }
+            self.release_removed(before - self.entries.len());
             self.next_prune = Some(expiry);
         }
         if let Some(entry) = self.entries.get_mut(&ino) {
@@ -57,6 +55,7 @@ impl GetattrCache {
                 }
             }
             self.entries.insert(ino, (attr, expiry));
+            self.peak_entries = self.peak_entries.max(self.entries.len());
         }
         // Sweep at most once per TTL on fills, never on a live hit.
         self.next_prune.get_or_insert(expiry);
@@ -64,8 +63,25 @@ impl GetattrCache {
 
     pub(crate) fn remove(&mut self, ino: &u64) {
         if self.entries.remove(ino).is_some() {
-            self.release(1);
+            self.release_removed(1);
         }
+    }
+
+    fn release_removed(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let live = self.entries.len();
+        if live == 0 {
+            self.entries = HashMap::new();
+            self.peak_entries = 0;
+        } else if live <= self.peak_entries / 4 {
+            // Count removals across calls, not just within a TTL sweep.
+            // Wait for a fourfold reduction to avoid resize churn.
+            self.entries.shrink_to_fit();
+            self.peak_entries = live;
+        }
+        self.release(count);
     }
 
     fn release(&self, count: usize) {
@@ -78,6 +94,7 @@ impl GetattrCache {
 
     pub(crate) fn clear(&mut self) {
         let count = std::mem::take(&mut self.entries).len();
+        self.peak_entries = 0;
         self.next_prune = None;
         self.release(count);
     }
@@ -85,6 +102,11 @@ impl GetattrCache {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn table_size(&self) -> (usize, usize) {
+        (self.entries.len(), self.entries.capacity())
     }
 }
 

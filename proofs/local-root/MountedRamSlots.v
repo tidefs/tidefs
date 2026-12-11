@@ -220,3 +220,22 @@ Theorem zero_negative_ttl_neither_hits_nor_charges hit missing :
   negative_lookup_cache 0 hit missing = (false, false).
 Proof. reflexivity. Qed.
 Print Assumptions zero_negative_ttl_neither_hits_nor_charges.
+
+(* Backing capacity can be reduced after removing replies. Neither the
+   live set nor its charge depends on the capacity decision. *)
+Definition attr_table_shrink live peak := orb (live =? 0) (4 * live <=? peak).
+Definition attr_table_remove live peak removed :=
+  let retained := live - removed in
+  (retained, if attr_table_shrink retained peak then retained else peak).
+
+Theorem attr_table_removal_releases_exact_weight live peak removed weight :
+  removed <= live ->
+  fst (attr_table_remove live peak removed) * weight + removed * weight = live * weight.
+Proof. intro H. simpl. rewrite <- Nat.mul_add_distr_r. f_equal. lia. Qed.
+
+Theorem empty_attr_table_drops_high_water peak live :
+  attr_table_remove live peak live = (0, 0).
+Proof. unfold attr_table_remove. now rewrite Nat.sub_diag. Qed.
+
+Print Assumptions attr_table_removal_releases_exact_weight.
+Print Assumptions empty_attr_table_drops_high_water.
