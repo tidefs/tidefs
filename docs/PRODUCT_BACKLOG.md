@@ -3586,10 +3586,12 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
-**Taken — aligned FUSE growth with separate new extents (snajpagent):**
-keep one old predecessor while charging only touched chunks for up to four
-dirty extents. Verify the actual member read, shared new chunks, sparse
-gaps, and the guarded path above the existing preparation limit.
+**Aligned FUSE growth with separate new extents:** the existing four-extent
+buffer charges each touched chunk once and skips whole holes. On Linux, an
+unrelated root fsync finished during the held predecessor-manifest read,
+with the new extents in either one or two new chunks. The `57b63dfaf`
+baseline and the three-new-chunk control waited. Both files and the hole
+layout matched after reopen. The existing credit limits still apply.
 
 **Aligned FUSE growth with separated patches in one old chunk:** both
 patches share one authenticated predecessor. On Linux, root fsync finished
