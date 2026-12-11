@@ -2742,10 +2742,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — mixed full and partial FUSE chunk overwrites (snajpagent):**
-prepare a complete replacement and separated partial patches in another
-existing chunk at unchanged EOF. Do not fetch the overwritten predecessor.
-Keep the two-chunk budget and existing durability ordering.
+**Mixed full and partial FUSE chunk overwrites:** a complete replacement
+and partial patches in another existing chunk prepare without reading the
+replaced chunk's old bytes. On Linux root fsync finished during held
+manifest and partial-chunk receipt reads. The matched `413299752` baseline
+and three-chunk control waited. Exact contents and sparse gaps survived reopen.
 
 **Multiple partial patches on two existing FUSE chunks:** prepare up to
 four separated patches using the exact paired read, byte credit, and seal.
