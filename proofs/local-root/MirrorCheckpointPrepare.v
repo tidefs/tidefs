@@ -382,3 +382,36 @@ Qed.
 
 Print Assumptions mirror_coverage_requires_two_exact_quiet_members.
 Print Assumptions quiet_mirror_coverage_uses_both_verified_selector_pairs.
+
+(* The mounted owner may use the same inventory handoff as standalone
+   only while it can drive the existing reclaim turn. The Pool still
+   checks the direct roster and predecessor epoch, and its final barrier
+   still requires both exact choices and quiet Stores. *)
+Definition mounted_retirement_owner enabled quiet legacy healthy :=
+  enabled && quiet && negb legacy && healthy.
+
+Definition inventory_predecessor_handoff owner local direct current_epoch :=
+  owner && local && direct && current_epoch.
+
+Theorem mounted_handoff_needs_retirement_owner e q l w local direct epoch :
+  inventory_predecessor_handoff (mounted_retirement_owner e q l w)
+    local direct epoch = true ->
+  e = true /\ q = true /\ l = false /\ w = true /\
+  local = true /\ direct = true /\ epoch = true.
+Proof.
+  unfold inventory_predecessor_handoff, mounted_retirement_owner.
+  repeat rewrite andb_true_iff. rewrite negb_true_iff. tauto.
+Qed.
+
+Theorem mounted_handoff_still_needs_both_verified_choices
+    e q l w local direct epoch roster a b quiet_a quiet_b :
+  inventory_predecessor_handoff (mounted_retirement_owner e q l w) local direct epoch
+  && covered_mirror_completion direct roster a b quiet_a quiet_b = true ->
+  a = true /\ b = true /\ quiet_a = true /\ quiet_b = true.
+Proof.
+  rewrite andb_true_iff. intros [_ H].
+  apply mirror_coverage_requires_two_exact_quiet_members in H. tauto.
+Qed.
+
+Print Assumptions mounted_handoff_needs_retirement_owner.
+Print Assumptions mounted_handoff_still_needs_both_verified_choices.
