@@ -22,15 +22,33 @@ under a minority, and exact recovery after all three voters restart.
 Closing the last directory handle returns the RAM cell without unmounting
 or returning the writer grant. The mount can reacquire it later.
 
-This test exercises host-slot contention, not exhaustion of the 128 KiB
-capture limit. It does not measure process RSS, cluster-wide residency,
-or performance against OpenZFS. The runtime remains experimental.
+This test exercises host-slot contention. To check the 128 KiB capture
+limit, replace `--shared-directories --directory-host-ram` with
+`--directory-capacity configured`. For the control, use
+`--directory-capacity no-policy` with the same CLI and a new work directory.
 
 | Linux `7.0.0-44-generic` artifact | SHA-256 |
 | --- | --- |
 | Experimental CLI | `24c7265ad4d828ca96dfb89adfd3652379f202e6b38fff5387daee995cc51023` |
 | Shared host-slot log | `e51547fa7da279a1b611552011b210b684ed9b3d85210cd3e15ad20fa51638e0` |
 | No-policy regression log | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
+
+In two runs with the policy, the test held 32 distinct directory
+snapshots and got `ENOMEM` on the 33rd, below the 64-handle limit. An
+extra handle shared the first snapshot. Closing only one of its handles
+did not free space; closing both admitted the refused snapshot without
+unmounting. Existing name and inode pairs and direct file reads stayed
+exact. The no-policy control admitted all 40 snapshots in both runs.
+Both arms refused reads during a minority, recovered after all three
+voters restarted, and handed off to a successor that read exact data.
+
+| Capture limit log (both run orders) | SHA-256 |
+| --- | --- |
+| Configured | `3d2b24bd37ec6557d55eec4f83bcfddce9a43fc2a3133f3d1161de4ff0d1cb49` |
+| No policy | `fbf3ddb27f6b793a0fa1a0fd020ebbc02940e3fe251f269db69ae3b26848d824` |
+
+These tests do not measure process RSS, cluster-wide residency, or
+performance against OpenZFS. The runtime remains experimental.
 
 ## Run the seed fixture
 

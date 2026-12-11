@@ -30,6 +30,105 @@ def wait_for(test, reason, seconds=12):
         time.sleep(.05)
 
 
+# Thirteen guards leave room for the renamed payload inode in one Names leaf.
+CAPACITY_GUARDS = [f'g{i:02d}-' + 'x' * 246 for i in range(13)]
+
+
+def check_directory_capacity(mount, mode, slot_is_free):
+    """Retain different exact listings without approaching the handle count."""
+    snapshots = []
+    twin = None
+    current = 'source'
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    max_captures = 40
+
+    def entries(fd):
+        os.lseek(fd, 0, os.SEEK_SET)
+        with os.scandir(fd) as listing:
+            return [(entry.name, entry.inode()) for entry in listing]
+
+    def expected(name):
+        return sorted([*guards, (name, inode)])
+
+    def open_directory():
+        return os.open(mount, flags)
+
+    def assert_full():
+        try:
+            fd = open_directory()
+        except OSError as exc:
+            require(exc.errno == errno.ENOMEM, f'expected byte refusal, got {exc}')
+        else:
+            os.close(fd)
+            raise RuntimeError('new directory capture exceeded the cell')
+
+    with (mount / current).open('rb', buffering=0) as source:
+        inode = os.fstat(source.fileno()).st_ino
+        guards = [(name, (mount / name).stat().st_ino) for name in CAPACITY_GUARDS]
+        require(len({i for _, i in guards} | {inode}) == 14, 'seed did not have distinct inodes')
+        try:
+            for i in range(max_captures):
+                name = f'v{i:02d}-' + 'y' * 246
+                os.rename(mount / current, mount / name)
+                current = name
+                try:
+                    fd = open_directory()
+                except OSError as exc:
+                    require(mode == 'configured' and exc.errno == errno.ENOMEM,
+                            f'capture {i + 1} returned {exc}')
+                    break
+                snapshots.append((fd, expected(name)))
+                if i == 0:
+                    twin = open_directory()
+                    require(entries(twin) == expected(name), 'equal capture changed rows')
+            count = len(snapshots)
+            require(os.pread(source.fileno(), len(DATA), 0) == DATA,
+                    'directory pressure changed the direct file bytes')
+            require((mount / current).stat().st_ino == inode, 'rename changed the data inode')
+            if mode == 'configured':
+                require(1 < count < max_captures and not slot_is_free(),
+                        'fixture did not exhaust a held cell below the handle limit')
+                original, first = snapshots.pop(0)
+                require(entries(original) == first and entries(twin) == first,
+                        'pressure changed the first shared capture')
+                os.close(original)
+                assert_full()
+                for fd, rows in snapshots:
+                    require(entries(fd) == rows, 'refusal changed an existing capture')
+                os.close(twin)
+                twin = None
+
+                def reopen_after_release():
+                    try:
+                        fd = open_directory()
+                    except OSError as exc:
+                        require(exc.errno == errno.ENOMEM, f'expected release, got {exc}')
+                        return False
+                    snapshots.append((fd, expected(current)))
+                    return True
+
+                wait_for(reopen_after_release, 'last share did not return capture bytes')
+                require(not slot_is_free(), 'byte release incorrectly released a live cell')
+                print(f'configured cell admitted {count} distinct captures; capture {count + 1} '
+                      'refused until the last equal handle closed', flush=True)
+            else:
+                require(count == max_captures, 'unconfigured control stopped early')
+                print(f'no-policy control admitted all {count} distinct captures', flush=True)
+            for fd, rows in snapshots:
+                require(entries(fd) == rows, 'capture changed after credit reuse')
+            os.rename(mount / current, mount / 'source')
+            require(os.pread(source.fileno(), len(DATA), 0) == DATA,
+                    'rewinding the namespace changed the original file')
+        finally:
+            if twin is not None:
+                os.close(twin)
+            for fd, _ in snapshots:
+                os.close(fd)
+    if mode == 'configured':
+        wait_for(slot_is_free, 'draining distinct captures kept the host cell')
+    require(os.listdir(mount) == sorted([*CAPACITY_GUARDS, 'source']), 'cold capture rows differ')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -56,6 +155,8 @@ def main():
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--directory-host-ram', action='store_true',
                    help='exercise directory capture contention with an ordinary FUSE Pool')
+    p.add_argument('--directory-capacity', choices=('configured', 'no-policy'),
+                   help='measure how many distinct directory captures a reserved cell admits')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -92,6 +193,11 @@ def main():
         p.error('--shared-directories requires an ordinary mounted rename workload')
     if args.directory_host_ram and not args.shared_directories:
         p.error('--directory-host-ram requires --shared-directories')
+    if args.directory_capacity and (not args.mounted or any((args.directory_host_ram,
+            args.shared_directories, args.rename_preflight, args.overwrite, args.resize,
+            args.reclaim_follower, args.exhaust_overwrite, args.measure_overwrite,
+            args.interrupt_waiter, args.mount_refused, args.reply_cut, args.observe_stream))):
+        p.error('--directory-capacity requires its own mounted rename workload')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -126,6 +232,9 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
+            if args.directory_capacity:
+                for name in CAPACITY_GUARDS:
+                    durable(mount / name, b'')
             if args.rename_preflight:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
@@ -294,7 +403,7 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
-        if args.directory_host_ram:
+        if args.directory_host_ram or args.directory_capacity:
             ram = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission' / 'run.py'))
             runtime_mount = sp.check_output(['findmnt', '-rnf', '-T', '/run', '-o', 'TARGET,FSTYPE,PROPAGATION'],
                                             text=True, timeout=5).split()
@@ -303,10 +412,12 @@ def main():
                     'directory RAM fixture requires a fresh private tmpfs at /run')
             ram['RUNTIME'].mkdir(mode=0o755)
             ram['require_private_runtime']()
-            slot = ram['configure']('one') / 'slot-0'
-            neighbor = ram['Pool'](args.cli, args.work / 'local-neighbor', b'R')
-            stack.callback(neighbor.close)
-            neighbor.seed()
+            if args.directory_host_ram or args.directory_capacity == 'configured':
+                slot = ram['configure']('one') / 'slot-0'
+            if args.directory_host_ram:
+                neighbor = ram['Pool'](args.cli, args.work / 'local-neighbor', b'R')
+                stack.callback(neighbor.close)
+                neighbor.seed()
         if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -647,7 +758,18 @@ def main():
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)
             return
-        guards = ['alias', 'occupied'] if args.rename_preflight else []
+        def slot_is_free():
+            # RELEASEDIR is asynchronous with close(2).
+            with slot.open('rb') as fd:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+        if args.directory_capacity:
+            check_directory_capacity(mount, args.directory_capacity, slot_is_free)
+        guards = CAPACITY_GUARDS if args.directory_capacity else (['alias', 'occupied'] if args.rename_preflight else [])
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
@@ -887,14 +1009,6 @@ def main():
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             if args.directory_host_ram:
-                # RELEASEDIR is asynchronous with close(2).
-                def slot_is_free():
-                    with slot.open('rb') as fd:
-                        try:
-                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            return False
-                        return True
                 wait_for(slot_is_free, 'last directory release kept the host cell')
                 neighbor.export()
                 neighbor.mount('third')
@@ -912,6 +1026,8 @@ def main():
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
+        if args.directory_capacity:
+            require(os.listdir(mount2) == renamed, 'successor did not reopen the exact directory')
         if args.rename_preflight:
             require((mount2 / 'alias').stat().st_ino == (mount2 / dest).stat().st_ino
                     and (mount2 / 'occupied').read_bytes() == b'independent inode',
