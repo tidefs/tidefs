@@ -12069,6 +12069,16 @@ impl LocalObjectStore {
         location: ObjectLocation,
         data_end: u64,
     ) -> Option<Result<(Vec<u8>, u8)>> {
+        Self::try_read_small_raw_record_with(file, path, location, data_end, RawPositionedIo::Recovery)
+    }
+
+    fn try_read_small_raw_record_with(
+        file: &File,
+        path: &Path,
+        location: ObjectLocation,
+        data_end: u64,
+        read: RawPositionedIo,
+    ) -> Option<Result<(Vec<u8>, u8)>> {
         const MAX_WINDOW: usize = 1024;
         let len = Self::checked_record_total_len_u64(location.payload_len);
         if len > MAX_WINDOW as u64 || location.record_offset.checked_add(len)? > data_end {
@@ -12076,10 +12086,14 @@ impl LocalObjectStore {
         }
         let mut bytes = [0_u8; MAX_WINDOW];
         let bytes = &mut bytes[..len as usize];
-        // Older records may end before the end of the window. Only their
-        // decoded record participates in verification; on a failed window
-        // read, retry via the existing exact-range reader.
-        file.read_exact_at(bytes, location.record_offset).ok()?;
+        // Recovery can retry an older, shorter frame. Once a bounded read
+        // has issued, a failed transfer is terminal for that observation.
+        if let Err(error) = read.read_at(file, bytes, location.record_offset) {
+            return match read {
+                RawPositionedIo::Recovery => None,
+                RawPositionedIo::SingleAttempt => Some(Err(io_error("read exact member frame", path, error))),
+            };
+        }
         let mut header = [0_u8; RECORD_HEADER_LEN];
         header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
         Some((|| {
@@ -12103,6 +12117,27 @@ impl LocalObjectStore {
             )?;
             validate_location_record(location, decoded)
         })())
+    }
+
+    /// Fresh positioned reads for an already admitted raw location. Do not
+    /// consult the append readback buffer, search history, or retry a short
+    /// transfer. The caller caps the indexed payload before entering here.
+    pub(crate) fn read_raw_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
+        debug_assert!(self.supports_raw_retirement());
+        Self::validate_indexed_payload_offset(location)?;
+        let file = &self.current_file;
+        let path = &self.root;
+        let end = self.capacity_bytes();
+        let read = RawPositionedIo::SingleAttempt;
+        let (payload, compression) = match Self::try_read_small_raw_record_with(file, path, location, end, read) {
+            Some(result) => result?,
+            None => {
+                let record = Self::read_raw_record_tail_with_read(file, path, end, location, read)?
+                    .into_verified_record(path, location)?;
+                (record.payload, record.header.compression_algorithm)
+            }
+        };
+        Ok((compression == 0).then_some(payload))
     }
 
     fn read_raw_record(
@@ -15082,6 +15117,36 @@ mod block_device_open_tests {
         )
         .is_none());
         assert_eq!(store.get(key).unwrap(), Some(payload));
+    }
+
+    #[test]
+    fn bounded_small_raw_read_does_not_retry_a_short_frame() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image,
+            StoreOptions::test_fast(),
+            block_test_identity(),
+        ).unwrap();
+        let key = ObjectKey::from_name(b"bounded final root frame");
+        store.put_pool_internal(key, b"plain root bytes").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let location = store.location_of(key).unwrap();
+        let data_end = block_bootstrap_data_end();
+        assert_eq!(store.read_raw_plain_frame_once(location).unwrap().as_deref(),
+            Some(b"plain root bytes".as_slice()));
+
+        // Keep the admitted region and indexed length unchanged, but cut
+        // the underlying carrier in the frame's trailer. The ordinary
+        // small-window read allows a retry; the bounded read does not.
+        store.current_file.set_len(location.record_offset
+            + LocalObjectStore::checked_record_total_len_u64(location.payload_len) - 1).unwrap();
+        assert!(LocalObjectStore::try_read_small_raw_record(&store.current_file, &image, location, data_end).is_none());
+        assert!(matches!(
+            store.read_raw_plain_frame_once(location),
+            Err(StoreError::Io { operation: "read exact member frame", source, .. })
+                if source.kind() == io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[test]

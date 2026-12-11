@@ -1409,15 +1409,13 @@ impl PoolRuntime {
                 .ok_or(PoolRuntimeError::InvalidFilesystem(
                     "serial replacement requires a local raw singleton",
                 ))?;
-        let Some((bytes, receipt)) = self
-            .pool
-            .get_with_current_receipt(DeviceIoClass::Data, replacement.object_key)?
-        else {
+        // Staging appends the typed root after the transaction objects.
+        let (_, birth) = staged.records.last().ok_or(PoolRuntimeError::CorruptRoot(
+            "staged filesystem root lacks a raw record pair",
+        ))?;
+        let Some(bytes) = self.pool.reread_raw_replacement(&staged.receipt, *birth)? else {
             return Ok(false);
         };
-        if receipt != staged.receipt {
-            return Ok(false);
-        }
         if make_dataset_root_ref(
             replacement.dataset_id,
             replacement.kind,
