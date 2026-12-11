@@ -604,6 +604,18 @@ Proof.
   now rewrite Left, Right.
 Qed.
 
+(* Ordered endpoints suffice to bound every edited byte, even when an
+   individual extent crosses the boundary between the two chunks. *)
+Theorem bounded_crossing_edit_stays_in_pair grain left start stop offset :
+  0 < grain -> left * grain <= start -> stop <= (left + 2) * grain ->
+  start <= offset < stop -> left <= offset / grain < left + 2.
+Proof.
+  intros Positive Start Stop Range.
+  pose proof (Nat.div_mod offset grain ltac:(lia)) as Eq.
+  pose proof (Nat.mod_upper_bound offset grain ltac:(lia)) as Rem.
+  nia.
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

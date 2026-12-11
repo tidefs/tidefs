@@ -3975,22 +3975,9 @@ pub(crate) fn partial_existing_chunk(
     partial.then_some(index)
 }
 
-pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
-    let grain = u64::from(grain);
-    let end = start.checked_add(len as u64)?;
-    let index = start / grain;
-    if eof != next || len == 0 || end > eof || (end - 1) / grain != index + 1 {
-        return None;
-    }
-    // Both sides fully covered already use the replacement path.
-    let right_start = ((end - 1) / grain) * grain;
-    let right_end = right_start.saturating_add(grain).min(eof);
-    (start % grain != 0 || end < right_end).then_some(index)
-}
-
-// Two distinct existing chunks with at least one partial side and no
-// extent crossing a boundary. Full replacement of both needs no predecessor.
-pub(crate) fn partial_separate_chunks(
+// Two existing chunks with at least one partial side. A single extent can
+// cross one boundary; separated extents can skip untouched chunks entirely.
+pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64)> {
     if eof != next {
@@ -4006,15 +3993,18 @@ pub(crate) fn partial_separate_chunks(
         if len == 0 || stop > eof || end.is_some_and(|end| start <= end) {
             return None;
         }
-        let index = start / stride;
-        if (stop - 1) / stride != index {
+        let first = start / stride;
+        let last = (stop - 1) / stride;
+        if last - first > 1 {
             return None;
         }
-        let first = *left.get_or_insert(index);
-        if index != first && *right.get_or_insert(index) != index {
-            return None;
+        for index in first..=last {
+            let first = *left.get_or_insert(index);
+            if index != first && *right.get_or_insert(index) != index {
+                return None;
+            }
+            full += usize::from(patch_covers_chunk(grain, eof, index, start, len));
         }
-        full += usize::from(patch_covers_chunk(grain, eof, index, start, len));
         end = Some(stop);
     }
     (full < 2).then_some((left?, right?))
@@ -4080,14 +4070,8 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                         patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
                     ) == Some(first.index) && matches_live(first)
                 }
-                (Some((first, Some(right))), [patch]) => {
-                    partial_chunk_crossing(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
-                        == Some(first.index)
-                        && right.index == first.index + 1
-                        && matches_live(first) && matches_live(right)
-                }
                 (Some((first, Some(right))), patches) => {
-                    partial_separate_chunks(grain, predecessor.file_size, size,
+                    partial_chunk_pair(grain, predecessor.file_size, size,
                         patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
                     ) == Some((first.index, right.index)) && matches_live(first) && matches_live(right)
                 }
