@@ -21880,6 +21880,14 @@ or device. Reproducible VM patches and logs:
 `~/tidefs-session-handoffs/raw-initial-replay-20261211/linux-initial-replay.tar.gz`
 (SHA-256 `aa92835b8d88d07b7823bad1b6a4794aa733aa4496e886527c3ea2fa20d2f665`).
 
+**Taken — session three, bounded control successor after durable body
+release.** Exercise the existing raw inventory selector as a replay-window
+turnover after the exact detached release has verified and left the
+predecessor intact. Bound the successor so the rest remains usable for
+bodies. Install no new record kind or reserve waiver for turnover. Compare
+ordinary mounted refill and owner-loss recovery against the existing layout;
+session five retains mounted admission, demand construction and retry.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
