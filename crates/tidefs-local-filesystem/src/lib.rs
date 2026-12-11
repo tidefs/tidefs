@@ -11421,29 +11421,26 @@ impl PoolDatasetOwner {
                 grain, base.size, record.size,
                 buffer.segments().map(|(start, bytes)| (start, bytes.len())),
             ).or_else(|| Self::detached_predecessor_range(base.size, record.size, buffer)
-                .map(|(index, crossing)| {
-                    let bytes = record.size - index * u64::from(grain);
-                    if record.size == base.size {
-                        bytes.min(u64::from(grain) * if crossing { 2 } else { 1 })
-                    } else { bytes }
-                }))?
+                .map(|(_, _, bytes)| bytes))?
         } else {
             return None;
         };
         (bytes < PREPARATION_LIMIT).then_some(bytes)
     }
 
-    fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool)> {
+    fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, bool, u64)> {
         let mut segments = buffer.segments();
         let (start, bytes) = segments.next()?;
         if segments.len() != 0 {
             return None;
         }
         let grain = content_chunk_size();
-        short_tail_growth(grain, eof, next, start, bytes.len())
-            .or_else(|| partial_existing_chunk(grain, eof, next, start, bytes.len()))
-            .map(|index| (index, false))
-            .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len()).map(|index| (index, true)))
+        let charge = |index: u64, count: u64| (next - index * u64::from(grain)).min(u64::from(grain) * count);
+        short_tail_growth(grain, eof, next, start, bytes.len()).map(|(index, bytes)| (index, false, bytes))
+            .or_else(|| partial_existing_chunk(grain, eof, next, start, bytes.len())
+                .map(|index| (index, false, charge(index, 1))))
+            .or_else(|| partial_chunk_crossing(grain, eof, next, start, bytes.len())
+                .map(|index| (index, true, charge(index, 2))))
     }
 
     fn prepare_initial_detached_manifest(&self, inode: InodeId) -> Result<Option<InitialPatchManifestRead>> {
@@ -11467,7 +11464,7 @@ impl PoolDatasetOwner {
         }
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = self.filesystem.state.inodes[&inode].clone();
-        let (predecessors, replacement_manifest) = if let Some((index, crossing)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
+        let (predecessors, replacement_manifest) = if let Some((index, crossing, _)) = Self::detached_predecessor_range(base.size, record.size, &self.filesystem.write_buffers[&inode]) {
             self.ensure_mutation_allowed("flush inode write buffer")?;
             // Choose the range again: the speculative read only proved the
             // immutable base, not the shape or contents of this dirty write.

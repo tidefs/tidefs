@@ -489,6 +489,22 @@ Proof.
   apply Nat.ltb_lt in F. symmetry. apply H. lia.
 Qed.
 
+(* Charge the old tail and the new range without charging either twice. *)
+Definition short_tail_growth_charge grain tail_base write_base next :=
+  if Nat.eqb tail_base write_base then next - tail_base
+  else grain + (next - write_base).
+
+Theorem short_tail_growth_charge_ignores_whole_holes grain tail_base write_base next gap :
+  tail_base < write_base -> write_base <= next ->
+  short_tail_growth_charge grain tail_base (write_base + gap) (next + gap) =
+  short_tail_growth_charge grain tail_base write_base next.
+Proof.
+  intros E N. unfold short_tail_growth_charge.
+  assert (A : Nat.eqb tail_base write_base = false) by (apply Nat.eqb_neq; lia).
+  assert (B : Nat.eqb tail_base (write_base + gap) = false) by (apply Nat.eqb_neq; lia).
+  rewrite A, B. lia.
+Qed.
+
 (* A gap wholly outside the predecessor and the patch is absent from the
    sparse chunk batch. Reading an absent chunk supplies these same zeros. *)
 Theorem skipped_growth_chunk_reads_as_zero eof start next offset prior patch :
