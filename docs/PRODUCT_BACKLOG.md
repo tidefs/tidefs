@@ -6756,10 +6756,11 @@ version/receipt check returned the old bytes. A buffered mount serialized
 the write in the kernel instead. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-STALE-READ.md).
 No runtime or cache-policy change.
 
-**Taken — snajpagent, bounded shutdown of a nonterminal provider read:**
-fence the private mounted owner, bound its terminal wait, withhold clean
-export, and retain provider import custody until an exact hung read ends.
-No product activation, timeout policy, or on-disk change.
+**Bounded owner shutdown with a nonterminal provider read, private:**
+after Linux FUSE abort, the owner exited without clean export and left
+takeover blocked by the provider's import record. After the provider
+exited, cold reopen returned the exact bytes. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-PROVIDER-READ-SHUTDOWN.md).
+No product activation or on-disk change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
