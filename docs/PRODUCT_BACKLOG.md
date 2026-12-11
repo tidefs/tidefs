@@ -4099,6 +4099,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detached bounded FUSE flush after aligned buffered shrink (snajpagent):**
+prepare a bounded set of full replacement chunks outside the Pool owner
+when a buffered truncate ends on a chunk boundary. Revalidate the live
+image, drop the removed suffix at selection, and keep partial-tail shrink,
+member placement and publication ordering unchanged.
+
 **Bounded positioned FUSE write crossing clean EOF:** on Linux, an
 unrelated writer synced while a 32 KiB positioned write's manifest read
 was held, on both the primary and attached mounts. The `900d1f0ae`
