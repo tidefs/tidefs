@@ -1331,6 +1331,18 @@ power loss during rollback or OpenZFS-class performance.
 | Installed `tidefsctl` | `3ed44665fdd566ce10b144c5d697ef1113bd83613f33424eaa866081a977f895` |
 | Landed gate log, including all six console hashes | `1768b16fa265178a12b765d73664e11dcdfdc58cc3adfa88c63950412d8ff3d1` |
 
+**Open — the standalone resize fence fixture misses its fault.** The
+unqualified `--ordinary-ublk-fence` first arm, separate from the export
+checks, reported a successful sibling resize and never reached
+`ublk-final-pool-sync-injected` on either installed `0342ddb3b` or
+`060c969f2`. This is not evidence that the carrier accepted a failed sync:
+the fixture did not inject one. Bind the fault to the real selecting
+barrier for the new size and recheck refusal and fresh-owner recovery. The
+mixed FUSE/ublk shutdown fault still fired on `060c969f2`; that check
+reported both errors, retained `ACTIVE`, and recovered exact bytes.
+Landed resize-fence failure console SHA-256:
+`12683687f7606091d530dea81be90fab6a4040db54a7cd0c8f24fe9bb3f0dd37`.
+
 ### Old local owners leave the successor's control endpoint intact
 
 On installed `7c0830da0`, a new FUSE owner mounted and read the synced
