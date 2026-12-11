@@ -26362,6 +26362,10 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
+**Taken — Pool cache delivery:** check whether a two-entry missing-pack
+hint avoids repeated range requests when two auxiliary packs return 404.
+Keep member verification, remote rescue, and mirror publication unchanged.
+
 **Shipped — prefer verified member data after a failed S3 connection.**
 An optional S3 range GET that returns HTTP 404 now prefers verified member
 data for that exact pack, read view, and endpoint for up to five seconds.
