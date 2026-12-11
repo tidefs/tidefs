@@ -19217,9 +19217,16 @@ left that inode named and charged, completed its authoritative flush,
 and reopened both members with exact bytes. Unprocessed auxiliary files
 are left in place rather than adopted by a later attachment.
 
-**Taken — Pool cache delivery:** keep the failed auxiliary retirement at
-the head of its queue through clean ublk detach. Test a real unlink refusal
-on a quota-backed ext4 pack, with a second installed pack and a live sibling.
+**Canonical ublk detach cannot pass a failed auxiliary retirement.** In
+the [ext4 quota test](../validation/auxiliary-project-quota/README.md#stop-detach-retirement-when-pack-custody-is-unconfirmed),
+one synced write queued two packs. Ext4 refused unlink of the immutable
+first pack. The old build moved it to the back of the queue, so detach
+unlinked the second pack and reduced its project's charge from 28 to
+16 KiB. The fix retries the same failed head before any later pack.
+Both inodes stayed named and charged at 28 KiB. The member flush completed,
+the sibling kept serving from its pack, and both volumes reopened with
+exact bytes. Header refusal, directory-sync retry, read-only unlink retry,
+and quota-pressure replacement regressions passed.
 
 The canonical ublk follow worker now carries a terminal retirement refusal
 into clean detach. In the [Linux ublk regression](../validation/auxiliary-project-quota/README.md#stop-detach-retirement-when-pack-custody-is-unconfirmed),
