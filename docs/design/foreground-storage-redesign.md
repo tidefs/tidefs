@@ -1248,6 +1248,44 @@ Keep this format off master. Bound both the file-mapping update and the
 transaction's description of its dependencies before repeating the spend test;
 smaller payloads alone do not satisfy the capacity contract.
 
+#### Replacing a complete span reduced the mapping but did not fund the grant
+
+On the last 4 KiB write into a 128 KiB span, a second trial read and verified
+its other 31 short frames, then selected one native frame instead of 32 short
+ones. In the filesystem test, reopening selected the one frame. After reclaim,
+rolling back to the snapshot before that last write restored all 31 pages, the
+hole in the middle and its reservation. Changing one source frame's placement
+receipt made the fold fail without advancing the committed root.
+
+Each pressure run started from a byte-identical copy of a 96 MiB member
+with a synced 64 MiB sibling and a synced 16 MiB reservation. The writer
+used direct writes and called `fsync` after each one.
+
+| Mapping | Write size | Bytes synced | Still reserved on cold import |
+| --- | ---: | ---: | ---: |
+| Keep each short frame | 4 KiB | 7,688,192 | 9,089,024 |
+| Replace complete spans | 4 KiB | 12,521,472 | 4,255,744 |
+| Replace complete spans | 1 MiB | 16,777,216 | 0 |
+
+Both 4 KiB runs returned `ENOSPC` on the next write. All three recovered
+the synced prefix, zero tail and complete sibling on read-only import after
+a FUSE owner kill. The stopped folding member contained a 4,532-byte file
+manifest matching the acknowledged prefix: 95 native frames and 17 short
+frames. That count describes a file mapping, not total metadata or workspace
+needed to commit. Folding helps this sequential workload but does not bound
+the cost of scattered edits, and it does not make the reservation spendable.
+
+On a copy of the stopped member, the first 4 KiB retry failed in buffered
+write admission, before it could publish a frame. The claim used the native
+128 KiB grain and requested 137,122 bytes; the Pool reported 89,390 bytes
+available for that claim after charging zero other claims. Reopening again
+verified both files and exactly 4,255,744 bytes still reserved. For this
+trial, admission must price the frame the writer will actually seal: a
+short frame for an isolated edit, a native frame when completing a span.
+A later write into the same buffer can change that plan and must fund the
+replacement before acceptance. The next test must still pay for durable
+publication and spend the *whole* grant; reducing a quote alone is not proof.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
