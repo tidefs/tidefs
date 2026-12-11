@@ -28031,3 +28031,10 @@ guard matched the code used by the module.
 Ordinary named native volume admission still needs a verified selected root
 and exclusive Pool custody. This refusal does not implement that carrier
 or qualify M3 performance.
+
+**Taken — session b851, M3 shared opened-member admission:** ordinary
+standalone ublk and named guest block must check the opened members
+against the exact assembled Pool roster before label activation.
+Reuse the mounted FUSE roster check in `tidefs-pool-import`; test a
+mismatched roster and the ordinary installed volume reopen. This does not
+introduce a native export or change recovery or on-disk formats.
