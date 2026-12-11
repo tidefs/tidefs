@@ -27528,3 +27528,11 @@ physical power loss.
 | Closed proof log SHA-256 | `8c182ed38971042b459c3057eeee6264b1ec8d3215489c55ed0b066e7565e575` |
 | Installed-package evidence manifest SHA-256 | `d347ac8087fa6103525eb66a1bdda91df966ae1e56840226d5f79763f67246eb` |
 | Baseline plus candidate witness manifest SHA-256 | `c533c924b17e8b901bbb50623a56504561e769b080b4d891a309a4a4a6da6992` |
+
+**Taken — session b851, M2 installed package correspondence:** run the
+mounted rename and ublk flush/recovery cuts and the frame, receipt and
+root-publication checks from one exact offline-built package revision.
+Scope: `validation/power-cut` canonical singleton history,
+`proofs/{frame-join,local-root}` M2 checks, and `gateware/frame` replay.
+This does not claim ordinary raw Pool recovery, physical power loss or
+on-board FPGA validation.
