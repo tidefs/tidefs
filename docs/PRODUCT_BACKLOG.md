@@ -1502,14 +1502,33 @@ A valid retry recovered the same disk and all 64 MiB, then exported cleanly.
 | Writable startup recovery | `ef7022497dd178ec241b3ab7fc5e4c3bc60e5554e27bc45d540a73fdf7ebec0b` |
 | Exact-disk mirror retry | `263f79d2c86a7ffd43db69e2f2db6a6cd7400ec542d5f875dc1cf434b8adf4b7` |
 
-**Taken — session six, separate a removed unstarted ublk slot from a failed carrier drain.**
-After Linux allocates a fresh slot, a queue-open error before START still
-poisons a mounted owner's later clean export even if Linux successfully
-removes that slot. Extend the existing queue-shape refusal rule: the caller
-must get the startup error, but a proven unstarted, removed slot is not a
-failed close. Keep START attempts, uncertain removal, retained-disk takeover,
-and actual drain failures fail-closed. Exercise the ordinary named retry,
-clean export and cold reopen on Linux.
+### A removed unstarted ublk slot does not fail Pool export
+
+Installed `247f58b4f` reported a failed carrier drain at export even after
+Linux removed the slot and a valid retry synced and detached. `be83d6de0`
+reports the startup error to the attach caller without marking the Pool
+close failed. This requires a fresh slot, no START submission, and confirmed
+removal. Attempted START, uncertain cleanup, retained-disk takeover, and
+actual drain failures do not use this exception. `PoolUblkRecovery.v` checks
+the classification; the Linux command outcomes are premises of the model.
+
+The default Nix install from `4d9bf2d65` returned the injected `EIO` on
+Linux `7.0.0-44-generic` in KVM. No disk started or remained from the
+failed attach. A valid retry read the old synced pages, synced replacements,
+detached, and exported the mounted Pool. Standalone reopen verified both
+replacement pages. The same build recovered interrupted standalone startup
+before slot allocation and after START. An injected sibling final flush
+failure still reached both callers and left the Pool `ACTIVE`; a fresh
+guest recovered both volumes exactly. No durability or performance rule changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Landed CLI | `1f2d5d1b488fa1ce141aaef5fcec4cb959d75c6c1e83081ba8d361268249374e` |
+| Baseline refusal console | `45bc54365fc1df88a358ef60915bdae36694d51ae42d735123a7854c27140c0b` |
+| Queue failure and exact reopen console | `71e76e6b72a49e3435167425e8d182df134f94fc74c91a6f7ec83c9b6313ff0b` |
+| Interrupted startup console | `76e9953ec56b73708df86b452753a2a24bea00ff58008bc348dfb67c75712534` |
+| Sibling drain failure console | `b8935bbc50f396264794b834bd474d8d493fe42a7e503820e8892f25a0a78d2c` |
+| Sibling cold recovery console | `47a8b4a3f1b34753a984e4427349ea27205d76587a26112b90e762299c960c07` |
 
 ### Refusing a kernel queue mismatch no longer blocks mounted Pool export
 
