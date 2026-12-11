@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Inject read-only media EIO into an ordinary named ublk erasure stripe."""
+"""Check ordinary named ublk reads around damaged or unreadable EC shards."""
 
 import argparse
 import errno
@@ -11,22 +11,65 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import struct
 import subprocess as sp
 import tempfile
 import time
 
 
 PAYLOAD = hashlib.shake_256(b"named ublk erasure media read").digest(64 << 10)
+SHARD_BYTES = len(PAYLOAD) // 2
+HEADER_BYTES, FOOTER_BYTES, TRAILER_BYTES = 96, 16, 112
 
 
-def run(cli, row, expect_refusal):
+def shard_trailer(images, shard):
+    found = []
+    for image in images:
+        with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            at = media.find(shard)
+            if at == -1:
+                continue
+            assert at >= HEADER_BYTES and media.find(shard, at + 1) == -1, (image, at)
+            header = media[at - HEADER_BYTES:at]
+            assert header[:8] == b'VLOSREC1'
+            assert struct.unpack_from('<HHH', header, 8) == (3, 1, HEADER_BYTES)
+            assert struct.unpack_from('<Q', header, 24)[0] == len(shard)
+            footer = at + len(shard)
+            assert media[footer:footer + 8] == b'VLOSEND2'
+            trailer = footer + FOOTER_BYTES
+            encoded = media[trailer:trailer + TRAILER_BYTES]
+            assert len(encoded) == TRAILER_BYTES and encoded[:8] == b'VLOSINT4'
+            found.append((image, trailer, encoded))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def replace_trailer(record, before, after):
+    image, at, encoded = record
+    with image.open('r+b', buffering=0) as backing:
+        fd = backing.fileno()
+        assert os.pread(fd, len(encoded), at) == before
+        assert os.pwrite(fd, after, at) == len(encoded)
+        os.fsync(fd)
+
+
+def media_digests(images):
+    digests = []
+    for image in images:
+        with image.open('rb') as backing:
+            digests.append(hashlib.file_digest(backing, 'sha256').hexdigest())
+    return digests
+
+
+def run(cli, row, expect_refusal, unwritten_trailer):
     assert os.geteuid() == 0 and Path("/dev/ublk-control").is_char_device()
     assert not list(Path("/sys/class/block").glob("ublkb*")), "guest must be isolated"
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="63" * 32)
     env.pop("LD_PRELOAD", None)
     fault = row / "fault.so"
-    sp.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC",
-            "-o", fault, Path(__file__).with_name("fault.c"), "-ldl"], check=True, timeout=30)
+    if not unwritten_trailer:
+        sp.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-shared", "-fPIC",
+                "-o", fault, Path(__file__).with_name("fault.c"), "-ldl"], check=True, timeout=30)
     config, hits = row / "ranges", row / "hits"
     fault_env = dict(env, LD_PRELOAD=str(fault), TIDEFS_TEST_FAULT_RANGES=str(config),
                      TIDEFS_TEST_FAULT_HITS=str(hits))
@@ -131,6 +174,39 @@ def run(cli, row, expect_refusal):
         finally:
             os.close(fd)
         stop(device)
+        if unwritten_trailer:
+            ok('volume', 'set', target, 'access.readonly=on', '--devices', *members)
+            first = shard_trailer(images, PAYLOAD[:SHARD_BYTES])
+            second = shard_trailer(images, PAYLOAD[SHARD_BYTES:])
+            assert first[0] != second[0]
+            pristine = media_digests(images)
+
+            def read_cold(phase, expected_errno=None):
+                before = media_digests(images)
+                dev = start(phase, env)
+                assert sp.check_output(['blockdev', '--getro', dev], timeout=10).strip() == b'1'
+                exact(dev, expected_errno=expected_errno)
+                stop(dev)
+                assert media_digests(images) == before, f'{phase} changed member bytes'
+
+            clear = b'\x00' * TRAILER_BYTES
+            read_cold('intact')
+            replace_trailer(first, first[2], clear)
+            read_cold('one-unwritten')
+            print('one unwritten trailer: exact bytes on cold read-only attach', flush=True)
+            replace_trailer(second, second[2], clear)
+            read_cold('two-unwritten', expected_errno=errno.EIO)
+            print('two unwritten trailers: EIO without copying data', flush=True)
+            replace_trailer(second, clear, second[2])
+            malformed = b'\x01' + clear[1:]
+            replace_trailer(first, clear, malformed)
+            read_cold('one-malformed', expected_errno=errno.EIO)
+            print('nonzero malformed trailer: EIO without copying data', flush=True)
+            replace_trailer(first, malformed, first[2])
+            assert media_digests(images) == pristine
+            read_cold('restored')
+            print('exact bytes after restoring both trailers; no read-side media changes', flush=True)
+            return
         first = witness(PAYLOAD[2333:2397])
         second = witness(PAYLOAD[32768 + 2333:32768 + 2397])
         assert first.split()[0] != second.split()[0], (first, second)
@@ -171,7 +247,9 @@ def run(cli, row, expect_refusal):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
-    parser.add_argument("--expect-refusal", action="store_true", help="negative control only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--expect-refusal", action="store_true", help="negative control for read EIO")
+    mode.add_argument("--unwritten-trailer", action="store_true", help="check cold reads with incomplete shard records")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="named-ec-media-read-") as temp:
-        run(args.cli.resolve(strict=True), Path(temp), args.expect_refusal)
+        run(args.cli.resolve(strict=True), Path(temp), args.expect_refusal, args.unwritten_trailer)

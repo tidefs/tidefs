@@ -18,3 +18,14 @@ After removing the fault, verify the live read and a clean reopen. This is
 injected read failure, not a physical power cut or a repair test. The negative
 control flag `--expect-refusal` requires one unreadable shard to surface as
 `EINVAL` on the prior package.
+
+To check incomplete shard records on cold read-only attach, add
+`--unwritten-trailer`. The fixture locates both systematic shard records
+in its disposable images by their full payload and frame markers. It
+zeros only the integrity trailers, between attachments. One unwritten
+trailer must allow an exact read. Two unwritten trailers or one nonzero
+malformed trailer must return `EIO` without changing the caller buffer.
+It hashes all three images before and after each read-only attach and
+checks that restoring the original trailers restores the intact images
+and exact reads. This is a persisted-image test, not a power-cut test or
+a repair qualification.

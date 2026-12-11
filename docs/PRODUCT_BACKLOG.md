@@ -11461,9 +11461,18 @@ Control and landed log SHA-256, respectively:
 `058738b8394954c0fd94a6425be66771bae92167b0f0c54806d176554283c7de`,
 `911a6ffe8c375def3ea5b3e5d06b8b5c677c36feb677b0bcb7339eff9764a1f9`.
 
-**Taken — snajpagent, check unwritten EC shard trailers through ordinary named ublk.**
-Verify exact read-only recovery with one affected shard and bounded refusal
-with two on the installed Linux carrier. Do not change repair or refill.
+**Named ublk reads around one unwritten EC shard trailer.**
+On Linux `7.0.0-44-generic`, a release build from `tidefs/tidefs@b16c27aaa`
+read all 64 KiB of a `2+1` volume after a cold read-only attach with one
+unwritten trailer. Two unwritten trailers or one nonzero malformed
+trailer returned `EIO` without changing the caller buffer. All three raw
+member images were byte-identical across each read-only attachment.
+Restoring only the trailers restored exact reads. The existing injected
+media `EIO` control also passed. Run the new case with `--unwritten-trailer`
+in the [named EC gate](../validation/named-ec-media-read/README.md).
+This persisted-image test does not qualify repair, refill, or power cuts.
+CLI SHA-256: `b1e730d3e32385d63e1909512230dbf27b3ffd6261f2a8857197d981f3889125`.
+Log SHA-256: `55b6028ed9f19a1f8da9d3d6c95de068dd7d665b6002ba56aa099051b53ec44d`.
 
 **Ordinary EC reads recover around an unwritten integrity trailer.**
 On Linux, ordinary reads recovered the exact payload from the other two
