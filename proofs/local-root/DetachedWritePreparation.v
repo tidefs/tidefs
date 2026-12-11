@@ -889,3 +889,22 @@ Proof.
   - apply Nat.ltb_ge in Prefix.
     now rewrite (proj2 (Nat.leb_le _ _) Prefix).
 Qed.
+
+(* Both patches use one authenticated old chunk. In the gap between them
+   the old byte remains visible; applying either patch does not change it. *)
+Theorem aligned_growth_separated_patches_keep_old_gap
+    eof i first len second len2 old captured left right verified live_birth :
+  first + len <= i < second -> i < eof ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte
+    (partial_chunk_byte (mixed_growth_base eof captured) left first len)
+    right second len2 i = old i.
+Proof.
+  intros [Past Before] Old Live Exact.
+  unfold partial_chunk_byte.
+  rewrite (proj2 (Nat.leb_gt _ _) Before),
+    (proj2 (Nat.ltb_ge _ _) Past), andb_false_r.
+  unfold mixed_growth_base. rewrite (proj2 (Nat.ltb_lt _ _) Old).
+  apply andb_true_iff in Live as [Read Birth]. now apply Exact.
+Qed.
