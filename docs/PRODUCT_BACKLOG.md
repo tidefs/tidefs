@@ -3030,9 +3030,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — aligned one-chunk cold reads on attached FUSE (snajpagent):**
-admit one direct-read chunk below the old size floor when the verified
-manifest confirms its geometry. A short crossing request still waits.
+**Aligned one-chunk cold reads on attached FUSE:** one aligned 128 KiB direct
+read can use the leased path when the authenticated manifest confirms that
+geometry. Linux passed both stall orders; `6619f1497` and a crossing request
+waited. Rewrite invalidation and exact reopen checks passed.
 
 **All-hole cold reads on attached FUSE:** a bounded window with no data rows
 returns zeros from an authenticated manifest without taking the Pool owner.
