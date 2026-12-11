@@ -473,6 +473,22 @@ Proof.
     + apply Nat.ltb_ge in S. now rewrite (proj2 (Nat.leb_le start offset) S).
 Qed.
 
+(* When the patch starts in the next chunk, the old tail still changes
+   length. It has no patch bytes and must be replaced, not inherited. *)
+Theorem next_chunk_growth_tail_matches_guarded
+    chunk_start eof boundary start next offset prior captured patch :
+  chunk_start <= offset < boundary -> eof <= boundary -> boundary <= start ->
+  (forall i, chunk_start <= i < eof -> captured i = prior i) ->
+  overwrite_range_byte start next (fun i => if i <? eof then prior i else 0) patch offset =
+    if offset <? eof then captured offset else 0.
+Proof.
+  intros [L R] E S H.
+  assert (A : (start <=? offset) = false) by (apply Nat.leb_gt; lia).
+  unfold overwrite_range_byte. rewrite A. simpl andb.
+  destruct (offset <? eof) eqn:F; [|reflexivity].
+  apply Nat.ltb_lt in F. symmetry. apply H. lia.
+Qed.
+
 Theorem captured_tail_overwrite_through_eof_matches_guarded
     chunk_start start eof next offset prior captured patch :
   chunk_start <= offset < next -> start < eof ->

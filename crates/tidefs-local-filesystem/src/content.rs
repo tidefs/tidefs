@@ -3077,13 +3077,12 @@ impl PreparedFileChunks {
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
-        let index = start / grain as u64;
+        let write_index = start / grain as u64;
         let start = (start % grain as u64) as usize;
         let (proof, mut bytes) = match tail {
             CapturedChunkPredecessor::Replaced { .. } => return Ok(None),
             CapturedChunkPredecessor::Hole { index, len: prefix_len } => {
-                let mut bytes = Vec::with_capacity(grain.min(start.saturating_add(suffix.len())));
-                bytes.resize(prefix_len, 0);
+                let bytes = vec![0; prefix_len];
                 (ChunkPredecessorProof { index, source: ChunkPredecessorSource::Hole }, bytes)
             }
             CapturedChunkPredecessor::Materialized { reference, birth, payload } => {
@@ -3091,14 +3090,23 @@ impl PreparedFileChunks {
                 (ChunkPredecessorProof { index: reference.chunk_index, source: ChunkPredecessorSource::Materialized(reference, birth) }, bytes)
             }
         };
-        if proof.index != index {
+        let index = proof.index;
+        let (fill, next) = suffix.split_at(suffix.len().min(grain - start));
+        let mut next_prefix = None;
+        if write_index == index {
+            // Keep only the bytes preceding the write, or zero-fill to its start.
+            bytes.resize(start, 0);
+            bytes.extend_from_slice(fill);
+        } else if index.checked_add(1) == Some(write_index) {
+            // The old tail changes length even though the patch never touches it.
+            bytes.resize(grain, 0);
+            let mut prefix = Vec::with_capacity(start + fill.len());
+            prefix.resize(start, 0);
+            prefix.extend_from_slice(fill);
+            next_prefix = Some(prefix);
+        } else {
             return Ok(None);
         }
-        // Keep only the bytes preceding the write, or zero-fill to its start.
-        bytes.resize(start, 0);
-        let room = grain - start;
-        let (fill, next) = suffix.split_at(suffix.len().min(room));
-        bytes.extend_from_slice(fill);
         let sparse = matches!(proof.source, ChunkPredecessorSource::Hole);
         let mut prepared = Self {
             batch: Vec::new(),
@@ -3108,6 +3116,7 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let chunks = std::iter::once((bytes.as_slice(), sparse))
+            .chain(next_prefix.as_deref().map(|chunk| (chunk, true)))
             .chain(next.chunks(grain).map(|chunk| (chunk, true)));
         for (relative, (chunk, sparse)) in chunks.enumerate() {
             let index = index + relative as u64;
@@ -3942,13 +3951,15 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
-// Only one extent starting inside the old short tail and ending at the
-// new EOF qualifies. The preserved prefix and write span at most three chunks.
+// One extent must end at the new EOF. It may start inside the old short tail
+// or the following chunk; prepare at most three chunks including the old tail.
 pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
     let index = eof / grain;
-    (eof % grain != 0 && next > eof && start % grain != 0 && start / grain == index
-        && len != 0 && len as u64 <= 3 * grain - start % grain
+    let tail_start = index * grain;
+    let offset = start.checked_sub(tail_start)?;
+    (eof % grain != 0 && next > eof && offset != 0 && offset < 2 * grain
+        && len != 0 && next - tail_start <= 3 * grain
         && start.checked_add(len as u64) == Some(next)).then_some(index)
 }
 
@@ -4007,9 +4018,13 @@ pub(crate) fn write_mounted_content_with_patch_batch(
         } else {
             let size = request.new_record.size;
             let grain_bytes = u64::from(grain);
+            let tail_growth = match request.patches {
+                [patch] => short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()),
+                _ => None,
+            };
             let mut covered_end = 0;
             let replaced = request.patches.iter().flat_map(|patch| {
-                let first = patch.offset / grain_bytes;
+                let first = tail_growth.unwrap_or(patch.offset / grain_bytes);
                 let end = patch.offset.saturating_add(patch.bytes.len() as u64).div_ceil(grain_bytes);
                 let range = first.max(covered_end)..end;
                 covered_end = end;
@@ -4032,7 +4047,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                             && right.index == first.index + 1
                             && matches_live(first) && matches_live(right)
                     } else {
-                        short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                        tail_growth
                             .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
                             == Some(first.index) && matches_live(first)
                     }
