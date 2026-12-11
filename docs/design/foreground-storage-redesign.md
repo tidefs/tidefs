@@ -565,6 +565,29 @@ that verifies exact bytes, reuse, and bounded tail latency on both lanes.
 This orders reuse after terminal read completion; it cannot bound recovery
 from media that never completes I/O.
 
+The named ublk carrier reproduced the capacity cost. A reader held a
+leaf while a sibling rewrote a fixed range until the 16 MiB member
+returned `ENOSPC`. The idle checkpoint installed after the reader
+released, before the writer retried. A serial seal advanced the raw
+selector during the hold, but did not install a reusable inventory.
+Measure actual inventory installation, not selector generation alone.
+
+Put the turn at the standalone read admission boundary, including
+re-entry from a detached stage. Refusing a raw pin alone is insufficient:
+the current adapter can then issue a guarded read. Let terminal replies
+through, but park requests that would start another media read; use the
+existing queue depth to bound parked requests. During a drain, leave
+flushes of already accepted writes runnable. A fresh writer without
+credit can wait outside the owner for the reserved attempt and retry
+admission once. Preserve `ENOSPC` if that attempt cannot fund the write.
+Keep this independent of mounted and clustered admission.
+
+[LeasedRawRead.v](../../proofs/local-root/LeasedRawRead.v) checks that a
+reserved turn cannot refill a pin slot, and cannot install or reopen
+before the active pins drain. The model requires every media admission
+to honor the gate and every admitted read to complete; it does not prove
+that the scheduler wakes the checkpoint or that a viable window exists.
+
 **Is this good enough?** This can preserve sibling progress without a
 memory cache or extra worker on a small host. It still pays for each map
 frame and can add an owner handoff on a populated read. Measure both the

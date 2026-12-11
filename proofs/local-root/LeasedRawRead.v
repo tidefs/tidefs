@@ -626,3 +626,31 @@ Proof.
   split; [reflexivity|].
   split; [apply drop_of_two|apply release_of_one_does_not_allow_reuse].
 Qed.
+
+(* Proposed standalone admission, not the current runtime: the same gate
+   covers a new detached read and a guarded read or continuation issuing
+   more media I/O. A closed turn does not cancel already admitted I/O. *)
+Inductive checkpoint_turn := OpenTurn | DrainTurn.
+
+Inductive turn_step : (checkpoint_turn * (nat * pin_state)) ->
+                      (checkpoint_turn * (nat * pin_state)) -> Prop :=
+| turn_open_step before after : pin_step before after ->
+    turn_step (OpenTurn, before) (OpenTurn, after)
+| reserve_turn g pins : turn_step (OpenTurn, (g, pins)) (DrainTurn, (g, pins))
+| turn_drop_shared g : turn_step (DrainTurn, (g, Two)) (DrainTurn, (g, One))
+| turn_drop_last g : turn_step (DrainTurn, (g, One)) (DrainTurn, (g, Free))
+| turn_drop_exclusive g : turn_step (DrainTurn, (g, Exclusive)) (DrainTurn, (g, Free))
+| turn_checkpoint g : turn_step (DrainTurn, (g, Free)) (OpenTurn, (S g, Free))
+| turn_refuse g : turn_step (DrainTurn, (g, Free)) (OpenTurn, (g, Free)).
+
+Definition drain_remaining (pins : pin_state) : nat :=
+  match pins with Free => 0 | One | Exclusive => 1 | Two => 2 end.
+
+Theorem no_pin_turnover_during_reserved_turn g pins next :
+  turn_step (DrainTurn, (g, pins)) next ->
+  if fst next is DrainTurn then
+    fst (snd next) = g /\ drain_remaining (snd (snd next)) < drain_remaining pins
+  else pins = Free /\ snd (snd next) = Free.
+Proof. intro H. inversion H; subst; simpl; auto with arith. Qed.
+
+Print Assumptions no_pin_turnover_during_reserved_turn.

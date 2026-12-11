@@ -51,6 +51,50 @@ def actor(label, path, length, offset, write):
         os.close(fd)
 
 
+def churn_payload(row):
+    return hashlib.shake_256(f"standalone overwrite {row}".encode()).digest(ALLOCATION)
+
+
+def churn_until_refused(path):
+    fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        print("open", flush=True)
+        assert sys.stdin.buffer.read(1) == b"g"
+        print("issuing", flush=True)
+        with mmap.mmap(-1, ALLOCATION) as buf:
+            for row in range(512):
+                buf[:] = churn_payload(row)
+                try:
+                    assert os.pwritev(fd, [buf], 0) == ALLOCATION
+                except OSError as error:
+                    assert error.errno == errno.ENOSPC, (row, error)
+                    print(row, flush=True)
+                    return
+                os.fsync(fd)
+        raise AssertionError("spent the bounded write count without reaching ENOSPC")
+    finally:
+        os.close(fd)
+
+
+def raw_selector(image):
+    with image.open('rb', buffering=0) as backing:
+        fd = backing.fileno()
+        first, second = (os.pread(fd, 88, offset) for offset in (274432, 278528))
+        if len(first) != 88 or first != second or not first.startswith(b'TFRAWSEL'):
+            return None
+        generation = int.from_bytes(first[8:16], 'little')
+        if generation == 1:
+            return generation, False
+        tip = int.from_bytes(first[16:24], 'little')
+        if not generation or not 0 < tip <= os.fstat(fd).st_size - 144:
+            return None
+        descriptor = os.pread(fd, 144, tip)
+        if (len(descriptor) != 144 or descriptor[:8] != b'TFRAWDES'
+                or descriptor[8:16] != first[8:16] or descriptor[-32:] != first[24:56]):
+            return None
+        return generation, any(descriptor[72:80])
+
+
 def direct_write(path, data):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
@@ -188,7 +232,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -201,7 +245,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
     image = row / "member"
     with image.open("xb") as f:
-        f.truncate(256 << 20)
+        f.truncate((16 if exhaust_while_pinned else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling")
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
@@ -329,8 +373,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             held_read = 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
         first = start_actor("primary", devices["primary"], primary_blocks, offset)
-        second = start_actor("sibling", devices["sibling"], 1,
-                             ALLOCATION if write_sibling else OFFSET, write_sibling)
+        if exhaust_while_pinned:
+            second = sp.Popen([sys.executable, __file__, 'churn', devices['sibling']],
+                              env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
+            assert select([second.stdout], [], [], 5)[0]
+            assert second.stdout.readline() == b"open\n"
+        else:
+            second = start_actor("sibling", devices["sibling"], 1,
+                                 ALLOCATION if write_sibling else OFFSET, write_sibling)
         verified = b"synced\n" if write_sibling else b"verified\n"
         operation = 'synced write' if write_sibling else 'read'
         arm.touch(exist_ok=False)
@@ -342,10 +392,43 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         while time.monotonic() < deadline and not held.exists() and first.poll() is None:
             time.sleep(.01)
         assert held.exists() and first.poll() is None, "no held standalone member read"
+        if exhaust_while_pinned:
+            before = raw_selector(image)
+            assert before is not None, 'fixture needs matching inventory selectors at the hold'
         second.stdin.write(b"g")
         second.stdin.flush()
         assert select([second.stdout], [], [], 5)[0]
         assert second.stdout.readline() == b"issuing\n"
+        if exhaust_while_pinned:
+            assert select([second.stdout], [], [], 10)[0], "no append refusal during held leaf"
+            completed = int(second.stdout.readline())
+            assert completed > 0 and second.wait(timeout=2) == 0
+            assert held.exists() and first.poll() is None
+            during = raw_selector(image)
+            # A serial seal can advance the selector without reusing a byte.
+            assert during is not None and (not during[1] or during == before), (before, during, completed)
+            direct_check(devices['sibling'], churn_payload(completed - 1))
+            print(f'{completed} synced overwrites, then ENOSPC with the leaf still pinned', flush=True)
+            os.write(gate, b"g")
+            assert select([first.stdout], [], [], 15)[0]
+            assert first.stdout.readline() == b"verified\n" and first.wait(timeout=5) == 0
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                now = raw_selector(image)
+                if now is not None and now[1] and now[0] > during[0]:
+                    break
+                time.sleep(.025)
+            else:
+                raise AssertionError('idle checkpoint did not advance after releasing the read')
+            print('matching inventory selectors advanced before retry', flush=True)
+            direct_write(devices['sibling'], churn_payload(completed))
+            stop(devices)
+            devices = attach(env, "reopen")
+            direct_check(devices['primary'], payload('primary'))
+            direct_check(devices['sibling'], churn_payload(completed))
+            stop(devices)
+            print('retried overwrite synced and both volumes reopened exactly', flush=True)
+            return
         overlap = bool(select([second.stdout], [], [], 1.5)[0])
         if overlap:
             assert second.stdout.readline() == verified
@@ -385,10 +468,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             os.write(gate, b"g")
         except OSError:
             pass
-        for process in (first, second, sibling, owner):
+        for process in (first, second, owner, sibling):
             if process is not None and process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
+                process.terminate()
+                try:
+                    process.wait(timeout=12)
+                except sp.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
         os.close(gate)
         if member is not None:
             sp.run(["losetup", "--detach", member], check=True, timeout=10)
@@ -397,6 +484,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "actor":
         actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1")
+    elif len(sys.argv) == 3 and sys.argv[1] == "churn":
+        churn_until_refused(sys.argv[2])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
@@ -419,7 +508,12 @@ if __name__ == "__main__":
                             help="read a sparse range that requires the map but no leaf")
         parser.add_argument("--write-sibling", action="store_true",
                             help="append and fsync a 4 KiB block on the sibling during the hold")
+        parser.add_argument("--exhaust-while-pinned", action="store_true",
+                            help="spend remaining 16 MiB member append credit on synced sibling overwrites")
         args = parser.parse_args()
+        if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
+                or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
+            parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
         if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
@@ -429,4 +523,5 @@ if __name__ == "__main__":
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
-            args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling)
+            args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
+            args.exhaust_while_pinned)

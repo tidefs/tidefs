@@ -104,6 +104,26 @@ or parity result.
 | Timing and paired holds | `149c32a4aee3fae96208132c04ee9a88d232badf3b7d99427c966bdb612aa710` |
 | Integrated carrier log | `ee1992ce2f8e806fcdca0d5e45319c2167f3703f76abefc238bef4ce74a0ea28` |
 
+To spend append credit with a read pinned, use `--hold-volume-leaf
+--primary-blocks 8 --exhaust-while-pinned`. On Linux `7.0.0-44-generic`,
+the test synced 222 successive 64 KiB overwrites on a 16 MiB member,
+then got `ENOSPC` from the next direct write. The sibling still returned
+its last acknowledged bytes. The paired raw selectors may advance for a
+serial seal; the test also checks the selected descriptor to distinguish
+that seal from inventory installation. After release, the idle worker
+must install an inventory before the retry. Both volumes must reopen
+with exact bytes after the retried write syncs.
+
+This reproduced once on `tidefs/tidefs@13f200d4b` and three times on
+`tidefs/tidefs@392e69ba2`. The latter also passed the ordinary roomy
+member test: a sibling append synced before the held read was released.
+These are capacity and progress checks, not throughput results.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `tidefs/tidefs@392e69ba2` CLI | `8ae0d25b31808096d88f4d33fd78f627bdd6442528ff1a12bde02e1e619b4fbe` |
+| Linux carrier log | `3bcecbd6aac213ed7d8ec1f5a06d5e4a3d4d3217ce60a4e67417c190bf55126d` |
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read
