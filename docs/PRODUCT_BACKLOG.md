@@ -27467,6 +27467,13 @@ admission, on-disk format, or performance change. Tested source
 console archive SHA-256
 `e7e5622e00e6536690ad5142d102a9513cc8b229f8fe6ea14fcf8b544ebb9814`.
 
+**Taken — live-packs delivery agent, cold canonical ublk redo body loss.**
+Check that a sealed root with matching headers and neither body intact
+refuses cold attachment rather than returning an older root. Exercise a
+synced acknowledged ublk write and a separate guest boot. Keep recovery
+from an incomplete backup-first publication and ordinary/native carriers
+unchanged.
+
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
 killed the guest after all 24 KiB of staged arena data was synced but before
