@@ -362,7 +362,7 @@ impl PackDirectory {
         &self,
         remote: &crate::S3Mirror,
         places: &[PackedFrame],
-        stop: &std::sync::atomic::AtomicBool,
+        check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<u64, Error> {
         let first = places.first().ok_or(Error::InvalidPack)?;
         let (f, count) = self.checked(first.id, &first.pin)?;
@@ -384,7 +384,7 @@ impl PackDirectory {
                 &expected[(i + 1) * FRAME_BYTES..(i + 2) * FRAME_BYTES],
             )?;
         }
-        remote.mirror(first.id, &expected, stop)?;
+        remote.mirror(first.id, &expected, check)?;
         Ok(len as u64)
     }
     fn open_pinned(&self, id: PackId, pin: &PackPin) -> Result<(File, u64), Error> {

@@ -102,9 +102,9 @@ impl PackReceipt {
         &self,
         dir: &PackDirectory,
         remote: &crate::S3Mirror,
-        stop: &std::sync::atomic::AtomicBool,
+        check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<u64, Error> {
-        dir.mirror(remote, &self.places, stop)
+        dir.mirror(remote, &self.places, check)
     }
 }
 impl PackBatch {

@@ -45,12 +45,18 @@ fn atom(s: &str) -> bool {
 }
 const STOP_POLL: Duration = Duration::from_millis(25);
 
-fn running(stop: Option<&AtomicBool>) -> Result<(), Error> {
-    let stopped = stop.is_some_and(|s| s.load(Ordering::Acquire));
+pub(crate) fn mirror_running(stop: &AtomicBool) -> Result<(), Error> {
+    let stopped = stop.load(Ordering::Acquire);
     if !include!("mirror_continue.in") {
         return Err(Error::WriterFenced);
     }
     Ok(())
+}
+
+type TransferCheck<'a> = &'a dyn Fn() -> Result<(), Error>;
+
+fn running(check: Option<TransferCheck<'_>>) -> Result<(), Error> {
+    check.map_or(Ok(()), |check| check())
 }
 
 // Only the copy worker needs a cancellable pipe. Foreground range GETs
@@ -58,14 +64,14 @@ fn running(stop: Option<&AtomicBool>) -> Result<(), Error> {
 fn pipe_io<F: AsFd, T>(
     pipe: &F,
     events: PollFlags,
-    stop: Option<&AtomicBool>,
+    check: Option<TransferCheck<'_>>,
     mut op: impl FnMut(&F) -> io::Result<T>,
 ) -> Result<T, Error> {
     loop {
-        running(stop)?;
+        running(check)?;
         match op(pipe) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if stop.is_some() && e.kind() == io::ErrorKind::WouldBlock => {
+            Err(e) if check.is_some() && e.kind() == io::ErrorKind::WouldBlock => {
                 let mut fds = [PollFd::new(pipe, events)];
                 let timeout = Timespec { tv_sec: 0, tv_nsec: STOP_POLL.subsec_nanos().into() };
                 match poll(&mut fds, Some(&timeout)) {
@@ -79,8 +85,8 @@ fn pipe_io<F: AsFd, T>(
     }
 }
 
-fn nonblocking(pipe: &impl AsFd, stop: Option<&AtomicBool>) -> io::Result<()> {
-    if stop.is_some() {
+fn nonblocking(pipe: &impl AsFd, check: Option<TransferCheck<'_>>) -> io::Result<()> {
+    if check.is_some() {
         fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?;
     }
     Ok(())
@@ -223,14 +229,14 @@ impl S3Mirror {
         mut cmd: Command,
         limit: usize,
         payload: Option<&[u8]>,
-        stop: Option<&AtomicBool>,
+        check: Option<TransferCheck<'_>>,
     ) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
-        running(stop)?;
+        running(check)?;
         let mut child = cmd
             .stdin(if payload.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .spawn()?;
-        let result = Self::exchange(&mut child, limit, payload, stop);
+        let result = Self::exchange(&mut child, limit, payload, check);
         if result.is_err() {
             // This thread owns the precise child until wait reaps it. Never
             // signal by a saved PID, or try to undo an uncertain remote PUT.
@@ -244,15 +250,15 @@ impl S3Mirror {
         child: &mut Child,
         limit: usize,
         payload: Option<&[u8]>,
-        stop: Option<&AtomicBool>,
+        check: Option<TransferCheck<'_>>,
     ) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
         if let Some(mut bytes) = payload {
             // curl --data-binary @- consumes stdin through EOF before it
             // submits a request or writes its response. Drop the pipe here.
             let input = child.stdin.take().expect("piped upload input");
-            nonblocking(&input, stop)?;
+            nonblocking(&input, check)?;
             while !bytes.is_empty() {
-                match pipe_io(&input, PollFlags::OUT, stop, |pipe| {
+                match pipe_io(&input, PollFlags::OUT, check, |pipe| {
                     rustix::io::write(pipe.as_fd(), bytes).map_err(Into::into)
                 }) {
                     Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
@@ -265,12 +271,12 @@ impl S3Mirror {
             }
         }
         let output = child.stdout.take().expect("piped curl output");
-        nonblocking(&output, stop)?;
+        nonblocking(&output, check)?;
         let mut data = Vec::new();
         let mut buf = [0u8; 8192];
         loop {
             let cap = buf.len().min(limit + 4 - data.len());
-            let n = pipe_io(&output, PollFlags::IN, stop, |pipe| {
+            let n = pipe_io(&output, PollFlags::IN, check, |pipe| {
                 rustix::io::read(pipe.as_fd(), &mut buf[..cap]).map_err(Into::into)
             })?;
             if n == 0 {
@@ -281,11 +287,11 @@ impl S3Mirror {
                 return Err(bad("oversized or unreadable S3 response"));
             }
         }
-        let exit = if stop.is_none() {
+        let exit = if check.is_none() {
             child.wait()?
         } else {
             loop {
-                running(stop)?;
+                running(check)?;
                 if let Some(exit) = child.try_wait()? {
                     break exit;
                 }
@@ -302,7 +308,7 @@ impl S3Mirror {
             .unwrap_or(0);
         Ok((exit, status, data))
     }
-    fn full_get(&self, id: PackId, limit: usize, stop: &AtomicBool) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
+    fn full_get(&self, id: PackId, limit: usize, check: TransferCheck<'_>) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
         let mut get = self.command(id)?;
         get.args([
             "--header",
@@ -310,9 +316,9 @@ impl S3Mirror {
             "--max-filesize",
             &limit.to_string(),
         ]);
-        Self::response(get, limit, None, Some(stop))
+        Self::response(get, limit, None, Some(check))
     }
-    pub(crate) fn mirror(&self, id: PackId, expected: &[u8], stop: &AtomicBool) -> Result<(), Error> {
+    pub(crate) fn mirror(&self, id: PackId, expected: &[u8], check: TransferCheck<'_>) -> Result<(), Error> {
         // Sign and send the same verified bytes. A second read from even
         // the pinned inode could differ from what the worker checked.
         let mut put = self.command(id)?;
@@ -332,17 +338,14 @@ impl S3Mirror {
             "--data-binary",
             "@-",
         ]);
-        let (_, code, _) = Self::response(put, 1024, Some(expected), Some(stop))?;
+        let (_, code, _) = Self::response(put, 1024, Some(expected), Some(check))?;
         if !matches!(code, 0 | 200 | 412 | 500..=599) {
             return Err(bad("S3 conditional PUT was refused"));
         }
         // Also resolve an ambiguous PUT or a collision by a fresh GET. No HEAD,
         // ETag or upload response alone is evidence of verified bytes.
-        let (exit, code, got) = self.full_get(id, expected.len(), stop)?;
-        let stopped = stop.load(Ordering::Acquire);
-        if !include!("mirror_continue.in") {
-            return Err(Error::WriterFenced);
-        }
+        let (exit, code, got) = self.full_get(id, expected.len(), check)?;
+        check()?;
         let ok = exit.success();
         if !include!("mirror_get.in") {
             return Err(bad("S3 object readback did not match the sealed pack"));

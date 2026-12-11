@@ -120,3 +120,17 @@ Theorem stale_initial_clears_work first cursor pending stopped failed :
   (remaining_initial cursor (settle false stopped failed),
    settle_starts first pending (settle false stopped failed)) = (None, []).
 Proof. reflexivity. Qed.
+
+(* The cancellable transport can continue only while it has not observed
+   stop or loss of the exact installed cut. Abandonment does not recall a
+   conditional PUT that may already have reached the service. *)
+Definition transport_allowed current stopped := current && negb stopped.
+Theorem superseded_transport_cannot_continue stopped :
+  transport_allowed false stopped = false.
+Proof. reflexivity. Qed.
+Theorem transport_requires_current_and_running current stopped :
+  transport_allowed current stopped = true -> current = true /\ stopped = false.
+Proof. unfold transport_allowed; rewrite andb_true_iff, negb_true_iff; auto. Qed.
+Definition may_have_put (sent : bool) (_ : bool) := sent.
+Theorem cancellation_does_not_recall_a_put stopped : may_have_put true stopped = true.
+Proof. reflexivity. Qed.

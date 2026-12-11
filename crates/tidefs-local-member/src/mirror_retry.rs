@@ -3,7 +3,11 @@
 //! No durable authority, remote listing or retained pins between attempts.
 use super::*;
 use crate::pool::PackMirrorCut;
-use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
+use std::{
+    collections::BTreeSet,
+    ops::Bound::{Excluded, Unbounded},
+    sync::TryLockError,
+};
 const FIRST: Duration = Duration::from_millis(250);
 const MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
@@ -84,20 +88,34 @@ impl CopyService {
             let next = if initial { copy.next_pack_start(first, receipt.frames()) } else { None };
             (receipt, next)
         };
-        // Only this attempt owns pins. A later publication cannot revoke an
-        // already-issued conditional PUT but prevents any more for its old cut.
+        // A conditional PUT may already have reached the service. Abandon
+        // only our child and receipt; never undo remote state. Do not wait on
+        // foreground publication while polling the pipe. Exact checks still
+        // run under the owner at admission and completion.
+        let check = || {
+            crate::pack_s3::mirror_running(&self.stop)?;
+            match shared.try_lock() {
+                Ok(o) if cut.installed(&o)?.is_none() => Err(Error::StalePackCopy),
+                Err(TryLockError::Poisoned(_)) => Err(Error::WriterFenced),
+                _ => Ok(()),
+            }
+        };
         let count = receipt.frames() as u64;
         let result = receipt.mirror(
-            &self.store, self.mirror.as_ref().ok_or(Error::InvalidPack)?, &self.stop,
+            &self.store, self.mirror.as_ref().ok_or(Error::InvalidPack)?, &check,
         );
         if self.stop.load(Ordering::Acquire) {
             return Err(Error::WriterFenced);
         }
         let o = shared.lock().map_err(|_| Error::WriterFenced)?;
         let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-        observed(&mut p, &result, !initial);
         let stopped = self.stop.load(Ordering::Acquire);
         let current = cut.installed(&o)?.is_some();
+        if current && !stopped {
+            observed(&mut p, &result, !initial);
+        } else if !initial && !stopped {
+            p.remote_retries = p.remote_retries.saturating_add(1);
+        }
         let failed = result.is_err();
         let decision = include!("mirror_settle.in");
         if initial {

@@ -469,7 +469,9 @@ impl CopyService {
                         return Ok(r);
                     }
                     drop(o);
-                    let result = receipt.mirror(&self.store, mirror, &self.stop);
+                    let result = receipt.mirror(&self.store, mirror, &|| {
+                        crate::pack_s3::mirror_running(&self.stop)
+                    });
                     if self.stop.load(Ordering::Acquire) {
                         return Err(Error::WriterFenced);
                     }
