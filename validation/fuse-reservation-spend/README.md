@@ -43,3 +43,9 @@ then 8 KiB to both, and repeats until both grants are spent. Every write must
 sync, including the first time its size changes. The final write is clipped
 to the remaining grant. Use `--compare-cli` to exercise a grant issued before
 the new writer was installed.
+
+Use `--child` instead of `--split` to put the second grant in a child
+filesystem. It is mounted by the same pool owner. The test checks each
+filesystem's `space.reserved` independently before spending and after
+read-only recovery. For example, `4096 --child --vary` must recover both
+8 MiB files, their zero remaining balances and the original 64 MiB sibling.

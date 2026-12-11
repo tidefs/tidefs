@@ -13021,6 +13021,15 @@ spend one synced file grant in each mounted filesystem on the same local
 Pool, then verify both files and both reservation balances after owner loss.
 This covers shared grant admission, not ordinary fill or volume placement.
 
+With 1 MiB writes, both files spent their full 8 MiB. With alternating 4 and
+8 KiB writes, the parent synced 933,888 bytes and the child 925,696 before
+`ENOSPC`. Read-only import after owner loss recovered exactly those bytes,
+their zero tails, the original 64 MiB sibling, and the respective 7,454,720
+and 7,462,912 bytes still reserved. Allowing a different dataset to hold the
+other reservation did not change either prefix on identical member copies.
+Use [`--child --vary`](../validation/fuse-reservation-spend/README.md) to
+check the repair; recovering the ledger alone does not make it spendable.
+
 **Competing file reservations on one member.** Two files in the same
 filesystem can each spend an 8 MiB reservation after a 64 MiB sibling is
 durable. The [mounted regression](../validation/fuse-reservation-spend/README.md)

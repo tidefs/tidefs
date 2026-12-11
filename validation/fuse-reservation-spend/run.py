@@ -34,7 +34,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def run(cli, scratch, step, compare_cli, split, vary):
+def run(cli, scratch, step, compare_cli, split, vary, child):
     case = Path(tempfile.mkdtemp(prefix='reservation-spend-', dir=scratch))
     print('fixture:', case, flush=True)
     member = case / 'member.img'
@@ -76,20 +76,40 @@ def run(cli, scratch, step, compare_cli, split, vary):
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mount)
         owner = None
 
-    def sync_dir():
-        fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+    def sync_dir(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
 
-    def reserved():
-        return json.loads(ctl('fs', 'get', pool, 'space.reserved', '--json'))['value']
+    child_mount = mount / 'child'
+    child_name = pool + '/child'
+
+    def check_balances(expected, read_only=False):
+        if child:
+            fs, flags = sp.check_output(['findmnt', '-rn', '-M', child_mount, '-o', 'FSTYPE,OPTIONS'],
+                                        timeout=5, text=True).split()
+            assert fs == 'fuse' and ('ro' if read_only else 'rw') in flags.split(','), (fs, flags)
+            datasets = [pool, child_name]
+        else:
+            datasets, expected = [pool], [sum(expected)]
+        actual = [json.loads(ctl('fs', 'get', ds, 'space.reserved', '--json'))['value'] for ds in datasets]
+        assert actual == expected, (datasets, actual, expected)
+        if child:
+            print('verified parent and child balances:', *actual, flush=True)
+
+    def detach():
+        # After SIGKILL, stat on either disconnected FUSE mount can fail.
+        targets = sp.check_output(['findmnt', '-rn', '-o', 'TARGET'], text=True, timeout=5).splitlines()
+        if str(mount) in targets:
+            sp.run(['umount', '--lazy', '--no-canonicalize', mount], check=True, timeout=10)
+
 
     sibling = mount / 'sibling'
     targets = [(mount / 'reserved', b'credit')]
-    if split:
-        targets.append((mount / 'peer', b'peer'))
+    if split or child:
+        targets.append(((child_mount if child else mount) / 'peer', b'peer'))
     grant = GRANT // len(targets)
 
     def spend():
@@ -98,8 +118,8 @@ def run(cli, scratch, step, compare_cli, split, vary):
         for target, _ in targets:
             info = target.stat()
             assert info.st_size == info.st_blocks * 512 == grant
-        assert reserved() == GRANT
         prefixes = [0] * len(targets)
+        check_balances([grant] * len(targets))
 
         def close_writer(fd):
             try:
@@ -141,9 +161,9 @@ def run(cli, scratch, step, compare_cli, split, vary):
             assert owner.wait(timeout=15) == -signal.SIGKILL
             owner = None
         synced = sum(prefixes)
-        sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
+        detach()
         start('recover', read_only=True)
-        assert reserved() == GRANT - synced
+        check_balances([grant - prefix for prefix in prefixes], read_only=True)
         for (target, tag), prefix in zip(targets, prefixes):
             assert target.stat().st_size == grant
             with target.open('rb') as f:
@@ -156,7 +176,7 @@ def run(cli, scratch, step, compare_cli, split, vary):
                 assert f.read(MIB) == contents(b'grow', i, MIB), ('sibling', i)
             assert not f.read(1)
         export()
-        if split:
+        if len(targets) > 1:
             print('verified file prefixes:', *prefixes, flush=True)
         print('cold readback verified:', synced, 'bytes synced;', GRANT - synced, 'still reserved', flush=True)
         return synced
@@ -168,15 +188,19 @@ def run(cli, scratch, step, compare_cli, split, vary):
             for i in range(64):
                 assert f.write(contents(b'grow', i, MIB)) == MIB
                 os.fsync(f.fileno())
-        sync_dir()
+        sync_dir(mount)
         export()
         start('grant')
-        assert sibling.stat().st_size == 64 * MIB and reserved() == 0
+        assert sibling.stat().st_size == 64 * MIB
+        if child:
+            ctl('fs', 'mk', child_name)
+        check_balances([0] * len(targets))
         for target, _ in targets:
             with target.open('xb') as f:
                 os.posix_fallocate(f.fileno(), 0, grant)
                 os.fsync(f.fileno())
-        sync_dir()
+        for path in {target.parent for target, _ in targets}:
+            sync_dir(path)
         export()
         if vary:
             print('alternating write sizes:', step, 2 * step, flush=True)
@@ -205,8 +229,7 @@ def run(cli, scratch, step, compare_cli, split, vary):
         if owner is not None and owner.poll() is None:
             owner.kill()
             owner.wait(timeout=15)
-        if os.path.ismount(mount):
-            sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
+        detach()
 
 
 if not __debug__:
@@ -216,7 +239,9 @@ parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
 parser.add_argument('step', type=int, choices=(PAGE, MIB))
 parser.add_argument('--compare-cli', type=Path, help='spend the same exported grant with both binaries')
-parser.add_argument('--split', action='store_true', help='alternate writes to two equal grants in the same filesystem')
+placement = parser.add_mutually_exclusive_group()
+placement.add_argument('--child', action='store_true', help='split the grant between the parent filesystem and a mounted child')
+placement.add_argument('--split', action='store_true', help='alternate writes to two equal grants in the same filesystem')
 parser.add_argument('--vary', action='store_true', help='alternate the write size on each file between step and twice step')
 args = parser.parse_args()
 cli = args.cli.resolve(strict=True)
@@ -226,4 +251,4 @@ if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
 compare_cli = args.compare_cli.resolve(strict=True) if args.compare_cli else None
 if compare_cli is not None and (not compare_cli.is_file() or not os.access(compare_cli, os.X_OK)):
     parser.error('expected an executable comparison tidefsctl')
-run(cli, scratch, args.step, compare_cli, args.split, args.vary)
+run(cli, scratch, args.step, compare_cli, args.split, args.vary, args.child)
