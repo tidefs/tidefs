@@ -10992,23 +10992,20 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<(CheckedPayload, PlacementReceipt)>> {
-        let indices = self
-            .class_map
-            .get(class)
+        let class_indices = self.class_map.get(class);
+        let Some(fenced_guid) = self.allocation_fenced_device_guid else {
+            return self.read_current_checked_payload_from_indices(class, key, class_indices);
+        };
+        let indices = class_indices
             .iter()
             .copied()
-            .filter(|idx| {
-                self.allocation_fenced_device_guid
-                    .is_none_or(|guid| self.device_guids.get(*idx) != Some(&guid))
-            })
+            .filter(|idx| self.device_guids.get(*idx) != Some(&fenced_guid))
             .collect::<Vec<_>>();
-        if indices.is_empty() && self.allocation_fenced_device_guid.is_some() {
-            return self.get_with_device_lifecycle_predecessor_receipt(class, key)
-                .map(|result| result.map(|(bytes, receipt)| ((bytes, None), receipt)));
-        }
-        let current = self.read_current_checked_payload_from_indices(class, key, &indices)?;
-        if current.is_some() || self.allocation_fenced_device_guid.is_none() {
-            return Ok(current);
+        if !indices.is_empty() {
+            let current = self.read_current_checked_payload_from_indices(class, key, &indices)?;
+            if current.is_some() {
+                return Ok(current);
+            }
         }
         // A partial evacuation can legitimately leave an unrelocated object
         // current only on the still-attached fenced target. Preserve mounted
