@@ -179,6 +179,10 @@ hole placement on reopen.
 replace one old chunk in full and patch another before a sparse extension.
 Use `serial` on the baseline and `overlap` on the candidate with the same
 manifest hold. `extend-mixed-two-partial` still takes the guarded path.
+`extend-mixed-paired-full` patches two old chunks and supplies one full new
+chunk after an untouched gap. Compare `serial` on the baseline and `overlap`
+on the candidate with `--manifest-gate first`. The `-wide` case adds a fourth
+touched chunk and still waits. Both check exact bytes and holes after reopen.
 `extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
 extents in one or two new chunks. Use `serial` on the baseline and `overlap`
 on the candidate with the same gate. `extend-mixed-new-wide` touches three

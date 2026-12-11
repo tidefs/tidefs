@@ -826,7 +826,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
         .or_else(|| aligned_growth_with_old_patch(grain, size as u64, bytes.len() as u64, patches()))
     {
         charge
-    } else if let Some((_, _, charge)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
+    } else if let Some((_, _, charge)) = partial_chunk_pair(grain, size as u64, bytes.len() as u64, patches()) {
         charge
     } else if let Some((_, charge)) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
         charge
@@ -839,7 +839,7 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert!(initial.is_some());
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
-    if let Some((left, right, charge)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
+    if let Some((left, right, charge)) = partial_chunk_pair(grain, size as u64, bytes.len() as u64, patches()) {
         if let Some(full) = [left, right].into_iter().find(|&index| {
             patches().any(|(start, len)| patch_covers_chunk(grain, size as u64, index, start, len))
         }) {
@@ -902,6 +902,23 @@ fn detached_three_chunk_overwrite_with_full_edge_refuses_stale_image() {
             Some((first, last, (3 * g) as u64)));
         check_detached_overwrite_is_rejected_after_an_overlapping_write(size, &extents);
     }
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_growth_with_two_old_chunks_refuses_stale_image() {
+    let g = content_chunk_size() as usize;
+    let eof = 3 * g;
+    let far = 16 * g;
+    let left = (g / 8, g / 8);
+    let right = (2 * g + g / 8, g / 8);
+    let range = |size, extents: [(usize, usize); 3]| partial_chunk_pair(
+        g as u32, eof as u64, size as u64, extents.into_iter().map(|(start, len)| (start as u64, len)),
+    );
+    assert_eq!(range(far + g, [left, right, (far, g)]), Some((0, 2, (3 * g) as u64)));
+    assert_eq!(range(far + g, [left, right, (far + 1, g - 1)]), None);
+    assert_eq!(range(far + 2 * g, [left, right, (far, 2 * g)]), None);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &[left, right, (far, g)]);
 }
 
 #[test]

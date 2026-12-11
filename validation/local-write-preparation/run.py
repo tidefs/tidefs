@@ -56,7 +56,8 @@ APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial",
                     "extend-mixed-same-chunk", "extend-mixed-three-patches", "extend-mixed-three-split",
-                    "extend-mixed-full-before-partial", "extend-mixed-partial-before-full")
+                    "extend-mixed-full-before-partial", "extend-mixed-partial-before-full",
+                    "extend-mixed-paired-full", "extend-mixed-paired-wide")
 MIXED_NEW_EXTENTS = ("extend-mixed-new-shared", "extend-mixed-new-separated", "extend-mixed-new-wide")
 ALIGNED_CROSSINGS = ("extend-aligned-crossing", "extend-aligned-crossing-earlier",
                      "extend-aligned-crossing-with-patch", "extend-aligned-crossing-with-prior-chunk")
@@ -217,6 +218,10 @@ def extension(shape):
         start = (256 if shape == "extend-tail" else 288) << 10
         return [(start, CHILD[start:]), tail]
     if shape in MIXED_EXTENSIONS:
+        if shape.startswith("extend-mixed-paired-"):
+            length = (256 if shape.endswith("-wide") else 128) << 10
+            return [(16 << 10, CHILD[16 << 10:32 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
+                    (EXTENSION_START, CHILD[:length])]
         if shape == "extend-mixed-full-before-partial":
             return [(0, CHILD[:128 << 10]), (160 << 10, CHILD[160 << 10:192 << 10]), tail]
         if shape == "extend-mixed-partial-before-full":
@@ -691,7 +696,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                         assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == hole_start
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == EXTENSION_START
                     else:
-                        hole_start = 512 << 10
+                        hole_start = len(previous) if shape.startswith("extend-mixed-paired-") else 512 << 10
                         assert os.lseek(f.fileno(), hole_start, os.SEEK_HOLE) == hole_start
                         first_extension = next(offset for offset, _ in extents if offset >= len(previous))
                         next_data = os.lseek(f.fileno(), hole_start, os.SEEK_DATA)
