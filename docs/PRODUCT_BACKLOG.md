@@ -14511,6 +14511,12 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
+**Taken — Pool cache delivery, current kernel RBD reference.** Retest the
+shipped managed Linux ublk cache hit and eviction-miss workload against
+an independently booted kernel RBD reference on the same QA guest, with
+equal member/OSD image sizes and the same exact direct-read consumer.
+Keep the ordered cluster cap experimental; no transport or policy edits.
+
 The alternating kernel block comparison (`experiment/paired-kernel-block`,
 `7df635322`) did not qualify the ordered RAM candidate. The same 4 KiB QD1
 consumer ran on Linux ublk and kernel RBD in the same nested fixture. In the
