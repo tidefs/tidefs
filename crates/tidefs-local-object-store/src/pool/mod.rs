@@ -1005,6 +1005,13 @@ struct ReconstructedErasureRead {
     rebuilt_shard_indices: Vec<u16>,
 }
 
+#[derive(Clone, Copy)]
+enum ErasureReadMode {
+    Ordinary,
+    Strict,
+    Repair,
+}
+
 const PLACEMENT_RECEIPT_MAGIC_V1: &[u8; 8] = b"TFSPRC1\0";
 const PLACEMENT_RECEIPT_MAGIC_V2: &[u8; 8] = b"TFSPRC2\0";
 const PLACEMENT_RECEIPT_MAGIC_V3: &[u8; 8] = b"TFSPRC3\0";
@@ -10444,7 +10451,9 @@ impl Pool {
             });
         }
 
-        let Some(read) = self.reconstruct_erasure_with_receipt(&receipt, false)? else {
+        let Some(read) =
+            self.reconstruct_erasure_with_receipt(&receipt, ErasureReadMode::Repair)?
+        else {
             return Ok(None);
         };
         if read.rebuilt_shard_indices.is_empty() {
@@ -11437,7 +11446,7 @@ impl Pool {
         receipt: &PlacementReceipt,
     ) -> Result<Option<Vec<u8>>> {
         let read = self
-            .reconstruct_erasure_with_receipt(receipt, true)
+            .reconstruct_erasure_with_receipt(receipt, ErasureReadMode::Strict)
             .map_err(|error| {
                 if is_strict_read_authority_error(&error) {
                     error
@@ -11487,7 +11496,7 @@ impl Pool {
 
     fn get_erasure_with_receipt(&self, receipt: &PlacementReceipt) -> Result<Option<Vec<u8>>> {
         Ok(self
-            .reconstruct_erasure_with_receipt(receipt, false)?
+            .reconstruct_erasure_with_receipt(receipt, ErasureReadMode::Ordinary)?
             .map(|read| read.payload))
     }
 
@@ -11515,7 +11524,7 @@ impl Pool {
     fn reconstruct_erasure_with_receipt(
         &self,
         receipt: &PlacementReceipt,
-        allow_checkpoint_predecessor: bool,
+        mode: ErasureReadMode,
     ) -> Result<Option<ReconstructedErasureRead>> {
         self.ensure_receipt_replay_authority(receipt)?;
         let PoolRedundancyPolicy::Erasure {
@@ -11547,6 +11556,8 @@ impl Pool {
         }
         let mut available = vec![None; width];
         let mut seen_indices = vec![false; width];
+        let canonical = receipt.object_key == Self::canonical_root_key();
+        let mut body_error = None;
 
         for target in &receipt.targets {
             let shard_index = target.shard_index as usize;
@@ -11573,11 +11584,24 @@ impl Pool {
             let Some(idx) = self.resolve_receipt_target(target) else {
                 continue;
             };
-            let bytes = if allow_checkpoint_predecessor && receipt.object_key == Self::canonical_root_key() {
+            let bytes = if canonical && matches!(mode, ErasureReadMode::Strict) {
                 self.read_canonical_checkpoint_shard(receipt, idx, target)?
             } else {
                 let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
-                self.devices[idx].get(shard_key)?.filter(|bytes| digest32(bytes) == target.stored_digest)
+                match self.devices[idx].get(shard_key) {
+                    Ok(bytes) => bytes.filter(|bytes| digest32(bytes) == target.stored_digest),
+                    Err(
+                        error @ (StoreError::ChecksumMismatch { .. }
+                        | StoreError::ProductionIntegrityMismatch { .. }
+                        | StoreError::ObjectChecksumMismatch { .. }),
+                    ) if !canonical && matches!(mode, ErasureReadMode::Ordinary) => {
+                        // The member already accounted for the failed read.
+                        // Keep its error if parity cannot verify the payload.
+                        body_error.get_or_insert(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
             };
             let Some(bytes) = bytes else { continue; };
             let kind = match target.role {
@@ -11601,7 +11625,9 @@ impl Pool {
         };
         let mut reconstructed = match result {
             Ok(reconstructed) => reconstructed,
-            Err(ReceiptStripeError::InsufficientShards { .. }) => return Ok(None),
+            Err(ReceiptStripeError::InsufficientShards { .. }) => {
+                return body_error.map_or(Ok(None), Err);
+            }
             Err(ReceiptStripeError::InvalidAvailableSet { .. }) => {
                 return Err(StoreError::InvalidOptions {
                     reason: "invalid erasure placement receipt availability set",
@@ -11615,7 +11641,7 @@ impl Pool {
         };
         reconstructed.payload.truncate(receipt.payload_len as usize);
         if digest32(&reconstructed.payload) != receipt.payload_digest {
-            return Ok(None);
+            return body_error.map_or(Ok(None), Err);
         }
         let rebuilt_shard_indices = reconstructed
             .rebuilt_shards
@@ -11636,7 +11662,7 @@ impl Pool {
     fn reconstruct_erasure_with_receipt(
         &self,
         _receipt: &PlacementReceipt,
-        _allow_checkpoint_predecessor: bool,
+        _mode: ErasureReadMode,
     ) -> Result<Option<ReconstructedErasureRead>> {
         Err(StoreError::InvalidOptions {
             reason: "erasure pool operation requires the distributed-repair feature",
@@ -24975,6 +25001,89 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_read_recovers_body_checksum_error_within_parity() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = PoolConfig {
+            name: "raw-erasure-body-checksum".into(),
+            root_path: dir.path().join("metadata"),
+            devices: (0..3)
+                .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                .collect(),
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"raw erasure body checksum fixture");
+        let payload: Vec<u8> = (0..256 * 1024 + 1).map(|i| (i % 251) as u8).collect();
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &payload).unwrap();
+        pool.sync_all().unwrap();
+        let before = pool.raw_member_next_records();
+        let damage = |target: &PlacementReceiptTarget| {
+            let idx = pool.resolve_receipt_target(target).unwrap();
+            let shard = placement_shard_object_key(key, target.shard_index);
+            let location = pool.devices[idx].store().location_of(shard).unwrap();
+            let member = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&config.devices[idx].path)
+                .unwrap();
+            let mut original = [0];
+            member
+                .read_exact_at(&mut original, location.payload_offset)
+                .unwrap();
+            member
+                .write_all_at(&[original[0] ^ 1], location.payload_offset)
+                .unwrap();
+            member.sync_data().unwrap();
+            assert!(matches!(
+                pool.devices[idx].get(shard),
+                Err(StoreError::ChecksumMismatch { .. })
+                    | Err(StoreError::ProductionIntegrityMismatch { .. })
+                    | Err(StoreError::ObjectChecksumMismatch { .. })
+            ));
+            move || {
+                member
+                    .write_all_at(&original, location.payload_offset)
+                    .unwrap();
+                member.sync_data().unwrap();
+            }
+        };
+        let restore = damage(&receipt.targets[0]);
+        assert_eq!(pool.get(IoClass::Data, key).unwrap(), Some(payload.clone()));
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+
+        let restore_second = damage(&receipt.targets[1]);
+        assert!(matches!(
+            pool.get(IoClass::Data, key),
+            Err(StoreError::ChecksumMismatch { .. })
+                | Err(StoreError::ProductionIntegrityMismatch { .. })
+                | Err(StoreError::ObjectChecksumMismatch { .. })
+        ));
+        assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+        restore_second();
+        assert!(pool
+            .get_erasure_with_repair_receipt(IoClass::Data, key)
+            .is_err());
+        assert_eq!(
+            pool.placement_receipt_for_key(IoClass::Data, key).unwrap(),
+            Some(receipt.clone())
+        );
+        assert_eq!(pool.raw_member_next_records(), before);
+        restore();
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+            Some((payload, receipt))
+        );
     }
 
     #[cfg(target_os = "linux")]
