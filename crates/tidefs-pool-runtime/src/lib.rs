@@ -3982,12 +3982,10 @@ impl<'a> PreparedLevelZeroVolumeMap<'a> {
 
 impl<'a> ResolvedLevelZeroVolumeMap<'a> {
     /// No pin remains. Recheck the same import and exact current frame
-    /// identities before using verified spans or verified absence.
-    pub fn finish(
-        self,
-        runtime: &PoolRuntime,
-        defer_payload_receipt: bool,
-    ) -> Result<Option<LocalExportBlockRead<'a>>> {
+    /// identities before using verified spans or verified absence. A clean
+    /// span in one published allocation can take a separate pin for the
+    /// receipt and whole payload, without reading either under the owner.
+    pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
         if pool.mutation_requires_reopen() || !self.map.is_current(pool) {
@@ -4000,7 +3998,7 @@ impl<'a> ResolvedLevelZeroVolumeMap<'a> {
             return Ok(None);
         }
         self.volume
-            .select_clean_export_spans(pool, &spans, self.within, self.len, defer_payload_receipt)
+            .select_clean_export_spans(pool, &spans, self.within, self.len, true)
             .map(Some)
     }
 }

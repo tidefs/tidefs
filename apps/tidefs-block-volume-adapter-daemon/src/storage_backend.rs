@@ -837,7 +837,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         admission.read_stage_finished();
                         guard = lock_standalone_media(runtime)?;
                         if let Some(map) = map {
-                            if let Ok(Some(read)) = map.finish(&guard, true) {
+                            if let Ok(Some(read)) = map.finish(&guard) {
                                 match read {
                                     LocalExportBlockRead::Complete(payload) => break 'local payload,
                                     LocalExportBlockRead::Detached(plan) => {
@@ -924,9 +924,8 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                     drop(guard);
                     let map = map.read();
                     guard = owner.borrow();
-                    // Keep the mounted path's guarded payload receipt check.
                     if let Some(map) = map {
-                        if let Ok(Some(read)) = map.finish(guard.pool_runtime(), false) {
+                        if let Ok(Some(read)) = map.finish(guard.pool_runtime()) {
                             match read {
                                 LocalExportBlockRead::Complete(payload) => break 'mounted payload,
                                 LocalExportBlockRead::Detached(plan) => {
