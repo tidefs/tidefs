@@ -27,6 +27,12 @@ The untouched leaf must retain its data. Run `flush-map-two-existing`
 with the same gate as the guarded control on the flat-only candidate. Run
 `flush-map-flat-rewrite-plain` without instrumentation to check recovery.
 
+To hold the actual committed map read instead of the successor encoder,
+use `flush-map-flat-rewrite-read-serial` on the control and
+`flush-map-flat-rewrite-read-overlap` on the candidate. The runner uses
+`stall.c` against an exact map payload offset; use ordinary installed
+binaries without `instrument.py` for these two modes.
+
 For a committed two-level rewrite, use `flush-map-top` with
 `flush-map-two-rewrite-serial` on the flat-only baseline and
 `flush-map-two-rewrite-overlap` on the candidate. A discard and a write

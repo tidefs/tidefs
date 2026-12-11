@@ -4703,15 +4703,6 @@ or two-level map. On `2c569ca6c` and with a committed map on the candidate,
 it waited. No block flush replied early. Reopen verified exact bytes;
 predecessor, capacity, and publication checks still run under the Pool lock.
 
-**Taken — session six, read a committed flat map outside the mounted flush owner.**
-Reuse the current exact singleton node pin before releasing the Pool lock.
-Verify the bytes, then recheck the import, predecessor and live birth before
-accepting the captured node. Otherwise use the existing guarded capture.
-Keep dirty-leaf bounds, capacity and publication unchanged. On Linux, hold
-the actual read and require a disjoint FUSE sync without an early block reply;
-verify the exact data after reopen. Standalone reads and deeper maps stay
-with their current owners and paths.
-
 **Detached rewrite of a committed flat mounted ublk map:** authenticate one
 predecessor node under the Pool lock, then pack the bounded edits and encode
 the successor outside it. In the matched Linux regression, FUSE synced during
@@ -4719,6 +4710,31 @@ held map encoding. On `04696f7de` and with a committed two-level map on the
 candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
+
+**Mounted ublk lets FUSE sync during a committed flat map read.** A bounded
+singleton flush uses the same pinned node verifier as standalone ublk. It
+packs outside the owner, then rechecks the exact import, selected volume
+root, raw birth and configured checksum before reusing the inspected map.
+If the read or recheck fails, the original guarded path runs. Capacity and
+ordered publication still run under the owner. Deeper maps and mirrors
+are unchanged. `DirtyVolumeMap.v` checks equivalence to guarded capture
+when the verified node and authority match. A focused Runtime test
+replaces the receipted map after the read and confirms the flush refuses
+without advancing the selected root or append frontier.
+
+On Linux `7.0.0-44-generic`, the installed `e6f4e766a` waited during the
+held map read. Later `bd8f3be99` let a disjoint FUSE `fsync` finish while
+the block `fsync` was still held. The block flush did not reply early.
+Both reopened with the exact FUSE file, discarded leaf, untouched leaf,
+new block data and surrounding holes. The landed build also reopened
+exactly without injection. The hold tests progress, not speed or parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Landed installed CLI | `c1521b84465850d1b8152584493683074f7f36002334d2e5222311054559d2c8` |
+| Installed control hold | `02484038e8a7bc9cd1c8ece84d231e3206abda7bcf13dba9c179938953c2f5fa` |
+| Landed read hold and reopen | `1e42adb93cd3c5256748e94cda9c0e2aa01dcc6e26d9cb61705e3b44820c6453` |
+| Landed reopen without injection | `6dff94ee3105843382ae4ff1f135aac45522b368fb40bff792727a005cd7a9bb` |
 
 **Detached rewrite of a committed two-level mounted ublk map:** authenticate
 the parent and only the existing children touched by dirty leaves. The same
