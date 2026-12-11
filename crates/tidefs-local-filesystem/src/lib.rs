@@ -3004,6 +3004,32 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    fn borrow_for_shrink(
+        &self,
+        inode: InodeId,
+        size: u64,
+    ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
+        let owner = self.borrow_mut();
+        let prepared = (|| {
+            if !self.supports_open_read() || size == 0 || size % u64::from(content_chunk_size()) != 0 {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if !Self::plain_member_file(&owner, &record) || size >= record.size {
+                return None;
+            }
+            let base = owner.buffered_patch_base(&record)?;
+            if size >= base.size {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
+        })();
+        let Some(read) = prepared else { return (owner, None); };
+        drop(owner);
+        let retained = read.read_for_direct_io().ok().flatten();
+        (self.borrow_mut(), retained)
+    }
+
     fn punch_open_handle(
         &self,
         inode: InodeId,
@@ -13594,7 +13620,7 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.truncate_file_by_inode_with_target(inode_id, path, size)
+        self.truncate_file_by_inode_with_target(inode_id, path, size, None)
     }
 
     pub(crate) fn truncate_file_by_inode(
@@ -13602,10 +13628,20 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         size: u64,
     ) -> Result<InodeRecord> {
+        self.truncate_file_by_inode_with_manifest(inode_id, size, None)
+    }
+
+    fn truncate_file_by_inode_with_manifest(
+        &mut self,
+        inode_id: InodeId,
+        size: u64,
+        retained: Option<&RetainedPatchManifest>,
+    ) -> Result<InodeRecord> {
         self.truncate_file_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             size,
+            retained,
         )
     }
 
@@ -13614,6 +13650,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         target: &str,
         size: u64,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("truncate file by inode")?;
         let kind = self.inode(inode_id)?.kind();
@@ -13653,7 +13690,7 @@ impl PoolDatasetOwner {
         if has_pending_content && size != old_effective_size {
             // Plan against the requested EOF before discarding bytes or
             // publishing a larger last chunk. A refusal preserves the file.
-            self.resize_buffered_epoch(inode_id, size)?;
+            self.resize_buffered_epoch(inode_id, size, retained)?;
         }
         // Keep an ordinary buffered write plus its following truncate in the
         // same open content epoch. Explicit durability, clean close, writeback

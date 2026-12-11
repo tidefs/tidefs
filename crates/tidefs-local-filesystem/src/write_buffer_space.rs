@@ -267,12 +267,23 @@ impl PoolDatasetOwner {
 
     // Non-growth operations (truncate/punch/rollback) may split or remove
     // several ranges. Reconstruct coverage from the authoritative buffer.
-    fn buffered_cost_at_size(&self, id: InodeId, size: u64) -> Result<(u64, u32)> {
+    fn buffered_cost_at_size(
+        &self, id: InodeId, size: u64, retained: Option<&RetainedPatchManifest>,
+    ) -> Result<(u64, u32)> {
         let Some(buffer) = self.filesystem.write_buffers.get(&id) else {
             return Ok((0, 0));
         };
         let base = self.committed_inode_record(id)?;
-        let layout = self.read_committed_content_layout(id, &base)?;
+        let fresh;
+        let layout = match retained.and_then(|m| {
+            self.mounted_content_reader().current_patch_layout(id, &base, m)
+        }) {
+            Some(layout) => layout,
+            None => {
+                fresh = self.read_committed_content_layout(id, &base)?;
+                &fresh
+            }
+        };
         // Reprice all dirty ranges in the already-admitted coordinates,
         // even before their first row has reached a manifest.
         let chunk_size = self.filesystem.buffered_space.get(&id)
@@ -312,9 +323,9 @@ impl PoolDatasetOwner {
             return Ok((0, chunk_size));
         }
         let tail =
-            self.retained_tail_cost(&layout, self.uncovered_tail(id, base.size, size, None, grain))?;
+            self.retained_tail_cost(layout, self.uncovered_tail(id, base.size, size, None, grain))?;
         total
-            .checked_add(self.buffered_base_cost(&layout)?)
+            .checked_add(self.buffered_base_cost(layout)?)
             .and_then(|n| n.checked_add(tail))
             .map(|bytes| (bytes, chunk_size))
             .ok_or(FileSystemError::SizeOverflow {
@@ -322,8 +333,10 @@ impl PoolDatasetOwner {
             })
     }
 
-    pub(super) fn resize_buffered_epoch(&mut self, id: InodeId, size: u64) -> Result<()> {
-        let (next, grain) = self.buffered_cost_at_size(id, size)?;
+    pub(super) fn resize_buffered_epoch(
+        &mut self, id: InodeId, size: u64, retained: Option<&RetainedPatchManifest>,
+    ) -> Result<()> {
+        let (next, grain) = self.buffered_cost_at_size(id, size, retained)?;
         self.change_buffered_claim(id, next, grain, 0)
     }
 
@@ -333,7 +346,7 @@ impl PoolDatasetOwner {
         } else if self
             .inode(id)
             .map(|r| r.size)
-            .and_then(|size| self.resize_buffered_epoch(id, size))
+            .and_then(|size| self.resize_buffered_epoch(id, size, None))
             .is_err()
         {
             self.filesystem.mutation_requires_reopen = true;

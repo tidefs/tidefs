@@ -7095,7 +7095,11 @@ impl VfsEngine for VfsLocalFileSystem {
             return Err(Errno::EINVAL);
         }
 
-        let mut fs = self.fs.borrow_mut();
+        let (mut fs, retained) = if attr.valid & FATTR_SIZE != 0 {
+            self.fs.borrow_for_shrink(inode, attr.size)
+        } else {
+            (self.fs.borrow_mut(), None)
+        };
         if !fs.inode_id_is_allocated(inode) {
             return Err(Errno::ENOENT);
         }
@@ -7107,7 +7111,7 @@ impl VfsEngine for VfsLocalFileSystem {
             let logical_size = fs.effective_file_size(inode);
             let size_changed = attr.size != logical_size;
             if size_changed {
-                fs.truncate_file_by_inode(inode, attr.size)
+                fs.truncate_file_by_inode_with_manifest(inode, attr.size, retained.as_ref())
                     .map_err(|e| map_errno(&e))?;
             }
             Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, size_changed)?;
