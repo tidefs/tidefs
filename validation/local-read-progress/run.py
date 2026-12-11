@@ -26,7 +26,11 @@ CHUNK = 128 << 10
 MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 OVERWRITE_ADMISSION = {"overwrite-admission": MANIFEST_PATCH, "overwrite-small": MANIFEST_PATCH[:2048]}
-APPEND_ADMISSION = ("append-admission", "append-unaligned")
+APPEND_ADMISSION = {
+    "append-admission": MANIFEST_PATCH,
+    "append-unaligned": MANIFEST_PATCH,
+    "append-unaligned-small": MANIFEST_PATCH[:2048],
+}
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -101,7 +105,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("written", flush=True)
             elif kind in APPEND_ADMISSION:
                 f.seek(0)
-                assert f.write(MANIFEST_PATCH) == len(MANIFEST_PATCH)
+                payload = APPEND_ADMISSION[kind]
+                assert f.write(payload) == len(payload)
                 print("written", flush=True)
             else:
                 payload = PLACEMENT.get(kind, UPDATE)
@@ -205,7 +210,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
-        if overwrite_admission == "append-unaligned":
+        if overwrite_admission in ("append-unaligned", "append-unaligned-small"):
             readable += PREFIX[:4096]
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
@@ -563,7 +568,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if verify_reader:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 if overwrite_admission in APPEND_ADMISSION:
-                    expected_read += MANIFEST_PATCH
+                    expected_read += APPEND_ADMISSION[overwrite_admission]
                 elif overwrite_admission:
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
                     expected_read = readable[:offset] + patch + readable[offset + len(patch):]
