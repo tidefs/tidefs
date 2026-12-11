@@ -22236,7 +22236,7 @@ improvement. It verifies recovery, not parity or a stable speedup.
 Integrated paired log SHA-256:
 `1818bad0d05327c07317a68d69c9eb28e680c3d69e44661963326402de3b0c8c`.
 
-**Taken — session six, inventory-owned canonical predecessor on bounded direct mirrors.**
+**Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
 receipt births rather than writing one reclaim handoff per member on each
 bounded shared ublk publication. Keep the two prepared members and both
@@ -22255,8 +22255,8 @@ live and snapshot bytes. The independent 128 MiB mirror also completed
 reopened with exact live and snapshot bytes. An isolated read failure
 while verifying singleton inventory omission remained retryable. The two
 selector-cut directions refused a deliberately damaged lagging prepare,
-then reopened exact after its restore. A first selector write error and
-second selector sync error each refused and fenced the flush after joining
+then reopened exact after its restore. A first-copy write error on A and a
+first-copy sync error on B each refused and fenced the flush after joining
 the peer. Mixed FUSE/ublk recovery also kept exact bytes and exported cleanly.
 
 The three matched Linux KVM rounds used 160 direct 4 KiB QD1 overwrites per
@@ -22278,14 +22278,44 @@ This is not product acceptance or performance parity.
 | 128 MiB reuse and cut log SHA-256 | `d231bf7ce74912567dd06f4b43dac69f88c15b472f5e9c29489513512ea77bbb` |
 | Selector cut and error log SHA-256 | `315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677` |
 
-Before integration, `477425c08` keeps the full handoff on the first write
-from an older topology receipt and in a Pool bound to a voter quorum. A
-local sibling can write in such a Pool, but named retirement is disabled
-Pool-wide. The checked Rocq models cover retained exact births and the
-conditions for both selector pairs to substitute for the full drain. They
-do not prove the Rust implementation or Linux storage persistence. The
-install and the carrier gates for the guarded revision are separate from
-the initial measurements above.
+The exact default Nix install from `acade8f3a471ea875d6b4fae8d61bd233abaa520`
+keeps the full handoff on the first write from an older topology receipt and
+in a Pool bound to a voter quorum. A local sibling can write in such a Pool,
+but named retirement is disabled Pool-wide. The checked Rocq models cover
+retained exact births and the conditions for both selector pairs to substitute
+for the full drain. They do not prove Rust correspondence or media persistence.
+
+On Linux `7.0.0-44-generic`, the landed build passed mixed-inventory mirror
+readmission through FUSE, clean export and cold ublk reopen. It accepted a new
+allocation and 4,096 synced overwrites on the same attachment, then recovered
+the exact live and snapshot bytes after another VM cut. The independent mirror
+reuse and singleton omission-read retry controls passed. A VM cut after the
+first selector on either member refused a damaged lagging prepare without
+rewriting either member. Restoring the prepare recovered the exact 64 MiB
+volume. In both injected first-copy I/O failures the peer verified both copies,
+the client got `EIO` and the retry was fenced before cold recovery. These are
+Linux/KVM and injected-I/O results, not physical power-cut qualification.
+
+All nine matched timing arms again checked the whole volume after clean reopen.
+The landed build improved over the original control in every round, but reached
+39% of OpenZFS throughput at 2.74× its p95 latency. The performance gate stays
+open. An intervening pre-merge repetition also showed substantial host latency
+variation, so the exact landed table is not a universal speedup claim.
+
+| Installed arm | Runs: writes/s / p95 ms | Median writes/s / p95 ms | Backing flushes |
+| --- | --- | --- | ---: |
+| TideFS control `bd3d1d0c9` | 67.385 / 19.593; 55.326 / 23.684; 30.692 / 59.954 | 55.326 / 23.684 | 1,600 |
+| TideFS landed `acade8f3a` | 115.318 / 12.420; 92.922 / 19.339; 64.084 / 22.633 | 92.922 / 19.339 | 960 |
+| OpenZFS 2.4.1-1 | 236.365 / 7.055; 317.205 / 4.227; 193.047 / 8.874 | 236.365 / 7.055 | 324 |
+
+| Exact landed evidence | Identity |
+| --- | --- |
+| Source archive SHA-256 | `39dcb07d83f60b4b6cfe8448a53ed23ea7925ebc4d6277073bf389c7dd4fb67a` |
+| Nix NAR hash | `sha256-3BR5qLmrkGatnI0KWKtKEP6nRfIjGFRf+2gkle0AeXE=` |
+| CLI SHA-256 | `ddbbde79210842073f97cad472a86317b51b514b00d4b15c812dabc06df8185a` |
+| Readmission and reuse log SHA-256 | `37f195d4da5d372a0fe56de31af68b81c5b231bc82c16b107ec06d810ef08c32` |
+| Selector cut and error log SHA-256 | `315ffc244c47a629539f792a5e786e3f46002417cdf2b91a68564ac70cce7677` |
+| Paired timing log SHA-256 | `1a3b8c97575cd9512d144b85069d4c7b5e0e5946fb8ea9e220266d6ff65efdf7` |
 
 **One barrier for the final direct-mirror handoff.** `af7a68cbd` leaves
 both selector pairs, serial final drains, and post-barrier readback in
