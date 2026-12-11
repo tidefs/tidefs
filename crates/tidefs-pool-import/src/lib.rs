@@ -708,7 +708,7 @@ fn pool_import_owned_inner(
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
     let persistent_carrier = !matches!(&claim, ImportClaim::Ordinary);
     let (stats, import_record) =
-        admission.admit_owned(read_only, claim, filesystem_mount, defer_label_activation)?;
+        admission.admit_owned(read_only, claim, defer_label_activation)?;
     let imported = ImportedPool {
         config: admission.config().clone(),
         stats,
@@ -2461,14 +2461,13 @@ impl PoolImport {
         &self.pool_config
     }
 
-    /// Admit devices for the mounted owner without selecting or replaying
-    /// filesystem state. Full import recovery remains in [`Self::import`] and
-    /// [`Self::import_readonly`].
+    /// Admit devices for an owner without selecting or replaying filesystem
+    /// state. A carrier that defers activation must bind the opened labels
+    /// to the claimed roster before passing custody to its runtime.
     fn admit_owned(
         &mut self,
         read_only: bool,
         claim: ImportClaim,
-        filesystem_mount: bool,
         defer_label_activation: bool,
     ) -> Result<(PoolImportStats, File), ImportError> {
         let start = Instant::now();
@@ -2479,7 +2478,7 @@ impl PoolImport {
         let release_on_refusal = defer_label_activation
             && !matches!(&claim, ImportClaim::RecoverCarrier(_));
         let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        if let Err(error) = self.verify_superblock_for_mode(filesystem_mount) {
+        if let Err(error) = self.verify_superblock_with_roster_check(defer_label_activation) {
             // No labels changed. A takeover claim still protects Linux
             // carrier custody, even if the successor cannot open the Pool.
             if release_on_refusal {
@@ -2617,10 +2616,10 @@ impl PoolImport {
     /// device_count, pool-wide redundancy policy, feature flags, and
     /// commit_group.
     fn verify_superblock(&mut self) -> Result<(), ImportError> {
-        self.verify_superblock_for_mode(false)
+        self.verify_superblock_with_roster_check(false)
     }
 
-    fn verify_superblock_for_mode(&mut self, filesystem_mount: bool) -> Result<(), ImportError> {
+    fn verify_superblock_with_roster_check(&mut self, check_roster: bool) -> Result<(), ImportError> {
         // Gate: refuse import if pool state is Destroyed.
         if !self.pool_config.state.is_importable() {
             return Err(ImportError::BadPoolState {
@@ -2645,8 +2644,8 @@ impl PoolImport {
 
         let report = build_label_agreement_report_for_devices(&mut self.devices)?;
         verify_label_agreement(&report)?;
-        if filesystem_mount {
-            verify_opened_mount_roster(&self.pool_config, &report)?;
+        if check_roster {
+            verify_opened_roster(&self.pool_config, &report)?;
         }
         let first = &report.members[0];
 
@@ -3026,7 +3025,7 @@ fn collect_leaves_impl(node: &DeviceType, out: &mut Vec<LeafDevice>) {
 // Device opening and agreement reporting preserve the assembled leaf order.
 // Agreement among the opened labels alone says nothing about which Pool was
 // assembled and claimed from the earlier path reads.
-fn verify_opened_mount_roster(
+fn verify_opened_roster(
     config: &PoolConfig,
     report: &LabelAgreementReport,
 ) -> Result<(), ImportError> {
@@ -3772,7 +3771,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_mount_refuses_mismatched_opened_member_before_activation() {
+    fn deferred_carriers_refuse_mismatched_opened_member_before_activation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member");
         let lock_dir = dir.path().join("locks");
@@ -3795,16 +3794,42 @@ mod tests {
                     .unwrap()
                     .device_capacity_bytes;
             }
+            // Exercise the common admission path with each new-carrier
+            // claim. The internally supplied roster predates the open.
+            for claim in [ImportClaim::Ordinary, ImportClaim::NewCarrier] {
+                let mut import = PoolImport::new(config.clone(), &lock_dir, None, None);
+                let error = import.admit_owned(false, claim, true).unwrap_err();
+                assert!(matches!(
+                    error,
+                    ImportError::Assembly { msg }
+                        if msg.contains("does not match the assembled roster")
+                ));
+                assert_eq!(fs::read(&path).unwrap(), before);
+                assert!(!import.lock_path.exists());
+            }
+            // A rejected successor must not make the older carrier's
+            // device available for unrestricted ordinary import.
             let mut import = PoolImport::new(config, &lock_dir, None, None);
+            let pool_uuid = import.config().pool_uuid;
+            let process = process_fixture(i32::MAX as u32);
+            fs::write(&import.lock_path, format!("carrier {process}\n")).unwrap();
             let error = import
-                .admit_owned(false, ImportClaim::Ordinary, true, true)
+                .admit_owned(
+                    false,
+                    ImportClaim::RecoverCarrier(CarrierImportPredecessor { pool_uuid, process }),
+                    true,
+                )
                 .unwrap_err();
             assert!(matches!(
                 error,
                 ImportError::Assembly { msg } if msg.contains("does not match the assembled roster")
             ));
             assert_eq!(fs::read(&path).unwrap(), before);
-            assert!(!import.lock_path.exists());
+            assert_eq!(
+                fs::read_to_string(&import.lock_path).unwrap(),
+                format!("carrier {}\n", ImportProcess::current().unwrap()),
+            );
+            release_import_lock(&lock_dir, &pool_uuid).unwrap();
         }
     }
 
