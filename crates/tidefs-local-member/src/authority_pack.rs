@@ -39,6 +39,7 @@ struct Slot {
 struct OwnedStage {
     inode: File,
     cut: RootStamp,
+    header_digest: blake3::Hash,
     unlinked: bool,
 }
 struct Entry {
@@ -266,8 +267,16 @@ impl AuthorityPack {
             #[cfg(target_os = "linux")]
             {
                 let stage = stage_name(count, ordinal);
+                let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
+                let header_digest = blake3::hash(&header);
                 if let Some(owned) = slot.staged.as_mut() {
-                    if owned.cut != cut || owned.unlinked {
+                    // A retry can request a different group without publishing
+                    // a new root. Compare the create-time plan, not bytes read
+                    // by name; unlink still requires the exact inode below.
+                    let same_cut = owned.cut == cut;
+                    let same_header = owned.header_digest == header_digest;
+                    let unlinked = owned.unlinked;
+                    if include!("authority_stage_obsolete.in") {
                         if p.identity != self.id || !unmarked || !self.name_absent(&name)? {
                             return Err(Error::InvalidPack);
                         }
@@ -275,12 +284,11 @@ impl AuthorityPack {
                         slot.staged = None;
                     }
                 }
-                let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
                 let inode = match Self::named(&self.dir, &stage) {
                     Ok(inode) => inode,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && slot.staged.is_none() => {
                         let inode = crate::pack_prepare::create_stage(&self.dir, &stage, &header, frames)?;
-                        slot.staged = Some(OwnedStage { inode, cut, unlinked: false });
+                        slot.staged = Some(OwnedStage { inode, cut, header_digest, unlinked: false });
                         Self::named(&self.dir, &stage)?
                     }
                     Err(error) => return Err(error.into()),
@@ -317,7 +325,7 @@ impl AuthorityPack {
                     Ok(pages) => pages,
                     Err(error) => {
                         if owned {
-                            slot.staged = Some(OwnedStage { inode, cut, unlinked: false });
+                            slot.staged = Some(OwnedStage { inode, cut, header_digest, unlinked: false });
                         }
                         return Err(error);
                     }
