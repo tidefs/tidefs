@@ -10982,9 +10982,15 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, reconcile the raw idle reclaim protection assertions.**
-Check the exact signed graph and Pool-selected filesystem root keys,
-including a retained snapshot source, in the existing reclaim tests.
+**Raw idle reclaim protects the signed graph and its selected root records.**
+The two failing assertions compared the idle plan to the signed graph
+alone. On a raw singleton, the idle plan also protects the Pool-selected
+filesystem root record and each retained snapshot's filesystem source
+record. The tests now check exact equality with that union, exclude an
+unheld predecessor and a sibling dataset's root, and verify that persisting
+new debt invalidates the plan even when no object retires. The raw
+checkpoint test confirms that current and snapshot roots survive reopen
+while the obsolete root disappears. No retirement behavior changed.
 
 **Soft foreground reclaim stops before an unfunded protection check.**
 On a raw singleton with append headroom and no checkpoint due, the
@@ -11002,9 +11008,9 @@ OpenZFS reference measured 6.64 ms. Paced rates were 12.55, 14.31, and
 throughput or parity results. Two Linux mounted recycling cases on 64
 and 256 MiB members passed exact read-only recovery after owner loss.
 A focused raw test confirmed the unfinished walk kept the durable debt
-and the existing idle handoff could retire it later. Two idle-planner
-assertions comparing protection key sets failed on both the change and
-its parent; that broader group is not green. Mounted rebake stays off.
+and the existing idle handoff could retire it later. The idle-planner
+assertions that failed on both the change and its parent used the wrong
+expected set; the corrected tests above pass. Mounted rebake stays off.
 
 **Foreground reclaim accounts for the singleton sync step-up.**
 Three instrumented runs from `tidefs/tidefs@461e903a9` repeated the

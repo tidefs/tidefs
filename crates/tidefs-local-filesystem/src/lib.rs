@@ -21106,7 +21106,11 @@ mod orphan_index_integration_tests {
             assert!(pool.delete_unreachable_data(key).unwrap());
         }
         assert!(fs.store.pool().has_raw_online_checkpoint_work());
-        prepared_idle_reclaim_keys(&mut fs);
+        let protected = prepared_idle_reclaim_keys(&mut fs);
+        let mut expected = fs.collect_reclaim_protected_content_keys().unwrap();
+        expected.extend([current_typed, retained_typed]);
+        assert_eq!(*protected, expected);
+        assert!(!protected.contains(&obsolete_typed));
         assert!(
             fs.idle_reclaim_slice(16, 256, Duration::MAX)
                 .unwrap()
@@ -21235,7 +21239,10 @@ mod orphan_index_integration_tests {
         fs.create_file("/first", 0o644).unwrap();
         fs.write_file("/first", 0, &[0x33; 4096]).unwrap();
         fs.sync_all().unwrap();
+        let dataset = fs.object_keyspace().dataset_id();
+        let prior_typed = fs.store.dataset_root(dataset).unwrap().object_key;
         let first = prepared_idle_reclaim_keys(&mut fs);
+        assert!(first.contains(&prior_typed));
         assert!(Arc::ptr_eq(&first, &prepared_idle_reclaim_keys(&mut fs)));
 
         // Leave an earlier-generation walk unfinished, then publish another
@@ -21248,11 +21255,12 @@ mod orphan_index_integration_tests {
         fs.create_file("/second", 0o644).unwrap();
         fs.write_file("/second", 0, &[0x44; 4096]).unwrap();
         fs.sync_all().unwrap();
+        let selected = fs.store.dataset_root(dataset).unwrap().object_key;
         let second = prepared_idle_reclaim_keys(&mut fs);
-        assert_eq!(
-            *second,
-            fs.collect_reclaim_protected_content_keys().unwrap()
-        );
+        let mut expected = fs.collect_reclaim_protected_content_keys().unwrap();
+        expected.insert(selected);
+        assert_eq!(*second, expected);
+        assert!(!second.contains(&prior_typed));
         assert!(!Arc::ptr_eq(&first, &second));
         let record = fs
             .filesystem
@@ -21282,8 +21290,17 @@ mod orphan_index_integration_tests {
                 -1,
                 QueueFamily::Extent,
             ));
+        let before_handoff = fs.store.generation();
         assert_eq!(fs.drain_idle_reclaim(1).unwrap(), 0);
-        assert!(Arc::ptr_eq(&second, &prepared_idle_reclaim_keys(&mut fs)));
+        // The handoff persists newly queued debt even though the protected
+        // object cannot retire. That selection invalidates the plan, not
+        // the filesystem graph it protects.
+        assert!(fs.store.generation() > before_handoff);
+        let refreshed = prepared_idle_reclaim_keys(&mut fs);
+        assert!(!Arc::ptr_eq(&second, &refreshed));
+        assert_eq!(*refreshed, *second);
+        let debt = reclaim_persistence::load(&fs.store, fs.object_keyspace()).unwrap();
+        assert!(debt.entries().iter().any(|(key, _)| key.0 == *new_key.as_bytes()));
         assert_eq!(fs.read_file("/second").unwrap(), vec![0x44; 4096]);
         fs.close_mounted().unwrap();
         drop(fs);
@@ -21328,19 +21345,28 @@ mod orphan_index_integration_tests {
             attached.write_file("/keep", 0, &[0x44; 4096]).unwrap();
             attached.sync_all().unwrap();
         }
-        let (generation, primary_keys) = {
+        let (generation, primary_typed, primary_keys) = {
             let mut owner = primary.borrow_mut();
             let generation = owner.store.generation();
-            (generation, prepared_idle_reclaim_keys(&mut owner))
+            let id = owner.object_keyspace().dataset_id();
+            let selected = owner.store.dataset_root(id).unwrap().object_key;
+            let actual = prepared_idle_reclaim_keys(&mut owner);
+            let mut expected = owner.collect_reclaim_protected_content_keys().unwrap();
+            expected.insert(selected);
+            assert_eq!(*actual, expected);
+            (generation, selected, actual)
         };
         let child_keys = {
             let mut owner = child.borrow_mut();
             assert_eq!(owner.store.generation(), generation);
+            let id = owner.object_keyspace().dataset_id();
+            let selected = owner.store.dataset_root(id).unwrap().object_key;
             let actual = prepared_idle_reclaim_keys(&mut owner);
-            assert_eq!(
-                *actual,
-                owner.collect_reclaim_protected_content_keys().unwrap()
-            );
+            let mut expected = owner.collect_reclaim_protected_content_keys().unwrap();
+            expected.insert(selected);
+            assert_eq!(*actual, expected);
+            assert!(!actual.contains(&primary_typed));
+            assert!(!primary_keys.contains(&selected));
             actual
         };
         assert_ne!(*primary_keys, *child_keys);
