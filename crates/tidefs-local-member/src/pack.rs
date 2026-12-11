@@ -376,7 +376,7 @@ impl PackDirectory {
                 &expected[(i + 1) * FRAME_BYTES..(i + 2) * FRAME_BYTES],
             )?;
         }
-        remote.mirror(first.id, f, &expected)?;
+        remote.mirror(first.id, &expected)?;
         Ok(len as u64)
     }
     fn open_pinned(&self, id: PackId, pin: &PackPin) -> Result<(File, u64), Error> {
