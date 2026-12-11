@@ -456,3 +456,34 @@ Proof. unfold attach_drain_ok, finish_attachment.
 
 Print Assumptions removed_shape_refusal_is_not_failed_drain.
 Print Assumptions uncertain_or_started_attachment_failure_still_fails_drain.
+
+(* The same transport outcome can release a fresh standalone claim, but
+   cannot release custody of a previous disk in takeover. A started but
+   unpublished disk has its own existing cleanup evidence. Neither proof
+   overrides a failed sibling drain. *)
+Definition standalone_may_export (fresh unpublished_removed siblings_clean : bool)
+    (finish : AttachedFinish) : bool :=
+  siblings_clean && (attach_succeeded finish || unpublished_removed ||
+    (fresh && match finish with AttachedStartupRefused => true | _ => false end)).
+
+Theorem removed_shape_refusal_releases_fresh_claim :
+  let finish := finish_attachment true false true true false in
+  attach_succeeded finish = false /\ standalone_may_export true false true finish = true.
+Proof. simpl; auto. Qed.
+
+Theorem failed_startup_preserves_claim fresh :
+  standalone_may_export fresh false true AttachedFailed = false.
+Proof. now destruct fresh. Qed.
+
+Theorem no_shape_release_in_takeover :
+  standalone_may_export false false true AttachedStartupRefused = false.
+Proof. reflexivity. Qed.
+
+Theorem sibling_error_withholds_standalone_export fresh removed finish :
+  standalone_may_export fresh removed false finish = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions removed_shape_refusal_releases_fresh_claim.
+Print Assumptions failed_startup_preserves_claim.
+Print Assumptions no_shape_release_in_takeover.
+Print Assumptions sibling_error_withholds_standalone_export.
