@@ -753,7 +753,7 @@ fn handle_attach(
         BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-        run_standalone_ublk_device, PoolUblkDisk, PublishUblkDisk,
+        run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk,
     };
     use tidefs_pool_runtime::PoolRuntime;
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
@@ -969,12 +969,24 @@ fn handle_attach(
         worker.join().expect("standalone raw retirement worker");
         result
     });
-    let carrier_result =
-        carrier_result.map_err(|error| format!("ublk live device failed: {error}"));
+    let (carrier_result, removed_fresh_refusal) = match carrier_result {
+        Ok(report) => (Ok(report), false),
+        // Allocating a fresh slot while taking over a stale Pool claim is
+        // still recovery. Do not release that claim on a refused attach.
+        Err(NamedUblkError::QueueShapeRefused(error)) => (
+            Err(format!("ublk attach refused: {error}")),
+            !recovery_requested,
+        ),
+        Err(NamedUblkError::Carrier(error)) => (
+            Err(format!("ublk live device failed: {error}")),
+            false,
+        ),
+    };
     drop(backend);
     let siblings_result = live_owner.drain_standalone_siblings();
     drop(runtime);
-    let export_result = if (carrier_result.is_ok() || unpublished_removed) && siblings_result.is_ok() {
+    let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;
+    let export_result = if carrier_released && siblings_result.is_ok() {
         import_owner
             .export()
             .map_err(|error| format!("export Pool after block attach: {error}"))
