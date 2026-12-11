@@ -13412,9 +13412,12 @@ fn checksum_header(src: &[u8; RECORD_HEADER_LEN]) -> IntegrityDigest64 {
     IntegrityDigest64(checksum64_with_seed(&tmp, HEADER_CHECKSUM_SEED))
 }
 
+/// Compact payload checksum shared by raw records and filesystem references.
+/// The 64-bit value does not replace production record or receipt digests.
 #[must_use]
 pub fn checksum64(bytes: &[u8]) -> IntegrityDigest64 {
-    IntegrityDigest64(checksum64_with_seed_and_len(bytes, PAYLOAD_CHECKSUM_SEED))
+    let digest = blake3::derive_key("TideFS payload checksum", bytes);
+    IntegrityDigest64(u64::from_le_bytes(digest[..8].try_into().unwrap()))
 }
 
 fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
