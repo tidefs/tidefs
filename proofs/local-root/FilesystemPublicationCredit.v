@@ -144,3 +144,32 @@ Proof. destruct admitted, prepared, selected; simpl; intuition discriminate. Qed
 Print Assumptions admitted_combined_preserves_held_credit.
 Print Assumptions only_unattempted_combined_publication_falls_back.
 Print Assumptions combined_publication_requires_prepare_and_selection.
+
+(* The retained-snapshot read is a fresh check of the typed predecessor;
+   equality of the observed and required identities is assumed exact. A
+   filesystem-only publication carries the same selected snapshot map.
+   Install, rewrite and unreadable snapshots cannot take that path. *)
+Section RetainedSnapshots.
+  Context {K R : Type}.
+  Variable exact : R -> R -> bool.
+  Hypothesis exact_refines_identity : forall a b, exact a b = true -> a = b.
+
+  Definition unchanged_retained
+      (selected : K -> option R) (required : K * R) : bool :=
+    match selected (fst required) with
+    | Some observed => exact observed (snd required)
+    | None => false
+    end.
+
+  Theorem verified_retained_roots_can_remain_inherited selected required k root :
+    forallb (unchanged_retained selected) required = true ->
+    In (k, root) required -> selected k = Some root.
+  Proof.
+    rewrite forallb_forall. intros Verified Named.
+    specialize (Verified (k, root) Named).
+    unfold unchanged_retained in Verified; simpl in Verified.
+    destruct (selected k) as [observed|]; try discriminate.
+    now apply exact_refines_identity in Verified; subst.
+  Qed.
+End RetainedSnapshots.
+Print Assumptions verified_retained_roots_can_remain_inherited.
