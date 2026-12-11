@@ -27537,6 +27537,10 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
+**Taken — snajpagent, detach receipt verification for standalone single-allocation range reads.**
+Keep map selection and the guarded fallback. Check sibling progress and
+integrity on Linux without changing mounted reads or combining I/O calls.
+
 **Standalone named ublk still holds the Pool while reading range receipts.**
 On Linux `7.0.0-44-generic`, a release build from `tidefs/tidefs@1bf853c60`
 let a sibling volume read finish while the primary's 4 KiB read waited on
