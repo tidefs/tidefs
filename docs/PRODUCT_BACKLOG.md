@@ -10377,12 +10377,17 @@ live owner without retry. Canonical receipt verification, mandatory selector
 repair, and cold recovery are unchanged. Trace and test report SHA-256:
 `074effe8c5321207cc208749a88ac4dbaa3b8ddd4897406adf310ca7572d4b19`.
 
-**Taken — session three, mounted raw checkpoint read retry.** An incomplete
-pre-selection read can leave the Pool writable, yet mounted maintenance
-currently fences it. Reuse the standalone retry classification and give the
-mounted path a bounded retry. Validate a one-shot failure on Linux FUSE
-with the original writer, exact cold data, and an unchanged fence for
-uncertain publication. No allocator, mounted admission, or wire changes.
+**Mounted singleton raw checkpoints retry incomplete pre-selection reads.**
+The maintenance turn restores its nomination cursor and defers the exact
+read up to three consecutive times, using the same classification as the
+standalone worker. Errors after staging still fence mutation. On a 64 MiB
+Linux loop member through ordinary Strict FUSE, the old owner fenced on
+an injected inventory read error. The repaired owner selected the next
+epoch without reopening and recovered the next fsynced write and an
+independent guard exactly after SIGKILL. Injecting EIO into staged
+inventory readback still fenced the owner and recovered the prior fsynced
+bytes exactly. See `validation/mounted-raw-checkpoint-retry/`. No change
+for mirror, admission, capacity reuse, or media format.
 
 **An interrupted relocation source read no longer stalls raw reuse.**
 The Store restores only the current attempt. Earlier copies, if any, are
