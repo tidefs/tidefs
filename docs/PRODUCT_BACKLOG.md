@@ -25972,7 +25972,7 @@ running code still relies on receipt verification and durable barriers.
 This does not qualify throughput, p95, timed xfstests, or physical power
 loss.
 
-**Open — ordinary mounted mirror reuse with FUSE and named ublk.**
+**Taken — session six, ordinary mounted mirror reuse with FUSE and named ublk.**
 On installed `6931c1731`, two 16 MiB virtio block members ran out of Data
 append space between 960 and 1,024 overwrites of a fixed 32-page named
 volume, with a synced FUSE page every eight volume writes. The file and
