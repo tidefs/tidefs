@@ -15,7 +15,8 @@
 use std::collections::BTreeMap;
 
 use tidefs_types_extent_map_core::{
-    ExtentId, ExtentLifecycleState, ExtentMapEntryV2, ExtentMapError, ExtentMapOps, LocatorId,
+    st_blocks_from_alloc_bytes, ExtentId, ExtentLifecycleState, ExtentMapEntryV2,
+    ExtentMapError, ExtentMapOps, LocatorId,
 };
 
 #[cfg(any(feature = "data-policy", test))]
@@ -299,6 +300,13 @@ impl ExtentAllocator {
         }
 
         Ok(count)
+    }
+
+    /// Return the whole inode's allocation in 512-byte units. The active
+    /// header includes pending data and unwritten allocations beyond EOF.
+    #[must_use]
+    pub fn st_blocks(&self, inode: u64) -> u64 {
+        self.maps.get(&inode).map_or(0, |map| st_blocks_from_alloc_bytes(map.allocated_bytes()))
     }
 
     /// Look up extents for `inode` in the given logical range.
