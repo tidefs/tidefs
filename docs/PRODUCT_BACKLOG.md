@@ -23986,6 +23986,12 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
+**Taken — Pool cache delivery:** check whether a refused connection from
+the optional S3 range endpoint can use the existing short preference for
+verified member data. Count actual attempts on direct ublk reads, and
+require verified remote rescue after the same endpoint returns. No change
+to mirror construction, the cut check, or storage authority.
+
 **Shipped — stop the optional S3 transfer when the ublk owner drains.**
 After the local carrier drains, the auxiliary worker stops and reaps its
 own curl child instead of waiting for a stalled mirror request. Stop gives
