@@ -71,7 +71,7 @@ use tidefs_types_posix_filesystem_adapter_core::PosixFilesystemAdapterWriteStagi
 use tidefs_types_vfs_core::{
     compose_posix_time_ns, split_posix_time_ns, DirEntry, EngineDirHandle, EngineFileHandle, Errno,
     FileHandleId, Generation, InodeAttr, InodeId, NodeKind, PosixAttrs, RequestCtx, SetAttr,
-    StatFs, FATTR_ATIME, FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER,
+    StatFs, FATTR_ATIME, FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID,
     FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, F_UNLCK, S_IFMT, S_IFREG,
     S_ISGID, S_ISUID,
 };
@@ -5174,7 +5174,7 @@ impl FuseVfsAdapter {
         let e = self.engine.lock().unwrap();
         let current_attr = match e.getattr(inode_id, engine_fh.as_ref(), ctx) {
             Ok(attr) => attr,
-            Err(Errno::ENOENT | Errno::ESTALE | Errno::EIO)
+            Err(Errno::ENOENT | Errno::ESTALE)
                 if self.writeback_cache_enabled
                     && fh.is_none()
                     && is_timestamp_only_setattr(attr)
@@ -5182,7 +5182,7 @@ impl FuseVfsAdapter {
             {
                 return Ok(orphan_timestamp_attr_out(ino, attr, ctx));
             }
-            Err(Errno::ENOENT | Errno::ESTALE | Errno::EIO) => return Err(Errno::ESTALE),
+            Err(Errno::ENOENT | Errno::ESTALE) => return Err(Errno::ESTALE),
             Err(errno) => return Err(errno),
         };
 
@@ -5252,30 +5252,7 @@ impl FuseVfsAdapter {
         }
         let effective_attr = apply_setattr_privilege_mode_rules(attr, &current_attr, ctx);
 
-        let updated = match e.setattr(inode_id, &effective_attr, engine_fh.as_ref(), ctx) {
-            Ok(updated) => updated,
-            Err(Errno::EIO) => {
-                // Best-effort timestamp updates: tar(1) commonly issues fd-based
-                // utimensat(2) after writing file contents. If the underlying
-                // engine reports EIO for a pure timestamp mutation, prefer a
-                // non-fatal behaviour so extraction can complete and data
-                // remains readable. This is a stopgap until the storage commit
-                // path is hardened for metadata-only updates.
-                let time_bits: u32 = FATTR_ATIME
-                    | FATTR_MTIME
-                    | FATTR_CTIME
-                    | FATTR_ATIME_NOW
-                    | FATTR_MTIME_NOW
-                    | FATTR_FH
-                    | FATTR_LOCKOWNER;
-                if (effective_attr.valid & !time_bits) == 0 {
-                    e.getattr(inode_id, engine_fh.as_ref(), ctx)?
-                } else {
-                    return Err(Errno::EIO);
-                }
-            }
-            Err(other) => return Err(other),
-        };
+        let updated = e.setattr(inode_id, &effective_attr, engine_fh.as_ref(), ctx)?;
         // Capacity tracking for all size changes is handled by the engine's
         // CapacityAuthority during truncate dispatch (check_enospc for growth,
         // record_free for shrinkage).
