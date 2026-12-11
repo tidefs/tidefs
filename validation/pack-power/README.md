@@ -57,6 +57,13 @@ while the original ublk device is still open. The next write must return
 cut, a new owner must recover the first write from its surviving copy,
 verify the snapshot and untouched range, and complete another write.
 
+Pass `--replayable-redo` to cut after an acknowledged 8 KiB write seals a
+checkpoint, then inject cold read errors at the arena catalog, at its
+backup payload, or at both. With one surviving copy, the cold ublk owner
+must restore the exact damaged bytes before serving, read the acknowledged
+range, accept a new write, and preserve the snapshot. With neither copy
+readable, attachment must return `EIO` without changing the member.
+
 Pass `--replayable-native` instead to cut a snapshot-free replayable member
 immediately after a real ublk write is acknowledged. Pass the matching
 `tidefs_block_kmod.ko` as the sixth argument to `mkinitrd.sh`. The same cold

@@ -27138,14 +27138,23 @@ scripts, trace and summary:
 `~/qa-bootstrap/replayable-ext4-926a/phase-runs/evidence.tar.gz` (SHA-256
 `a6406c2ffab7ccf598dcb6d9b8960afa204c0aee7f7dd10aad5195ea5a41a4f0`).
 
-**Taken — live-packs delivery agent, cold canonical redo payload reads.**
-On a replayable member with exact matching redo headers, test whether an
-isolated `EIO` reading the arena or the backup payload prevents recovery
-from an exact surviving copy. Require fresh-guest cold ublk recovery,
-byte-exact live and snapshot reads, and refusal when no complete copy
-survives. Keep live writer checks, native admission, and the format
-unchanged. This does not claim named Pool replay, intent-slot repair,
-or improved performance.
+**Cold canonical redo recovery after an isolated payload read error.**
+A cold replayable ublk attach used to return `EIO` on a retained catalog
+read without checking its intact redo copy. Cold recovery can now use a
+fully authenticated redo package for that frame. If the backup payload
+returns `EIO`, matching headers and a verified primary body are required
+before repairing the backup. If neither body verifies, recovery refuses
+rather than selecting an older root. The live writer, native admission,
+and on-disk format are unchanged.
+
+On Linux `7.0.0-44-generic`, `d85c3281d` passed three fresh-guest runs
+after a synced direct 8 KiB ublk overwrite and guest kill. Cold attach
+restored the exact damaged arena or backup bytes before serving, read
+the acknowledged range, accepted another write, and kept the pre-write
+snapshot exact. With errors on both bodies, no disk appeared and the
+member was unchanged. All seven existing replayable crash cases passed.
+`RedoSeal` checks the exact-copy requirement, not device persistence.
+This is not a throughput or physical power-loss result.
 
 **Replayable ublk does not close the timed ext4 gate.**
 On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
