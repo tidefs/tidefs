@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use std::borrow::Cow;
 use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use tidefs_local_object_store::{checksum64, IntegrityDigest64, ObjectKey};
 use tidefs_types_space_accounting_core::DatasetSpaceCountersV1;
@@ -1463,9 +1464,11 @@ pub(crate) fn decode_content_manifest(bytes: &[u8]) -> Result<ContentManifestObj
     Ok(manifest)
 }
 
+const CONTENT_CHUNK_HEADER_LEN: usize = CONTENT_CHUNK_MAGIC.len() + 2 * 2 + 4 * 8;
+
 /// Maximum encoded length: compression is only selected if smaller.
 pub(super) fn chunk_wire_len(payload: u64) -> u64 {
-    payload + (8 + 2 * 2 + 4 * 8)
+    payload + CONTENT_CHUNK_HEADER_LEN as u64
 }
 
 pub(crate) fn encode_content_chunk(
@@ -1481,13 +1484,11 @@ pub(crate) fn encode_content_chunk(
             reason,
         })?;
 
-    let mut out = Vec::new();
-    out.extend_from_slice(&CONTENT_CHUNK_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-
-    // Apply per-dataset compression policy with threshold gating.
-    let (algorithm, stored) = match policy.algorithm {
-        ContentCompressionAlgorithm::None => (ContentCompressionAlgorithm::None, bytes.to_vec()),
+    // Only an accepted compressed result needs a separate owned payload.
+    let (algorithm, stored): (_, Cow<'_, [u8]>) = match policy.algorithm {
+        ContentCompressionAlgorithm::None => {
+            (ContentCompressionAlgorithm::None, Cow::Borrowed(bytes))
+        }
         ContentCompressionAlgorithm::Zstd => {
             #[cfg(not(feature = "data-policy"))]
             return Err(FileSystemError::Unsupported {
@@ -1498,12 +1499,12 @@ pub(crate) fn encode_content_chunk(
             if bytes.len() >= policy.min_savings_bytes {
                 match zstd::encode_all(bytes, policy.level) {
                     Ok(compressed) if compressed.len() + policy.min_savings_bytes < bytes.len() => {
-                        (ContentCompressionAlgorithm::Zstd, compressed)
+                        (ContentCompressionAlgorithm::Zstd, Cow::Owned(compressed))
                     }
-                    _ => (ContentCompressionAlgorithm::None, bytes.to_vec()),
+                    _ => (ContentCompressionAlgorithm::None, Cow::Borrowed(bytes)),
                 }
             } else {
-                (ContentCompressionAlgorithm::None, bytes.to_vec())
+                (ContentCompressionAlgorithm::None, Cow::Borrowed(bytes))
             }
         }
         ContentCompressionAlgorithm::Lz4 => {
@@ -1518,16 +1519,19 @@ pub(crate) fn encode_content_chunk(
                 // compressed output; decompress_size_prepended recovers it.
                 let compressed = lz4_flex::block::compress_prepend_size(bytes);
                 if compressed.len() + policy.min_savings_bytes < bytes.len() {
-                    (ContentCompressionAlgorithm::Lz4, compressed)
+                    (ContentCompressionAlgorithm::Lz4, Cow::Owned(compressed))
                 } else {
-                    (ContentCompressionAlgorithm::None, bytes.to_vec())
+                    (ContentCompressionAlgorithm::None, Cow::Borrowed(bytes))
                 }
             } else {
-                (ContentCompressionAlgorithm::None, bytes.to_vec())
+                (ContentCompressionAlgorithm::None, Cow::Borrowed(bytes))
             }
         }
     };
 
+    let mut out = Vec::with_capacity(CONTENT_CHUNK_HEADER_LEN + stored.len());
+    out.extend_from_slice(&CONTENT_CHUNK_MAGIC);
+    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
     push_u16(&mut out, algorithm.as_u16());
     push_u64(&mut out, inode.inode_id.get());
     push_u64(&mut out, inode.data_version);
