@@ -42,9 +42,10 @@ def punch(fd, offset, length):
 
 
 def actor(kind, path, offset, keep_open=False):
-    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse"):
+    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole"):
         expected = {"read": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
-                    "read-punched": HOLE, "read-second-file": SECOND_FILE, "read-sparse": SPARSE_PAYLOAD}[kind]
+                    "read-punched": HOLE, "read-second-file": SECOND_FILE,
+                    "read-sparse": SPARSE_PAYLOAD, "read-hole": HOLE}[kind]
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, len(PAYLOAD)) as buf:
             print("open", flush=True)
@@ -171,7 +172,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if sibling_writer:
             ok("dataset", "create", "filesystem", name + "/sibling")
             assert os.path.ismount(write_dir)
-        readable = PREFIX + SPARSE_PAYLOAD if sparse else PREFIX + PAYLOAD if offset else PAYLOAD
+        window = {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD)
+        readable = PREFIX + window if offset else window
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
@@ -187,8 +189,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             with path.open("xb") as f:
                 if sparse and path == read_dir / "readable":
                     f.write(PREFIX)
-                    f.seek(offset + SPARSE_START)
-                    f.write(PAYLOAD[:CHUNK])
+                    if sparse == "one":
+                        f.seek(offset + SPARSE_START)
+                        f.write(PAYLOAD[:CHUNK])
                     f.truncate(len(readable))
                 else:
                     f.write(data)
@@ -228,7 +231,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
-                     else "read-sparse" if sparse else "read")
+                     else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
         reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
@@ -477,8 +480,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if sparse and not replace_child:
                     with (read_dir / "readable").open("rb") as f:
                         assert os.lseek(f.fileno(), offset, os.SEEK_HOLE) == offset
-                        assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + SPARSE_START
-                        assert os.lseek(f.fileno(), offset + SPARSE_START, os.SEEK_HOLE) == offset + SPARSE_START + CHUNK
+                        if sparse == "one":
+                            assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + SPARSE_START
+                            assert os.lseek(f.fileno(), offset + SPARSE_START, os.SEEK_HOLE) == offset + SPARSE_START + CHUNK
+                        else:
+                            assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == offset
                 if punch_mode == "reader" or punch_mode == "writer":
                     hole_path = read_dir / "readable" if punch_mode == "reader" else writer_path
                     with hole_path.open("rb") as f:
@@ -548,14 +554,17 @@ if __name__ == "__main__":
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
         parser.add_argument("--placement", choices=("serialized", "overlap"),
                             help="hold A before member write and check the second file's physical placement")
-        parser.add_argument("--sparse-single-payload", action="store_true",
-                            help="read one materialized chunk between holes in a cold child window")
+        geometry = parser.add_mutually_exclusive_group()
+        geometry.add_argument("--sparse-single-payload", dest="sparse", action="store_const", const="one",
+                              help="read one materialized chunk between holes in a cold child window")
+        geometry.add_argument("--sparse-all-hole", dest="sparse", action="store_const", const="empty",
+                              help="read a cold child window containing only holes")
         args = parser.parse_args()
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
                                   args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
                                   args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
                                   args.second_child, args.second_file, args.append_writer, args.directory_sync,
-                                  args.file_sync, args.punch, args.expect_wait, args.sparse_single_payload)):
+                                  args.file_sync, args.punch, args.expect_wait, args.sparse)):
             parser.error("--placement takes no other scenario options")
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -589,12 +598,12 @@ if __name__ == "__main__":
                            or (args.punch == "writer" and (not args.sibling_writer or args.second_child))
                            or (args.punch == "reader" and (not args.second_child or args.sibling_writer))):
             parser.error("--punch requires a nonzero-offset child: writer with --sibling-writer, reader with --second-child")
-        if args.sparse_single_payload and (args.mode != "child" or not args.nonzero_offset or args.punch
-                                           or args.active_worker_limit is not None):
-            parser.error("--sparse-single-payload requires child --nonzero-offset without --punch or --active-worker-limit")
-        if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse_single_payload)
+        if args.sparse and (args.mode != "child" or not args.nonzero_offset or args.punch
+                            or args.active_worker_limit is not None or (args.sparse == "empty" and args.read_first)):
+            parser.error("sparse windows require child --nonzero-offset; omit --punch, --active-worker-limit, and --read-first for all holes")
+        if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse)
                                  or args.require_overlap):
-            parser.error("--expect-wait requires --file-sync, --punch writer or --sparse-single-payload without --require-overlap")
+            parser.error("--expect-wait requires --file-sync, --punch writer or a sparse window, without --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
@@ -603,4 +612,4 @@ if __name__ == "__main__":
                  args.active_worker_limit, len(PREFIX) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
-                 args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse_single_payload)
+                 args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse)
