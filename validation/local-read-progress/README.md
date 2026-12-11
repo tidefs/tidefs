@@ -71,6 +71,13 @@ path and `--require-overlap` on the candidate. The
 `--overwrite-admission append-unaligned-small --expect-wait` control still
 uses the guarded path for a 2 KiB append.
 
+Run `child --nonzero-offset --read-first --overwrite-admission append-buffered
+--require-overlap` to append 4 KiB without syncing, then hold a 32 KiB
+append at the committed manifest read. The root writer must sync before
+the second append replies. Use `--expect-wait` on the baseline and
+`--overwrite-admission append-buffered-small --expect-wait` for the guarded
+2 KiB second append. Reopen checks the old file and both suffixes in order.
+
 Run `child --nonzero-offset --read-first --overwrite-admission append-enospc
 --require-overlap` for the refusal case on a disposable 64 MiB singleton.
 While the attached append's manifest read is held, the primary writer

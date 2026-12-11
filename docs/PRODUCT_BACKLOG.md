@@ -4098,11 +4098,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded buffered append admission on attached FUSE (snajpagent):**
-detach only the verified committed manifest fetch before a second append
-to an already buffered inode. Keep live EOF, dirty ranges and reservation
-checks guarded, including a changed base or buffered shrink. Hold the
-fetch and check independent root sync and exact ordered suffixes on reopen.
+**Bounded buffered append admission on attached FUSE:** on Linux, a root
+writer synced while a second append's committed manifest read was held.
+The baseline `19e7ffa43` and a 2 KiB second append still waited. Both
+suffixes reopened in order with the old bytes intact. Only the immutable
+manifest fetch moved outside the Pool owner; live EOF, dirty ranges,
+reservation, and buffered shrink handling remain guarded.
 
 **Mounted singleton append admission under space pressure:** on Linux, a
 primary writer reached `ENOSPC` on a disposable 64 MiB singleton while an
