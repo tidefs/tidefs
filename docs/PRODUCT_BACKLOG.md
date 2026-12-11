@@ -33831,14 +33831,25 @@ for snapshot and clone edges (`coqc` and `coqchk`); it is not a proof of
 kernel refinement. Sustained native writes in a mixed catalog, wide
 working sets, native performance parity and physical cuts remain open.
 
-**Taken — session b851, M3 ordinary native block admission stack.**
+**M3 ordinary native block admission stack.**
 The Ubuntu `7.0.0-44-generic` comparator boot hit the kernel stack guard
-in BLAKE3 while the ordinary block module authenticated a valid Pool
-record. No performance sample was taken. Keep the existing record format
-and exact digests; reduce the kernel stack footprint and rerun the same
-admission and recovery path with the guard still enabled. Scope: ordinary
-native block record authentication and its kernel hash implementation.
-Failure manifest: `c7b2e6ec4da57118a8547617996a7c5df6c7edcc46c081fd0d86c0fc54b2c879`.
+while authenticating a valid Pool record. The kernel BLAKE3 path now
+handles a single chunk without entering the full frontier stack frame.
+This changes neither digest inputs nor format. `NativeRecordHashDepth.v`
+checks the dispatch boundary and empty frontier. An independent BLAKE3
+library matched 19 unkeyed lengths and 190 derived-key/streaming pairs.
+The offline package at `c1768dc4d` passed all ten native block checks.
+With Ubuntu's stack guard still enabled the previously failing workload
+completed all 12,288 synced writes and both cold handbacks read all 2,048
+blocks exactly. OpenZFS did not reach timing in that run; no parity claim.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Original kernel stack guard failure | `c7b2e6ec4da57118a8547617996a7c5df6c7edcc46c081fd0d86c0fc54b2c879` |
+| Corrected native arm and OpenZFS setup failure | `7e248968dd78ea21cbba94e55962397f7f702b635d8081524d02fbe11bfa9db7` |
+| Offline install and ten native checks | `3ae9d916c112eaa9123e8eb3be4ad3f0c8e63610b103c8001ad6d51d659567bc` |
+| Dispatch model (`coqc` and `coqchk`) | `e5cb3c36f28de42144191e7ba38c6717fd7e63a295038b9997d8d6ade5120493` |
+| Independent digest comparison | `de09a47a88d6e1373caf48b3fddcc4354594bdedc9e72a22e836f493dbba3e24` |
 
 **Taken — session b851, M3 ordinary native block steady-state parity.**
 Compare the ordinary native writer and an OpenZFS zvol under identical

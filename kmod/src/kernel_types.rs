@@ -3679,7 +3679,14 @@ pub mod blake3 {
     }
 
     fn hash_with_key(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {
-        hash_with_key_depth::<64>(data, key_words, flags)
+        // Bypass the multi-chunk frame itself, not just its tree loop.
+        // Record verification derives a one-chunk context key while a
+        // streaming state is live on a kernel worker's stack.
+        if data.len() <= CHUNK_LEN {
+            chunk_output(data, 0, key_words, flags).root_hash()
+        } else {
+            hash_with_key_depth::<64>(data, key_words, flags)
+        }
     }
 
     #[inline(never)]
