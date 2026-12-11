@@ -105,6 +105,10 @@ impl PreparedActivation {
         Selection::verify_written_copy(file, path, WITNESS, &self.next.encode(self.predecessor.id))
     }
 
+    pub(super) fn binds(&self, predecessor: Selection, receipt: Option<ReceiptBirth>) -> bool {
+        self.predecessor == predecessor && self.next.receipt == receipt
+    }
+
     fn execute(self, file: &File, path: &Path, prepared_barrier: bool) -> Result<VerifiedActivation> {
         let predecessor = self.predecessor;
         let bytes = self.next.encode(predecessor.id);
@@ -271,7 +275,7 @@ impl Selection {
     pub(super) fn activate_prepared(
         &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
     ) -> Result<()> {
-        if *self != activation.predecessor || activation.next.receipt != receipt {
+        if !activation.binds(*self, receipt) {
             return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
         }
         self.accept(activation.execute(file, path, true)?)

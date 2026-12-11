@@ -1918,6 +1918,12 @@ pub struct PendingCanonicalRootSelection {
     lagging: Vec<(usize, u64)>,
 }
 
+enum CanonicalPrepareReadback<'a> {
+    ReceiptAlreadyRead,
+    BufferedReceipt,
+    WitnessedPrefix(&'a [u8]),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PoolOpenMode {
     Writable,
@@ -7015,7 +7021,7 @@ impl Pool {
             let birth = self.devices[idx].store_mut().stage_raw_canonical_receipt(encoded)?;
             prepared.push((idx, birth));
         }
-        self.seal_canonical_roster_prepare(indices, receipt, encoded, &prepared, false)
+        self.seal_canonical_roster_prepare(indices, receipt, encoded, &prepared, CanonicalPrepareReadback::ReceiptAlreadyRead)
     }
 
     fn seal_canonical_roster_prepare(
@@ -7024,14 +7030,14 @@ impl Pool {
         receipt: &PlacementReceipt,
         encoded: &[u8],
         prepared: &[(usize, u64)],
-        buffered: bool,
+        readback: CanonicalPrepareReadback<'_>,
     ) -> Result<()> {
         // Every prepared receipt and root target must be sealed before the
         // first choice. A later selection error is not grounds for rollback.
         for &idx in indices {
             self.devices[idx].sync_strict_pool_authority()?;
         }
-        self.verify_canonical_roster_prepare(receipt, encoded, prepared, buffered)?;
+        self.verify_canonical_roster_prepare(receipt, encoded, prepared, readback)?;
         self.select_canonical_roster_receipt(indices, receipt, encoded, prepared, false)
     }
 
@@ -7040,17 +7046,25 @@ impl Pool {
         receipt: &PlacementReceipt,
         encoded: &[u8],
         prepared: &[(usize, u64)],
-        buffered: bool,
+        readback: CanonicalPrepareReadback<'_>,
     ) -> Result<()> {
-        self.verify_canonical_roster_targets(receipt)?;
-        if buffered {
-            // Buffered appends have not read back the prepare at the append
-            // call. Verify both exact births and parents before choosing one.
+        if let CanonicalPrepareReadback::WitnessedPrefix(root) = readback {
+            // The same owner already validated the complete replicated target
+            // roster and encoded the receipt from these exact root bytes.
+            // Require both members' authenticated prefixes, not a read fallback.
             for &(idx, birth) in prepared {
-                if self.devices[idx].store().find_raw_canonical_prepare(encoded)? != Some(birth) {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "canonical mirror member did not seal the exact prepared receipt",
-                    });
+                self.devices[idx].verify_raw_witness_prepare(birth, root, encoded)?;
+            }
+        } else {
+            self.verify_canonical_roster_targets(receipt)?;
+            if matches!(readback, CanonicalPrepareReadback::BufferedReceipt) {
+                // The general buffered append has not read back its prepare.
+                for &(idx, birth) in prepared {
+                    if self.devices[idx].store().find_raw_canonical_prepare(encoded)? != Some(birth) {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "canonical mirror member did not seal the exact prepared receipt",
+                        });
+                    }
                 }
             }
         }
@@ -7485,7 +7499,10 @@ impl Pool {
             };
             let (_, left) = append(self, 0)?;
             let (last, right) = append(self, 1)?;
-            self.seal_canonical_roster_prepare(&[0, 1], receipt, &encoded, &[(0, left), (1, right)], true)?;
+            self.seal_canonical_roster_prepare(
+                &[0, 1], receipt, &encoded, &[(0, left), (1, right)],
+                CanonicalPrepareReadback::BufferedReceipt,
+            )?;
             self.cleanup_stale_replicated_copies(receipt.object_key, &[0, 1], receipt);
             Ok(last)
         })();
@@ -9632,9 +9649,16 @@ impl Pool {
             result?;
             return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
         }
-        self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, true)?;
-        for &idx in indices {
-            self.devices[idx].clear_prepublication_batch_readback();
+        let readback = if inventory_owns_mirror_predecessor {
+            CanonicalPrepareReadback::WitnessedPrefix(&bytes)
+        } else {
+            CanonicalPrepareReadback::BufferedReceipt
+        };
+        self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, readback)?;
+        if !inventory_owns_mirror_predecessor {
+            for &idx in indices {
+                self.devices[idx].clear_prepublication_batch_readback();
+            }
         }
         self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared, true)?;
         self.cleanup_stale_replicated_copies(receipt.object_key, indices, &receipt);
@@ -23954,7 +23978,9 @@ mod tests {
             pool.devices[idx].sync_strict_pool_authority().unwrap();
             prepared.push((idx, birth));
         }
-        pool.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, false).unwrap();
+        pool.verify_canonical_roster_prepare(
+            &receipt, &encoded, &prepared, CanonicalPrepareReadback::ReceiptAlreadyRead,
+        ).unwrap();
         pool.devices[0].store_mut().select_raw_canonical_prepare(prepared[0].1, &encoded).unwrap();
         drop(pool);
         let mut pool = Pool::open(config, properties, &options).unwrap();

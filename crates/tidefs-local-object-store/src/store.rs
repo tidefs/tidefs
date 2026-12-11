@@ -7801,6 +7801,16 @@ impl LocalObjectStore {
             .filter(|record| record.location == location)
     }
 
+    fn prepublication_payload(&self, record: &PrepublicationReadbackRecord) -> Result<&[u8]> {
+        self.prepublication_readback_bytes
+            .get(record.payload_start..record.payload_end)
+            .ok_or(StoreError::CorruptHeader {
+                segment_id: record.location.segment_id,
+                offset: record.location.record_offset,
+                reason: "indexed prepublication payload is outside its readback range",
+            })
+    }
+
     /// Compare one untransformed payload against the exact persisted bytes
     /// loaded for the current prepublication batch.
     ///
@@ -7825,14 +7835,7 @@ impl LocalObjectStore {
         if record.compression_algorithm != 0 {
             return Ok(false);
         }
-        let persisted = self
-            .prepublication_readback_bytes
-            .get(record.payload_start..record.payload_end)
-            .ok_or(StoreError::CorruptHeader {
-                segment_id: location.segment_id,
-                offset: location.record_offset,
-                reason: "indexed prepublication payload is outside its readback range",
-            })?;
+        let persisted = self.prepublication_payload(record)?;
         if persisted != expected_payload {
             return Err(StoreError::InvalidOptions {
                 reason: "prepublication batch readback changed its expected payload",
@@ -8530,6 +8533,75 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
+    /// Check the exact root and prepared receipt in the bounded member's
+    /// post-barrier prefix. The Pool checks both members before selecting.
+    pub(crate) fn verify_raw_witness_prepare(&self, sequence: u64, root: &[u8], receipt: &[u8]) -> Result<()> {
+        let key = crate::pool::Pool::canonical_root_key();
+        let (location, record) = self.index_location(&key)
+            .filter(|loc| loc.sequence.checked_add(1) == Some(sequence))
+            .and_then(|loc| self.prepublication_readback_record(loc).map(|record| (loc, record)))
+            .ok_or(StoreError::InvalidOptions {
+                reason: "prepared root is not the exact indexed birth in the raw prefix",
+            })?;
+        let decoded;
+        let stored = if record.compression_algorithm == 0 {
+            self.prepublication_payload(record)?
+        } else {
+            decoded = self.read_location(location)?;
+            decoded.as_slice()
+        };
+        if self.options.verify_read_checksums {
+            crate::read_verify::verify_read_payload(key, stored, &self.checksums)?;
+        }
+        if stored != root {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw prefix did not persist the exact prepared root",
+            });
+        }
+        self.raw_witness_prepare_in_prefix(sequence, receipt)?;
+        Ok(())
+    }
+
+    fn raw_witness_prepare_in_prefix(
+        &self, sequence: u64, payload: &[u8],
+    ) -> Result<(ObjectLocation, raw_receipt_selection::ReceiptBirth)> {
+        let key = crate::pool::canonical_root_receipt_key();
+        let no_prepare = || StoreError::InvalidOptions {
+            reason: "prepared receipt is not the exact unretired birth in the raw prefix",
+        };
+        let location = self.history.get(&key).and_then(|records| records.last().copied())
+            .filter(|loc| loc.sequence == sequence && !self.retired_raw_births.contains(&sequence))
+            .ok_or_else(no_prepare)?;
+        let record = self.prepublication_readback_record(location).ok_or_else(no_prepare)?;
+        let header_at = record.payload_start.checked_sub(RECORD_HEADER_LEN).ok_or_else(no_prepare)?;
+        let header = self.prepublication_readback_bytes.get(header_at..record.payload_start)
+            .ok_or_else(no_prepare)?.try_into().map_err(|_| no_prepare())?;
+        let header = decode_header(header, location.segment_id, location.record_offset)?;
+        let selection = self.raw_receipt_selection.ok_or_else(no_prepare)?;
+        let stored = self.prepublication_payload(record)?;
+        Self::check_raw_canonical_prepare(selection, header, stored, payload)?;
+        let birth = Self::verified_raw_receipt_birth(header, stored)?;
+        if header.compression_algorithm != 0
+            || !self.prepared_receipt_activation.as_ref().is_some_and(|activation| {
+                activation.binds(selection, Some(birth))
+            })
+        {
+            return Err(no_prepare());
+        }
+        Ok((location, birth))
+    }
+
+    fn check_raw_canonical_prepare(
+        selection: raw_receipt_selection::Selection, header: RecordHeader,
+        stored: &[u8], expected: &[u8],
+    ) -> Result<()> {
+        let parent = selection.receipt().map_or(0, |selected| selected.sequence);
+        if !header.raw_receipt_prepared || stored != expected || header.raw_receipt_parent != Some(parent) {
+            return Err(StoreError::InvalidOptions { reason: "raw canonical prepare does not extend the exact current choice" });
+        }
+        Ok(())
+    }
+
     pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
@@ -8540,13 +8612,17 @@ impl LocalObjectStore {
         let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
             reason: "raw canonical member selection unavailable",
         })?;
-        let (location, record, birth) = self.raw_receipt_at_birth(sequence)?;
-        let parent = selection.receipt().map_or(0, |selected| selected.sequence);
-        if !record.header.raw_receipt_prepared || record.payload != payload
-            || record.header.raw_receipt_parent != Some(parent)
-        {
-            return Err(StoreError::InvalidOptions { reason: "raw canonical prepare does not extend the exact current choice" });
-        }
+        let (location, birth) = if self.prepared_receipt_activation.is_some() {
+            let prepared = self.raw_witness_prepare_in_prefix(sequence, payload)?;
+            // Pool checks the selected receipt independently after both members
+            // have finished. Do not let that check reuse the prepare bytes.
+            self.clear_prepublication_batch_readback();
+            prepared
+        } else {
+            let (location, record, birth) = self.raw_receipt_at_birth(sequence)?;
+            Self::check_raw_canonical_prepare(selection, record.header, &record.payload, payload)?;
+            (location, birth)
+        };
         self.set_raw_receipt_selection(Some(birth))?;
         self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
         Ok(())
@@ -12015,15 +12091,7 @@ impl LocalObjectStore {
                 .unwrap_or(0)
                 .saturating_sub(POOL_LABEL_SIZE as u64);
             if let Some(record) = self.prepublication_readback_record(location) {
-                let payload = self
-                    .prepublication_readback_bytes
-                    .get(record.payload_start..record.payload_end)
-                    .ok_or(StoreError::CorruptHeader {
-                        segment_id: location.segment_id,
-                        offset: location.record_offset,
-                        reason: "indexed prepublication payload is outside its readback range",
-                    })?
-                    .to_vec();
+                let payload = self.prepublication_payload(record)?.to_vec();
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member {
@@ -17349,6 +17417,57 @@ mod block_device_open_tests {
         ).unwrap();
         assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained guard"[..]));
         assert_eq!(cold.get(successor).unwrap().as_deref(), Some(&b"newly acknowledged"[..]));
+    }
+
+    #[test]
+    fn raw_witness_prepare_requires_the_exact_current_prefix_and_selected_parent() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut options = block_options(48 << 20);
+        options.verify_read_checksums = true;
+        let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options, id).unwrap();
+        let root_key = crate::pool::Pool::canonical_root_key();
+        let receipt_key = crate::pool::canonical_root_receipt_key();
+        let virgin = store.raw_receipt_selection;
+        store.put_pool_internal(receipt_key, b"predecessor").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let predecessor = store.raw_receipt_selection;
+        let root = b"prepared root";
+        let receipt = b"prepared receipt";
+        let first = store.next_sequence;
+        store.begin_prepublication_append_batch();
+        let location = store.put_prepublication_pool_internal(root_key, root).unwrap();
+        let birth = store.stage_raw_canonical_receipt(receipt).unwrap();
+        store.sync_raw_checkpoint_with_receipt_witness(birth, receipt).unwrap();
+        assert!(store.verify_raw_witness_prepare(birth, root, receipt).is_err());
+        store.verify_raw_checkpoint_prefix(first, birth + 1).unwrap();
+        store.verify_raw_witness_prepare(birth, root, receipt).unwrap();
+        assert!(store.verify_raw_witness_prepare(birth, b"changed root", receipt).is_err());
+        assert!(store.verify_raw_witness_prepare(birth, root, b"changed receipt").is_err());
+        assert!(store.verify_raw_witness_prepare(birth - 1, root, receipt).is_err());
+
+        let actual = store.index_location(&root_key).unwrap();
+        assert_eq!(actual.sequence, location.sequence);
+        store.set_index_location(root_key, ObjectLocation { record_offset: actual.record_offset + 1, ..actual });
+        assert!(store.verify_raw_witness_prepare(birth, root, receipt).is_err());
+        store.set_index_location(root_key, actual);
+        assert!(store.retired_raw_births.insert(birth));
+        assert!(store.verify_raw_witness_prepare(birth, root, receipt).is_err());
+        assert!(store.retired_raw_births.remove(&birth));
+        store.raw_receipt_selection = virgin;
+        assert!(store.verify_raw_witness_prepare(birth, root, receipt).is_err());
+        store.raw_receipt_selection = predecessor;
+        let wrong_read_checksum = ObjectDigest::compute(b"different", &DomainTag::ReadVerify.derive_key());
+        let normal = store.checksums.insert(root_key, wrong_read_checksum).unwrap();
+        assert!(matches!(store.verify_raw_witness_prepare(birth, root, receipt),
+            Err(StoreError::ObjectChecksumMismatch { key, .. }) if key == root_key));
+        store.checksums.insert(root_key, normal);
+
+        store.select_raw_canonical_prepare(birth, receipt).unwrap();
+        assert!(store.prepublication_readback_records.is_empty());
+        assert_eq!(store.read_raw_canonical_choice().unwrap().unwrap().bytes, receipt);
     }
 
     #[test]
