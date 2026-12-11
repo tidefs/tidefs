@@ -24650,13 +24650,20 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, reachable mounted release behind an oversized plan.**
-Reproduce a deferred, out-of-budget plan stranding a later bounded release on
-the live singleton owner. Let the existing idle turn choose a later eligible
-plan using only selected cursor metadata, without touching or rewriting the
-oversized plan or changing publication geometry. Prove plan ownership and
-validate on the mixed mounted FUSE/ublk carrier. This does not claim larger
-plan scans, other causes of parking, raw body placement, or the sync path.
+**Mounted release progresses behind an oversized plan.** On a disposable
+128 MiB singleton under Linux KVM, the predecessor left a 22-object plan
+behind a 1,067-object plan after the held primary ublk write synced. The
+installed `4f4e04923825` skipped the oversized plan and the mounted count
+fell from 4,336 to 4,324 before the original file and ublk descriptors
+synced and verified further writes. A separate boot verified the live bytes
+and saved file snapshot and exported. The existing physical-reuse, split
+inventory cuts and single-cursor checks also passed. Larger plans still
+need the synchronous path and a pinned eligible head can still block later
+plans. This does not change the durable-write path or on-disk format.
+
+CLI SHA-256: `46da51ac13fa68cfa57fff8c8d8f172352889fe83f84105584ecb8be0b6d662d`.
+Oversized-plan log: `739c810721379fc19e20945b247218f638f6901c1ae55be12138be9cc83a34c2`.
+Predecessor console: `38a1cde29f9ef1e59f9184d18917a4d462d6cb7168825c751ab4b3ac59b41242`.
 
 **A mounted named-volume release funds a new allocation on a full member.**
 On installed `75880e274702` in Linux `7.0.0-44-generic` KVM, a 16 MiB singleton
@@ -24683,7 +24690,8 @@ volume and snapshot reachability, including detached read pins, and admits
 at most 16 cursor entries with credit for both raw retirement and its
 successor root. A refused batch leaves the cursor selected; an uncertain
 mutation fences the owner. An oversized plan or graph stays pending for the
-existing synchronous path. A pinned head can delay later mounted releases.
+existing synchronous path. An oversized plan does not block a later bounded
+plan. A pinned eligible head can still delay later mounted releases.
 
 The Linux FUSE + ublk regression destroys a different volume while a direct
 write is pending, then syncs the original live ublk descriptor. The old owner
