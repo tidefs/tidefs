@@ -1435,6 +1435,7 @@ impl PoolRuntime {
         reference: DatasetRootRef,
         dependencies: &[(ObjectKey, &[u8])],
         protected_data: u64,
+        standalone: bool,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
@@ -1442,7 +1443,7 @@ impl PoolRuntime {
         let len = self.quote_dataset_root_replacement(&mut next);
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies, len, protected_data, &mut started, before_unscoped, |frontiers| {
+            dependencies, len, protected_data, standalone, &mut started, before_unscoped, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
             },
@@ -1538,7 +1539,7 @@ impl PoolRuntime {
         // protected publisher, and an attempted write must never fall back.
         let mut started = false;
         match self.pool.try_put_canonical_root_with_shared_dependencies(
-            &entries, len, protected, &mut started, &mut || {}, |frontiers| {
+            &entries, len, protected, false, &mut started, &mut || {}, |frontiers| {
                 next.member_next_records = frontiers;
                 encode_pool_root(&next)
             },
@@ -3793,7 +3794,7 @@ impl PreparedLocalVolumeFlush<'_> {
         runtime: &mut PoolRuntime,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
-        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), withdraw);
+        let result = self.volume.flush_inner(runtime, None, Some(self.prepared), false, withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -4483,7 +4484,14 @@ impl PoolVolume {
     /// canonical Pool root. A stale handle or a non-export handle competing
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_inner(runtime, None, None, &mut || {})
+        self.flush_inner(runtime, None, None, false, &mut || {})
+    }
+
+    /// The standalone block owner services named raw inventory retirement
+    /// before admitting writes and during idle turns. Its bounded shared
+    /// mirror flush can leave canonical history with those inventories.
+    pub fn flush_standalone(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
+        self.flush_inner(runtime, None, None, true, &mut || {})
     }
 
     /// Keep disjoint mounted read views only during a clean raw barrier.
@@ -4499,7 +4507,7 @@ impl PoolVolume {
         {
             withdraw();
         }
-        self.flush_inner(runtime, None, None, &mut || {}).inspect_err(|_| withdraw())
+        self.flush_inner(runtime, None, None, false, &mut || {}).inspect_err(|_| withdraw())
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -4639,6 +4647,7 @@ impl PoolVolume {
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
         prepared: Option<PreparedVolumeObjects>,
+        standalone: bool,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         self.check_flush_predecessor(runtime, replicated.is_some())?;
@@ -4698,7 +4707,7 @@ impl PoolVolume {
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
             let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
-            runtime.publish_volume_writeback(reference, &dependencies, protected_data, before_unscoped)?;
+            runtime.publish_volume_writeback(reference, &dependencies, protected_data, standalone, before_unscoped)?;
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
