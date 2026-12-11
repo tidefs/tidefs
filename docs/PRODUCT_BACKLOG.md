@@ -23250,6 +23250,32 @@ Private patch and carrier logs: `linux-header-inventory.tar.gz` in the
 December 11 raw-release handoff, SHA-256
 `8637eed77ec3bf465f9168ba15d551a833f26b756ba387ce9f54c1b5ebe1e5fd`.
 
+**Private coupled Pool publication with detached bodies.** Ported the
+exact body allocator to `5e1a520f8`. The standalone Data batch passed its
+three release checks. The coupled variant charges the whole dependency
+and canonical root publication against ordered append credit, and checks
+the detached bodies against disjoint free ranges. It charges the root’s
+receipt even when only dependency bodies are detached, and keeps the
+existing reserve and other claims.
+
+On a 64 MiB Linux loop member, an oversized held claim refused before
+advancing the member or receipt generation or running the root encoder.
+The funded request reused the exact released address. Read-only reopen
+returned the new canonical root, mapping, body and old guard. All 38 raw
+checkpoint regressions passed. Rocq checked budget arithmetic, not the
+Rust path, media persistence or the mounted allocation authority.
+
+On the unchanged six-copy gate, the detached-only and coupled release
+builds both wrote 257,687,552 bytes and 61 files on the first pass, then
+3,145,728 bytes and no complete file on the second, in both FUSE profiles.
+Neither reached cold recovery. Keep the patch private: the actual mounted
+admission and selected allocator still have to deliver usable body ranges
+and ordered publication credit together. The seeded Pool test does not
+establish that or install the bounded mounted allocation map. Patch and
+carrier logs: `linux-detached-coupled.tar.gz` in the December 11 raw-release
+handoff, SHA-256
+`eb6a6d9a49f6f4657aaa928eda60b8a349b05c7cdb92f315b03e1d54c9f7a36c`.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
