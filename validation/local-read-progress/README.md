@@ -76,7 +76,9 @@ Run `child --nonzero-offset --read-first --overwrite-admission append-buffered
 append at the committed manifest read. The root writer must sync before
 the second append replies. Use `--expect-wait` on the baseline and
 `--overwrite-admission append-buffered-small --expect-wait` for the guarded
-2 KiB second append. Reopen checks the old file and both suffixes in order.
+2 KiB second append. Add `--primary-reader --sibling-writer` to hold the
+primary append and check the attached writer instead. Reopen checks the
+old file and both suffixes in order.
 
 Run `child --nonzero-offset --read-first --overwrite-admission append-enospc
 --require-overlap` for the refusal case on a disposable 64 MiB singleton.
