@@ -988,6 +988,30 @@ clustered fencing, or physical power loss. See the
 [joined-root carrier test](../validation/power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier).
 Run log SHA-256: `6f8b3478a4c2c3c9e3c585e7c49185576eb0e6032284aa0b6983feb333950f97`.
 
+<a id="four-carrier-checks-and-failed-limits-on-c8232d20"></a>
+**Same installed build, four carrier checks.** In addition to the local
+FUSE and ublk cases above, clustered FUSE refused reads, writes and both
+syncs with only one voter alive. After an independent Linux VM cut, all
+three original members verified the committed overwrite and the holder
+returned its grant. With clustered ublk over software RXE, the exact
+mixed zero/data read and source retirement checks passed: resident reads
+still worked, cold reads refused, and the reader drained before takeover.
+These checks do not qualify physical RDMA, physical power loss, or
+sustained throughput. Cluster log SHA-256: `1218ecc1a59f58795dc711b7a5a537d87b1c6a105bd875776f3051f260394f12`.
+
+**Near-full refill and mounted performance still fail.** Strict and
+Writeback each copied 257,687,552 bytes and 61 complete files on the
+first pass. After truncate, the second pass stopped at 3,145,728 bytes
+without a complete file. Refill log SHA-256: `58277eb1ef4c921db78d401b71a4855f77b28dbd5534b8f58cc848b3c31700a1`.
+
+Separately, the same binary on Linux `7.4.0-070400rc6-generic` recovered
+786,470 bytes and both inode identities after a forwarded FUSE `syncfs`
+and owner loss. All three alternating `generic/001` pairs passed the
+independent copy witness and clean close. Median row plus drain was
+34.729 s on TideFS versus 5.914 s on ext4 RAID1 (**5.87×**, limit **1.25×**).
+The timings exclude clean close. The QA guest returned to the stock
+kernel. Timing log SHA-256: `255c804195b8fdf35a131e78b8ed513f83de69310e1b561f6abe82ceec982e51`.
+
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Local mounted filesystem | [Combined quota recovery on `bad2b54e`](#installed-local-quota-readonly-and-release). [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Close the matched FUSE performance gaps. The [default package still serializes the second manifest receipt](#default-package-second-manifest-receipt). On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `bad2b54e`](#mirrored-archive-after-selected-filesystem-accounting) took 101.40× as long as OpenZFS at the median. Run spread exceeded the noise allowance, so that comparison does not isolate a regression. The [installed near-full refill](#installed-near-full-refill-boundary) accepts the first aligned 128 KiB replacement with exact cold recovery, but both profiles stop after 3 MiB on the second full copy. The post-refusal `fsync` and owner-cut test recovered the accepted prefix, not sustained reuse. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
