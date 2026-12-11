@@ -274,3 +274,32 @@ Qed.
 
 Print Assumptions unverified_selected_birth_cannot_admit.
 Print Assumptions admission_requires_the_selected_birth.
+
+(* The shared mounted mirror still has an independent published reclaim
+   row on each member. Reuse the same prepare barrier, but do not grant
+   activation if a row failed exact readback. The last Pool drain still
+   finishes the handoff after both local activations. A flag represents a
+   successful real barrier followed by the corresponding exact readback. *)
+Definition may_activate_mounted la lb pa pb wa wb handoff_a handoff_b :=
+  may_activate la lb pa pb wa wb && handoff_a && handoff_b.
+
+Theorem mounted_activation_requires_both_exact_durable_handoffs
+    la lb pa pb wa wb ha hb :
+  may_activate_mounted la lb pa pb wa wb ha hb = true ->
+  may_activate la lb pa pb wa wb = true /\ ha = true /\ hb = true.
+Proof.
+  unfold may_activate_mounted. rewrite !andb_true_iff. tauto.
+Qed.
+
+Definition may_ack_mounted prepared left_activated right_activated drained :=
+  prepared && left_activated && right_activated && drained.
+
+Theorem mounted_ack_preserves_both_activations_and_final_drain p l r drain :
+  may_ack_mounted p l r drain = true ->
+  p = true /\ l = true /\ r = true /\ drain = true.
+Proof.
+  unfold may_ack_mounted. rewrite !andb_true_iff. tauto.
+Qed.
+
+Print Assumptions mounted_activation_requires_both_exact_durable_handoffs.
+Print Assumptions mounted_ack_preserves_both_activations_and_final_drain.
