@@ -527,10 +527,10 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
-// Reproduce loss of the current mate while the owner is still live. The
-// next generation will write the surviving slot first. Check that refusing
-// its flush neither overwrote that slot nor repaired the erased one online.
-static void volume_receipt_mate_lost(const char *volume, const char *member)
+// Lose the current mate while the owner is live. Neither a clean barrier
+// nor a dirty publication may overwrite the surviving choice or repair the
+// erased copy behind the owner's back.
+static void volume_receipt_mate(const char *volume, const char *member, int dirty, int damage)
 {
     const off_t first = 282624, stride = 4096;
     unsigned char current[80], mate[80], check[80], erased[80] = {0};
@@ -549,25 +549,39 @@ static void volume_receipt_mate_lost(const char *volume, const char *member)
     CHECK(memcmp(current, erased, 8) != 0 && memcmp(current + 8, erased, 8) != 0);
     off_t damaged = first + (current[0] & 1) * stride;
     off_t surviving = first + ((current[0] & 1) ^ 1) * stride;
-    CHECK(pwrite(raw, erased, sizeof erased, damaged) == sizeof erased);
-    CHECK(fdatasync(raw) == 0);
-    CHECK(pread(raw, check, sizeof check, damaged) == sizeof check);
-    CHECK(memcmp(check, erased, sizeof check) == 0);
-    puts("M2:ublk-receipt-live-mate-erased");
+    CHECK(pread(raw, check, sizeof check, first + 2 * stride) == sizeof check);
+    CHECK(memcmp(check, current, sizeof check) == 0);
+    if (damage) {
+        CHECK(pwrite(raw, erased, sizeof erased, damaged) == sizeof erased);
+        CHECK(fdatasync(raw) == 0);
+        CHECK(pread(raw, check, sizeof check, damaged) == sizeof check);
+        CHECK(memcmp(check, erased, sizeof check) == 0);
+        puts("M2:ublk-receipt-live-mate-erased");
+    }
     memset(page, 'Q', sizeof page);
-    CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+    if (dirty) CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+    errno = 0;
     int flush = fdatasync(fd);
     int sync_error = errno;
-    printf("M2:ublk-receipt-live-mate-flush result=%d errno=%d\n", flush, sync_error);
-    CHECK(flush == -1 && sync_error == EIO);
+    printf("M2:ublk-receipt-live-mate-flush dirty=%d damage=%d result=%d errno=%d\n",
+           dirty, damage, flush, sync_error);
+    CHECK(damage ? flush == -1 && sync_error == EIO : flush == 0);
     CHECK(pread(raw, check, sizeof check, surviving) == sizeof check);
     CHECK(memcmp(check, current, sizeof check) == 0);
     CHECK(pread(raw, check, sizeof check, damaged) == sizeof check);
-    CHECK(memcmp(check, erased, sizeof check) == 0);
-    CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
-    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    CHECK(memcmp(check, damage ? erased : current, sizeof check) == 0);
+    CHECK(pread(raw, check, sizeof check, first + 2 * stride) == sizeof check);
+    CHECK(memcmp(check, current, sizeof check) == 0);
+    if (damage) {
+        CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
+        CHECK(fdatasync(fd) == -1 && errno == EIO);
+    }
+    if (!dirty) {
+        map_page(fd, 0, 'M', 0);
+        map_page(fd, 8 * FRAME, 'N', 0);
+    }
     CHECK(close(raw) == 0 && close(fd) == 0);
-    puts("M2:ublk-receipt-live-mate-refused");
+    puts(damage ? "M2:ublk-receipt-live-mate-refused" : "M2:ublk-receipt-live-mate-healthy");
 }
 
 static void volume_receipt_first_lost(const char *volume)
@@ -1031,7 +1045,11 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
-        volume_receipt_mate_lost(argv[2], argv[3]);
+        volume_receipt_mate(argv[2], argv[3], 1, 1);
+    else if (strcmp(argv[1], "volume-receipt-clean-lost") == 0 && argc == 4)
+        volume_receipt_mate(argv[2], argv[3], 0, 1);
+    else if (strcmp(argv[1], "volume-receipt-clean-healthy") == 0 && argc == 4)
+        volume_receipt_mate(argv[2], argv[3], 0, 0);
     else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)
         volume_receipt_first_lost(argv[2]);
     else if (strcmp(argv[1], "volume-receipt-final-recovered") == 0 && argc == 3) {

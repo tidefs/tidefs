@@ -286,10 +286,18 @@ def ordinary_ublk_receipt_witness(opts):
         if arm.read_bytes() != content:
             raise RuntimeError(f'{mode}: refused standalone attach changed the member')
 
+    for arm, expected in [('witness-clean-lost', ('M2:ublk-receipt-live-mate-erased',
+                                                 'M2:ublk-receipt-live-mate-refused')),
+                          ('witness-clean-healthy', ('M2:ublk-receipt-live-mate-healthy',))]:
+        live = write_arm(arm, before)
+        boot(opts, f'volume-fence-{arm}', live,
+             cut_when=(f'M2:ublk-receipt-{arm}-checked',), expect=expected)
+        recover(f'after-{arm}', live)
+
     recover('split', split)
     live_mate = write_arm('live-mate', before)
     boot(opts, 'volume-fence-witness-live-mate', live_mate,
-         cut_when=('M2:ublk-receipt-live-mate-fenced',),
+         cut_when=('M2:ublk-receipt-witness-live-mate-checked',),
          expect=('M2:ublk-receipt-live-mate-erased', 'M2:ublk-receipt-live-mate-refused'))
     recover('after-live-mate-loss', live_mate)
     # Damage the selected receipt body, not the selectors, frame, or old

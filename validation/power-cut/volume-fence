@@ -253,20 +253,27 @@ span-live-*)
     echo M2:ublk-span-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
-witness-live-mate)
+witness-live-mate|witness-clean-lost|witness-clean-healthy)
     attach
     sequence=$($bb cat /sys/class/block/ublkb0/diskseq)
     # Keep expected block EIO messages in the kernel log, not interleaved
     # with phase markers on the serial console. Print the log on failure.
     $bb dmesg -n 3
-    if ! m2-consumer volume-receipt-mate-lost /dev/ublkb0 /dev/vda; then
+    case "$phase" in
+        witness-live-mate) operation=volume-receipt-mate-lost;;
+        *) operation="volume-receipt-${phase#witness-}";;
+    esac
+    if ! m2-consumer "$operation" /dev/ublkb0 /dev/vda; then
         $bb dmesg | $bb tail -30
         exit 1
     fi
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
-    check_pool_access ReopenRequired
+    case "$phase" in
+        witness-clean-healthy) check_pool_access ReadWrite;;
+        *) check_pool_access ReopenRequired;;
+    esac
     $bb dmesg | $bb grep -E "WARNING:|Kernel panic|BUG:|rcu: stall" && exit 1
-    echo M2:ublk-receipt-live-mate-fenced
+    echo "M2:ublk-receipt-$phase-checked"
     while :; do $bb sleep 60; done
     ;;
 witness-final-pair)
