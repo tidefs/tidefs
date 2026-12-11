@@ -149,6 +149,8 @@ enum RawReceiptLocationCheck {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(target_os = "linux")]
+    static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Clone, Copy)]
@@ -10636,9 +10638,17 @@ impl LocalObjectStore {
             match self.copy_raw_checkpoint_put(from, to) {
                 Ok(copy) => installed.push(copy),
                 Err(error) => {
-                    // Earlier copies only occupy free staging space. Replan
-                    // all copies; neither the index nor selectors changed.
-                    if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
+                    // Earlier copies and any short write occupy only free
+                    // staging. There is no install witness or selector write;
+                    // replan and write each complete frame on the next call.
+                    let retry = match &error {
+                        StoreError::Io { operation: "read_exact_at header" | "read_exact_at record", .. } => true,
+                        StoreError::Io { operation: "stage inventory-only record", source, .. } => {
+                            source.kind() == io::ErrorKind::WriteZero
+                        }
+                        _ => false,
+                    };
+                    if retry {
                         if let Some(attempt) = attempt {
                             self.refund_raw_checkpoint_attempt(attempt);
                         }
@@ -13356,7 +13366,11 @@ impl EncodedRecordFrame<'_> {
                 IoSlice::new(&self.footer),
                 IoSlice::new(&self.trailer),
             ];
-            rustix::io::pwritev(file, &parts, offset)?
+            // The Linux fault case actually writes the frame header into
+            // disjoint staging instead of fabricating the transfer result.
+            #[cfg(test)]
+            let parts = if SHORT_CHECKPOINT_COPY.replace(false) { &parts[..1] } else { &parts[..] };
+            rustix::io::pwritev(file, &parts[..], offset)?
         };
         #[cfg(not(target_os = "linux"))]
         let written = {
@@ -17212,7 +17226,7 @@ mod block_device_open_tests {
             let (operation, kind, requires_reopen) = match injection.as_str() {
                 "prefix" => ("sync raw records before checkpoint", io::ErrorKind::Other, true),
                 "source" => ("read_exact_at record", io::ErrorKind::Interrupted, false),
-                "stage" => ("stage inventory-only record", io::ErrorKind::WriteZero, false),
+                "stage" | "stage-partial" => ("stage inventory-only record", io::ErrorKind::WriteZero, false),
                 "readback" => ("read_exact_at record", io::ErrorKind::Interrupted, true),
                 _ => panic!("unknown copy transfer injection"),
             };
@@ -17225,7 +17239,21 @@ mod block_device_open_tests {
                 fd.read_exact_at(&mut bytes, raw_receipt_wire::SPAN_SELECTOR).unwrap();
                 bytes
             };
-            let selectors = (injection == "prefix").then(read_selectors);
+            let selectors = matches!(injection.as_str(), "prefix" | "stage-partial").then(read_selectors);
+            let partial_copy = (injection == "stage-partial").then(|| {
+                let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false)
+                    .unwrap().unwrap();
+                let [(from, to)] = plan.copies.as_slice() else { panic!("expected one copy"); };
+                assert_eq!(*from, original);
+                let read = |offset| {
+                    let mut bytes = [0; RECORD_HEADER_LEN + 1];
+                    store.current_file.read_exact_at(&mut bytes, offset).unwrap();
+                    bytes
+                };
+                let before = read(to.record_offset);
+                SHORT_CHECKPOINT_COPY.set(true);
+                (to.record_offset, before)
+            });
             if injection == "prefix" {
                 // Arm at the actual member barrier, after the fixture's PUTs
                 // and retirement records. The interceptor asserts one hit.
@@ -17244,11 +17272,20 @@ mod block_device_open_tests {
             assert_eq!(store.location_of(bridge), Some(original));
             if let Some(selectors) = selectors {
                 assert_eq!(read_selectors(), selectors);
-                assert!(store.put_direct(ObjectKey::from_name(b"refused write"), b"new data").is_err());
-                assert_eq!(read_selectors(), selectors);
-                assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+                if requires_reopen {
+                    assert!(store.put_direct(ObjectKey::from_name(b"refused write"), b"new data").is_err());
+                    assert_eq!(read_selectors(), selectors);
+                    assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+                }
             }
-            if injection == "source" {
+            if let Some((at, before)) = partial_copy {
+                let mut observed = [0; RECORD_HEADER_LEN + 1];
+                store.current_file.read_exact_at(&mut observed, at).unwrap();
+                assert_ne!(observed[..RECORD_HEADER_LEN], before[..RECORD_HEADER_LEN]);
+                assert_eq!(observed[RECORD_HEADER_LEN], before[RECORD_HEADER_LEN]);
+                assert_eq!(store.get(bridge).unwrap().as_deref(), Some(bridge_bytes.as_slice()));
+            }
+            if matches!(injection.as_str(), "source" | "stage-partial") {
                 // The exact source is still selected; a fresh attempt under
                 // this same owner must not need a new append birth.
                 assert!(store.raw_online_checkpoint_due());

@@ -386,3 +386,18 @@ End PublicationSubmission.
 Print Assumptions failed_publication_requires_reopen.
 
 Print Assumptions failed_prefix_barrier_cannot_verify_or_keep_writer.
+
+(* Before the prepare barrier the only changed bytes belong to the copy
+   reservation. Retrying the whole copy grants no authority to that prefix. *)
+Theorem short_disjoint_copy_preserves_predecessor held copy x expected written :
+  avoids held copy -> covers copy x -> written < expected ->
+  (~ exists old, In old held /\ covers old x) /\
+  (forall durable readback metadata,
+      ~ selectable (advance (written =? expected) durable readback metadata)).
+Proof.
+  intros Away Covered Short. split.
+  - exact (reserve_preserves_predecessor held copy x Away Covered).
+  - intros. now apply short_copy_cannot_select.
+Qed.
+
+Print Assumptions short_disjoint_copy_preserves_predecessor.

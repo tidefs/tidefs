@@ -26618,11 +26618,18 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
-**Taken — session three, retry a short pre-selection raw relocation write.**
-Partial copy writes affect only disjoint staging. Test whether the same
-writer can retry the exact checkpoint without changing the selected prefix
-or appending another record. Keep the existing fences at the prefix barrier
-and after checkpoint staging, and leave the mounted admission path unchanged.
+**A short raw relocation staging write allows retry at the same frontier.**
+On a 32 MiB Linux loop device, the test wrote only the copy header. The
+old path left the writer open but suppressed another checkpoint at that
+frontier. The new path returns the short-write error, leaves the live
+location and selectors unchanged, and allows the same owner to replan and
+write the entire frame on the next call. The test completed relocation,
+reused the released range, and verified the data after read-only reopen.
+All 42 focused checkpoint tests passed. The prefix-barrier and
+post-staging fences are unchanged. The
+[Rocq check](../proofs/local-root/RawRelocationStaging.v) covers disjoint
+staging before selection, not member I/O or Rust. Linux QA handoff SHA-256:
+`88d0107f506e4d418cfccc0e1ea0065227df1ed814650abd9ce6b16980e03d8b`.
 
 **A corrupt relocation source fences the raw writer.** On a 32 MiB Linux
 loop member, changing one retained PUT payload byte without changing its

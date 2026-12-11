@@ -86,3 +86,20 @@ TIDEFS_TEST_DAMAGED_CHECKPOINT_SOURCE_MEMBER="$LOOP" \
 The writer must stop without changing the selectors, append frontier or
 copy destination. Cold reads must report the checksum error. After the
 test restores the byte, a fresh owner must relocate and recover it exactly.
+
+## Partial relocation staging write
+
+Use a fresh, disposable 32 MiB loop member and the release test executable:
+
+```sh
+TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR=stage-partial \
+TIDEFS_TEST_RELOCATION_CEILING_MEMBER="$LOOP" \
+  "$TEST" store::block_device_open_tests::raw_checkpoint_moves_a_record_below_the_next_preset_budget \
+    --exact --nocapture
+```
+
+The Linux test hook submits only the frame header in the first copy write.
+The test verifies that the write changed staging, not the selectors or
+selected location. The same owner must retry without appending another
+record or reopening. Relocation, range reuse, and cold reads must succeed.
+This tests partial staging, not loss of device power.
