@@ -5,8 +5,9 @@ use crate::content::{
     decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{Scope, ScopedJoinHandle};
-use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use tidefs_local_object_store::worker_budget::WorkerPermit;
 use tidefs_local_object_store::pool::{RawReceiptIdentity, ReplacementReadSource};
 use tidefs_pool_runtime::{
     DatasetRootRef, FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
@@ -21,8 +22,8 @@ pub(crate) struct Grant {
     pub final_read: ReplacementReadCredit,
 }
 
-pub(crate) struct StagedChunkMove<'a> {
-    captured: &'a FilesystemRootReplacement,
+pub(crate) struct StagedChunkMove {
+    captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     predecessor: PredecessorRows,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
@@ -46,16 +47,16 @@ struct PredecessorRows {
 
 /// A read-only view of the selected source. The transport takes a pin for
 /// each pair; no owner guard or append authority crosses the handoff.
-pub(crate) struct ExactChunkSource<'a> {
-    captured: &'a FilesystemRootReplacement,
+pub(crate) struct ExactChunkSource {
+    captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     transport: ReplacementReadSource,
 }
 
 /// One copy derived from the exact capture and the worker's observed births.
 /// The result is not publication authority and cannot be rebound to a retry.
-pub(crate) struct PreparedChunkMove<'a> {
-    captured: &'a FilesystemRootReplacement,
+pub(crate) struct PreparedChunkMove {
+    captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     predecessor: PredecessorRows,
@@ -67,13 +68,13 @@ pub(crate) struct PreparedChunkMove<'a> {
     chunk_index: u64,
 }
 
-impl<'a> ExactChunkSource<'a> {
-    pub(crate) fn capture(runtime: &PoolRuntime, captured: &'a FilesystemRootReplacement) -> Result<Self> {
+impl ExactChunkSource {
+    pub(crate) fn capture(runtime: &PoolRuntime, captured: &Arc<FilesystemRootReplacement>) -> Result<Self> {
         let source = runtime.filesystem_replacement_source(captured)
             .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
         let transport = runtime.pool().replacement_read_source()?
             .ok_or_else(|| refuse("detached rebake source unavailable"))?;
-        Ok(Self { captured, source, transport })
+        Ok(Self { captured: Arc::clone(captured), source, transport })
     }
 
     pub(crate) fn prepare(
@@ -83,7 +84,7 @@ impl<'a> ExactChunkSource<'a> {
         chunk_index: u64,
         grant: &mut Grant,
         cancelled: &AtomicBool,
-    ) -> Result<PreparedChunkMove<'a>> {
+    ) -> Result<PreparedChunkMove> {
         use TransactionManifestObjectRole::*;
 
         let Self { captured, source, transport } = self;
@@ -204,11 +205,11 @@ impl<'a> ExactChunkSource<'a> {
     }
 }
 
-impl<'a> PreparedChunkMove<'a> {
-    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove<'a>> {
+impl PreparedChunkMove {
+    pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
         let Self { captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
-        if runtime.filesystem_replacement_source(captured) != Some(source) {
+        if runtime.filesystem_replacement_source(&captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
         }
         if !exact_births_current(runtime.pool(), &evidence) {
@@ -221,7 +222,7 @@ impl<'a> PreparedChunkMove<'a> {
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
         let mut layout_checksum = None;
         let receipts = runtime.stage_filesystem_replacement_with_parent(
-            captured, (new_key, &encoded), layout_key, |leaf| {
+            &captured, (new_key, &encoded), layout_key, |leaf| {
                 let row = &mut layout.chunks[row_index];
                 row.data_version = inode.data_version;
                 row.checksum = leaf.checksum;
@@ -245,7 +246,7 @@ impl<'a> PreparedChunkMove<'a> {
     }
 }
 
-impl StagedChunkMove<'_> {
+impl StagedChunkMove {
     pub(crate) fn inode(&self) -> &InodeRecord {
         &self.inode
     }
@@ -262,7 +263,7 @@ impl StagedChunkMove<'_> {
     pub(crate) fn encode_successor(
         &self, runtime: &PoolRuntime, transaction_id: u64,
     ) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
-        if runtime.filesystem_replacement_source(self.captured) != Some(self.source) {
+        if runtime.filesystem_replacement_source(&self.captured) != Some(self.source) {
             return Err(refuse("rebake source capture is stale or foreign"));
         }
         if !exact_births_current(runtime.pool(), &self.evidence) {
@@ -320,76 +321,118 @@ fn exact_births_current(pool: &Pool, evidence: &[(ObjectKey, RawReceiptIdentity)
 }
 
 /// The exact staged attempt and checked graph. No caller supplies the rows.
-pub(crate) struct Validated<'a> {
-    captured: &'a FilesystemRootReplacement,
-    staged: &'a StagedFilesystemReplacement,
+pub(crate) struct Validated {
+    captured: Arc<FilesystemRootReplacement>,
+    staged: Arc<StagedFilesystemReplacement>,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     final_read: ReplacementReadCredit,
     pub state: FileSystemState,
 }
 
-/// An in-flight walk or a result awaiting collection. Drive and drop outside
-/// the Pool owner; cancelling a request does not detach its worker.
-pub(crate) struct ValidationSlot<'scope, T> {
-    pending: Option<PendingValidation<'scope, T>>,
+/// One reusable acceptance worker and at most one admitted job. The
+/// supervisor polls outside the Pool owner; shutdown joins outside it too.
+pub(crate) struct PreparationLane<T> {
+    submit: Option<SyncSender<PreparationJob<T>>>,
+    complete: Receiver<Result<T>>,
+    worker: Option<JoinHandle<()>>,
+    pending: Option<PendingPreparation<T>>,
 }
 
-struct PendingValidation<'scope, T> {
-    worker: ScopedJoinHandle<'scope, Result<T>>,
+type Prepare<T> = Box<dyn FnOnce(&AtomicBool) -> Result<T> + Send>;
+type PreparationJob<T> = (Prepare<T>, Arc<AtomicBool>);
+
+struct PendingPreparation<T> {
     cancelled: Arc<AtomicBool>,
-    permit: WorkerPermit,
+    result: Option<Result<T>>,
+    _permit: WorkerPermit,
 }
 
-impl<'scope, T: Send + 'scope> ValidationSlot<'scope, T> {
-    pub(crate) fn new() -> Self {
-        Self { pending: None }
+impl<T: Send + 'static> PreparationLane<T> {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        let (submit, jobs) = mpsc::sync_channel::<PreparationJob<T>>(1);
+        let (finished, complete) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new().name("tidefs-qa-rebake".into()).spawn(move || {
+            while let Ok((prepare, cancelled)) = jobs.recv() {
+                let result = prepare(&cancelled);
+                if finished.send(result).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { submit: Some(submit), complete, worker: Some(worker), pending: None })
     }
 
-    pub(crate) fn start<'env>(
+    pub(crate) fn start(
         &mut self,
-        scope: &'scope Scope<'scope, 'env>,
-        budget: &WorkerBudget,
-        walk: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'scope,
+        reserve: impl FnOnce() -> Option<WorkerPermit>,
+        prepare: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
     ) -> bool {
         if self.pending.is_some() {
             return false;
         }
-        let Some(permit) = budget.try_reserve(1) else { return false; };
+        let Some(submit) = &self.submit else { return false; };
+        let Some(permit) = reserve() else { return false; };
         let cancelled = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&cancelled);
-        let worker = scope.spawn(move || walk(&signal));
-        self.pending = Some(PendingValidation { worker, cancelled, permit });
+        if submit.try_send((Box::new(prepare), Arc::clone(&cancelled))).is_err() {
+            return false;
+        }
+        self.pending = Some(PendingPreparation { cancelled, result: None, _permit: permit });
         true
     }
 
+    pub(crate) fn is_finished(&mut self) -> bool {
+        let Some(pending) = &mut self.pending else { return false; };
+        if pending.result.is_none() {
+            pending.result = match self.complete.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(refuse("rebake preparation worker stopped"))),
+            };
+        }
+        pending.result.is_some()
+    }
+
+    /// None means no terminal result yet. A collected cancellation is
+    /// distinguishable from a still-running job and never returns evidence.
+    pub(crate) fn try_collect(&mut self) -> Option<PreparationResult<T>> {
+        if !self.is_finished() {
+            return None;
+        }
+        let mut pending = self.pending.take().expect("terminal job");
+        Some(if pending.cancelled.load(Ordering::Acquire) {
+            PreparationResult::Cancelled
+        } else {
+            PreparationResult::Finished(pending.result.take().expect("terminal result"))
+        })
+    }
+}
+
+pub(crate) enum PreparationResult<T> {
+    Cancelled,
+    Finished(Result<T>),
+}
+
+impl<T> PreparationLane<T> {
     pub(crate) fn cancel(&self) {
         if let Some(pending) = &self.pending {
             pending.cancelled.store(true, Ordering::Release);
         }
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
-        self.pending.as_ref().is_some_and(|pending| pending.worker.is_finished())
-    }
-
-    pub(crate) fn collect(&mut self) -> Option<Result<T>> {
-        let PendingValidation { worker, cancelled, permit } = self.pending.take()?;
-        let result = worker.join();
-        drop(permit);
-        if cancelled.load(Ordering::Acquire) {
-            return None;
+    pub(crate) fn close(&mut self) {
+        self.submit.take();
+        self.cancel();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
-        Some(result.unwrap_or_else(|_| Err(refuse("rebake validation worker panicked"))))
+        let _ = self.complete.try_recv();
+        self.pending.take();
     }
 }
 
-impl<T> Drop for ValidationSlot<'_, T> {
+impl<T> Drop for PreparationLane<T> {
     fn drop(&mut self) {
-        if let Some(PendingValidation { worker, cancelled, permit }) = self.pending.take() {
-            cancelled.store(true, Ordering::Release);
-            let _ = worker.join();
-            drop(permit);
-        }
+        self.close();
     }
 }
 
@@ -397,16 +440,16 @@ fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
 
-impl<'a> Validated<'a> {
+impl Validated {
     pub(crate) fn read(
         runtime: &PoolRuntime,
-        captured: &'a FilesystemRootReplacement,
-        staged: &'a StagedFilesystemReplacement,
+        captured: &Arc<FilesystemRootReplacement>,
+        staged: &Arc<StagedFilesystemReplacement>,
         auth: RootAuthenticationKey,
         grant: &mut Grant,
     ) -> Result<Self> {
         let final_read = Self::reserve_final_read(runtime, captured, staged, grant)?;
-        Self::walk(captured, staged, auth, grant, final_read, |key, body, control| {
+        Self::walk(Arc::clone(captured), Arc::clone(staged), auth, grant, final_read, |key, body, control| {
             runtime.pool().read_raw_replacement_dependency(key, body, control)
         })
     }
@@ -432,8 +475,8 @@ impl<'a> Validated<'a> {
 
     pub(crate) fn read_off_owner(
         source: ReplacementReadSource,
-        captured: &'a FilesystemRootReplacement,
-        staged: &'a StagedFilesystemReplacement,
+        captured: Arc<FilesystemRootReplacement>,
+        staged: Arc<StagedFilesystemReplacement>,
         auth: RootAuthenticationKey,
         grant: &mut Grant,
         final_read: ReplacementReadCredit,
@@ -456,8 +499,8 @@ impl<'a> Validated<'a> {
     }
 
     fn walk(
-        captured: &'a FilesystemRootReplacement,
-        staged: &'a StagedFilesystemReplacement,
+        captured: Arc<FilesystemRootReplacement>,
+        staged: Arc<StagedFilesystemReplacement>,
         auth: RootAuthenticationKey,
         grant: &mut Grant,
         final_read: ReplacementReadCredit,
@@ -562,8 +605,8 @@ impl<'a> Validated<'a> {
             return Ok(FilesystemReplacementOutcome::EvidenceChanged);
         }
         Ok(runtime.publish_filesystem_root_replacement_with_credit(
-            self.captured,
-            self.staged,
+            &self.captured,
+            &self.staged,
             &mut self.final_read,
             commit,
         )?)
@@ -575,7 +618,7 @@ impl<'a> Validated<'a> {
 /// signed validation alone does not establish that equivalence.
 pub(crate) fn select_and_install_file(
     shared: &crate::SharedPoolDatasetOwner,
-    validated: &mut Validated<'_>,
+    validated: &mut Validated,
     predecessor: tidefs_pool_runtime::DatasetRootRef,
     inode: InodeId,
     commit: &mut ReplacementCommitCredit,

@@ -2225,11 +2225,12 @@ mod prior_manifest_tests {
     fn signed_serial_rebake_cold_open(case: RebakeCase) {
         let damage_after_validation = case == RebakeCase::LateDamage;
         use std::os::unix::fs::FileExt;
+        use std::sync::Arc;
 
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
-            select_and_install_file, ExactChunkSource, Grant, Validated,
-            ValidationSlot,
+            select_and_install_file, ExactChunkSource, Grant, PreparationLane, PreparationResult,
+            PreparedChunkMove, Validated,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
@@ -2255,6 +2256,16 @@ mod prior_manifest_tests {
             std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
             path
         }];
+        // The real-carrier runner supplies a private root-owned two-slot
+        // roster. File-backed controls do not depend on host policy.
+        let host_slots = std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_HOST_SLOTS").is_some();
+        let worker_budget = || {
+            if host_slots { WorkerBudget::new(Some(2)).with_host_slots() }
+            else { WorkerBudget::new(Some(1)) }
+        };
+        let reserve = |budget: &WorkerBudget| {
+            if host_slots { budget.try_reserve_optional() } else { budget.try_reserve(1) }
+        };
         let auth = RootAuthenticationKey::demo_key();
         let open = |policy| {
             let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
@@ -2262,7 +2273,7 @@ mod prior_manifest_tests {
                 &devices,
                 "tidefs",
                 PoolRedundancyPolicy::default(),
-                StoreOptions { worker_budget: WorkerBudget::new(Some(1)), ..StoreOptions::default() },
+                StoreOptions { worker_budget: worker_budget(), ..StoreOptions::default() },
                 auth,
                 policy,
             )
@@ -2323,7 +2334,7 @@ mod prior_manifest_tests {
         assert_eq!(fs.read_file("/data").unwrap(), expected);
         let capture_reads = fs.pool_runtime().pool().stats().total_read_ops;
         eprintln!("signed-rebake-source: capture begin");
-        let before = fs.pool_runtime().capture_filesystem_root_replacement(id).unwrap();
+        let before = Arc::new(fs.pool_runtime().capture_filesystem_root_replacement(id).unwrap());
         eprintln!("signed-rebake-source: capture end");
         assert_eq!(fs.pool_runtime().pool().stats().total_read_ops, capture_reads);
         let reader = MountedContentReadAuthority::for_dataset(fs.pool_runtime().pool(), id);
@@ -2407,38 +2418,56 @@ mod prior_manifest_tests {
         };
         drop(fs);
         let guard_key = ObjectKey::from_name(b"foreground append during signed source copy");
-        let prepared = std::thread::scope(|scope| {
-            let mut slot = ValidationSlot::new();
-            assert!(slot.start(scope, &budget, |cancelled| {
-                eprintln!("signed-rebake-source: worker begin");
-                let result = read_source.prepare(auth, (&old_inode, inode_key), source.chunk_index, &mut grant, cancelled);
-                eprintln!("signed-rebake-source: worker end");
-                result
-            }));
-            if let Some((gate, held)) = &hold {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !held.exists() {
-                    assert!(!slot.is_finished() && std::time::Instant::now() < deadline,
-                            "source copy did not enter the exact member read");
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                assert!(budget.try_reserve(1).is_none());
-                {
-                    let mut owner = child.borrow_mut();
-                    let runtime = owner.pool_runtime_mut("foreground while the source read is held").unwrap();
-                    assert!(runtime.pool().raw_singleton_read_pins_active());
-                    eprintln!("signed-rebake-source: foreground begin");
-                    runtime.pool_mut().put(DeviceIoClass::Data, guard_key, b"source copy guard").unwrap();
-                    runtime.pool_mut().sync_all().unwrap();
-                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-                    assert!(!slot.is_finished());
-                    eprintln!("signed-rebake-source: foreground end");
-                }
-                std::io::Write::write_all(&mut &*gate, b"g").unwrap();
+        enum Prepared {
+            Copy(PreparedChunkMove, Grant),
+            Checked(Validated, Grant),
+        }
+        fn await_result(lane: &mut PreparationLane<Prepared>) -> PreparationResult<Prepared> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(result) = lane.try_collect() { return result; }
+                assert!(std::time::Instant::now() < deadline, "worker did not reach terminal result");
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            slot.collect().expect("admitted source copy").unwrap()
-        });
-        assert!(budget.try_reserve(1).is_some());
+        }
+        let mut slot = PreparationLane::new().unwrap();
+        let source_inode = old_inode.clone();
+        let chunk_index = source.chunk_index;
+        let (worker_id, source_worker) = std::sync::mpsc::channel();
+        assert!(slot.start(|| reserve(&budget), move |cancelled| {
+            worker_id.send(std::thread::current().id()).unwrap();
+            eprintln!("signed-rebake-source: worker begin");
+            let result = read_source.prepare(auth, (&source_inode, inode_key), chunk_index, &mut grant, cancelled);
+            eprintln!("signed-rebake-source: worker end");
+            Ok(Prepared::Copy(result?, grant))
+        }));
+        if let Some((gate, held)) = &hold {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !held.exists() {
+                assert!(!slot.is_finished() && std::time::Instant::now() < deadline,
+                        "source copy did not enter the exact member read");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(reserve(&budget).is_none());
+            if host_slots { assert!(budget.try_reserve(1).is_some()); }
+            {
+                let mut owner = child.borrow_mut();
+                let runtime = owner.pool_runtime_mut("foreground while the source read is held").unwrap();
+                assert!(runtime.pool().raw_singleton_read_pins_active());
+                eprintln!("signed-rebake-source: foreground begin");
+                runtime.pool_mut().put(DeviceIoClass::Data, guard_key, b"source copy guard").unwrap();
+                runtime.pool_mut().sync_all().unwrap();
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!slot.is_finished());
+                eprintln!("signed-rebake-source: foreground end");
+            }
+            std::io::Write::write_all(&mut &*gate, b"g").unwrap();
+        }
+        let PreparationResult::Finished(Ok(Prepared::Copy(prepared, grant))) = await_result(&mut slot) else {
+            panic!("expected a completed source copy");
+        };
+        let source_worker = source_worker.try_recv().unwrap();
+        assert!(reserve(&budget).is_some());
         let mut fs = child.borrow_mut();
         let runtime = fs.pool_runtime_mut("seal serial rebake fixture").unwrap();
         if case == RebakeCase::SourceReborn {
@@ -2679,7 +2708,7 @@ mod prior_manifest_tests {
                 .pool_runtime()
                 .capture_filesystem_root_replacement(id)
                 .unwrap();
-            current
+            Arc::new(current)
         };
         child.publish_open_read(inode, 9, 1);
         let old_read = {
@@ -2715,9 +2744,9 @@ mod prior_manifest_tests {
                 let mut stale_reserve = Default::default();
                 assert_eq!(runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?,
                     FilesystemReplacementOutcome::WrongOwnerOrAttempt);
-                let ready = runtime
+                let ready = Arc::new(runtime
                     .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata)?
-                    .expect("new attempt verifies existing staged records");
+                    .expect("new attempt verifies existing staged records"));
                 assert_eq!(ready.reference(), staged);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);
                 // The exact restage need not allocate any new generations.
@@ -2888,25 +2917,25 @@ mod prior_manifest_tests {
             assert!(probe.pin().is_some());
             (gate, held, pool.stats(), probe)
         });
-        let staged_candidate = &ready;
-        let capture = &current;
+        let staged_candidate = Arc::clone(&ready);
+        let capture = Arc::clone(&current);
         let foreground_key = ObjectKey::from_name(b"foreground append during signed-only validation");
-        let checked = std::thread::scope(|scope| {
-            let mut slot = ValidationSlot::new();
-            let (started, active) = std::sync::mpsc::sync_channel(0);
+        let checked = {
+            let (started, active) = std::sync::mpsc::channel();
             let (release, proceed) = std::sync::mpsc::channel();
-            let busy = budget.try_reserve(1).expect("shared worker budget is idle");
-            assert!(!slot.start(scope, &budget, |_| panic!("no optional fallback")));
+            let busy = budget.try_reserve(budget.limit(2)).expect("shared worker budget is idle");
+            assert!(!slot.start(|| reserve(&budget), |_| panic!("no optional fallback")));
             drop(busy);
-            assert!(slot.start(scope, &budget, move |cancelled| {
+            assert!(slot.start(|| reserve(&budget), move |cancelled| {
+                assert_eq!(std::thread::current().id(), source_worker);
                 eprintln!("off-owner-rebake: validation begin");
                 let checked = Validated::read_off_owner(source, capture, staged_candidate, auth, &mut remaining, final_read, cancelled, move || {
                     eprintln!("off-owner-rebake: first pair checked");
                     started.send(()).unwrap();
-                    proceed.recv().unwrap();
+                    proceed.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
                 });
                 eprintln!("off-owner-rebake: validation end");
-                Ok((checked?, remaining))
+                Ok(Prepared::Checked(checked?, remaining))
             }));
             if let Some((_, held, _, probe)) = &member_hold {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -2919,14 +2948,15 @@ mod prior_manifest_tests {
             } else {
                 active.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
             }
-            assert!(budget.try_reserve(1).is_none());
-            assert!(!slot.start(scope, &budget, |_| panic!("cannot replace a live ticket")));
+            assert!(reserve(&budget).is_none());
+            assert!(!slot.start(|| reserve(&budget), |_| panic!("cannot replace a live ticket")));
             if case == RebakeCase::Cancel {
                 eprintln!("supervised-rebake: cancel");
                 slot.cancel();
-                assert!(budget.try_reserve(1).is_none());
+                assert!(reserve(&budget).is_none());
                 if let Some((gate, _, _, probe)) = &member_hold {
                     assert!(!slot.is_finished());
+                    assert!(slot.try_collect().is_none());
                     assert!(probe.pin().is_none());
                     eprintln!("supervised-rebake: cancellation kept the live member pin");
                     std::io::Write::write_all(&mut &*gate, b"g").unwrap();
@@ -2957,7 +2987,7 @@ mod prior_manifest_tests {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !slot.is_finished() {
                 assert!(std::time::Instant::now() < deadline, "worker did not reach terminal result");
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             eprintln!("supervised-rebake: terminal uncollected");
             if let Some((_, _, before, probe)) = &member_hold {
@@ -2968,13 +2998,19 @@ mod prior_manifest_tests {
                 assert_eq!(after.total_read_ops - before.total_read_ops, 3);
                 assert_eq!(after.total_write_ops, before.total_write_ops);
             }
-            assert!(budget.try_reserve(1).is_none());
-            assert!(!slot.start(scope, &budget, |_| panic!("cannot replace an uncollected result")));
-            let checked = slot.collect();
-            assert!(budget.try_reserve(1).is_some());
+            assert!(reserve(&budget).is_none());
+            assert!(!slot.start(|| reserve(&budget), |_| panic!("cannot replace an uncollected result")));
+            let checked = match slot.try_collect().expect("terminal result") {
+                PreparationResult::Cancelled => None,
+                PreparationResult::Finished(Ok(Prepared::Checked(result, grant))) => Some((result, grant)),
+                _ => panic!("expected terminal signed validation"),
+            };
+            assert!(reserve(&budget).is_some());
             eprintln!("supervised-rebake: collected");
+            slot.close();
+            assert!(!slot.start(|| reserve(&budget), |_| panic!("closed worker")));
             checked
-        });
+        };
         if matches!(case, RebakeCase::ForegroundFsync | RebakeCase::Cancel) {
             let mut owner = child.borrow_mut();
             let runtime = owner.pool_runtime_mut("refuse completed optional validation").unwrap();
@@ -2983,7 +3019,7 @@ mod prior_manifest_tests {
             let commit_before = commit;
             eprintln!("supervised-rebake: refusal begin");
             if case == RebakeCase::ForegroundFsync {
-                let (mut validated, _) = checked.expect("live worker result").unwrap();
+                let (mut validated, _) = checked.expect("live worker result");
                 let final_before = validated.remaining_final_read();
                 assert_eq!(final_before, final_read);
                 assert_eq!(validated.select(runtime, &mut commit).unwrap(), FilesystemReplacementOutcome::StaleCapture);
@@ -3015,7 +3051,7 @@ mod prior_manifest_tests {
             }
             return;
         }
-        let (mut validated, left) = checked.expect("live worker result").unwrap();
+        let (mut validated, left) = checked.expect("live worker result");
         for balance in [left.metadata, left.content, left.control, left.final_read] {
             assert_eq!(balance, ReplacementReadCredit::default());
         }
