@@ -11721,6 +11721,11 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
+**Taken — snajpagent, reserve foreground headroom in the optional worker budget.**
+Use the existing Pool counter and Linux host slots. Optional work must not
+consume the last Pool slot or the foreground-only host slot. Check refusal
+and release across two processes. Do not register a mounted rebake job.
+
 **Mounted rebake admission stays out of the foreground queue.**
 The [admission contract](design/foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
 uses one supervised job, gives up on demand or stale evidence, and keeps
