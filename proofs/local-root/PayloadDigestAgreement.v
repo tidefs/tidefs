@@ -47,3 +47,36 @@ Theorem repeated_receipt_digest_is_redundant bytes expected length_ok :
   eqb (hash bytes) expected && length_ok.
 Proof. now destruct (eqb (hash bytes) expected), length_ok. Qed.
 End Read.
+
+(* The framing reader has already compared checksum(stored) to the
+   checksum at the exact indexed birth. Only an unchanged return value
+   can carry that observation. Other readers compute over the final bytes. *)
+Section StoredChecksum.
+Context {Payload Checksum : Type}.
+Variable checksum : Payload -> Checksum.
+Variable eqb : Checksum -> Checksum -> bool.
+Hypothesis eqb_exact : forall a b, eqb a b = true <-> a = b.
+
+Definition witness (stored : Payload) (indexed : Checksum) (unchanged : bool) :=
+  if unchanged && eqb (checksum stored) indexed then Some indexed else None.
+Definition observed returned evidence :=
+  match evidence with Some checked => checked | None => checksum returned end.
+
+Theorem same_buffer_preserves_manifest_checksum stored returned indexed unchanged manifest :
+  (unchanged = true -> stored = returned) ->
+  eqb (observed returned (witness stored indexed unchanged)) manifest =
+  eqb (checksum returned) manifest.
+Proof.
+  intros Same. unfold witness, observed.
+  destruct unchanged; simpl; [|reflexivity].
+  rewrite (Same eq_refl). destruct (eqb (checksum returned) indexed) eqn:E; [|reflexivity].
+  apply (proj1 (eqb_exact _ _)) in E. now rewrite E.
+Qed.
+
+Theorem transformed_or_reconstructed_has_no_witness stored indexed :
+  witness stored indexed false = None.
+Proof. reflexivity. Qed.
+End StoredChecksum.
+
+Print Assumptions same_buffer_preserves_manifest_checksum.
+Print Assumptions transformed_or_reconstructed_has_no_witness.
