@@ -3661,6 +3661,20 @@ OpenZFS parity nor a test of physical power loss. Whole-guest log SHA-256:
 Delivery checks SHA-256:
 `aeeb051a02faf610a3acd956e53f3f05b98697911eabbe8b48121397271afd05`.
 
+**Strict FUSE request cost on the shipped checksum build.** A Linux loop
+profile of 158,192 creates with periodic directory sync split 30.40 s into
+27.38 s in create/close and 3.01 s in directory sync. Both owner cuts
+recovered the exact names, including one new synced file, and all 128 MiB.
+Owner CPU samples outside sync were dominated by FUSE request/reply paths,
+not one namespace tree routine. In a separate exact recovery run, the
+32,768-name phase delivered 32,770 LOOKUP, 98,308 GETATTR and 32,768 each
+of CREATE, FLUSH and RELEASE requests. The trace does not justify changing
+Strict cache semantics or skipping close, which also releases POSIX locks.
+This was a TideFS-only owner-cut run, not the matched OpenZFS gate.
+Profile and opcode log SHA-256:
+`371b566dc48dc983b4cc43901a8bffb4a693afcebdc368cf1f6b97d0ec083326`,
+`0f12ecae7f35b8d0f28bb67c40d8eb5c6bfd0748ff6afb3e619ab99cee475f25`.
+
 **Shipped — share unchanged directory rows across rollback views.**
 `9d6fcbc8e` retains immutable rows when copying an edited leaf. Replacing
 or removing a row cannot change a retained view. The page bytes, capacity
