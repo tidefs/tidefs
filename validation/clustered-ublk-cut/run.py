@@ -1231,6 +1231,13 @@ def same_dataset_peer_ram(lab, source):
     def await_reader(marker):
         lab.wait(marker, lambda: lab.has(6, marker), 90, holders=(6,))
 
+    def grants(slot):
+        views = [json.loads(line.removeprefix('CUT-CACHE-GRANTS ')) for line in lab.lines[slot]
+                 if line.startswith('CUT-CACHE-GRANTS ')]
+        require(len(views) == 1 and views[0]['status'] == 'confirmed' and views[0]['source'] == 'quorum',
+                f'guest {slot}: expected one quorum-confirmed grant view')
+        return views[0]['grants']
+
     def probe(action, src, hit):
         before, traffic = lab.roce.copy(), lab.traffic.copy()
         at = len(lab.lines[6])
@@ -1299,8 +1306,17 @@ def same_dataset_peer_ram(lab, source):
     probe('READ-CONTENDER-REPEAT', SECOND_SOURCE, False)
     probe('READ-OWNER-WARM', source, True)
     started = time.monotonic()
-    command('RETURN-OWNER')
-    await_reader('CUT-DATASET-RAM-OWNER-RETURNED')
+    lost = None
+    if lab.opts.peer_ram_process_loss:
+        command('KILL-CACHE-OWNER')
+        await_reader('CUT-DATASET-RAM-OWNER-KILLED')
+        prior = [row for row in grants(6) if row['holder'] == READERS[1]]
+        require(len(prior) == 1 and prior[0]['mode'] == 'read' and not prior[0]['recall_requested'],
+                'lost cache owner did not hold an open read grant')
+        lost = prior[0]
+    else:
+        command('RETURN-OWNER')
+        await_reader('CUT-DATASET-RAM-OWNER-RETURNED')
     if lab.opts.peer_ram_timing:
         print(f'RAM-OWNER-RETURN elapsed_ms={(time.monotonic() - started)*1000:.3f}', flush=True)
     probe('READ-CONTENDER-AFTER-RETURN', SECOND_SOURCE, False)
@@ -1325,6 +1341,14 @@ def same_dataset_peer_ram(lab, source):
     stop_source(SUCCESSOR_SOURCE)
     reopen_voter(SUCCESSOR_SOURCE)
     stop_source(SECOND_SOURCE)
+    if lost is not None:
+        lab.spawn(7, 'probe-lost-reader')
+        lab.wait('writer refused by the lost reader alone', lambda: 7 not in lab.vm, 120, holders=(7,))
+        require(lab.has(7, 'CUT-LOST-READER-BLOCKS-WRITER') and grants(7) == [lost],
+                f'expected only original read grant {lost} after surviving grants returned')
+        print(f'PASS: local RAM reused after SIGKILL; lost reader grant {lost["serial"]} still blocked the writer',
+              flush=True)
+        return
     lab.spawn(7, 'write')
     lab.wait('writer after detached witness readers', lambda: 7 not in lab.vm, 120, holders=(7,))
     require(lab.has(7, f'CUT-EXACT write {lab.opts.blocks} ') and
@@ -2208,7 +2232,11 @@ def main():
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
     parser.add_argument('--peer-ram-timing', action='store_true',
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
+    parser.add_argument('--peer-ram-process-loss', action='store_true',
+                        help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
     opts = parser.parse_args()
+    require(not opts.peer_ram_process_loss or (opts.same_dataset_peer_ram and not opts.peer_ram_timing),
+            '--peer-ram-process-loss requires --same-dataset-peer-ram without timing')
     require(not opts.zero_blocks or opts.source_return, '--zero-blocks requires --source-return')
     require(not opts.mixed_zero_tail or opts.zero_blocks == 'local', '--mixed-zero-tail requires --zero-blocks local')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
@@ -2231,7 +2259,8 @@ def main():
         opts.reader_host_ram = 'free'
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name not in ('same_dataset_peer_ram', 'peer_ram_timing')}
+                       if type(value) is bool and value and name not in (
+                           'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_process_loss')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')
