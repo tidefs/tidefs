@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:canonical-slot-reuse) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|canonical-slot-reuse]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:canonical-slot-reuse) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|canonical-slot-reuse]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -35,9 +35,10 @@ case $dev in /dev/loop[0-9]*) ;; *) echo 'expected disposable loop' >&2; exit 1;
 mkdir "$tier/a" "$tier/b"
 chattr -p 21 +P "$tier/a"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
-if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ]; then
+if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ] || [ "${3-}" = shared-contract ]; then
     chattr -p 21 +P "$tier/b"
-    "$root/quota" "$dev" 21 20
+    case ${3-} in shared-contract) shared_kib=32;; *) shared_kib=20;; esac
+    "$root/quota" "$dev" 21 "$shared_kib"
 else
     chattr -p 22 +P "$tier/b"
     case ${3-} in reuse|reuse-boundary|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|selective-pressure|selective-pressure-s3|readonly-prefix*) left_kib=28;; *) left_kib=16;; esac
@@ -50,7 +51,7 @@ case ${3-} in
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-mirror-read.so" "$here/hold-mirror-read.c" -ldl;;
     wait-interrupt|wait-interrupt-s3)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/wait-signal.so" "$here/wait-signal.c";;
-    race|growth-refusal|growth-retry|growth-retry-stale|shared-project|anonymous-stage)
+    race|growth-refusal|growth-retry|growth-retry-stale|shared-project|shared-contract|anonymous-stage)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c";;
     link-sync|link-sync-s3|link-readback-s3|readonly-prefix*)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-link-sync.so" "$here/hold-link-sync.c" -ldl;;
