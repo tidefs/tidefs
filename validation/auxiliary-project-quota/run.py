@@ -33,7 +33,8 @@ LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
-LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3']
+LINK_READBACK = sys.argv[4:] == ['link-readback-s3']
+LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3'] or LINK_READBACK
 LINK_SYNC = sys.argv[4:] == ['link-sync'] or LINK_SYNC_S3
 HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
 HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
@@ -102,7 +103,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -138,6 +139,8 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
                        TIDEFS_TEST_LINK_DIR=str(self.directory),
                        TIDEFS_TEST_LINK_GATE=str(link_sync_gate))
+            if link_readback:
+                env['TIDEFS_TEST_FAIL_LINK_READBACK'] = '1'
             if keep_link_sync:
                 env['TIDEFS_TEST_KEEP_LINK_SYNC'] = '1'
         if retire_header_gate is not None:
@@ -1300,6 +1303,7 @@ def retry_failed_link_sync(left, right):
         seq_b = right.diskseq
         with versity_gateway(LINK_SYNC_S3) as (mirror, remote), left.attached(
             'link-sync', follow=True, crash=True, link_sync_gate=gate, mirror=mirror,
+            link_readback=LINK_READBACK,
         ) as (a, log):
             seq_a = left.diskseq
             until((gate / 'entered').exists, log.read_text)
@@ -1314,8 +1318,11 @@ def retry_failed_link_sync(left, right):
                 if remote is not None:
                     assert not list(remote.glob('*.tpack'))
                 (gate / 'release').touch()
+                if LINK_READBACK:
+                    until((gate / 'readback-eio').exists, log.read_text)
+                    print('injected EIO in the first synced pack body readback', flush=True)
                 until(lambda: not failed.exists(),
-                      lambda: f'failed link sync did not retire on the live attachment: {log.read_text()}')
+                      lambda: f'failed linked pack did not retire on the live attachment: {log.read_text()}')
                 assert os.fstat(pin.fileno()).st_nlink == 0
                 assert not left.packs() and quota(left.project) == 4 * BLOCK
                 if remote is not None:
