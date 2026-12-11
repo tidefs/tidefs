@@ -383,12 +383,25 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery, canonical ublk node jobs during startup.**
-Hold and refuse the real Linux queue after preflight. A canonical
-attachment that never serves must not accept snapshot capture or authorize
-pack publication through its local node-job socket. Keep early resource
-reservation, writer fencing and normal jobs on the accepted attachment.
-This does not cover ordinary named Pool or cluster job admission.
+**Canonical ublk node jobs wait for the serving disk.**
+`9fe89d2f7` reserves resources early but binds the job control only after
+Linux confirms `START_DEV`. An early status fails without an instance
+receipt. A control on Linux `7.0.0-44-generic` had published a snapshot and
+an authoritative pack while the queue was held, even though that attach
+later failed. The fixed build left neither behind.
+
+A successful attach then completed an authoritative recycle job. It reused
+member offset 1105920 over 96 writes into a previously empty range on one
+open descriptor and disk sequence. After killing the writer, a separate
+reader recovered byte-exact live data and both snapshots at generation 107.
+The focused regression and 12 existing local pack cases passed. The checked
+`JobInstance` model assumes the kernel serving result and one-shot binding;
+it does not prove physical persistence. Writable startup can still publish
+its ordinary takeover root. No format, flush or fencing rule changed.
+
+Tested source `609f1953c946` differs from the shipped `a6e78bf2560a` only
+in this backlog. CLI SHA-256:
+`61af225d4af6c3bbe38d4dc611c98da37c8effba76dc0eb0b1e627c444c9f058`.
 
 **A mismatched inherited pack body no longer hides a free bank slot.**
 The vacancy scan now checks the entire inherited stage against the proposed
