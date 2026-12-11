@@ -169,6 +169,12 @@ is a negative control for the non-writable path; it requires unchanged
 member bytes and recovery of the predecessor. No arm demonstrates a
 physical power cut or sustained native writes.
 
+Use `--profile ordinary-native-write-repeat-cut` to flush four overwrites
+on one attachment and read the complete volume through native block.
+The host kills QEMU at the acknowledgment. A fresh guest opens the same
+member through named ublk and compares all 2,048 blocks. This test does
+not cut physical power or require the native writer to reclaim space.
+
 Use `--profile ordinary-native-write-prefix` to reconstruct the prepared
 append and first-selector states on separate copies of the cut image.
 The fixture restores only the exact predecessor selector bytes. Native

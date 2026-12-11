@@ -32582,12 +32582,12 @@ selector checks, witness-write error, checkpoint reads, and canonical
 write control. Package manifest SHA-256:
 `5cc3f3f887ce5b603128f81c64e44669aa50b23b478041bc7343abacf760c533`.
 
-The writer still accepts only one aligned write per clean takeover.
+The initial writer accepted only one aligned write per clean takeover.
 Repeated writes against the selected successor, space reuse, full
 property and shape coverage, physical power loss and performance remain
 unverified.
 
-**Taken — session b851, M3 repeated ordinary native writes:** Keep the
+**Landed candidate — M3 repeated ordinary native writes:** Keep the
 Linux whole-device claim and the same ordinary Store format. After an
 exactly verified publication, advance the in-memory writer baseline to
 the selected successor. Require several overwrites on one attachment,
@@ -32609,6 +32609,18 @@ Formal manifest SHA-256:
 `45dc757fa5eea9cbde325d15036118da865e939776e0fb88c4c1fc957a45c5c2`.
 The model assumes exact byte and durability observations, not that the
 carrier makes them correctly.
+
+The offline `b3e3c9ee8` package passed four flushed native writes on one
+attachment. It overwrote adjacent blocks in one packed span, wrote into a
+hole in a different leaf, and replaced the first block a second time.
+Native verified all 2,048 blocks through authenticated reads before the
+host killed QEMU at acknowledgment. A cold ublk boot checked every block
+on the same member, including retained span data and untouched holes.
+The single-write, checkpoint, selector-prefix, witness-error and native
+read-only refusal controls passed again. Package manifest SHA-256:
+`7e250a154ee6b7155c4f0ab4cb19c15e25b2ad4bb0547599f5c873dd5061c458`.
+The writer still stops at the verified append and graph limits. This
+run does not establish reclaim, physical power-cut recovery or parity.
 
 **Taken — session b851, M3 mounted ext4 on ordinary native block:**
 Seed a journaled ext4 filesystem on an ordinary named raw Pool volume
