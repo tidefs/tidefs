@@ -11967,6 +11967,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, keep one credit balance through the signed rebake.**
+Bind both staging seals, validation, final read, and commit to the same
+live attempt. Exercise a second-seal refusal and keep mounted dispatch
+out of this slice.
+
 **Fresh singleton rebake staging uses a funded seal.**
 The Pool charges the full seal before writing. On a Linux loop member,
 a grant one write byte short performed six preflight reads, no writes,
