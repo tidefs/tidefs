@@ -2949,7 +2949,8 @@ impl SharedPoolDatasetOwner {
             if !Self::plain_member_file(&owner, &record) {
                 return None;
             }
-            let base = if owner.inode_has_pending_sync_work(inode) {
+            let pending = owner.inode_has_pending_sync_work(inode);
+            let base = if pending {
                 owner.buffered_patch_base(&record)?
             } else {
                 if owner.has_buffered_file_state(inode) {
@@ -2960,7 +2961,10 @@ impl SharedPoolDatasetOwner {
             let eligible = if append {
                 base.size >= u64::from(content_chunk_size())
             } else {
-                offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= base.size)
+                offset.checked_add(bytes.len() as u64).is_some_and(|end| {
+                    end <= base.size || (!pending && *offset < base.size
+                        && base.size >= u64::from(content_chunk_size()))
+                })
             };
             if !eligible {
                 return None;
@@ -12750,9 +12754,9 @@ impl PoolDatasetOwner {
                 }
                 let layout = self.mounted_content_reader()
                     .current_patch_layout(inode_id, &committed_record, manifest)?;
-                // EOF growth can reuse a chunked layout. Reservation still
-                // prices the touched tail using this layout's own grain.
-                (new_size == record.size || (offset == record.size
+                // Growth touching the existing file can reuse a chunked
+                // layout. Reservation prices the live tail at its own grain.
+                (new_size == record.size || (offset <= record.size
                     && matches!(layout, ContentLayout::Chunked(_))))
                     .then_some(layout)
             });
