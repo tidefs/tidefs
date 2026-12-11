@@ -19140,6 +19140,40 @@ and the result is neither a representative workload acceptance run nor a
 full-archive result. Comparison log SHA-256:
 `9a200ad3cfc5598ebf9e214866d9ef2752205159a431ea6bbcc5c7db5ac4ebd7`.
 
+**Installed selftests slice: close flush dominates extraction.** Three
+alternating pairs on `tidefs/tidefs@97fbaaad6ad3b8682d3f0f5f9cb79b2cc13d41e1` used fresh
+two-member 1 GiB loop mirrors, no atime updates, and explicit file and
+directory `fsync`. Both read passes after clean reopen matched the oracle:
+5,198 paths and 25,128,021 file bytes. Linux was `7.0.0-44-generic`;
+OpenZFS used kernel module `2.4.1-1ubuntu5.1` with standard sync.
+
+| Median phase (seconds) | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract | 23.323 | 0.532 |
+| Explicit file and directory sync | 7.216 | 0.235 |
+| Extract + sync | 30.695 | 1.067 |
+| First clean export | 1.463 | 0.097 |
+| Reopen | 3.160 | 0.154 |
+| First exact content read | 8.661 | 1.283 |
+| Warm exact content read | 8.856 | 0.607 |
+
+Median extract plus sync was 28.8× as long on TideFS. Ranges were
+2.9% and 10.1% of the medians, above the 5% noise limit on
+OpenZFS. Even the fastest TideFS arm was more than 26× slower than the
+slowest OpenZFS arm. This is a fixed-slice diagnosis, not a causal speedup,
+a full-tree pass, or a power-loss check.
+
+A separate run of the same installed binary recorded 4,864 `FUSE_FLUSH`
+requests from tar totaling 15.338 s during 23.596 s of extraction. Writes
+totaled 3.622 s; creates and setattrs separately took less than 0.6 s each.
+The request times are not CPU time. Session eight owns healthy FUSE close
+batching; session four will repeat the installed comparison when that change
+lands. The full-tree run remains gated.
+
+CLI SHA-256: `598cb0c60e44aef64c5c878afb025ee229e3ac21845742a49b2a5b5798d74d9c`.
+Series and trace summary SHA-256: `d31ab2d0944a8a596dd09e53151b23dbb933ecede01a9b4fd03b067fd3898f7a` and
+`41a4bb2896793757ab6b2444b1200a054b2e7fb9352c23550cafa5f4d1f11653`.
+
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
 owner, before either mapping or descriptor closed. An independently mapped
