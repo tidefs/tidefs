@@ -13193,6 +13193,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, file reservations under sibling volume pressure.**
+On one imported singleton, reserve space in the mounted parent and child,
+fill a named ublk volume to refusal, then spend both grants in small synced
+writes. Check the acknowledged volume prefix, both files and both reservation
+balances after owner loss. This does not claim mirror or cluster placement.
+
 **Parent and child file reservations on one raw member.** A parent filesystem
 and a mounted child can each spend an 8 MiB reservation after a 64 MiB sibling
 is durable on a 96 MiB member. In the [mounted comparison](../validation/fuse-reservation-spend/README.md),
