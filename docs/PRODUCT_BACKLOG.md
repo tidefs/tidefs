@@ -6669,6 +6669,11 @@ shutdown also waited in a separate test. Exact frame damage made `pread`
 return `EIO` without changing the image. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PROVIDER-READ.md).
 No product runtime change.
 
+**Taken — snajpagent, mounted append read versus checkpoint selection:**
+hold the existing private provider read across ordinary mounted allocator
+pressure and verify the raw selector before and after terminal release.
+This does not change the refill planner, format, or checkpoint policy.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
