@@ -3137,6 +3137,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — primary-root cold reads during attached FUSE writes (snajpagent):**
+reserve one primary Pool-root read view without consuming attached slots.
+Check progress during an attached member barrier and withdrawal on root writes.
+
 **Two direct readers of one attached FUSE inode:** two live handles share
 one inode read view. On Linux the second handle read during the unrelated
 member barrier even after the first closed; `76cbe2f43` waited. A rewrite
