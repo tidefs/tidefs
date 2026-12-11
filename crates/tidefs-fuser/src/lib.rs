@@ -122,19 +122,18 @@ const INIT_FLAGS: u32 = FUSE_ASYNC_READ | FUSE_CASE_INSENSITIVE | FUSE_VOL_RENAM
 // Review debt TFR-016: Add FUSE_EXPORT_SUPPORT and FUSE_BIG_WRITES (requires ABI 7.10)
 
 const fn default_init_flags(#[allow(unused_variables)] capabilities: u32) -> u32 {
-    #[cfg(not(feature = "abi-7-28"))]
+    #[allow(unused_mut)]
+    let mut flags = INIT_FLAGS;
+    #[cfg(all(target_os = "linux", feature = "abi-7-27"))]
     {
-        INIT_FLAGS
+        // Request a distinct errno for abort rather than treating it as unmount.
+        flags |= capabilities & FUSE_ABORT_ERROR;
     }
-
     #[cfg(feature = "abi-7-28")]
     {
-        let mut flags = INIT_FLAGS;
-        if capabilities & FUSE_MAX_PAGES != 0 {
-            flags |= FUSE_MAX_PAGES;
-        }
-        flags
+        flags |= capabilities & FUSE_MAX_PAGES;
     }
+    flags
 }
 
 /// File types

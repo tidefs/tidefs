@@ -31463,7 +31463,7 @@ mod tests {
                     .map(|entry| entry.map(|entry| entry.file_name()))
                     .collect::<std::io::Result<Vec<_>>>()
             });
-            session.join();
+            session.join().expect("clean FUSE session close");
             if fault {
                 assert_eq!(
                     refusals.load(Ordering::Relaxed),
@@ -31550,7 +31550,7 @@ mod tests {
             .windows(10)
             .any(|window| window == b"entry-000-"));
         drop(directory);
-        session.join();
+        session.join().expect("clean FUSE session close");
     }
 
     #[test]
@@ -36671,7 +36671,7 @@ mod tests {
         assert_eq!(after.sent, before.sent);
         governor.release(InodeState, 701);
         assert_eq!(std::fs::metadata(last).unwrap().ino(), *last_ino);
-        session.join();
+        session.join().expect("clean FUSE session close");
         let observations = observations.lock().unwrap();
         for (_, ino) in &entries {
             assert!(observations.iter().any(|&(observed, _)| observed == *ino));
@@ -36725,7 +36725,7 @@ mod tests {
         for path in &paths {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
         }
-        session.join();
+        session.join().expect("clean FUSE session close");
         eprintln!("attribute table capacity: peak={peak}, {sparse_live} live={sparse}, empty={drained}");
         assert!(sparse <= peak / 2, "sparse table retained peak storage");
         assert_eq!(drained, 0, "empty table retained backing storage");
@@ -36788,7 +36788,7 @@ mod tests {
         drop(reader);
         wait_for(0);
         let refilled = cache.lock().unwrap().table_capacities();
-        session.join();
+        session.join().expect("clean FUSE session close");
         eprintln!("whole-file cache table capacities: peak={peak:?}, drained={drained:?}, after refill and release={refilled:?}");
         assert_eq!(drained, (0, 0));
         assert_eq!(refilled, (0, 0));
@@ -40459,7 +40459,7 @@ mod tests {
         };
         assert_eq!(resumed.total_processed, 1);
         assert!(mount.path().join("foreground").is_dir());
-        session.join();
+        session.join().expect("clean FUSE session close");
     }
 
     #[test]

@@ -503,7 +503,7 @@ impl ClusterVfsRpcMountHandle {
     pub fn stop(&mut self) {
         self.request_shutdown();
         if let Some(session) = self.session.take() {
-            session.join();
+            let _ = session.join();
         }
     }
 }
@@ -2197,7 +2197,7 @@ fn start_mount(
         // Refuse idmapped mounts: TideFS does not support idmapped mount
         // UID/GID translation in the current FUSE adapter boundary.
         if let Err(err) = check_idmapped_mount(&config.mountpoint) {
-            session.join();
+            let _ = session.join();
             return Err(err);
         }
         Some(session)
@@ -2220,7 +2220,7 @@ fn start_mount(
         Ok(owner) => owner,
         Err(error) => {
             if let Some(session) = session.take() {
-                session.join();
+                let _ = session.join();
             }
             return Err(error);
         }
@@ -2275,7 +2275,7 @@ fn start_mount(
                             .as_mut()
                             .and_then(|owner| owner.stop().err());
                         if let Some(session) = session.take() {
-                            session.join();
+                            let _ = session.join();
                         }
                         #[cfg(feature = "cluster")]
                         if let Some(stop_error) = vfs_rpc_stop_error {
@@ -2382,7 +2382,7 @@ fn start_cluster_vfs_rpc_mount_with_shutdown(
         );
     }
     if let Err(error) = check_idmapped_mount(&mountpoint) {
-        session.join();
+        let _ = session.join();
         return Err(error);
     }
     if debug {
@@ -2612,10 +2612,8 @@ fn run_existing_mount(
             Some(_) => std::thread::yield_now(),
         }
         #[cfg(target_os = "linux")]
-        if exit_on_unmount {
-            if let Some(owner) = &live_owner {
-                owner.exit_on_external_root_unmount();
-            }
+        if let Some(owner) = &live_owner {
+            owner.poll_managed_root(exit_on_unmount);
         }
         #[cfg(not(target_os = "linux"))]
         let _ = exit_on_unmount;
@@ -2669,9 +2667,9 @@ fn run_existing_mount(
     });
     #[cfg(not(feature = "cluster"))]
     let cluster_vfs_rpc_owner_result: Result<(), String> = Ok(());
-    if let Some(session) = session {
-        session.join();
-    }
+    let session_result = session.map_or(Ok(()), |session| {
+        session.join().map_err(|error| format!("FUSE carrier: {error}"))
+    });
     let mounted_close_result = shared_pool_owner
         .borrow_mut()
         .close_mounted()
@@ -2685,22 +2683,22 @@ fn run_existing_mount(
     let endpoint_result = live_owner
         .as_mut()
         .map_or(Ok(()), live_owner::LiveOwnerHandle::retire_endpoint);
-    let export_result = match (import_owner, &carrier_drain_result, &mounted_close_result) {
-        (Some(owner), Ok(()), Ok(())) => {
+    let export_result = match (import_owner, &carrier_drain_result, &session_result, &mounted_close_result) {
+        (Some(owner), Ok(()), Ok(()), Ok(())) => {
             let current_device_paths = shared_pool_owner.borrow().current_pool_device_paths();
             owner
                 .export_with_current_device_paths(&current_device_paths)
                 .map_err(|err| format!("clean pool export failed during unmount: {err}"))
         }
-        (Some(_), Err(_), _) => Err(
+        (Some(_), Err(_), _, _) | (Some(_), _, Err(_), _) => Err(
             "Pool label export withheld because the mounted carriers did not drain cleanly"
                 .to_string(),
         ),
-        (Some(_), Ok(()), Err(_)) => Err(
+        (Some(_), Ok(()), Ok(()), Err(_)) => Err(
             "Pool label export withheld because the mounted filesystem did not close cleanly"
                 .to_string(),
         ),
-        (None, _, _) => Ok(()),
+        (None, _, _, _) => Ok(()),
     };
     #[cfg(feature = "cluster")]
     let (authority_loss, lease_release_result) = match cluster_lease_renewal.as_mut() {
@@ -2726,6 +2724,7 @@ fn run_existing_mount(
     #[cfg(not(feature = "cluster"))]
     let authority_loss: Option<String> = None;
     if carrier_drain_result.is_ok()
+        && session_result.is_ok()
         && mounted_close_result.is_ok()
         && export_result.is_ok()
         && endpoint_result.is_ok()
@@ -2752,6 +2751,7 @@ fn run_existing_mount(
     }
     for result in [
         &carrier_drain_result,
+        &session_result,
         &cluster_vfs_rpc_owner_result,
         &mounted_close_result,
         &artifact_result,

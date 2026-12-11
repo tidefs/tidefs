@@ -99,13 +99,15 @@ struct LiveOwnerEndpoint {
 
 impl LiveOwnerHandle {
     #[cfg(target_os = "linux")]
-    pub(crate) fn exit_on_external_root_unmount(&self) {
+    pub(crate) fn poll_managed_root(&self, exit_on_unmount: bool) {
         let Some(mounts) = &self.export_completion.state.secondary else { return };
         let Ok(mounts) = mounts.try_lock() else { return };
-        // A requested unmount holds the inventory lock until it has removed
-        // the carrier. Only a finished carrier still registered here is external.
+        // A requested unmount holds the inventory lock through removal.
+        // Normal external unmount may leave a managed owner available;
+        // a failed root session always requires teardown.
         if mounts.mounts.iter().any(|mount| {
-            mount.primary_read_only.is_some() && mount.session.guard.is_finished()
+            mount.primary_read_only.is_some()
+                && (mount.session.carrier_failed() || (exit_on_unmount && mount.session.guard.is_finished()))
         }) {
             self.shutdown.store(true, Ordering::Release);
         }
@@ -542,7 +544,7 @@ impl SecondaryFilesystemMount {
                 crate::MOUNT_FUSE_INIT_TIMEOUT_SECS,
             ));
             if !matches!(ready, Ok(true)) || session.guard.is_finished() {
-                session.join();
+                let _ = session.join();
                 return Err(format!(
                     "FUSE did not initialize at {}: {ready:?}",
                     path.display()
@@ -554,7 +556,7 @@ impl SecondaryFilesystemMount {
                     Ok((session, unmount, engine, *id.as_bytes(), read_only, dataset_replacement))
                 }
                 Err(error) => {
-                    session.join();
+                    let _ = session.join();
                     Err(error)
                 }
             }
@@ -581,21 +583,32 @@ impl SecondaryFilesystemMount {
         }
     }
 
+    fn unmount_if_attached(&self) -> Result<(), String> {
+        // A terminal FUSE error may stop the thread without removing the
+        // mount. Only remove the mount if its exact identity still matches.
+        if !self.session.guard.is_finished() || FuseExportUnmount::path_is_mountpoint(&self.unmount.path)? {
+            self.unmount.unmount()?;
+        }
+        Ok(())
+    }
+
     fn close(self, primary: &SharedPoolDatasetOwner) -> Result<(), String> {
         self.owner.set_secondary_mountpoint(None);
-        self.session.join();
-        // A mountpoint inside a parent filesystem is part of its namespace.
-        // Leave the empty directory in place for reopen, including read-only.
-        if let Some(read_only) = self.primary_read_only {
+        let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
+        // Leave the directory in place for reopen. Return storage custody even
+        // on a failed join; the carrier error still prevents a clean export.
+        let close = if let Some(read_only) = self.primary_read_only {
             let mut root = self.owner.borrow_mut();
             root.release_all_locks_for_mount();
-            if !read_only {
-                root.drain_joined_root_carrier()
-                    .map_err(|error| error.to_string())?;
+            if read_only {
+                Ok(())
+            } else {
+                root.drain_joined_root_carrier().map_err(|error| error.to_string())
             }
-            return Ok(());
-        }
-        primary.detach_filesystem(self.owner).map_err(|e| e.to_string())
+        } else {
+            primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
+        };
+        combine_completion_results(session, close)
     }
 }
 
@@ -704,14 +717,12 @@ impl SecondaryFilesystemMounts {
     /// join and close the carrier even when a sibling's close already failed.
     fn unmount_all(&mut self) -> Result<(), String> {
         while let Some(mount) = self.mounts.last() {
-            if !mount.session.guard.is_finished() {
-                mount.unmount.unmount()?;
-            }
+            mount.unmount_if_attached()?;
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
             if let Err(error) = mount.close(&self.primary) {
                 self.first_close_error.get_or_insert_with(|| {
-                    format!("close secondary filesystem '{dataset}': {error}")
+                    format!("close filesystem '{dataset}': {error}")
                 });
             }
         }
@@ -724,11 +735,7 @@ impl SecondaryFilesystemMounts {
         let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
         let mount = &self.mounts[index];
-        // If Linux already removed the mount, collect only our finished session.
-        // An existing mount at the path must still pass the original mount-ID check.
-        if !mount.session.guard.is_finished() || FuseExportUnmount::path_is_mountpoint(&mount.unmount.path)? {
-            mount.unmount.unmount()?;
-        }
+        mount.unmount_if_attached()?;
         let mount = self.mounts.remove(index);
         if let Err(error) = mount.close(&self.primary) {
             let error = format!("close filesystem '{dataset}': {error}");
@@ -783,7 +790,7 @@ pub(crate) fn start_local_fuse_owner(
                 let unmount = match FuseExportUnmount::capture(path) {
                     Ok(unmount) => unmount,
                     Err(error) => {
-                        session.join();
+                        let _ = session.join();
                         return Err(error);
                     }
                 };

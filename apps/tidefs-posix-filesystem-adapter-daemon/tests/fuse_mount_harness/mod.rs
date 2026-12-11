@@ -171,7 +171,7 @@ impl MountedVfs {
     /// Wait for the worker (including destroy) before reopening or deleting its store.
     pub fn unmount(&mut self) {
         if let Some(session) = self.session.take() {
-            session.join();
+            session.join().expect("clean FUSE session close");
         }
     }
 

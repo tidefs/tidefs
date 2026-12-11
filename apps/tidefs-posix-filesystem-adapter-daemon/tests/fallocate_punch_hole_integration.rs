@@ -108,7 +108,7 @@ impl MountedVfs {
 
     fn remount(&mut self) {
         if let Some(session) = self.session.take() {
-            session.join();
+            session.join().expect("clean FUSE session close");
         }
 
         let store = self.root.join("store");
@@ -123,7 +123,7 @@ impl MountedVfs {
 impl Drop for MountedVfs {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() {
-            session.join();
+            session.join().expect("clean FUSE session close");
         }
         let _ = fs::remove_dir_all(&self.root);
     }

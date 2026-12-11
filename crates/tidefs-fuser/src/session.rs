@@ -59,6 +59,7 @@ pub(crate) enum SessionACL {
 pub(crate) struct SessionReadiness {
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     pub(crate) expire_only: std::sync::atomic::AtomicBool,
+    carrier_failed: AtomicBool,
     initialized: Mutex<bool>,
     changed: Condvar,
 }
@@ -201,27 +202,14 @@ impl<FS: Filesystem> Session<FS> {
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {
-                Ok(0) => {
-                    eprintln!(
-                        "FUSE session run loop exiting: read returned EOF on mount {}",
-                        self.mountpoint.display()
-                    );
-                    break;
-                }
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "FUSE device closed")),
                 Ok(size) => match Request::new(self.ch.sender(), &buf[..size]) {
                     // Dispatch request
                     Some(req) => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         req.dispatch(self);
                     }
-                    // Quit loop on illegal request
-                    None => {
-                        eprintln!(
-                            "FUSE session run loop exiting: illegal/parse-failure request on mount {}",
-                            self.mountpoint.display()
-                        );
-                        break;
-                    }
+                    None => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request")),
                 },
                 Err(err) => match err.raw_os_error() {
                     // Operation interrupted. Accordingly to FUSE, this is safe to retry
@@ -230,20 +218,9 @@ impl<FS: Filesystem> Session<FS> {
                     Some(EINTR) => continue,
                     // Explicitly try again
                     Some(EAGAIN) => continue,
-                    // Filesystem was unmounted, quit the loop
-                    Some(ENODEV) => {
-                        eprintln!(
-                            "FUSE session run loop exiting: ENODEV (filesystem unmounted) on mount {}",
-                            self.mountpoint.display()
-                        );
-                        // Diagnostic: read /proc/self/mountinfo to see if the
-                        // mountpoint is still listed.  A present entry means the
-                        // FUSE connection was aborted by the kernel while the
-                        // mount remained registered; a missing entry means an
-                        // external umount removed it.
-                        Self::diagnose_enodev(&self.mountpoint.to_string_lossy());
-                        break;
-                    }
+                    // Normal unmount. If abort errors were negotiated, an
+                    // aborted Linux connection instead reports ECONNABORTED.
+                    Some(ENODEV) => break,
                     // Unhandled error
                     _ => {
                         eprintln!(
@@ -256,32 +233,6 @@ impl<FS: Filesystem> Session<FS> {
             }
         }
         Ok(())
-    }
-
-    /// Diagnostic helper: when the session loop exits with ENODEV, check
-    /// /proc/self/mountinfo to determine whether the mountpoint was externally
-    /// unmounted or the kernel aborted the FUSE connection while the mount
-    /// was still registered.
-    fn diagnose_enodev(mountpoint: &str) {
-        match std::fs::read_to_string("/proc/self/mountinfo") {
-            Ok(mountinfo) => {
-                let found = mountinfo
-                    .lines()
-                    .any(|line| line.split_whitespace().nth(4) == Some(mountpoint));
-                if found {
-                    eprintln!(
-                        "ENODEV diagnostic: mountpoint {mountpoint} is still listed in /proc/self/mountinfo; kernel aborted FUSE connection"
-                    );
-                } else {
-                    eprintln!(
-                        "ENODEV diagnostic: mountpoint {mountpoint} is NOT in /proc/self/mountinfo; mount was externally unmounted"
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!("ENODEV diagnostic: could not read /proc/self/mountinfo: {e}");
-            }
-        }
     }
 
     /// Register a blocking operation and obtain an [`AbortHandle`].
@@ -382,36 +333,18 @@ impl BackgroundSession {
         #[allow(clippy::unwrap_used)]
         let mount = std::mem::take(&mut *se.mount.lock().unwrap());
         let mount = mount.ok_or_else(|| io::Error::from_raw_os_error(libc::ENODEV))?;
-        let mountpoint_captured = mountpoint.clone();
+        let thread_readiness = Arc::clone(&readiness);
         let guard = thread::spawn(move || {
-            let mut se = se;
-            // Wrap the FUSE session run loop in catch_unwind so that a
-            // panic inside the session thread (poisoned lock, assertion,
-            // or any Rust-level failure) is converted into a stderr
-            // diagnostic and an io::Error return instead of silently
-            // aborting the thread.  Without this wrapper, a panic in the
-            // session thread is invisible to the daemon is_finished()
-            // detection because JoinHandle drops the panic payload when
-            // the handle is leaked/dropped without a join.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| se.run())) {
-                Ok(result) => result,
-                Err(panic_payload) => {
-                    let msg: String = if let Some(s) = panic_payload.downcast_ref::<&str>() {
-                        (*s).to_string()
-                    } else if let Some(s) = panic_payload.downcast_ref::<String>() {
-                        s.clone()
-                    } else {
-                        "unknown panic payload".to_string()
-                    };
-                    eprintln!(
-                        "FUSE session thread panicked on mount {}: {msg}",
-                        mountpoint_captured.display()
-                    );
-                    Err(io::Error::other(format!(
-                        "FUSE session thread panicked: {msg}"
-                    )))
-                }
+            // Include filesystem destruction in the session's terminal result.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let mut se = se;
+                se.run()
+            }))
+            .unwrap_or_else(|_| Err(io::Error::other("FUSE session thread panicked")));
+            if result.is_err() {
+                thread_readiness.carrier_failed.store(true, Ordering::Release);
             }
+            result
         });
         Ok(BackgroundSession {
             mountpoint,
@@ -432,37 +365,27 @@ impl BackgroundSession {
         self.readiness.wait_until_initialized(timeout)
     }
 
-    /// Unmount the filesystem and join the background thread.
-    pub fn join(self) {
+    /// Report a terminal carrier error without taking ownership of the session.
+    pub fn carrier_failed(&self) -> bool {
+        self.readiness.carrier_failed.load(Ordering::Acquire)
+    }
+
+    /// Unmount, join the background thread and return its terminal result.
+    pub fn join(self) -> io::Result<()> {
         let Self {
             mountpoint,
             guard,
             readiness: _,
             #[cfg(feature = "abi-7-11")]
-                sender: _,
+            sender: _,
             _mount,
         } = self;
         drop(_mount);
-        match guard.join() {
-            Ok(Ok(())) => {
-                eprintln!(
-                    "FUSE background session on {} exited normally (Ok)",
-                    mountpoint.display()
-                );
-            }
-            Ok(Err(e)) => {
-                eprintln!(
-                    "FUSE background session on {} exited with error: {e}",
-                    mountpoint.display()
-                );
-            }
-            Err(_) => {
-                eprintln!(
-                    "FUSE background session on {} panicked",
-                    mountpoint.display()
-                );
-            }
+        let result = guard.join().unwrap_or_else(|_| Err(io::Error::other("FUSE session thread panicked")));
+        if let Err(error) = &result {
+            eprintln!("FUSE background session on {} exited with error: {error}", mountpoint.display());
         }
+        result
     }
 
     /// Returns an object that can be used to send notifications to the kernel
