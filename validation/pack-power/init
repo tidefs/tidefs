@@ -19,6 +19,7 @@ export TIDEFS_TEST_ISOLATED_UBLK=1
 for word in $(cat /proc/cmdline); do case "$word" in
     point=*) export TIDEFS_TEST_PACK_POWER=${word#point=};;
     digest=*) export TIDEFS_TEST_POWER_DIGEST=${word#digest=};;
+    reuse=*) export TIDEFS_TEST_PACK_REUSE=${word#reuse=};;
 esac; done
 : "${TIDEFS_TEST_PACK_POWER:?}"
 case "$TIDEFS_TEST_PACK_POWER" in

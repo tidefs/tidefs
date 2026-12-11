@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, replayable_media):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, replayable_media, reuse):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -17,6 +17,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
     ) if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
     )
+    if reuse:
+        points = ("reused", "group-reused")
     if replayable_media:
         points = tuple(f"replayable-media-{side}" for side in (
             "primary", "backup", "both", "permanent", "vacant"))
@@ -33,12 +35,14 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
                 f.truncate(64 * 1024 * 1024)
             subprocess.run(["mkfs.ext4", "-q", "-b", "4096", "-O", "verity", disk], check=True)
         digest = None
+        witness = None
         for phase in ("cut", "cold"):
             log = out / f"{point}.{phase}.log"
             cmd = ["qemu-system-x86_64", "-nodefaults", "-no-reboot", "-display", "none",
                    "-serial", "stdio", "-monitor", "none", "-nic", "none", "-m", "1536", "-smp", "2",
                    "-accel", accel, "-kernel", kernel, "-initrd", initrd, "-append",
-                   f"console=ttyS0 panic=-1 quiet rdinit=/init point={point}" + (f" digest={digest}" if digest else "")]
+                   f"console=ttyS0 panic=-1 quiet rdinit=/init point={point}" + (f" digest={digest}" if digest else "")
+                   + (f" reuse={witness}" if witness else "")]
             for disk in disks:
                 cmd += ["-drive", f"file={disk},format=raw,if=virtio,cache=none"]
             with log.open("xb") as f:
@@ -50,6 +54,15 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
                         text = log.read_text(errors="replace")
                         match = re.search(rf"(?m)^POWER-CUT {point} ([a-f0-9]{{64}})$", text)
                         if match:
+                            if reuse:
+                                evidence = re.search(
+                                    rf"(?m)^REUSED {point} ([0-9]+:[0-9]+:[a-f0-9]{{64}}:[a-f0-9]{{64}}:[0-9]+)$",
+                                    text,
+                                )
+                                if not evidence:
+                                    raise RuntimeError("no exact source reuse before the cut")
+                                witness = evidence[1]
+                                print(evidence[0], flush=True)
                             if point == "native-budget":
                                 if "\nNATIVE-BUDGET-REFUSED-UNCHANGED\n" not in text:
                                     raise RuntimeError("no unchanged member after failed reservation")
@@ -93,6 +106,7 @@ if __name__ == "__main__":
         p.add_argument(name, type=Path)
     p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
     profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")

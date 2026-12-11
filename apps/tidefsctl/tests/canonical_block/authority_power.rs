@@ -20,6 +20,145 @@ fn root(f: &Fixture, g: u64) -> String {
         .unwrap();
     blake3::Hash::from_bytes(digest).to_hex().to_string()
 }
+const REUSE_OFFSET: u64 = 16384;
+const IMAGE_BYTES: usize = 20480;
+const SNAPSHOT: [u8; 16] = [0xab; 16];
+
+// A fresh VM receives these observations from the serial console, outside
+// both disks under test. No fixture sync can make a product write durable.
+fn allocation_reused(g: u64, member: &[u8], sources: &[usize]) -> Option<(usize, blake3::Hash)> {
+    use tidefs_canonical_frame::root_wire::{self, Decoded};
+    let at = root_wire::slot_offset(g) as usize;
+    let sector = member[at..at + 4096].try_into().unwrap();
+    let Decoded::Present { descriptor, .. } = root_wire::decode(sector, ID, g % 2, |bytes| {
+        *blake3::hash(bytes).as_bytes()
+    }).unwrap() else { panic!("write returned without a valid descriptor") };
+    assert_eq!(descriptor.generation.get(), g);
+    descriptor.refs.into_iter().find_map(|r| {
+        let at = r.offset as usize;
+        if r.allocation_generation.get() != g || !sources.contains(&at) {
+            return None;
+        }
+        let hash = blake3::hash(&member[at..at + 4096]);
+        assert_eq!(hash.as_bytes(), &r.digest);
+        Some((at, hash))
+    })
+}
+
+fn cold_after_reuse(f: &Fixture, point: &str, digest: &str, pack: &Path) {
+    let evidence = std::env::var("TIDEFS_TEST_PACK_REUSE").unwrap();
+    let fields = evidence.split(':').collect::<Vec<_>>();
+    let [source, inode, pack_hash, frame_hash, value] = fields.as_slice() else {
+        panic!("invalid live reuse witness: {evidence}");
+    };
+    let source = source.parse::<u64>().unwrap();
+    let inode = inode.parse::<u64>().unwrap();
+    let value = value.parse::<u8>().unwrap();
+    let g = 8 + u64::from(value);
+    assert_eq!(fs::metadata(&f.member).unwrap().len(), f.size);
+    assert_eq!(root(f, g), digest);
+    let sealed = fs::read(pack).unwrap();
+    assert_eq!(fs::metadata(pack).unwrap().ino(), inode);
+    assert_eq!(blake3::hash(&sealed).to_hex().as_str(), *pack_hash);
+    assert!(tidefs_linux_fsverity::enforced(&File::open(pack).unwrap()).unwrap());
+    let mut image = [0; 4096];
+    File::open(&f.member).unwrap().read_exact_at(&mut image, source).unwrap();
+    assert_eq!(blake3::hash(&image).to_hex().as_str(), *frame_hash);
+
+    let mut expected = [0; IMAGE_BYTES];
+    expected[..4096].fill(0x98);
+    expected[REUSE_OFFSET as usize..].fill(value);
+    let mut snapshot = [0; IMAGE_BYTES];
+    snapshot[..4096].fill(0x35);
+    // Recover independently before writable attachment can repair or rotate.
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(g).unwrap();
+    assert_eq!(view.stamp().generation.get(), g);
+    assert_eq!(blake3::Hash::from_bytes(view.stamp().digest).to_hex().as_str(), digest);
+    assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), expected);
+    assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
+    let roots = reader.recover_root(g).unwrap().roots;
+    let reused = [roots.catalog, roots.allocator, roots.lifecycle].into_iter()
+        .find(|r| r.offset == source).expect("new root did not use the former source");
+    assert_eq!(reused.allocation_generation.get(), g);
+    tidefs_canonical_frame::verify(&reused.frame, &image).unwrap();
+    drop(view);
+    drop(reader);
+
+    let (srv, dev, direct) = f.attach(g, digest);
+    let mut page = Page([0; 4096]);
+    for (n, want) in expected.chunks_exact(4096).enumerate() {
+        direct.read_exact_at(&mut page.0, n as u64 * 4096).unwrap();
+        assert_eq!(&page.0[..], want);
+    }
+    write_under_pressure(&direct, 4096, 0x64);
+    let end = f.job("status", None)["generation"].as_u64().unwrap();
+    drop(direct);
+    drop(dev);
+    stop_export(srv);
+    expected[4096..8192].fill(0x64);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(end).unwrap();
+    assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), expected);
+    assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
+    assert_eq!(fs::metadata(pack).unwrap().ino(), inode);
+    assert_eq!(fs::read(pack).unwrap(), sealed);
+    console(&format!("COLD-CHECKED {point} generation={g} source={source} inode={inode} writes={value}"));
+}
+
+fn write_under_pressure(direct: &File, offset: u64, value: u8) {
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        match direct.write_at(&Page([value; 4096]).0, offset) {
+            Ok(4096) => return,
+            Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            r => panic!("write {value} at {offset}: {r:?}"),
+        }
+    }
+}
+
+fn reuse_before_cut(f: &Fixture, point: &str, pack: &Path, direct: &File) -> u64 {
+    let sealed = fs::read(pack).unwrap();
+    let inode = fs::metadata(pack).unwrap().ino();
+    let member = fs::read(&f.member).unwrap();
+    let mut sources = Vec::new();
+    for frame in sealed[4096..].chunks_exact(4096) {
+        let mut matches = member.chunks_exact(4096).enumerate().filter(|(_, s)| *s == frame);
+        sources.push(matches.next().unwrap().0 * 4096);
+        assert!(matches.next().is_none());
+    }
+    assert!(!sources.is_empty());
+    let rdev = direct.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let mut page = Page([0; 4096]);
+    for value in 1..=96 {
+        write_under_pressure(direct, REUSE_OFFSET, value);
+        let g = 8 + u64::from(value);
+        // A new root allocation (not necessarily user data) must use the
+        // former slot. Mere disappearance of the old bytes proves less.
+        let after = fs::read(&f.member).unwrap();
+        assert_eq!(after.len(), member.len());
+        let Some((source, frame_hash)) = allocation_reused(g, &after, &sources) else {
+            continue;
+        };
+        assert_eq!(f.job("status", None)["generation"], g);
+        assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+        direct.read_exact_at(&mut page.0, 0).unwrap();
+        assert_eq!(page.0, [0x98; 4096]);
+        direct.read_exact_at(&mut page.0, REUSE_OFFSET).unwrap();
+        assert_eq!(page.0, [value; 4096]);
+        assert_eq!(fs::metadata(pack).unwrap().ino(), inode);
+        assert_eq!(fs::read(pack).unwrap(), sealed);
+        let pack_hash = blake3::hash(&sealed);
+        console(&format!("REUSED {point} {source}:{inode}:{pack_hash}:{frame_hash}:{value}"));
+        return g;
+    }
+    panic!("no new root allocation in the packed source slots after 96 writes");
+}
+
 #[test]
 #[ignore = "requires a freshly booted isolated VM with two dedicated ext4 scratch disks"]
 fn two_disk_power() {
@@ -27,7 +166,8 @@ fn two_disk_power() {
         .expect("run validation/pack-power in its isolated VM");
     let transition = point.strip_prefix("group-").unwrap_or(&point);
     let grouped = transition != point;
-    assert!(matches!(transition, "prepared" | "renamed" | "published"));
+    assert!(matches!(transition, "prepared" | "renamed" | "published" | "reused"));
+    let reuse = transition == "reused";
     let target = grouped.then_some(2);
     let final_name = if grouped {
         "tidefs-bank-0.tpack"
@@ -47,7 +187,7 @@ fn two_disk_power() {
         member: "/member/data".into(),
         tier: "/tier/packs".into(),
         sock,
-        size: 2 * LABEL_AREA_BYTES + 96 * 4096,
+        size: 2 * LABEL_AREA_BYTES + (if reuse { 48 } else { 96 }) * 4096,
     };
     assert_ne!(
         fs::metadata("/member").unwrap().dev(),
@@ -55,6 +195,10 @@ fn two_disk_power() {
     );
     let cold = std::env::var("TIDEFS_TEST_POWER_DIGEST").ok();
     if let Some(digest) = cold {
+        if reuse {
+            cold_after_reuse(&f, &point, &digest, &f.tier.join(final_name));
+            return;
+        }
         let published = transition == "published";
         let g = if published { 8 } else { 7 };
         assert_eq!(root(&f, g), digest);
@@ -149,7 +293,7 @@ fn two_disk_power() {
         for path in [Path::new("/member"), Path::new("/tier")] {
             File::open(path).unwrap().sync_all().unwrap();
         }
-        let _gate = if transition != "published" {
+        let _gate = if !matches!(transition, "published" | "reused") {
             let c = Command::new("/gate")
                 .arg(&f.tier)
                 .arg(transition)
@@ -166,9 +310,13 @@ fn two_disk_power() {
             None
         };
         f.job_with_frames("recycle-one", Some(token), target);
-        let g = if transition == "published" {
+        let g = if matches!(transition, "published" | "reused") {
             assert_eq!(f.wait("complete")["generation"], 8);
-            8
+            if reuse {
+                reuse_before_cut(&f, &point, &f.tier.join(final_name), &direct)
+            } else {
+                8
+            }
         } else {
             wait_file("/run/gate-hit");
             7
