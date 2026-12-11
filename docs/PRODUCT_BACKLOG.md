@@ -10595,15 +10595,27 @@ suite. No mounted benefit was established. Keep the shipped decoder.
 Failure comparison log SHA-256:
 `47698cadeff53cf23bf4421204396402f3ecc25ecb0888e39526176467d2945b`.
 
-**Taken — session three, inherit identical reclaim pages on append-only singleton commits.**
-Try carrying exact unchanged page references through the existing root and
-queue selector. Freshly check pages the successor drops and reject the
-fast path if any old key disappears. Keep full readback before retirement,
-replacement with removals, and either mode of cold import. No new log,
-layout, or authority; no claim over off-owner receipt or candidate reads.
-Measure sustained Linux FUSE overwrites and check exact owner loss and
-inherited damage. Do not retain the change if it trades required integrity
-for the mounted speedup.
+**Not landed — carry untouched reclaim pages through mounted overwrites.**
+On a disposable 512 MiB Linux FUSE singleton, three alternating pairs
+of 512 synced 1 MiB overwrites compared `d09c5b266` to a trial that
+inherits exact unchanged page references while freshly reading changed
+pages. Median throughput rose from 71.301 to 93.411 MiB/s and median p95
+fell from 14.536 to 10.788 ms. The longest stalls still occurred at
+write 314. All six clean reimports verified the live file, unrelated
+file and retained snapshot. Owner loss before the first selector, between
+the two selectors and after acknowledgement recovered the expected bytes.
+
+The trial is not equivalent to the shipped path. After a clean remount,
+a byte flip in an exact, older selected queue page made the control
+return EIO during the next overwrite's `fsync`; the trial acknowledged
+its overwrite when it inherited the damaged page. Both read-only and
+writable imports refused until that byte was restored, after which both
+recovered the expected live file, unrelated file and snapshot. Keep the
+fresh foreground check. The next comparison must perform the same media
+checks before acknowledgement, not move them to import or retirement.
+This was a process-loss and injected-damage test, not a power-loss test.
+Archive SHA-256:
+`0b4730af7875486ed5d0714a4f536d4151ca1f21871fcd1265ad2cbbeb2ce6f2`.
 
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
