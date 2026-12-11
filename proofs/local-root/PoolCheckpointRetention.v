@@ -355,3 +355,35 @@ Proof. unfold older_queue_release. simpl. now rewrite andb_false_r. Qed.
 
 Print Assumptions older_queue_release_needs_exact_selected_replacement.
 Print Assumptions older_queue_release_without_ancestor.
+
+(* A bounded direct mirror append creates no new queue authority for its
+   canonical predecessor. Its physical history is owned by both inventories.
+   A later projection uses the already-verified current pair on the full roster
+   and the local inventory barrier. The mandatory predicate includes that
+   member's current selection, any held birth, and any unresolved old row. *)
+Section InventoryOwnedMirrorPredecessor.
+Context {Record : Type}.
+Variable mandatory : Record -> bool.
+
+Definition canonical_mirror_projection complete_roster left_exact right_exact local_selected :=
+  retained (complete_roster && left_exact && right_exact && local_selected) mandatory.
+
+Theorem mirror_root_publication_does_not_release_predecessor roster a b history :
+  canonical_mirror_projection roster a b false history = history.
+Proof. unfold canonical_mirror_projection. now rewrite andb_false_r. Qed.
+
+Theorem unqueued_mirror_birth_release_requires_current_roster roster a b selected history birth :
+  In birth history ->
+  ~ In birth (canonical_mirror_projection roster a b selected history) ->
+  roster = true /\ a = true /\ b = true /\ selected = true /\ mandatory birth = false.
+Proof.
+  intros H Gone.
+  assert (Released : allocatable_after_projection mandatory (roster && a && b) selected history birth)
+    by exact Gone.
+  apply record_release_requires_verified_pair_and_durable_selection in Released; [|exact H].
+  repeat rewrite andb_true_iff in Released. tauto.
+Qed.
+
+Print Assumptions mirror_root_publication_does_not_release_predecessor.
+Print Assumptions unqueued_mirror_birth_release_requires_current_roster.
+End InventoryOwnedMirrorPredecessor.
