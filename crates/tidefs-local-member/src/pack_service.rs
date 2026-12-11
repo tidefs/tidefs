@@ -34,6 +34,8 @@ pub struct PackProgress {
     /// Logical size of unlinked packs, not freed quota (an open inode can still be charged).
     pub retired_bytes: u64,
     pub refused_retirements: u64,
+    /// The follow worker cannot continue retiring packs after it loses custody.
+    pub retirement_stopped: bool,
     pub retirement_sync_failures: u64,
     pub retirement_header_failures: u64,
     pub readonly_unlink_refusals: u64,
@@ -76,6 +78,9 @@ impl PackWorker {
                 }
                 // Visit only candidates already queued after joining and
                 // dropping the map. Stop on uncertain unlink or directory sync.
+                if report.retirement_stopped {
+                    return Err(Error::UnconfirmedPackRetirement);
+                }
                 for _ in 0..store.pending_retirements()? {
                     report.record_retirement(store.retire_one()?)?;
                 }
@@ -118,9 +123,13 @@ impl PackProgress {
             }
             crate::PackRetirement::Refused => {
                 self.refused_retirements += 1;
+                self.retirement_stopped = true;
                 return Err(Error::UnconfirmedPackRetirement);
             }
-            crate::PackRetirement::Missing => return Err(Error::UnconfirmedPackRetirement),
+            crate::PackRetirement::Missing => {
+                self.retirement_stopped = true;
+                return Err(Error::UnconfirmedPackRetirement);
+            }
             crate::PackRetirement::Idle => (),
         }
         Ok(())

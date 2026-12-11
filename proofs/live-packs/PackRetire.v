@@ -99,6 +99,20 @@ Theorem detach_stops_at_unconfirmed result rest :
 Proof. intros [-> | ->]; reflexivity. Qed.
 Print Assumptions detach_stops_at_unconfirmed.
 
+(* Worker exit and detach share the follow worker's retirement state. *)
+Definition advance_retirement (stopped : bool) result :=
+  stopped || negb (continue_retirement result).
+Definition may_retire (stopped : bool) := negb stopped.
+Theorem retirement_refusal_survives_detach result :
+  result = RetireMissing \/ result = RetireRefused ->
+  may_retire (advance_retirement false result) = false.
+Proof. intros [-> | ->]; reflexivity. Qed.
+Theorem stopped_retirement_cannot_resume result :
+  advance_retirement true result = true.
+Proof. reflexivity. Qed.
+Print Assumptions retirement_refusal_survives_detach.
+Print Assumptions stopped_retirement_cannot_resume.
+
 (* Successful create/link establishes cleanup custody before directory sync
    and readback. A failed prepare cannot issue a read receipt. *)
 Definition prepare_end (owned synced checked : bool) : option life :=
