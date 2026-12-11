@@ -170,7 +170,7 @@ pub(super) fn offline_status(member: &Path, floor: u64) -> std::process::Output 
         .unwrap()
 }
 
-pub(super) fn stop_export(mut srv: Server) {
+pub(super) fn terminate_export(mut srv: Server) -> std::process::ExitStatus {
     let pid = srv.0.id().to_string();
     assert!(Command::new("kill")
         .args(["-TERM", &pid])
@@ -180,10 +180,14 @@ pub(super) fn stop_export(mut srv: Server) {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(s) = srv.0.try_wait().unwrap() {
-            assert!(s.success(), "unclean ublk shutdown: {s}");
-            break;
+            return s;
         }
         assert!(Instant::now() < end, "shutdown timeout");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+pub(super) fn stop_export(srv: Server) {
+    let status = terminate_export(srv);
+    assert!(status.success(), "unclean ublk shutdown: {status}");
 }

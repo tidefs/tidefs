@@ -58,6 +58,7 @@ fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
     let media = point.strip_prefix("replayable-media-");
     let redo = point.strip_prefix("replayable-redo-");
+    let final_flush = redo.and_then(|fault| fault.strip_prefix("flush-"));
     assert!(media.is_some() || redo.is_some() || matches!(
         point.as_str(),
         "replayable"
@@ -250,7 +251,7 @@ fn acknowledged_block_write() {
             expect_refused(stale, "Input/output error");
             assert!(fs::read(member).unwrap() == before);
             redo_repair = Some((raw, at, first));
-        } else if let Some(side) = redo {
+        } else if let Some(side) = redo.filter(|_| final_flush.is_none()) {
             let age = match side {
                 "expired" => 2,
                 "prior" => 1,
@@ -386,6 +387,12 @@ fn acknowledged_block_write() {
                 return;
             }
         }
+        if let Some(side) = final_flush {
+            let view = MemberReader::open(member, ID).unwrap();
+            let view = view.recover_pool(0).unwrap();
+            assert_eq!(view.stamp(), base);
+            assert_eq!(view.missing_root_copies(), Some(u8::from(matches!(side, "tip" | "prior"))));
+        }
         let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
         if let Some((raw, at, exact)) = redo_repair {
             let mut observed = [0; 4096];
@@ -464,7 +471,7 @@ fn acknowledged_block_write() {
                     .unwrap(),
                 old
             );
-            if redo == Some("expired") {
+            if redo == Some("expired") || final_flush.is_some() {
                 let mut exact = vec![0; 65536];
                 exact[..4096].copy_from_slice(&old);
                 assert_eq!(
@@ -637,7 +644,14 @@ fn acknowledged_block_write() {
         drop(server);
         panic!("write unexpectedly completed before the cut: {result:?}");
     }
-    let (_server, dev, sys) = attach(member, before.generation.get());
+    let log = Path::new("/run/replayable-flush.log");
+    let (server, dev, sys) = if final_flush.is_some() {
+        let mut export = export_command(member, VOL, before.generation.get(), None);
+        export.stderr(File::create(log).unwrap());
+        ublk::wait_for_export(Server(export.spawn().unwrap()))
+    } else {
+        attach(member, before.generation.get())
+    };
     assert_eq!(
         fs::read_to_string(sys.join("queue/write_cache"))
             .unwrap()
@@ -645,12 +659,18 @@ fn acknowledged_block_write() {
         "write through"
     );
     let counter = flushes(&sys);
-    let dev = direct(&dev);
+    let io = direct(&dev);
+    drop(dev);
+    let dev = io;
     if redo.is_some() {
         #[repr(align(4096))]
         struct TwoPages([u8; 8192]);
         // A wide write uses the sealed redo path, not the intent window.
-        let rotations = if matches!(redo, Some("expired" | "prior")) { 3 } else { 1 };
+        let rotations = if matches!(redo, Some("expired" | "prior")) || final_flush.is_some() {
+            3
+        } else {
+            1
+        };
         for b in 0..rotations - 1 {
             let data = TwoPages([0x83 + b as u8; 8192]);
             assert_eq!(dev.write_at(&data.0, 0).unwrap(), data.0.len());
@@ -664,6 +684,48 @@ fn acknowledged_block_write() {
         assert_eq!(check.0, data.0);
         let sealed = generation + rotations;
         assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
+        if let Some(side) = final_flush {
+            let age = match side {
+                "tip" | "healthy" => 0,
+                "prior" => 1,
+                "expired" => 2,
+                _ => panic!("unknown final flush fixture: {side}"),
+            };
+            let at = rel(sealed - age);
+            let backup = MEMBER_BYTES - LABEL_AREA_BYTES + at;
+            let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+            let mut primary = [0; 4096];
+            let mut mirror = [0; 4096];
+            raw.read_exact_at(&mut primary, at).unwrap();
+            raw.read_exact_at(&mut mirror, backup).unwrap();
+            assert_eq!(primary, mirror);
+            let (arena, digest) = tidefs_canonical_frame::redo_wire::rows(&primary)
+                .unwrap().next().expect("the checkpoint has a sealed body");
+            raw.read_exact_at(&mut mirror, backup + 4096).unwrap();
+            assert_eq!(blake3::hash(&mirror).as_bytes(), digest);
+            let mut original = [0; 4096];
+            raw.read_exact_at(&mut original, arena).unwrap();
+            assert_eq!(original, mirror);
+            if side != "healthy" {
+                raw.write_all_at(&[0; 4096], backup + 4096).unwrap();
+                raw.sync_all().unwrap();
+            }
+            let damaged = fs::read(member).unwrap();
+            dev.read_exact_at(&mut check.0, 0).unwrap();
+            assert_eq!(check.0, data.0);
+            drop(dev);
+            let exit = ublk::terminate_export(server);
+            let report = fs::read_to_string(log).unwrap();
+            let passed = report.contains("shutdown phase: backend flush complete");
+            println!("\nLIVE-REDO-FLUSH {side} passed={passed} exit={exit}");
+            assert!(fs::read(member).unwrap() == damaged, "final flush changed the member");
+            if matches!(side, "tip" | "prior") {
+                assert!(report.contains("shutdown phase: final flush failed"), "{report}");
+                assert!(!passed);
+            } else {
+                assert!(exit.success() && passed, "{report}");
+            }
+        }
         println!("POWER-CUT {point} {}", exact(sealed, 0));
         loop {
             thread::park();
