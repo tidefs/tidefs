@@ -9731,6 +9731,10 @@ also queues nothing. The next valid replica plan receives the unused
 session ID and sends its ordinary batch. This does not enable shard
 reconstruction or qualify rack-loss restoration.
 
+**Taken — snajpagent, refuse EC at the replica rebuild runtime.** The
+storage-node rebuild preview and single-source copy executor must refuse
+erasure receipts without scheduling, fetching, or copying a replica.
+
 **Local EC repair checks rebuilt shards against the predecessor receipt.**
 A Linux raw `2+1` fixture recovered the exact logical bytes from two data
 shards, but the rebuilt parity did not match its receipt. Repair refused
