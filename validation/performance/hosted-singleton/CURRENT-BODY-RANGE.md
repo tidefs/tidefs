@@ -49,7 +49,8 @@ location, birth, and payload digest. It did not open a second publisher.
 ## What the mounted port still needs
 
 The test supplied the initial range and the body birth. It did not
-reconstruct free body ranges after takeover. Recover an exact allocation
+reconstruct free body ranges after takeover. The [private readmission trial](CURRENT-BODY-READMISSION.md)
+checks that boundary using live and retained references in test roots. Recover an exact allocation
 view from the selected root and retained roots before issuing new bodies;
 use durable generation credit, not the serial tail, to distinguish a new
 body at a reused address. Keep range and import custody with admitted work
