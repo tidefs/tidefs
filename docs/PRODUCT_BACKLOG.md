@@ -26110,15 +26110,36 @@ stall did not improve sustained throughput or p95; keep the existing
 runtime. Handoff: `linux-fuse-direct-pressure.tar.gz`, SHA-256
 `f81533eb9c47f39b45cd549971dff14e3bb5633d61380871ebe0aca338952d0a`.
 
-**Taken — session three, share mounted singleton preparation with unchanged retained snapshots.**
-Try the existing bounded transaction/queue prepare when every retained
-snapshot already has the exact typed root and the commit selects no
-snapshot edits. Keep fresh snapshot and selected queue checks, held Data
-credit, and both selector barriers. A clean refusal keeps the old split
-prepare; any attempted failure stays an error. Verify ordinary synced
-overwrites with a retained snapshot, the two selector cut sides, and no
-mutation of the retained source. This does not claim manifest or selected
-queue read caching, snapshot creation, or broader mixed-carrier work.
+**Share singleton preparation when retained snapshots stay unchanged.**
+The root filesystem can use its existing bounded shared prepare after
+freshly verifying every retained typed snapshot root, provided no snapshot
+is installed or rewritten. Keep the existing selected-queue checks, held
+Data credit, selector barriers, and split publisher on a clean refusal.
+An attempted failure never falls back to another publisher.
+
+Three interleaved pairs on Linux `7.0.0-44-generic` synced each of 512
+1 MiB overwrites with a retained snapshot on a fresh 512 MiB loop member.
+Median throughput rose from 70.623 to 72.403 MiB/s; median run p95 fell
+from 14.884 to 14.574 ms. The candidate was faster in all three pairs;
+p95 was slightly higher in one. All six clean read-only reimports verified
+the live file, guard and retained snapshot byte-for-byte. A separate trace
+entered shared preparation on 123 of 512 writes and avoided the split
+metadata write in those requests. All six arms still paused for 518–532 ms
+at overwrite 314. This is not OpenZFS parity or a repeated-refill result.
+
+Mounted owner cuts before the first normal receipt-selector write, between
+the two writes, and after `fsync` acknowledgement recovered the expected
+old, new, and new live bytes respectively. All three kept earlier
+acknowledgements, the guard, and the retained snapshot. Read-only import
+left the observed selector generations unchanged, and a writable retry
+followed by another cold mount verified all three files. The integrated
+release build repeated all three cuts. This is owner loss, not guest or
+physical power loss. The
+[credit model](../proofs/local-root/FilesystemPublicationCredit.v) checks
+inheritance from exact selected snapshot identities; it does not prove
+Rust refinement or real I/O. Paired and cut evidence archive
+`linux-fuse-snapshot-shared-prepare.tar.gz`, SHA-256
+`8e9add8fcdb476d19800e48b7da08e3f8fc638385ca2942b0b235bea7f1dbeda`.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
