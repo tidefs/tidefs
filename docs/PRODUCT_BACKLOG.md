@@ -22161,6 +22161,14 @@ signed publication against a successor that also leaves a separate following
 inventory and append. Run the pinned `generic/077` only as the final real-mount
 qualification, not as a substitute for these missing checks.
 
+**Taken — session three, clean-page candidate selection on sustained
+strict FUSE writes.** A first-copy Linux CPU sample placed 57% of
+ordinary inline member owner cycles in page-cache insertion, mostly
+looking past ineligible pages; the detached prototype spent 35% there.
+Remove the search in the cache layer. Keep oldest-eligible selection,
+writeback refusal, and budget accounting. Measure the same 104 MiB
+copy separately from the syscall trace and Linux archive work.
+
 **Not shipped — coalescing detached readback did not speed up the first
 copy.** A separate syscall trace on the 104 MiB Strict loop workload
 counted 832 detached frames written and two reads of each body before
