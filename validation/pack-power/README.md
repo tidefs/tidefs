@@ -78,6 +78,10 @@ without changing the member. A healthy member and damage only to an
 expired backup must allow clean shutdown. Kill the guest after the
 shutdown result, then use a fresh guest to verify the exact live volume
 and snapshot and complete another synced ublk write.
+Two arms first acknowledge a write in the stable intent window without
+folding it. With predecessor backup damage, shutdown must refuse without
+changing the member, and the fresh guest must replay that write. The
+healthy arm must fold the intent and close successfully before the cut.
 
 Pass `--replayable-primary-order` to cut during the checkpoint after a full
 acknowledged intent window. The fixture writes only the intercepted primary

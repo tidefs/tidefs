@@ -28609,11 +28609,22 @@ format change. It does not qualify performance or physical power loss.
 Integrated console archive SHA-256:
 `11f2d2dea5475ffcaf5cb7df66e8f929ce9eaa2b23cfd60e1d71ba9805721230`.
 
-**Taken — live-packs delivery agent, replayable ublk final flush with pending intents.**
-Check whether final flush can publish a successor and age out a damaged
-previously retained backup before validating it. Compare the same live
-ublk shutdown with healthy and damaged backups and recover the acknowledged
-intent on a fresh guest. Keep the existing format and durable write path.
+**Replayable ublk verifies the held redo pair before folding pending intents.**
+On Linux `7.0.0-44-generic`, the `c06a65b31d2e` control folded an acknowledged
+intent and reported clean shutdown despite damage in the backup that aged
+out of the retained pair. The fixed build `c1d1251b73de` refused shutdown
+without changing the member. With healthy backups it folded the intent and
+closed normally. Separate guest boots in both arms recovered the exact
+64 KiB live volume and snapshot and completed another synced ublk write.
+The four final-flush controls without pending intents and seven existing
+replay cuts also passed.
+
+`HeldMirrors` checks that the held-chain check precedes the fold when
+intents are pending. The existing final check still validates the new
+pair and the exported volume. This adds bounded reads at flush, not a
+persistence barrier, format change, or throughput improvement. Console
+manifest SHA-256:
+`ec4af547703d32550f0adccfd75ac5772a7699a66e1c46d516fe4322bbccb647`.
 
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
