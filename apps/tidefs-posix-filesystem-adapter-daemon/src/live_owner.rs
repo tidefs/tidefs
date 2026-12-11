@@ -29,7 +29,8 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 };
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-    check_attached_export_host, run_attached_ublk_device, StandaloneExportRequest,
+    check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
+    StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -2112,6 +2113,9 @@ fn block_attach(
             Ok(args) => args,
             Err(err) => return live_admin_typed_error(err),
         };
+    if let Err(error) = validate_named_export_queues(nr_hw_queues, queue_depth) {
+        return live_admin_typed_error(LivePoolAdminError::malformed(error.to_string()));
+    }
     if owner_shutdown.load(Ordering::Acquire) {
         return LivePoolAdminResponse::error(1, "live owner is shutting down");
     }
