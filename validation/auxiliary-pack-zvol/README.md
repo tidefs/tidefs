@@ -138,6 +138,41 @@ hashing: packed data still has to match its authenticated frame reference.
 This diagnostic counts hash inputs, not time spent hashing. It does not
 measure latency or qualify cache policy.
 
+### Topology digest reuse did not improve both read sizes
+
+The experiment at `tidefs/tidefs@8ec0ad8f1` derives the expected
+topology digest from the held identity once for an append-only root scan.
+It does not reuse any root-sector checksum. The Linux ublk probe recorded
+192 exact reads per build, with and without packs. The candidate reduced
+topology hashes from four to one per request, without changing any other
+hash count. Both builds refused a sector with an altered topology field
+and a valid checksum before reading bindings or packs. Restoring the
+sector did not revive the fenced attachment; a new attachment returned
+exact bytes. A short combined root read also fell back to exact sector
+reads on the candidate.
+
+The optimized candidate (`tidefs/tidefs@4b0fc738f`) and control
+(`tidefs/tidefs@98825692b`) used the same `run.py --control` fixture
+on Linux `7.0.0-44-generic`. Four rotating trials per arm and size
+completed 8,192 exact warm reads per batch. All packed arms had the
+expected 291,202 frame hits per trial including warmup, with no fallbacks.
+Guest CPU steal ranged from 2.8% to 9.3%.
+
+| Request | Arm | Trial IOPS | Trial p95 (ms) | Median IOPS / p95 (ms) |
+| ---: | --- | --- | --- | --- |
+| 4 KiB | Control pack | 4407 / 3653 / 3872 / 3676 | 0.279 / 0.329 / 0.311 / 0.328 | 3774 / 0.319 |
+| 4 KiB | Candidate pack | 4449 / 3619 / 3876 / 3552 | 0.281 / 0.334 / 0.316 / 0.334 | 3748 / 0.325 |
+| 4 KiB | Candidate member | 4633 / 4421 / 4686 / 4373 | 0.269 / 0.271 / 0.266 / 0.271 | 4527 / 0.270 |
+| 4 KiB | OpenZFS zvol | 10573 / 9091 / 9814 / 9184 | 0.109 / 0.129 / 0.121 / 0.137 | 9499 / 0.125 |
+| 128 KiB | Control pack | 1970 / 1707 / 1683 / 1745 | 0.625 / 0.692 / 0.702 / 0.691 | 1726 / 0.692 |
+| 128 KiB | Candidate pack | 1904 / 1791 / 1712 / 1776 | 0.646 / 0.689 / 0.699 / 0.688 | 1783 / 0.689 |
+| 128 KiB | Candidate member | 1797 / 1853 / 1797 / 1771 | 0.667 / 0.653 / 0.654 / 0.669 | 1797 / 0.660 |
+| 128 KiB | OpenZFS zvol | 5491 / 4869 / 5161 / 4736 | 0.178 / 0.199 / 0.182 / 0.203 | 5015 / 0.190 |
+
+The small packed median differences did not establish a repeatable gain.
+The runtime patch remains on `experiment/canonical-root-topology-once`,
+not `master`. The OpenZFS gate remains unmet.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
