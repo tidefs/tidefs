@@ -127,15 +127,18 @@ def trial(cli, work, source, busy, cpus):
             wdev = carriers.enter_context(neighbors.zvol(writer, blank, verify_reopen=check_write))
             rdev = carriers.enter_context(neighbors.zvol(reader, data))
         else:
-            _, _, wargs, _ = fixture.fixture(cli, writer, False)
+            replayable = source == 'replayable'
+            _, _, wargs, _ = fixture.fixture(cli, writer, replayable)
             _, packs, rargs, data = fixture.fixture(cli, reader, False, peer=True)
-            dest = packs if source == 'pack' else None
+            dest = packs if source in ('pack', 'replayable') else None
             wdev, wp = carriers.enter_context(fixture.attach(
                 ['taskset', '-c', str(cpus[0]), *wargs], writer_log, with_pid=True))
             rdev, rp = carriers.enter_context(fixture.attach(
                 ['taskset', '-c', str(cpus[1]), *rargs], reader_log, dest, existing=(wdev,), with_pid=True))
             placement.check_server(wp, cli, {cpus[0]})
             placement.check_server(rp, cli, {cpus[1]})
+            cache_mode = (Path('/sys/class/block') / wdev.name / 'queue/write_cache').read_text().strip()
+            assert cache_mode == ('write through' if replayable else 'write back'), cache_mode
             if dest:
                 fixture.wait_for_packs(dest, reader_log)
         with placement.client_affinity({cpus[1]}):
@@ -146,7 +149,11 @@ def trial(cli, work, source, busy, cpus):
     if source != 'zvol':
         completed = re.findall(r'^UBLK_BARRIER_AUDIT \{.*"type":"FLUSH".*"result":"COMPLETED"',
                                writer_log.read_text(), re.M)
-        assert len(completed) == len(order), writer_log.read_text()
+        # Linux need not issue a ublk FLUSH for a device whose writes are
+        # already durable. The client calls fdatasync on every arm anyway.
+        assert len(completed) == (0 if replayable else len(order)), writer_log.read_text()
+        assert 'shutdown phase: backend flush complete' in writer_log.read_text(), writer_log.read_text()
+        row.update(write_cache=cache_mode, carrier_flushes=len(completed))
         if dest:
             report = reader_log.read_text()
             hits = re.search(r'^auxiliary pack reads=(\d+) fallbacks=0 .* error=None$', report, re.M)
@@ -166,6 +173,8 @@ def main():
     parser.add_argument('sha')
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--cpus', nargs=2, type=int, required=True)
+    parser.add_argument('--replayable-writer', action='store_true',
+                        help='compare append-only and replayable writers with the same packed reader')
     opts = parser.parse_args()
     if not set(opts.cpus) <= os.sched_getaffinity(0) or placement.topology(opts.cpus[0]) == placement.topology(opts.cpus[1]):
         parser.error('choose two allowed CPUs on different guest cores')
@@ -177,7 +186,7 @@ def main():
     assert fixture.command('sha256sum', cli).split()[0] == opts.sha
     work.mkdir(mode=0o700)
     print(opts.sha, fixture.command('uname', '-r'), fixture.command('zfs', 'version'), opts.cpus, flush=True)
-    arms = ('zvol', 'member', 'pack')
+    arms = ('zvol', 'pack', 'replayable') if opts.replayable_writer else ('zvol', 'member', 'pack')
     for rotation in range(3):
         for source in arms[rotation:] + arms[:rotation]:
             busy_first = bool(rotation % 2)
