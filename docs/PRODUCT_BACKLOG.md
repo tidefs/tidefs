@@ -2610,9 +2610,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached FUSE growth across one whole hole (snajpagent):**
-prepare a short tail and a single later extent without materializing the
-intervening chunk. Keep the existing three-chunk span and credit limits.
+**Detached FUSE growth across one whole hole:** prepare the short tail
+and the later write without encoding the intervening chunk. Linux root
+fsync completed during the held second manifest receipt read; the
+`24fcd6253` baseline and two-hole control waited. Exact contents and the
+hole layout survived reopen. The three-chunk span and credits are unchanged.
 
 **Detached FUSE growth into the next chunk:** prepare the old short tail's
 zero extension and a single write starting in the next chunk, within the
