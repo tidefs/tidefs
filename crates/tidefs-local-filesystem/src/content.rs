@@ -4106,9 +4106,9 @@ pub(crate) fn partial_existing_chunk(
 
 // Two touched chunks with at least one partial side, or three touched
 // chunks with exactly one full replacement. Growth permits two partial
-// old chunks and at most one new chunk (two for aligned EOF and a short
-// final chunk). A growing short tail counts as one captured chunk even
-// if no extent touches it.
+// old chunks and at most two new chunks. With two new chunks the final
+// chunk must be short. A growing short tail counts as one captured
+// chunk even if no extent touches it.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
@@ -4158,8 +4158,14 @@ pub(crate) fn partial_chunk_pair(
             {
                 Some((left, right, 2 * stride + chunk_bytes(new)))
             }
+            &[(left, false), (first, _), (last, _)]
+                if short_tail && left < tail && tail < first && chunk_bytes(last) < stride =>
+            {
+                Some((left, tail, 3 * stride + chunk_bytes(last)))
+            }
             &[(left, false), (right, false), (first, _), (last, _)]
-                if !short_tail && right < tail && tail <= first && chunk_bytes(last) < stride =>
+                if (if short_tail { right == tail } else { right < tail && tail <= first })
+                    && chunk_bytes(last) < stride =>
             {
                 Some((left, right, 3 * stride + chunk_bytes(last)))
             }

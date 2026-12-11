@@ -1201,3 +1201,10 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
   unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
 Qed.
+
+(* The implicit old tail takes a full slot when two new chunks follow
+   it. Admission charges the same bytes whether or not a patch hits it. *)
+Theorem short_tail_pair_two_new_charge grain tail_start eof last :
+  tail_start < eof < tail_start + grain -> last < grain ->
+  grain + ((tail_start + grain) - tail_start) + grain + last < 4 * grain.
+Proof. lia. Qed.
