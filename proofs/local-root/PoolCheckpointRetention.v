@@ -432,3 +432,47 @@ Qed.
 Print Assumptions mirror_root_publication_does_not_release_predecessor.
 Print Assumptions unqueued_mirror_birth_release_requires_current_roster.
 End InventoryOwnedMirrorPredecessor.
+
+(* The mounted mirror shares named nomination and inventory selection, not
+   the filesystem queue operation. A Pool-owned object can be dropped only
+   when a selected ancestor nominates it and no live owner needs it.
+   Detached volume readers without a mounted mirror cursor defer the scan. *)
+Section MountedMirrorNamedCheckpoint.
+Context {Record Queue : Type}.
+Variables (held named : Record -> bool).
+
+Definition mounted_named_mirror owner roster left right ancestry complete detached
+    selected (history : list Record) (files : Queue) :=
+  (mirror_projection held named
+    (mirror_admitted owner roster left right ancestry (complete && negb detached))
+    selected history, files).
+
+Theorem mounted_mirror_never_acknowledges_file_queue
+    owner roster l r ancestry views detached selected history files :
+  snd (mounted_named_mirror owner roster l r ancestry views detached selected history files) = files.
+Proof. reflexivity. Qed.
+
+Theorem mounted_mirror_defers_detached_reader
+    owner roster l r ancestry views selected history files :
+  mounted_named_mirror owner roster l r ancestry views true selected history files = (history, files).
+Proof.
+  unfold mounted_named_mirror, mirror_admitted, mirror_projection, retained.
+  now repeat rewrite andb_false_r.
+Qed.
+
+Theorem mounted_mirror_releases_only_unheld_named_ancestor
+    owner roster l r ancestry views detached selected history files birth :
+  In birth history ->
+  ~ In birth (fst (mounted_named_mirror owner roster l r ancestry views detached selected history files)) ->
+  owner = true /\ roster = true /\ l = true /\ r = true /\ ancestry = true /\
+  views = true /\ detached = false /\ selected = true /\ held birth = false /\ named birth = true.
+Proof.
+  intros H Gone. cbn [mounted_named_mirror fst] in Gone.
+  apply mirror_release_requires_roster_and_member_selection in Gone; [|exact H].
+  rewrite andb_true_iff, negb_true_iff in Gone. tauto.
+Qed.
+
+Print Assumptions mounted_mirror_never_acknowledges_file_queue.
+Print Assumptions mounted_mirror_defers_detached_reader.
+Print Assumptions mounted_mirror_releases_only_unheld_named_ancestor.
+End MountedMirrorNamedCheckpoint.
