@@ -957,3 +957,21 @@ Proof.
   rewrite (proj2 (Nat.leb_le crossing i)) by lia.
   now rewrite (proj2 (Nat.ltb_lt _ _) Bound).
 Qed.
+
+(* Patches in the same authenticated chunk do not change bytes between
+   them. A third patch after the gap does not consume another seed. *)
+Theorem aligned_growth_three_old_patches_keep_gap
+    eof i first len second len2 third len3 old captured a b c verified live_birth :
+  first + len <= i < second -> second <= third -> i < eof ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte
+    (partial_chunk_byte
+      (partial_chunk_byte (mixed_growth_base eof captured) a first len)
+      b second len2) c third len3 i = old i.
+Proof.
+  intros Gap Ordered Old Live Exact.
+  assert (Before : (third <=? i) = false) by (apply Nat.leb_gt; lia).
+  unfold partial_chunk_byte at 1. rewrite Before. cbn.
+  now apply (aligned_growth_separated_patches_keep_old_gap eof i first len second len2 old captured a b verified live_birth).
+Qed.

@@ -3978,43 +3978,33 @@ pub(crate) fn aligned_growth_with_old_patch(
     }
     let index = old_start / stride;
     let old_chunk_end = (index + 1) * stride;
-    let old_end = old_start.checked_add(old_len as u64)?;
-    if old_end > eof {
-        // Only the prefix of the last full old chunk needs a seed. The
-        // union charge also checks that later extents do not overlap it.
-        if old_start % stride == 0 || old_chunk_end != eof {
-            return None;
-        }
-        let bytes = detached_replacement_bytes(grain, 0, next,
-            std::iter::once((old_start, old_len)).chain(extents))?;
-        return (bytes <= 3 * stride).then_some((index, bytes));
-    }
-    let mut extents = extents.peekable();
-    let &(second_start, second_len) = extents.peek()?;
-    if old_len as u64 >= stride || old_end > old_chunk_end {
+    let old_chunk_start = index * stride;
+    if old_start == old_chunk_start && old_len as u64 >= stride {
+        // A fully replaced chunk takes the path that needs no seed.
         return None;
     }
-    if second_start < eof {
-        // A second old patch may share this seed but not need another.
-        if second_start <= old_end || second_start >= old_chunk_end || second_len == 0 {
+    let mut previous_end = 0;
+    let mut charged_end = 0;
+    let mut bytes = 0_u64;
+    for (start, len) in std::iter::once((old_start, old_len)).chain(extents) {
+        let end = start.checked_add(len as u64)?;
+        if len == 0 || start < previous_end || end > next {
             return None;
         }
-        if second_start.checked_add(second_len as u64)? > old_chunk_end {
-            if old_chunk_end != eof {
-                return None;
-            }
-            let bytes = detached_replacement_bytes(grain, 0, next,
-                std::iter::once((old_start, old_len)).chain(extents))?;
-            return (bytes <= 3 * stride).then_some((index, bytes));
+        // All dirty bytes below old EOF must lie in the same seed chunk.
+        if start < eof && (start >= old_chunk_end || end.min(eof) > old_chunk_end) {
+            return None;
         }
-        extents.next();
+        let chunk_start = start - start % stride;
+        let chunk_end = end.saturating_add((stride - end % stride) % stride).min(next);
+        bytes = bytes.checked_add(chunk_end - chunk_start.max(charged_end))?;
+        if bytes > 3 * stride {
+            return None;
+        }
+        previous_end = end;
+        charged_end = chunk_end;
     }
-    if extents.peek()?.0 < eof {
-        return None;
-    }
-    let new_bytes = detached_replacement_bytes(grain, 0, next, extents)?;
-    let bytes = stride.checked_add(new_bytes)?;
-    (bytes <= 3 * stride).then_some((index, bytes))
+    (previous_end == next).then_some((index, bytes))
 }
 
 // Match separated patches that leave part of one existing chunk unchanged.
