@@ -21385,6 +21385,37 @@ mod tests {
     }
 
     #[test]
+    fn strict_single_raw_read_keeps_fenced_predecessor_uncached() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(
+            single_regular_file_pool_config(dir.path()),
+            PoolProperties::default(),
+            &StoreOptions::default(),
+        ).unwrap();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"strict-read-fenced-predecessor");
+        let missing = ObjectKey::from_name(b"strict-read-missing");
+        let payload = b"exact bytes survive an allocation fence";
+        let (_, receipt) = pool.put_with_receipt(class, key, payload).unwrap();
+        pool.sync_all().unwrap();
+
+        let read = |pool: &Pool, key| pool.get_with_current_receipt_and_stored_checksum(class, key);
+        assert_eq!(read(&pool, key).unwrap(),
+                   Some((payload.to_vec(), receipt.clone(), Some(crate::checksum64(payload)))));
+        assert_eq!(read(&pool, missing).unwrap(), None);
+
+        pool.allocation_fenced_device_guid = Some(pool.device_guids[0]);
+        assert_eq!(read(&pool, key).unwrap(), Some((payload.to_vec(), receipt, None)));
+        assert_eq!(read(&pool, missing).unwrap(), None);
+
+        let receipt_key = placement_receipt_object_key(key);
+        pool.devices[0].put_pool_internal(receipt_key, b"invalid receipt").unwrap();
+        assert_invalid_options_reason_contains(read(&pool, key), "removal predecessor receipt copy is corrupt");
+        pool.allocation_fenced_device_guid = None;
+        assert_invalid_options_reason_contains(read(&pool, key), "corrupt or unverifiable placement receipt");
+    }
+
+    #[test]
     fn raw_receipt_evidence_expires_on_either_object_change() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(
