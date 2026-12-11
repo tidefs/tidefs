@@ -299,7 +299,7 @@ impl CopyService {
                 }
                 if o.packed_root() == Some(current) {
                     drop(o);
-                    return self.retry_one(&shared, limit);
+                    return self.mirror_installed_one(&shared, limit);
                 }
                 self.repairs.clear();
                 self.progress.lock().map_err(|_| Error::WriterFenced)?.remote_retry_pending = 0;
@@ -459,7 +459,9 @@ impl CopyService {
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
-            if let Some(mirror) = &self.mirror {
+            // One-shot copy retains its synchronous mirror report. The live
+            // follow worker installs locally first, then mirrors that cut.
+            if let Some(mirror) = self.mirror.as_ref().filter(|_| !self.follow) {
                 if let Some(receipt) = plan.next_mirror(&o)? {
                     let count = receipt.frames() as u64;
                     if count > limit as u64 {
@@ -478,10 +480,7 @@ impl CopyService {
                     if self.stop.load(Ordering::Acquire) {
                         return Err(Error::WriterFenced);
                     }
-                    let first = plan.accept_mirror_attempt(&o, &receipt)?;
-                    if self.follow && result.is_err() {
-                        self.repairs.remember(first);
-                    }
+                    plan.accept_mirror_attempt(&o, &receipt)?;
                     let (per, overhead) = transfer_budget(true);
                     r.items_consumed = count;
                     r.bytes_consumed = (per * count + overhead) * BLOCK;
@@ -491,13 +490,16 @@ impl CopyService {
             }
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
-            let cut = copy.mirror_cut();
+            let follow_mirror = (self.follow && self.mirror.is_some())
+                .then(|| (copy.mirror_cut(), copy.first_pack_start()));
             o.install_pack_copy(copy)?;
-            self.repairs.bind(cut);
+            if let Some((cut, first)) = follow_mirror {
+                self.repairs.bind(cut, first);
+            }
             self.stage_retry = None;
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             p.installed = true;
-            p.remote_retry_pending = self.repairs.len();
+            p.remote_retry_pending = 0;
             p.error = None;
             if !self.follow {
                 self.stop.store(true, Ordering::Release);

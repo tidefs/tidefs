@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Only failed pack starts on one installed auxiliary map. No durable
-//! authority, remote listing or retained pack pins between attempts.
+//! One initial cursor and failed pack starts on an installed auxiliary map.
+//! No durable authority, remote listing or retained pins between attempts.
 use super::*;
 use crate::pool::PackMirrorCut;
 use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
@@ -9,23 +9,17 @@ const MAX: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct Repairs {
     cut: Option<PackMirrorCut>,
+    initial: Option<u64>,
     pending: BTreeSet<u64>,
     after: Option<u64>,
     not_before: Option<Instant>,
     delay: Duration,
 }
 impl Repairs {
-    pub(super) fn remember(&mut self, first: u64) {
-        self.pending.insert(first);
+    pub(super) fn bind(&mut self, cut: PackMirrorCut, first: Option<u64>) {
+        *self = Self { cut: first.map(|_| cut), initial: first, delay: FIRST, ..Self::default() };
     }
-    pub(super) fn bind(&mut self, cut: PackMirrorCut) {
-        if !self.pending.is_empty() {
-            self.cut = Some(cut);
-            self.delay = FIRST;
-            self.not_before = Some(Instant::now() + FIRST);
-        }
-    }
-    pub(super) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.pending.len()
     }
     fn next(&self) -> Option<u64> {
@@ -56,16 +50,18 @@ enum RetryNext {
     Consume,
 }
 impl CopyService {
-    pub(super) fn retry_one(
+    pub(super) fn mirror_installed_one(
         &mut self,
         shared: &Mutex<AttachedVolume>,
         limit: usize,
     ) -> Result<TickReport, Error> {
         let mut r = TickReport::default();
-        let (Some(first), Some(cut)) = (self.repairs.next(), self.repairs.cut.clone()) else {
+        let initial = self.repairs.initial.is_some();
+        let first = self.repairs.initial.or_else(|| self.repairs.next());
+        let (Some(first), Some(cut)) = (first, self.repairs.cut.clone()) else {
             return Ok(r);
         };
-        let receipt = {
+        let (receipt, next) = {
             let o = shared.lock().map_err(|_| Error::WriterFenced)?;
             let copy = cut.installed(&o)?;
             let current = copy.is_some();
@@ -73,7 +69,7 @@ impl CopyService {
                 Some(copy) => copy.retry_width(first)?,
                 None => 0,
             };
-            let due = self.repairs.not_before.is_none_or(|t| Instant::now() >= t);
+            let due = initial || self.repairs.not_before.is_none_or(|t| Instant::now() >= t);
             let stopped = self.stop.load(Ordering::Acquire);
             if !include!("mirror_retry.in") {
                 if !current {
@@ -83,7 +79,10 @@ impl CopyService {
                 r.has_more = current && !stopped;
                 return Ok(r);
             }
-            copy.ok_or(Error::StalePackCopy)?.retry_receipt(first)?
+            let copy = copy.ok_or(Error::StalePackCopy)?;
+            let receipt = copy.retry_receipt(first)?;
+            let next = if initial { copy.next_pack_start(first, receipt.frames()) } else { None };
+            (receipt, next)
         };
         // Only this attempt owns pins. A later publication cannot revoke an
         // already-issued conditional PUT but prevents any more for its old cut.
@@ -96,28 +95,44 @@ impl CopyService {
         }
         let o = shared.lock().map_err(|_| Error::WriterFenced)?;
         let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-        observed(&mut p, &result, true);
+        observed(&mut p, &result, !initial);
         let stopped = self.stop.load(Ordering::Acquire);
         let current = cut.installed(&o)?.is_some();
         let failed = result.is_err();
-        self.repairs.after = Some(first);
-        match include!("mirror_settle.in") {
-            RetryNext::Discard => self.repairs.clear(),
-            RetryNext::Rotate => {
-                self.repairs.delay = (self.repairs.delay * 2).min(MAX);
-                self.repairs.not_before = Some(Instant::now() + self.repairs.delay)
+        let decision = include!("mirror_settle.in");
+        if initial {
+            match decision {
+                RetryNext::Discard => self.repairs.clear(),
+                RetryNext::Rotate | RetryNext::Consume => {
+                    self.repairs.initial = next;
+                    if failed {
+                        self.repairs.pending.insert(first);
+                    }
+                    if next.is_none() && !self.repairs.pending.is_empty() {
+                        self.repairs.not_before = Some(Instant::now() + FIRST);
+                    }
+                }
             }
-            RetryNext::Consume => {
-                self.repairs.pending.remove(&first);
-                self.repairs.delay = FIRST;
-                self.repairs.not_before = None;
+        } else {
+            self.repairs.after = Some(first);
+            match decision {
+                RetryNext::Discard => self.repairs.clear(),
+                RetryNext::Rotate => {
+                    self.repairs.delay = (self.repairs.delay * 2).min(MAX);
+                    self.repairs.not_before = Some(Instant::now() + self.repairs.delay)
+                }
+                RetryNext::Consume => {
+                    self.repairs.pending.remove(&first);
+                    self.repairs.delay = FIRST;
+                    self.repairs.not_before = None;
+                }
             }
         }
         p.remote_retry_pending = self.repairs.len();
         r.items_consumed = count;
         let (per, overhead) = transfer_budget(true);
         r.bytes_consumed = (per * count + overhead) * BLOCK;
-        r.has_more = p.remote_retry_pending != 0;
+        r.has_more = self.repairs.initial.is_some() || p.remote_retry_pending != 0;
         Ok(r)
     }
 }

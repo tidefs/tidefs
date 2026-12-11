@@ -94,3 +94,29 @@ Redirect "retry_dispatch" Eval vm_compute in (concat " && " (map rustcheck requi
 Definition name n:= match n with Discard=>"RetryNext::Discard"|Rotate=>"RetryNext::Rotate"|Consume=>"RetryNext::Consume" end.
 Definition branches:= "if !current || stopped { " ++ name(settle false false true) ++ " } else if failed { " ++ name(settle true false true) ++ " } else { " ++ name(settle true false false) ++ " }".
 Redirect "retry_settle" Eval vm_compute in branches.
+
+(* Follow installs the verified local view before dispatch can see a first
+   upload. The current observation is both the installed map identity and
+   the writer's exact live cut; initial attempts bypass only the retry timer. *)
+Definition follow_dispatch initial current running due fits :=
+  allowed (fun c => match c with
+    | Current => current | Running => running | Due => initial || due | Fits => fits
+    end).
+Theorem initial_requires_installed_current_cut running due fits :
+  follow_dispatch true false running due fits = false.
+Proof. reflexivity. Qed.
+Theorem initial_requires_running_and_fits current running due fits :
+  follow_dispatch true current running due fits = true ->
+  current = true /\ running = true /\ fits = true.
+Proof. unfold follow_dispatch, allowed, required; simpl; rewrite !andb_true_iff; tauto. Qed.
+Theorem initial_dispatch_does_not_wait_for_retry current running fits :
+  follow_dispatch true current running false fits = follow_dispatch true current running true fits.
+Proof. reflexivity. Qed.
+
+(* A later root invalidates both the untried suffix and failed starts.
+   Completion can clear them or continue locally; it cannot install a map. *)
+Definition remaining_initial (cursor : option nat) n := match n with Discard => None | _ => cursor end.
+Theorem stale_initial_clears_work first cursor pending stopped failed :
+  (remaining_initial cursor (settle false stopped failed),
+   settle_starts first pending (settle false stopped failed)) = (None, []).
+Proof. reflexivity. Qed.

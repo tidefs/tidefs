@@ -175,6 +175,12 @@ impl PackedVolume {
     pub(crate) fn mirror_cut(&self) -> PackMirrorCut {
         PackMirrorCut(self.cut.clone())
     }
+    pub(crate) fn first_pack_start(&self) -> Option<u64> {
+        self.rows.first_key_value().map(|(&first, _)| first)
+    }
+    pub(crate) fn next_pack_start(&self, first: u64, width: usize) -> Option<u64> {
+        self.rows.range(first..).nth(width).map(|(&next, _)| next)
+    }
     pub(crate) fn retry_width(&self, first: u64) -> Result<usize, Error> {
         self.rows.get(&first).filter(|p| p.slot() == 0)
             .map(PackedFrame::pack_frames).ok_or(Error::InvalidPack)
@@ -512,14 +518,13 @@ impl VolumePackPlan {
 
     pub(crate) fn accept_mirror_attempt(
         &mut self, v: &AttachedVolume, receipt: &PackReceipt,
-    ) -> Result<u64, Error> {
+    ) -> Result<(), Error> {
         self.cut.check(v)?;
         if !Arc::ptr_eq(&self.cut, &receipt.cut) || receipt.start != self.mirror_cursor {
             return Err(Error::StalePackCopy);
         }
-        let first = self.rows[receipt.start].0;
         self.mirror_cursor += receipt.frames();
-        Ok(first)
+        Ok(())
     }
 
     pub fn finish(self, v: &AttachedVolume) -> Result<PackedVolume, Error> {
