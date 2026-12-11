@@ -728,6 +728,15 @@ with two member frame reads per damaged header and one for the bad body
 frame. Clean and restored requests used the same pack I/O in both builds.
 This counts backing reads; it does not measure latency.
 
+## Missing auxiliary pack names
+
+Run the append-only `--trace-reads` test with `--missing-pack-opens 1`.
+The test renames one pack out of the directory, then reads 28 KiB twice on
+the same open device. Each request must make one failed open and verify
+eight member frames. After the test restores the original name, the next
+request must read from the pack. A read-only reopen checks the member bytes.
+Use `--missing-pack-opens 8` with a control build that retries every frame.
+
 ## Adjacent member root reads
 
 Add `--expect-root-pairs` to the append-only `--trace-reads` run to

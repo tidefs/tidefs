@@ -19649,10 +19649,14 @@ restored header. Damage to one body frame still left its neighbor usable.
 The exact-sector retry on combined read failure also passed. This does
 not establish a latency or throughput improvement.
 
-**Taken — Pool cache delivery:** avoid repeated opens of the same missing
-receipt-backed auxiliary pack within one canonical ublk read. Check the
-verified member fallback and reopening the exact pack on a fresh request.
-Do not change body failure handling or add a cross-request negative cache.
+**Shipped — canonical ublk skips repeated opens of a missing auxiliary pack.**
+An `ENOENT` skips opens for the same pack and receipt only within the
+current read. On Linux `7.0.0-44-generic`, a 28 KiB direct read of eight
+frames made one failed open instead of eight on the same-source control.
+Both builds verified all eight member frames, used the original pack again
+on the first read after its name was restored, and reopened the member with
+exact bytes. A damaged body frame still fell back independently of its
+neighbor. This counts failed opens, not a latency or throughput gain.
 
 Combining the first auxiliary pack header and body span cut pack reads
 from 8–9 to 5–6 per sampled 128 KiB canonical ublk request. Member reads
