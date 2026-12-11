@@ -23663,6 +23663,14 @@ five retains mounted demand, admission and the whole-prefix oracle.
 checks the interval and authority conditions, not the Rust or device path.
 
 
+**Taken — session three, successor inventory and bounded replay together.**
+Test whether staging the authenticated inventory outside the active replay
+window lets the bounded turnover path both fund the current write and leave
+a usable next turnover. Keep the existing control reserve and exact
+retirement checks. Compare independent Linux loop mounts on the unchanged
+six-copy workload; a fit at one cut is not acceptance. Session five retains
+the mounted signed demand and admission policy.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
