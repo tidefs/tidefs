@@ -9,16 +9,48 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
-[ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
-mode=''
-for arg in $($bb cat /proc/cmdline); do case "$arg" in tidefs_m2=*) mode=${arg#*=};; esac; done
-case "$mode" in
-fuse-*) exec /ordinary-fuse "$mode";;
-rebuild-*) exec /mirror-rebuild "$mode";;
-mixed-*) exec /mixed-mirror "${mode#mixed-}";;
-volume-fence-*) exec /volume-fence "${mode#volume-fence-}";;
-esac
-$bb mount -t ext4 /dev/vda /work
+mode= device= uuid=
+for arg in $($bb cat /proc/cmdline); do
+    case "$arg" in
+        tidefs_m2=*) [ -z "$mode" ] || exit 2; mode=${arg#*=};;
+        tidefs_m2_device=*) [ -z "$device" ] || exit 2; device=${arg#*=};;
+        tidefs_m2_uuid=*) [ -z "$uuid" ] || exit 2; uuid=${arg#*=};;
+    esac
+done
+if [ -f /external-boot ]; then
+    # This fixture never formats a device. Reject all other modes and pin
+    # the ext4 identity before mounting, including before journal replay.
+    case "$mode" in write|torn|verify|corrupt) ;; *) exit 2;; esac
+    refuse() { echo 'M2:scratch-refused'; exit 3; }
+    echo "$device" | $bb grep -Eq '^/dev/[a-z][a-z0-9]{0,30}$' || refuse
+    echo "$uuid" | $bb grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || refuse
+    [ "$uuid" != 00000000-0000-0000-0000-000000000000 ] || refuse
+    # The built-in NVMe driver can enumerate after init starts.
+    count=0
+    until [ -b "$device" ]; do
+        count=$((count + 1))
+        [ "$count" -lt 100 ] || refuse
+        $bb sleep 0.05
+    done
+    [ ! -L "$device" ] || refuse
+    # File system's on-disk magic and UUID at superblock offsets 0x38 and
+    # 0x68. This works without a blkid applet in the static BusyBox build.
+    hex() { $bb od -An -v -t x1 -j "$1" -N "$2" "$device" | $bb tr -d '[:space:]'; }
+    [ "$(hex 1080 2)" = 53ef ] || refuse
+    [ "$(hex 1128 16)" = "$(echo "$uuid" | $bb tr -d '-')" ] || refuse
+    echo "M2:scratch-selected $device $uuid"
+else
+    [ -z "$device$uuid" ] || exit 2
+    [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
+    device=/dev/vda
+    case "$mode" in
+        fuse-*) exec /ordinary-fuse "$mode";;
+        rebuild-*) exec /mirror-rebuild "$mode";;
+        mixed-*) exec /mixed-mirror "${mode#mixed-}";;
+        volume-fence-*) exec /volume-fence "${mode#volume-fence-}";;
+    esac
+fi
+$bb mount -t ext4 "$device" /work
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 if [ ! -c /dev/ublk-control ]; then
     echo M2:missing-ublk-control
@@ -128,6 +160,11 @@ owner-loss)
     echo 'M2:owner-loss-recovered ublk'
     $bb umount /work;;
 write)
+    if [ -f /external-boot ]; then
+        for path in "$f" "$v" /work/bad.member; do
+            [ ! -e "$path" ] && [ ! -L "$path" ] || exit 3
+        done
+    fi
     seed
     # Persist only the ext4 names before running the tested operations.
     $bb sync

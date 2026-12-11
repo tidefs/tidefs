@@ -22,6 +22,9 @@ acceptance. The receipt proof assumes the stated fence and operation binding.
 It does not qualify a physical drive or verify the full filesystem, cluster or
 board integration.
 
+For the actual bench procedure, use the [physical power-loss test](PHYSICAL.md).
+The same fixture can be rehearsed on an emulated NVMe device.
+
 ## Run just the mounted recovery test
 
 Run in an authorized Linux test environment with QEMU TCG, Python 3.11+,

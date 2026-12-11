@@ -12492,11 +12492,27 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), physical M2 handoff.**
-Stage the installed canonical FUSE/ublk M2 histories as an external-boot
-fixture guarded by a scratch ext4 UUID. Rehearse that identical boot path
-with the two existing VM cut markers before handing it to a physical
-bench. No physical test or power-control action is authorized by this claim.
+### M2: hand off the two-cut test to a physical NVMe bench
+
+[Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
+The initramfs checks the scratch ext4 UUID before mounting. It reuses the
+canonical FUSE rename, ublk flush, interrupted writer takeover and corruption
+checks instead of introducing a second workload or changing either carrier.
+
+The installed CLI and pinned kernel from `tidefs/tidefs@9e8a54915` passed
+both the existing virtio VM run and the external-boot rehearsal on an
+emulated NVMe device. A mismatched UUID and nonexistent device each refused
+without changing the image. In both runs the first cut followed both client
+acknowledgements, the second cut followed both persisted 88-byte descriptor
+prefixes, and the fresh attachments checked exact contents and a hole.
+The live corrupted-file read returned `EIO` and a fresh mount refused.
+
+Evidence: `m2-external-boot.SlADhn`, manifest SHA-256
+`1cd5efe0f0bc553b6691703d68cd0af690fb6d23e78d4168e420fcae4c8db920`.
+Both post-cut media images are retained for each run. To clear the physical
+boundary, use an approved sacrificial NVMe device, a dedicated test machine,
+an externally recorded console and an independently witnessed power cut of
+both machine and device. The VM rehearsal does not clear M2.
 
 ### M7: authenticate the offline package before importing it
 
