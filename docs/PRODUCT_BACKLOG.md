@@ -11056,6 +11056,11 @@ let the same attachment cache it. The sibling stayed cached, and both
 members reopened with exact bytes. This uses the kernel's existing
 quota; it does not add TideFS-native accounting or qualify physical NVMe.
 
+**Taken — Pool cache delivery:** avoid rereading already verified local
+auxiliary packs on retries of a refused growth allocation. Keep only
+pins already owned by the installed view and discard the plan on a new
+root. Check the actual reads and project charge on Linux ublk.
+
 An experimental clustered ublk reader passes a checked receive into
 private block staging instead of reconstructing and hashing the same
 frame again. The receipt binds the fragment, grant and exact staging
