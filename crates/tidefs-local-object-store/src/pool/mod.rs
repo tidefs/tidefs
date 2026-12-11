@@ -1022,6 +1022,8 @@ pub struct ErasureReadWithReceipt {
 struct ReconstructedErasureRead {
     payload: Vec<u8>,
     rebuilt_shard_indices: Vec<u16>,
+    #[cfg(test)]
+    rebuilt_shards: Vec<ErasureShard>,
 }
 
 #[derive(Clone, Copy)]
@@ -10533,6 +10535,7 @@ impl Pool {
         let ReconstructedErasureRead {
             payload,
             rebuilt_shard_indices,
+            ..
         } = read;
         let (_, replacement_receipt) =
             self.repair_with_receipt(class, key, &payload, RepairSource::ErasureReconstruction)?;
@@ -11773,6 +11776,8 @@ impl Pool {
         Ok(Some(ReconstructedErasureRead {
             payload: reconstructed.payload,
             rebuilt_shard_indices,
+            #[cfg(test)]
+            rebuilt_shards: reconstructed.rebuilt_shards,
         }))
     }
 
@@ -25592,6 +25597,163 @@ mod tests {
             } else {
                 assert!(pool.get_with_current_receipt(class, key).is_err());
                 assert_eq!(locations(&pool, &expected), degraded);
+            }
+        }
+    }
+
+    // Acceptance experiment only. Keep the existing repairing reader as
+    // the control; no new repair route is exposed to Pool callers.
+    #[cfg(target_os = "linux")]
+    fn trial_refill_absent_erasure_shard(
+        pool: &mut Pool,
+        key: ObjectKey,
+    ) -> Result<([u8; 16], ObjectLocation)> {
+        let refuse = |reason| StoreError::InvalidOptions { reason };
+        let roster = [0, 1, 2];
+        let policy = PoolRedundancyPolicy::erasure(2, 1);
+        if pool.properties.redundancy_policy != policy
+            || pool.properties.failure_domain_level != FailureDomainLevel::Device
+            || pool.class_map.get(IoClass::Data) != roster
+            || pool.devices.len() != roster.len()
+            || !pool.has_complete_raw_canonical_roster(IoClass::Data, Pool::canonical_root_key(), &roster)
+            || pool.mutation_requires_reopen()
+            || !pool.pending_deletions.is_empty()
+            || !pool.devices.iter().all(Device::is_online_direct_member)
+            || key == Pool::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(key)
+        {
+            return Err(refuse("refill trial requires a settled three-member Data roster"));
+        }
+        pool.ensure_writable("refill erasure shard trial")?;
+        let read_receipt = |pool: &Pool| -> Result<PlacementReceipt> {
+            let (receipt, observed) = pool.observe_current_placement_receipt_strict(&roster, key, true)?;
+            if observed != 0b111 {
+                return Err(refuse("refill trial requires all three receipt copies"));
+            }
+            receipt.ok_or_else(|| refuse("refill trial has no current receipt"))
+        };
+        let receipt = read_receipt(pool)?;
+        if receipt.policy != policy || receipt.epoch != pool.placement_epoch
+            || receipt.failure_domain_level != FailureDomainLevel::Device
+            || receipt.shard_len > 128 * 1024 || receipt.payload_len > 256 * 1024
+        {
+            return Err(refuse("refill receipt exceeds the trial's placement or byte bounds"));
+        }
+        let read = pool.reconstruct_erasure_with_receipt(&receipt, ErasureReadMode::Repair)?
+            .ok_or_else(|| refuse("refill trial could not reconstruct the logical payload"))?;
+        let [shard] = read.rebuilt_shards.as_slice() else {
+            return Err(refuse("refill trial requires one reconstructed shard"));
+        };
+        // Strict receipt decoding checked canonical indices. The repair
+        // decoder checked the rebuilt digest at that index.
+        let target = &receipt.targets[shard.index];
+        let idx = pool.resolve_receipt_target(target)
+            .ok_or_else(|| refuse("refill target no longer names a live member"))?;
+        let shard_key = placement_shard_object_key(key, target.shard_index);
+        let store = pool.devices[idx].store();
+        if !store.ec_cleanup_key_is_absent(shard_key) {
+            return Err(refuse("refill trial will not replace a resident shard"));
+        }
+        let (capacity, free) = store.pool_member_append_capacity()
+            .ok_or_else(|| refuse("refill target has no raw append window"))?;
+        if data_append_credit(capacity, free) < store.payload_append_cost(shard.bytes.len() as u64) {
+            return Err(StoreError::NoSpace);
+        }
+        pool.check_write_admission(IoClass::Data, shard.bytes.len() as u64)?;
+        let stored = pool.devices[idx].put_prepublication(shard_key, &shard.bytes)?;
+        pool.devices[idx].store_mut().sync_data()?;
+        let store = pool.devices[idx].store();
+        let birth = store.location_of(shard_key)
+            .filter(|location| location.sequence == stored.sequence
+                && location.payload_len == u64::from(receipt.shard_len))
+            .ok_or_else(|| refuse("new shard birth is not current"))?;
+        let fresh = store.read_raw_plain_frame_once(birth)?;
+        if !fresh.is_some_and(|bytes| bytes == shard.bytes) || read_receipt(pool)? != receipt {
+            return Err(refuse("selective refill did not seal the exact birth under the same receipt"));
+        }
+        Ok((target.device_guid, birth))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_refill_trial_compares_one_append_with_full_repair() {
+        let options = StoreOptions::default();
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+            ..PoolProperties::default()
+        };
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"same-target raw shard refill acceptance");
+        let payload: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        for (pair, missing_index) in [0_u16, 2, 0].into_iter().enumerate() {
+            for selective in [pair % 2 == 0, pair % 2 != 0] {
+                let dir = tempfile::tempdir().unwrap();
+                let config = PoolConfig {
+                    name: "raw-erasure-refill-comparison".into(),
+                    root_path: dir.path().join("metadata"),
+                    devices: (0..3)
+                        .map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img"))))
+                        .collect(),
+                };
+                let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+                let (_, original) = pool.put_with_receipt(class, key, &payload).unwrap();
+                let location = |pool: &Pool, target: &PlacementReceiptTarget| {
+                    let idx = pool.resolve_receipt_target(target).unwrap();
+                    pool.devices[idx].store().location_of(placement_shard_object_key(key, target.shard_index))
+                };
+                let old: Vec<_> = original.targets.iter().map(|target| location(&pool, target).unwrap()).collect();
+                let victim = &original.targets[usize::from(missing_index)];
+                let idx = pool.resolve_receipt_target(victim).unwrap();
+                let shard_key = placement_shard_object_key(key, missing_index);
+                assert!(pool.devices[idx].delete_pool_internal(shard_key).unwrap());
+                pool.sync_all().unwrap();
+                drop(pool);
+                let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+                assert!(pool.get_with_current_receipt(class, key).is_err());
+                let start = pool.raw_member_next_records();
+                let generation = pool.next_placement_receipt_generation;
+                let before = std::time::Instant::now();
+                let (selected, repaired_birth) = if selective {
+                    let (guid, birth) = trial_refill_absent_erasure_shard(&mut pool, key).unwrap();
+                    assert_eq!(guid, victim.device_guid);
+                    (original.clone(), Some(birth))
+                } else {
+                    let repair = pool.get_erasure_with_repair_receipt(class, key).unwrap().unwrap();
+                    assert_eq!(repair.payload, payload);
+                    (repair.receipt, None)
+                };
+                let elapsed = before.elapsed();
+                let end = pool.raw_member_next_records();
+                let appended: u64 = start.iter().map(|(guid, next)| end[guid] - next).sum();
+                if selective {
+                    assert_eq!(appended, 1);
+                    assert_eq!(end[&victim.device_guid], start[&victim.device_guid] + 1);
+                    assert_eq!(pool.next_placement_receipt_generation, generation);
+                } else {
+                    assert!(selected.generation > original.generation);
+                    assert!(appended > 3);
+                }
+                drop(pool); // No further sync before recovery.
+                let pool = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
+                assert_eq!(pool.get_with_current_receipt(class, key).unwrap(), Some((payload.clone(), selected.clone())));
+                assert_eq!(pool.raw_member_next_records(), end);
+                let mut shard_bytes_written = 0;
+                let mut shard_writes = 0;
+                for target in &selected.targets {
+                    let birth = location(&pool, target).unwrap();
+                    let prior = &original.targets[usize::from(target.shard_index)];
+                    if (target.device_guid, birth) != (prior.device_guid, old[usize::from(target.shard_index)]) {
+                        shard_writes += 1;
+                        shard_bytes_written += birth.payload_len;
+                    }
+                    if let Some(repaired_birth) = repaired_birth {
+                        assert_eq!(birth, if target.shard_index == missing_index { repaired_birth }
+                            else { old[usize::from(target.shard_index)] });
+                    }
+                }
+                assert_eq!(shard_writes, if selective { 1 } else { 3 });
+                assert_eq!(shard_bytes_written, shard_writes * 128 * 1024);
+                eprintln!("EC_REFILL pair={pair} missing_index={missing_index} selective={selective} elapsed_us={} records={appended} shard_writes={shard_writes} shard_bytes_written={shard_bytes_written}", elapsed.as_micros());
             }
         }
     }
