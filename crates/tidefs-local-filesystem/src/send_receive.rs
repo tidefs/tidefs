@@ -3322,6 +3322,226 @@ mod tests {
     }
 
     #[test]
+    fn full_receive_retains_absent_ranges_and_granted_bytes() {
+        let source_root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("received");
+        let options = StoreOptions::test_fast();
+        let source_key = RootAuthenticationKey::from_bytes32([0x61; ROOT_AUTHENTICATION_KEY_LEN]);
+        let target_key = RootAuthenticationKey::from_bytes32([0x62; ROOT_AUTHENTICATION_KEY_LEN]);
+        let mut source = LocalFileSystem::open_with_root_authentication_key(
+            source_root.path(),
+            options.clone(),
+            source_key,
+        )
+        .unwrap();
+        let inode = source.create_file("/f", 0o600).unwrap().inode_id;
+        let grain = content_chunk_size() as usize;
+        let mut expected = vec![0; grain * 6];
+        source
+            .fallocate_file("/f", 0, expected.len() as u64)
+            .unwrap();
+        for (index, fill) in [(1, 0x31), (4, 0x45)] {
+            let start = index * grain;
+            expected[start..start + grain].fill(fill);
+            source
+                .write_file("/f", start as u64, &expected[start..start + grain])
+                .unwrap();
+        }
+        source.sync_all().unwrap();
+        assert_eq!(source.read_file("/f").unwrap(), expected);
+        let verify = |fs: &LocalFileSystem, indices: &[u64], remaining: usize| {
+            let record = fs.state.inodes.get(&inode).unwrap();
+            let layout = MountedContentReadAuthority::new(fs.store.pool())
+                .read_layout(inode, record)
+                .unwrap();
+            let ContentLayout::Chunked(map) = layout else {
+                panic!("expected a chunk map")
+            };
+            assert_eq!(
+                map.chunks
+                    .iter()
+                    .filter(|row| !row.is_hole())
+                    .map(|r| r.chunk_index)
+                    .collect::<Vec<_>>(),
+                indices
+            );
+            assert_eq!(
+                fs.store
+                    .filesystem_reserved_bytes(tidefs_pool_runtime::ROOT_DATASET_ID),
+                (grain * remaining) as u64
+            );
+        };
+        verify(&source, &[1, 4], 4);
+        let base = source.create_snapshot("base").unwrap().source_root;
+        let wire = source.export_vfssend2([1; 16], [2; 16]).unwrap();
+        let full = crate::vfssend2_bridge::receive_vfssend2_to_changed_records(&wire).unwrap();
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &destination,
+            options.clone(),
+            &full,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+        )
+        .expect("receive file with unpublished holes and charged unwritten ranges");
+        let reopened = LocalFileSystem::open_with_root_authentication_key(
+            &destination,
+            options.clone(),
+            target_key,
+        )
+        .unwrap();
+        assert_eq!(reopened.read_file("/f").unwrap(), expected);
+        verify(&reopened, &[1, 4], 4);
+        drop(reopened);
+        let predecessor = expected.clone();
+        expected[3 * grain..4 * grain].fill(0x9b);
+        source
+            .write_file("/f", (3 * grain) as u64, &expected[3 * grain..4 * grain])
+            .unwrap();
+        source.sync_all().unwrap();
+        let wire = source
+            .export_incremental_vfssend2([1; 16], [2; 16], &base)
+            .unwrap();
+        let delta = crate::vfssend2_bridge::receive_vfssend2_to_changed_records(&wire).unwrap();
+        LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &destination,
+            options.clone(),
+            &delta,
+            target_key,
+            [0; 16],
+            [0; 16],
+            None,
+            None,
+        )
+        .expect("consume one more record of the same grant");
+        let mut reopened =
+            LocalFileSystem::open_with_root_authentication_key(&destination, options, target_key)
+                .unwrap();
+        assert_eq!(reopened.read_file("/f").unwrap(), expected);
+        verify(&reopened, &[1, 3, 4], 3);
+        assert_eq!(
+            reopened
+                .extract_snapshot_file_from_open_pool("base", "/f")
+                .unwrap(),
+            predecessor
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "data-policy")]
+    fn received_dedup_frames_have_durable_owners_or_are_materialized() {
+        let source_root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("received");
+        let options = StoreOptions::test_fast();
+        let sk = RootAuthenticationKey::from_bytes32([0x61; ROOT_AUTHENTICATION_KEY_LEN]);
+        let tk = RootAuthenticationKey::from_bytes32([0x62; ROOT_AUTHENTICATION_KEY_LEN]);
+        let mut source =
+            LocalFileSystem::open_with_root_authentication_key(source_root.path(), options.clone(), sk)
+                .unwrap();
+        source.set_dedup_enabled(true).unwrap();
+        let bytes = vec![0x63; content_chunk_size() as usize];
+        let fp = compute_content_fingerprint(&bytes);
+        let mut inodes = Vec::new();
+        for path in ["/first", "/second"] {
+            inodes.push(source.create_file(path, 0o600).unwrap().inode_id);
+            source.write_file(path, 0, &bytes).unwrap();
+            source.sync_all().unwrap();
+        }
+        let check_lifetime = |fs: &LocalFileSystem| {
+            let pool = fs.store.pool();
+            let a = MountedContentReadAuthority::new(pool);
+            let mut redirects = 0;
+            for id in &inodes {
+                let record = fs.state.inodes.get(id).unwrap();
+                let ContentLayout::Chunked(map) = a.read_layout(*id, record).unwrap() else {
+                    panic!("expected stored chunk")
+                };
+                assert_eq!(map.chunks.len(), 1);
+                let frame = a.read_stored_chunk(*id, &map.chunks[0]).unwrap();
+                if is_dedup_redirect(&frame) {
+                    assert_eq!(
+                        decode_dedup_redirect(&frame).unwrap(),
+                        content_dedup_object_key(&fp)
+                    );
+                    redirects += 1;
+                }
+            }
+            assert_eq!(
+                crate::dedup_refcount::DedupRefCount::read(pool.raw_primary_store(), &fp).unwrap(),
+                redirects,
+                "each retained redirect must have a durable owner"
+            );
+            redirects
+        };
+        assert_eq!(check_lifetime(&source), 2);
+        let base = source.create_snapshot("base").unwrap().source_root;
+        let wire = source.export_vfssend2([1; 16], [2; 16]).unwrap();
+        let full = crate::vfssend2_bridge::receive_vfssend2_to_changed_records(&wire).unwrap();
+        LocalFileSystem::receive_changed_records_into_empty_root_with_root_authentication_key(
+            &destination,
+            options.clone(),
+            &full,
+            tk,
+            [0; 16],
+            [0; 16],
+            None,
+        )
+        .unwrap();
+        let reopened =
+            LocalFileSystem::open_with_root_authentication_key(&destination, options.clone(), tk)
+                .unwrap();
+        assert_eq!(reopened.read_file("/first").unwrap(), bytes);
+        assert_eq!(reopened.read_file("/second").unwrap(), bytes);
+        assert_eq!(check_lifetime(&reopened), 0);
+        assert!(
+            MountedContentReadAuthority::new(reopened.store.pool())
+                .read_current_object(content_dedup_object_key(&fp))
+                .unwrap()
+                .is_none(),
+            "do not stage an ownerless canonical object"
+        );
+        drop(reopened);
+        source
+            .write_file("/first", bytes.len() as u64, &bytes)
+            .unwrap();
+        source.sync_all().unwrap();
+        let wire = source
+            .export_incremental_vfssend2([1; 16], [2; 16], &base)
+            .unwrap();
+        let delta = crate::vfssend2_bridge::receive_vfssend2_to_changed_records(&wire).unwrap();
+        LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+            &destination,
+            options.clone(),
+            &delta,
+            tk,
+            [0; 16],
+            [0; 16],
+            None,
+            None,
+        )
+        .expect("increment with an omitted sender redirect and independently materialized base");
+        let mut reopened =
+            LocalFileSystem::open_with_root_authentication_key(&destination, options, tk).unwrap();
+        assert_eq!(reopened.read_file("/first").unwrap(), bytes.repeat(2));
+        assert_eq!(reopened.read_file("/second").unwrap(), bytes);
+        assert_eq!(
+            reopened
+                .extract_snapshot_file_from_open_pool("base", "/first")
+                .unwrap(),
+            bytes
+        );
+        assert!(
+            MountedContentReadAuthority::new(reopened.store.pool())
+                .read_current_object(content_dedup_object_key(&fp))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn full_and_incremental_receive_preserve_paged_extent_maps_and_grants() {
         let source_root = tempfile::tempdir().unwrap();
         let target_dir = tempfile::tempdir().unwrap();
