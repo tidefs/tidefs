@@ -1,0 +1,38 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Relations.Relation_Operators.
+
+(* The exclusive Pool claim also protects the local endpoint names. Once
+   retirement is attempted, the old owner surrenders the right to touch the
+   paths, whether both unlinks succeed or an error is reported. The export
+   reply and thread join do not require the names after sockets are accepted. *)
+Inductive Handoff := OldEndpoint | OldRetired (unlinked : bool)
+  | ClaimReleased (unlinked : bool) | SuccessorEndpoint.
+
+Inductive Step : Handoff -> Handoff -> Prop :=
+  | retire_endpoint removed : Step OldEndpoint (OldRetired removed)
+  | release_claim removed : Step (OldRetired removed) (ClaimReleased removed)
+  | publish_successor removed : Step (ClaimReleased removed) SuccessorEndpoint.
+
+Definition old_may_unlink (s : Handoff) : bool :=
+  match s with OldEndpoint => true | _ => false end.
+
+Definition old_holds_claim (s : Handoff) : bool :=
+  match s with OldEndpoint | OldRetired _ => true | _ => false end.
+
+Theorem old_unlink_requires_claim s :
+  old_may_unlink s = true -> old_holds_claim s = true.
+Proof. now destruct s. Qed.
+
+Theorem retirement_is_terminal_for_old_path_access s t :
+  clos_refl_trans _ Step s t -> old_may_unlink s = false -> old_may_unlink t = false.
+Proof.
+  intro H. induction H; auto. inversion H; simpl; auto.
+Qed.
+
+Theorem successor_publication_has_no_old_unlink_step t :
+  ~ Step SuccessorEndpoint t.
+Proof. intro H. now inversion H. Qed.
+
+Print Assumptions old_unlink_requires_claim.
+Print Assumptions retirement_is_terminal_for_old_path_access.
+Print Assumptions successor_publication_has_no_old_unlink_step.
