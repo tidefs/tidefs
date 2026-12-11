@@ -2395,6 +2395,27 @@ These are owner-loss checks, not physical power cuts or performance results.
 Copy log SHA-256: `886220e4f1c62adf7547c6a8a7a7eb4e4811e36a589dc726fdaf571423a8e63e`.
 Rename log SHA-256: `3a1bd4fb2c0259e8bdd6a872a1a9e65c0b631a78640d942cd177da6ef635564f`.
 
+### Mirrored FUSE copy still misses the elapsed-time limit
+
+On the default install from `tidefs/tidefs@eef9c5fceb5254b153469edfd034cb870db0176f`,
+all three TideFS and three ext4 RAID1 runs passed the pinned `generic/001`
+row and its independent copy check. The median for row plus verified drain
+was **34.953 s** on TideFS and **5.877 s** on ext4 RAID1: **5.947×** the
+reference, above the **1.25×** limit.
+
+Each alternating run used two fresh, preallocated 1 GiB loop members on
+Linux `7.4.0-070400rc6-generic`. In order, the TideFS times were 34.790,
+34.958, and 34.953 s; the ext4 RAID1 times were 6.455, 5.877, and 5.859 s.
+An untimed test on the same CLI and boot traced `FUSE_SYNCFS` success and
+reopened both files with all 786,470 bytes after owner termination. This
+verifies the live drain on that kernel, not physical power-loss recovery
+or performance against OpenZFS. The previous matched miss was 5.866×;
+these are different run windows, not a paired before/after speedup test.
+
+CLI SHA-256: `85c1ac273b92e3917d48cca94aa1a9ec9431a1d4c54a9f530a62c82e9a2acb7d`.
+Timing log SHA-256: `d678033a4406c43d106673f046c316aff9246311834c49d7fdb1dfdbed26a9bb`.
+Drain and reopen log SHA-256: `36d10d1c3e0d8cd1bafc89fdc806a5e4b1759cdc0a56627ee606154fed29c86d`.
+
 ### Where the mirrored FUSE copy chain spends time
 
 A separate stock-kernel trace of the installed `87f53f6c` binary used the
