@@ -24110,6 +24110,28 @@ retired compact bank alone can fund it. Handoff:
 `linux-captured-scatter-retry.tar.gz`, SHA-256
 `6a63a5f8d62fc9153df5f11ff56cd539ba6b3636a25012bfd64d4ade252d7c22`.
 
+On copies of those successful retry images, both FUSE profiles wrote and
+synced two more 128 KiB grains and refused the next at 2,097,152. After
+owner kill, read-only FUSE verified the exact prefix, siblings, metadata
+and guard. Before those writes, an ordinary Store transition on a copy
+had already advanced to epoch 35 and offered 418,720 ordinary append
+bytes. At the second Writeback refusal, the same selected window had
+zero ordinary credit. The demand-only alternative in the allocator
+quoted 206 copies and 2,097,070 framed bytes; it was not installed.
+Handoff: `linux-scatter-refusal-after-two-more.tar.gz`, SHA-256
+`3ffa8805d31922812380b7bab6b740dfedfbb39582b6fce3fcd1ecc82de3ff57`.
+
+**Taken — session three, carry recovery space across raw append turnover.**
+Check a raw member layout that retains the same recovery allowance while
+ordinary framed publications turn over in separate ranges. The member
+selector and replay must tell a fresh owner which space is protected,
+including before Pool import can append. An ordinary write must not spend
+that space, and the previous selection must remain readable until the
+successor has been verified. Compare repeated mounted refill against the
+latest exact-turnover control. Session five retains whole mounted demand,
+admission, and prefix recovery; named volumes and mirrored selection stay
+with their current owners. Do not ship a new layout based on a single retry.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
