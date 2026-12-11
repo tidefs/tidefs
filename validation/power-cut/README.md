@@ -704,6 +704,16 @@ file and saved file snapshot, confirms that the victim no longer exists,
 and exports the Pool. This is a guest crash test on a local singleton, not
 physical power-loss, mirror, native, cluster or performance qualification.
 
+Add `--mixed-release-inventory-cut` to vary the crash point. The two arms
+stop before the first selector write and after its real `fdatasync`, while
+the original primary descriptors remain open and before any refill write.
+The host checks the selector generations on the killed member (`2/2` and
+`2/3`). A fresh boot verifies the acknowledged primary volume prefix, its
+untouched holes, the live file and its snapshot before completing the
+allocation. The test checks the repaired or advanced selector pair and a
+third boot verifies the new bytes. The allocation after each cut uses a
+new attachment; the uncut release arm separately proves same-handle reuse.
+
 ### Cut at the receipt decision
 
 Add `--mixed-receipt prepare` to stop after durable prepares on every member,

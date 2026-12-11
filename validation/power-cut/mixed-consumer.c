@@ -394,8 +394,10 @@ static int release_cursor(const char *mode) {
     const char *pressure = getenv("M2_RELEASE_PRESSURE");
     const int retain = pressure && !strcmp(pressure, "retain");
     const int live = !strcmp(mode, "release-live");
+    const int resume = !strcmp(mode, "release-resume");
+    const int verify_prefix = !live && !resume && pressure && !strcmp(pressure, "resume");
     const int fill_victim = !strcmp(mode, "release-fill");
-    int v = open(getenv("M2_MIXED_DISK"), (live || fill_victim ? O_RDWR : O_RDONLY) | O_DIRECT);
+    int v = open(getenv("M2_MIXED_DISK"), (live || resume || fill_victim ? O_RDWR : O_RDONLY) | O_DIRECT);
     if (v < 0) fail("open volume for released-volume test");
     if (fill_victim && pressure) {
         for (unsigned group = 0; group < RELEASE_VICTIM_GROUPS; ++group) {
@@ -415,7 +417,7 @@ static int release_cursor(const char *mode) {
         }
         return close(v) != 0;
     }
-    int f = open("/mnt/data", (live ? O_RDWR : O_RDONLY) | O_DIRECT);
+    int f = open("/mnt/data", (live || resume ? O_RDWR : O_RDONLY) | O_DIRECT);
     if (f < 0) fail("hold mounted file");
     if (live && pressure) {
         for (unsigned group = 0; group < RELEASE_SPLIT; ++group)
@@ -429,11 +431,13 @@ static int release_cursor(const char *mode) {
             fail("destroy victim with outstanding ublk credit");
         barrier(v);
         puts("M2:mixed-release-synced"); fflush(stdout);
+    }
+    if (live || resume) {
         if (!pressure) {
             if (system("/release-cursor drain")) fail("idle volume-release handoff");
             put(v, NEW_PAGE, 845);
         } else {
-            if (!retain && system("/release-cursor refill"))
+            if (live && !retain && system("/release-cursor refill"))
                 fail("mounted checkpoint did not activate released space");
             for (unsigned group = RELEASE_SPLIT; group < RELEASE_PREFILL; ++group)
                 if (release_write(v, RELEASE_BASE_PAGE + RELEASE_PAGES * group, 0x92000 + RELEASE_PAGES * group))
@@ -451,9 +455,10 @@ static int release_cursor(const char *mode) {
         barrier(v);
         barrier(f);
     }
-    verify(f, 0, 1);
+    verify(f, 0, !verify_prefix);
+    const unsigned groups = verify_prefix ? RELEASE_SPLIT : RELEASE_PREFILL + 1;
     for (int p = 0; p < VOLUME_PAGES; ++p) {
-        if (pressure && p >= RELEASE_BASE_PAGE && p < RELEASE_BASE_PAGE + RELEASE_PAGES * (RELEASE_PREFILL + 1)) {
+        if (pressure && p >= RELEASE_BASE_PAGE && (unsigned)p < RELEASE_BASE_PAGE + RELEASE_PAGES * groups) {
             unsigned delta = p - RELEASE_BASE_PAGE;
             unsigned key = delta < RELEASE_PAGES * RELEASE_PREFILL ? 0x92000 + delta : 0xa3000 + delta % RELEASE_PAGES;
             fill(key);

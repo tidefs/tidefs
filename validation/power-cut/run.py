@@ -454,6 +454,36 @@ def mixed_release_reuse(opts):
 
     common = ('M2:release-victim-synced', 'M2:release-prefill-synced', 'M2:mixed-release-synced')
     mode = 'mixed-release-live:volume-first'
+    if opts.mixed_release_inventory_cut:
+        for phase, marker, generations in (
+            ('before', 'M2:release-before-inventory ', (2, 2)),
+            ('first', 'M2:release-first-inventory-synced ', (2, 3)),
+        ):
+            disk = disposable(phase)
+            boot(opts, mode, disk, console=f'release-{phase}',
+                 extra_cmdline=f'tidefs_release_pressure=release tidefs_release_cut={phase}',
+                 cut_when=(marker, 'M2:mixed-release-synced'),
+                 expect=common[:-1] + ('M2:mixed-release-held',),
+                 forbid=('M2:mixed-release-inventory ', 'M2:release-pressure-new synced'))
+            with disk.open('rb') as image:
+                observed = []
+                for offset in (274432, 278528):
+                    image.seek(offset)
+                    magic, generation = struct.unpack('<8sQ', image.read(16))
+                    if magic != b'TFRAWSEL':
+                        raise RuntimeError(f'{phase}: missing raw inventory selector at {offset}')
+                    observed.append(generation)
+                if tuple(observed) != generations:
+                    raise RuntimeError(f'{phase}: expected selectors {generations}, saw {observed}')
+            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-resume',
+                 extra_cmdline='tidefs_release_pressure=resume',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-release-inventory ',
+                         'M2:release-pressure-new synced', 'M2:mixed-clean-export'))
+            verify_inventory_selectors(disk)
+            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-verified',
+                 extra_cmdline='tidefs_release_pressure=release',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+        return
     control = disposable('retain')
     boot(opts, mode, control, console='release-retain', extra_cmdline='tidefs_release_pressure=retain',
          cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
@@ -936,6 +966,8 @@ def main():
                    help='jq executable for the mirror rebuild guest')
     modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
                        help='cut a Linux guest during a missing-member rebuild')
+    p.add_argument('--mixed-release-inventory-cut', action='store_true',
+                   help='with --mixed-release-reuse, cut before selection and after one selector')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
                        help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
     modes.add_argument('--owner-loss', action='store_true',
@@ -1047,6 +1079,8 @@ def main():
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
+        p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     # Both modes share the same guest and snapshot corruption regression.
     opts.volume_scrub |= opts.volume_scrub_mirror
     opts.volume_snapshot_scrub |= opts.volume_scrub
