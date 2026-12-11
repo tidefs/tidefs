@@ -11658,6 +11658,10 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, retain the exact raw selection for bounded rebake capture.**
+Bind the installed root to its selected record without another media read.
+Require a fresh member match before staging; leave mounted dispatch off.
+
 **Mounted rebake admission stays out of the foreground queue.**
 The [admission contract](design/foreground-storage-redesign.md#admit-one-optional-move-without-waiting-for-the-mount)
 uses one supervised job, gives up on demand or stale evidence, and keeps
