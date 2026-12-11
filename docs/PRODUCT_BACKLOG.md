@@ -9361,6 +9361,10 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
+**Taken — snajpagent, bounded signed dependency handoff.** Exercise the
+signed successor and inherited dependencies through the exact member
+reader and existing serial publisher. No mounted or async route change.
+
 **Serial rebake reserves the final typed-root read.** The publisher
 requires enough positioned reads and framed bytes for both receipts and
 the root body. On Linux, one request short or one byte short refused
