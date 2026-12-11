@@ -182,7 +182,12 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     echo M2:mixed-sustained-cold-exact
     exit 0
 fi
-case "$mode" in drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;; esac
+case "$mode" in
+    drain-fail|shutdown-fail|secondary-close-fail|span-verify) export LD_PRELOAD=/checkpoint-cut.so;;
+    release-live)
+        if $bb grep -q 'tidefs_release_cut=' /proc/cmdline; then export LD_PRELOAD=/checkpoint-cut.so; fi
+        ;;
+esac
 mount_owner "$@"
 unset LD_PRELOAD
 if [ "$mode" = pressure-hold-resize ]; then
@@ -194,7 +199,10 @@ attach
 case "$mode" in
     release-live|release-cold)
         for arg in $($bb cat /proc/cmdline); do
-            case "$arg" in tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};; esac
+            case "$arg" in
+                tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};;
+                tidefs_release_cut=*) export M2_RELEASE_CUT=${arg#*=};;
+            esac
         done
         ;;
 esac
@@ -220,6 +228,10 @@ elif [ "$mode" = release-cold ]; then
     tidefsctl volume list --pool "$pool" >/volumes.log
     ! $bb grep -Fq "$pool/victim" /volumes.log
     echo M2:mixed-release-cold-exact
+    if [ "${M2_RELEASE_PRESSURE:-}" = resume ]; then
+        /release-cursor refill
+        m2-consumer release-resume "$order"
+    fi
 elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
     m2-consumer busy-seed "$order"
     losses=1; [ "$mode" != owner-retire ] || losses=5

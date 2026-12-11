@@ -31,6 +31,12 @@ held)
     after=$(object_count)
     [ "$after" -ge "$count" ]
     echo "$after" >/release-before
+    case "${M2_RELEASE_CUT:-}" in
+        before) : >/cut-release-before-inventory;;
+        first) : >/cut-release-first-inventory;;
+        '') :;;
+        *) exit 2;;
+    esac
     echo M2:mixed-release-held
     ;;
 refill)
