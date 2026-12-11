@@ -21698,13 +21698,32 @@ control charges separate and keep the mounted publication with its owner.
 Linux logs and runners: `~/tidefs-session-handoffs/raw-refill-headroom-20261211/linux-refill-headroom.tar.gz`
 (SHA-256 `1cdd8f21dfbb48f2772d7423224b3ffd06bab3bcb1b9775f5f20e5295bd7446b`).
 
-**Taken — session three, detached bodies with protected publication.**
-Bring the exact-release and frontier-bound body allocator forward to the
-current raw singleton Store and Pool. Join it to the existing protected
-Data batch without allowing body placements to spend control or held credit.
-Check release and selection cuts on loop media and compare the ordinary
-mounted copy. Do not select a new format on a component pass alone. Session
-five retains mounted pricing, admission and retry.
+**Session three — detached bodies preserve protected Pool credit, but do
+not solve mounted refill on the current layout.** A private port on
+`bb0108c8d` joined exact-release allocation to the protected Data batch.
+On 64 MiB Linux loops it reused the same released address across reopen,
+preserved the selected canonical receipt, and refused one extra byte of
+held credit before any append or generation change. Three extent cases and
+38 raw checkpoint cases passed. Rocq checked the held-credit and charge
+rules, not the Rust implementation or durability of the device.
+
+On 256 MiB mounted loops both profiles still wrote 3 MiB and completed no
+file on pass two of the full-copy run. The separate first-write recovery
+control passed. At 104 MiB both profiles still left one file short on pass
+three. At full load each trace recorded 40 release calls and 83 ingress
+credit refusals without reaching the detached fallback. Preferring a
+whole detached batch before refusal found no complete plan. Letting it mix
+inline and detached records gave each profile one plan saving only 1,140
+append bytes, with no change in copied bytes or completed files. Keep the
+format change off `master`.
+
+The next placement must expose verified, reusable payload ranges before
+inline Data consumes the control frontier; a fallback after the scalar
+refusal is not a consumer. Price a bounded publication against that exact
+layout and require an independent following turnover. Session five retains
+mounted pricing, admission and retry. Linux patches, proofs and logs:
+`~/tidefs-session-handoffs/raw-protected-detached-20261211/linux-protected-detached.tar.gz`
+(SHA-256 `fbc70f540c997124e0672912eac54d98ddbf976ea72ebbbe68dc659a40d77f07`).
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
