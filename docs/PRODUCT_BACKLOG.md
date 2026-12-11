@@ -12683,11 +12683,49 @@ This was a same-host isolation test with a disposable key. An official
 publisher key, independent operator, and exact final release evidence
 (including the guest, clustered and physical board paths) remain open.
 
-**Taken — release integration (b851), native VFS graph verification attribution.**
-Time the predecessor, predicted and fresh post-publication namespace
-inspections on the installed overwrite workload. Distinguish exact-input
-digest memo hits from hashing and retain all three barriers. Diagnostic
-module only; do not change the block or ordinary FUSE paths.
+### M3/M7: native overwrite time in graph inspections and lower barriers
+
+On `tidefs/tidefs@dff833421`, all 15 alternating runs recovered exact
+bytes after cutting QEMU at the final file acknowledgement. The runs
+used the installed default CLI, Linux `7.0.0-44-generic`, and separate
+regular and diagnostic native VFS modules. The uninstrumented sparse
+TideFS median was 2.719 MiB/s and 1.471 ms p95; the OpenZFS median was
+5.414 MiB/s and 0.757 ms. Both exceeded the 5% noise cap; this series
+attributes time and is not a parity or release pass. It excludes the
+final whole-filesystem drain.
+
+The diagnostic module kept the existing exact-input digest memo and
+all checks. The table shows medians across the three sparse runs, each
+with 96 measured writes and 12 excluded warmup writes.
+
+| Inspection | Wall (ms) | Lower reads (calls / ms) | Digest calls / misses | Hashing misses (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Predecessor | 21.286 | 2,976 / 1.500 | 3,264 / 3,123 | 15.260 |
+| Predicted | 15.829 | 2,784 / 1.930 | 3,264 / 1,834 | 9.026 |
+| After publication | 15.583 | 2,976 / 1.566 | 3,264 / 1,917 | 9.079 |
+
+Across the three inspections, about 33 ms of the 53 ms went to hashing
+misses. Full-byte memo lookup, comparisons and copying together with
+instrumentation overhead took about 2 ms more. Backing disk read sectors
+were zero. Data/backup/primary sync intervals totaled about 81 ms
+(53.403/14.562/12.978 ms); byte-identical initialized ext4 prefixes cut
+the data interval to 15.601 ms, but left about 51 ms in graph inspection.
+
+Keep all three inspections, fresh reads and the durability barriers.
+The high predecessor miss rate warrants measuring exact-byte digest
+reuse over adjacent edits on one mount, not reusing an inspection or
+trusting an offset, frame identity, or digest without comparing the
+fresh bytes. Even eliminating all measured hashing would not by itself
+reach the OpenZFS median in the sparse run. Re-test corruption after
+publication and independent cold admission before considering a change.
+
+| Artifact | Exact identity |
+| --- | --- |
+| Installed workspace NAR | `sha256-ak8yy7F1JOX5MSD2vmMXTrI2KxEK8lRFWWKK8bUAt10=` |
+| Installed CLI SHA-256 | `1163217215ce2bcf20c0c9c04a5d102c701e0fe253742cf67a6d9edd2ab41419` |
+| Regular module SHA-256 | `bff2b0723f6cf979df23519c766cf3687914474268f9a03ff372ef4d6952c3e9` |
+| Diagnostic module SHA-256 | `2c255a2910ab728f89c4a96eb2036ba3db8ef58358413db2948eb6f849ce2e5e` |
+| Runner, patch, 30 consoles, and evidence manifest SHA-256 | `c9a6119e8230b13ef9459cee169bcaff8dc32e679b71c13800a239f59b909140` |
 
 ### M3/M7: do not coalesce the five native VFS staging writes
 
