@@ -390,7 +390,9 @@ impl CopyService {
                     let (withdrawn, old) = {
                         let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
                         let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
-                        let old = if withdrawn.is_none() {
+                        let keep_prefix = withdrawn.is_none() && self.mirror.is_none()
+                            && plan.keeps_installed_prefix(&owner)?;
+                        let old = if withdrawn.is_none() && !keep_prefix {
                             owner.take_stale_pack_after_capacity_refusal(&self.store)?
                         } else {
                             None
