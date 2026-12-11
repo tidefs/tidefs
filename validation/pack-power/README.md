@@ -36,7 +36,9 @@ Pass `--reuse` for a separate pair of cuts after publication. The original
 ublk descriptor writes until the selected root names a newly allocated frame
 at the exact former member slot of a packaged frame. The cold boot checks
 that frame, the selected root, the sealed pack, and all live and snapshot
-bytes before reopening for writes.
+bytes. It also checks a read-only ublk export pinned to that root, refusal
+with a missing pack or wrong root, unchanged member and pack, and a
+subsequent writable attachment.
 
 Pass `--replayable` for five cuts on the real local ublk device: before
 its first redo store, after only the first sector of an intent is durable,

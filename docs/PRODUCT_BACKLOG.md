@@ -26356,12 +26356,24 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
-**Taken — live-packs delivery, read-only canonical ublk custody.**
-After the writable attachment moves a frame to an authoritative local
-pack and the member slot has been reused, reopen the exact cold root
-read-only on Linux ublk. Hold the existing shared member and pack custody;
-refuse missing or stale authority without repair or serving a device.
-No change to live cleaning, S3, native admission, or durable write timing.
+**Read-only canonical ublk reopens authoritative local packs.**
+`block attach --read-only` now accepts `--authoritative-pack-dir` with the
+exact `--expected-root-digest`. The device holds shared member and pack
+custody; it cannot start a job or repair the root. The prior build rejected
+this option combination after cold recovery. The fix (`b89c48dd4`) passed
+both guest cuts after exact pack-source reuse: the new attachment returned
+all live bytes, excluded a writer and refused a write. Missing pack and
+wrong root refused without exporting a device. The member and sealed pack
+were unchanged, snapshots verified independently, and a later writable
+attach advanced. All six earlier publication cuts and the focused backend
+read-only test passed. `ExternalRead` checks the shared admission model,
+not Linux locks or fs-verity. No new format or write performance claim.
+
+Tested source `2ccf13ea9ae5` on Linux `7.0.0-44-generic`; the final rebase
+adds unrelated FUSE and ordinary rebake changes outside the tested path.
+CLI SHA-256 `a99f6c4d52821698a1c8a2c2c19d83646ba6a390c15201867f1bee355859d85d`;
+cut and cold log archive SHA-256
+`ddff3999f0394aa34238ce5e891c5a1101500ffa863df2cf142b88ad71bee39c`.
 
 **Local authoritative packs survive a guest cut after exact source reuse.**
 The `validation/pack-power/run.py --reuse` cases keep the original ublk
