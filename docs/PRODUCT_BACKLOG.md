@@ -24204,14 +24204,23 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
-**Taken — live-packs delivery, allocation from a mounted named-volume release.**
-On a disposable bounded Linux member, compare a selected victim volume with
-its release under the same pressure. Keep the primary ublk and FUSE handles,
-measure actual reuse of retired member records rather than object counts,
-and check exact cold live/snapshot bytes. Scope is the shipped local release
-cursor and a history-preserving mixed-owner inventory checkpoint after that
-release, not the mounted refill allocator, FUSE candidate selection,
-standalone selector or S3 jobs.
+**A mounted named-volume release funds a new allocation on a full member.**
+On installed `75880e274702` in Linux `7.0.0-44-generic` KVM, a 16 MiB singleton
+with the victim retained refused the next direct 64 KiB write at `ENOSPC`.
+The matched release arm kept the primary ublk and FUSE handles open, synced
+the held ublk write, and waited for the existing idle checkpoint to select
+inventory generation 3. The same new 64 KiB allocation synced and overwrote
+22,189 bytes of a payload observed before victim destruction (old frame
+`2033530:315`, new `2076877:2970`). A separate boot after a whole-VM kill
+verified the live file, primary volume and file snapshot byte for byte.
+The older roomy cursor test also passed. The new fixture waits for actual
+inventory selection; an object-count drop alone did not establish capacity.
+No runtime or format change was needed. This is one local reuse cycle, not
+sustained mixed refill, native/cluster/S3 qualification, or OpenZFS parity.
+
+CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
+`--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
+`--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
 
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release
