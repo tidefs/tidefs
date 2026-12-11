@@ -723,6 +723,57 @@ startup-host-refused)
     echo M2:ublk-host-retry-exact
     exit 0
     ;;
+startup-queue-refused)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 A
+    close_disk
+    member=$($bb sha256sum /dev/vda)
+    set -- /run/tidefs/pools/*
+    [ "$#" = 1 ] && [ -d "$1" ]
+    claim=/run/tidefs/import/${1##*/}
+    refuse_invalid_queue() {
+        expected=$1; shift
+        rc=0
+        $bb timeout 12 "$@" >/retry.log 2>&1 || rc=$?
+        [ "$rc" = "$expected" ]
+        $bb grep -F 'invalid ublk queue geometry' /retry.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    }
+    refuse_invalid_queue 1 tidefsctl block attach "$volume" --queue-depth 0 --devices /dev/vda
+    refuse_invalid_queue 1 tidefsctl block attach "$volume" --nr-hw-queues 65535 --devices /dev/vda
+    [ ! -e "$claim" ] && [ ! -e "$1/ublk-disk" ]
+    [ "$member" = "$($bb sha256sum /dev/vda)" ]
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-invalid-queue-left-pool-unchanged
+
+    mount_pool
+    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
+    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
+    tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
+    tries=0
+    until [ -b /dev/ublkb0 ] && tidefsctl pool status "$pool" --json | $bb grep -q '"device"[[:space:]]*:[[:space:]]*"/dev/ublkb0"'; do
+        if ! kill -0 "$attached"; then wait "$attached"; fi
+        tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+    done
+    m2-consumer volume-sibling-check /dev/ublkb0 A
+    m2-consumer volume-sibling-write /dev/ublkb0 Z
+    tidefsctl volume detach "$volume"
+    wait "$attached"
+    [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    ! mounted
+    echo M2:ublk-mounted-invalid-queue-and-retry-exact
+
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 Z
+    close_disk
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-queue-retry-reopened-exact
+    exit 0
+    ;;
 startup-*)
     cut=${phase#startup-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

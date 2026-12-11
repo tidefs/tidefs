@@ -939,7 +939,7 @@ def main():
                        help='scrub a live and retained volume after damage to one copy')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'no-safe-stop'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
@@ -1482,6 +1482,12 @@ def main():
         if opts.ordinary_ublk_startup == 'host-refused':
             boot(opts, 'volume-fence-startup-host-refused', disk,
                  expect=('M2:ublk-host-refused-without-custody', 'M2:ublk-host-retry-exact'))
+            return
+        if opts.ordinary_ublk_startup == 'queue-refused':
+            boot(opts, 'volume-fence-startup-queue-refused', disk,
+                 expect=('M2:ublk-invalid-queue-left-pool-unchanged',
+                         'M2:ublk-mounted-invalid-queue-and-retry-exact',
+                         'M2:ublk-queue-retry-reopened-exact'))
             return
         markers = ['M2:ublk-startup-owner-killed-before-slot']
         if opts.ordinary_ublk_startup == 'blocked':
