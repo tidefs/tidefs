@@ -3509,6 +3509,11 @@ the held second manifest receipt read for a sparse append. The matched
 `a316a994d` baseline and four-chunk control waited. Exact bytes and the
 sparse append's trailing hole survived reopen.
 
+**Taken — contiguous FUSE growth across aligned EOF (snajpagent):**
+prepare a bounded write starting in the last full chunk and extending beyond
+EOF. Check progress during the actual predecessor read, exact reopen and
+guarded fallback when the write also needs the preceding old chunk.
+
 **Detached aligned-EOF mixed FUSE growth:** one partial old chunk and one
 new extent can prepare outside the Pool owner. On Linux an unrelated root
 fsync completed during the held predecessor-manifest read. The `3acb654d6`
