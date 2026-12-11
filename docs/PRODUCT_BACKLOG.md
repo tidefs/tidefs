@@ -6554,10 +6554,14 @@ owner still refused until the provider stopped. See the [paired Linux
 trials](../validation/performance/hosted-singleton/MOUNTED-SHARED-WRITE-WIDTH.md).
 Mounted reads used the native path; this did not qualify shared read routing.
 
-**Taken — snajpagent, one mounted detached-frame read:** route one
-already-selected singleton chunk through the existing private provider
-and verify exact bytes and import custody on disposable Linux FUSE.
-This does not change ordinary append or the EC read-group allocator.
+**Mounted detached-frame reads, private:** a peer FUSE Pool returned
+exact bytes through the shared read provider while another read was held
+when two read workers were available, but waited with one. Provider
+custody blocked takeover after the first owner died. Corrupting the
+held frame made ordinary `pread` return `EIO` without changing the image.
+See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-DETACHED-FRAME-READ.md).
+This covers one selected singleton chunk per request, not ordinary append
+payloads or a general read allocator.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
