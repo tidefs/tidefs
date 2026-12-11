@@ -58,6 +58,8 @@ overwrite at its admission manifest. The root writer must sync before
 the attached write replies. For the baseline use `--expect-wait`; on the
 candidate, `--overwrite-admission overwrite-small --expect-wait` checks the
 guarded 2 KiB case. Both files are checked after reopen.
+Add `--primary-reader --sibling-writer` to hold the primary overwrite and
+check progress of an attached writer instead.
 
 Run `child --nonzero-offset` to read 1 MiB starting at 1 MiB, from a file
 with different bytes at offset zero. This excludes the old offset-zero plan
