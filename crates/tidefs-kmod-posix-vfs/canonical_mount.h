@@ -254,9 +254,8 @@ free:
 	kfree(sector);
 	return ret;
 }
-static int tc_fsync(struct file *file, loff_t start, loff_t end, int data_only)
+static int tc_sync_mount(struct tc_mount *m)
 {
-	struct tc_mount *m = file_inode(file)->i_sb->s_fs_info;
 	int err;
 
 	if (!m->writable)
@@ -267,6 +266,18 @@ static int tc_fsync(struct file *file, loff_t start, loff_t end, int data_only)
 		m->fenced = true;
 	mutex_unlock(&m->io);
 	return err;
+}
+static int tc_fsync(struct file *file, loff_t start, loff_t end, int data_only)
+{
+	return tc_sync_mount(file_inode(file)->i_sb->s_fs_info);
+}
+static int tc_sync_fs(struct super_block *sb, int wait)
+{
+	/* Linux calls wait=0 before the blocking pass. This bounded writer has
+	 * no queued writeback, so only the wait=1 pass confirms the exact live
+	 * owner and reports a prior fence to syncfs(2).
+	 */
+	return wait ? tc_sync_mount(sb->s_fs_info) : 0;
 }
 
 static ssize_t tc_write(struct kiocb *iocb, struct iov_iter *from)
@@ -725,6 +736,7 @@ static void tc_evict(struct inode *inode)
 
 static const struct super_operations tidefs_canon_sops = {
 	.evict_inode = tc_evict,
+	.sync_fs = tc_sync_fs,
 	.statfs = simple_statfs,
 };
 static int tidefs_canon_fill(struct super_block *sb, struct fs_context *fc)
