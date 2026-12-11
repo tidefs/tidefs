@@ -10801,6 +10801,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, isolate idle reclaim cost on the mounted singleton.**
+Compare identical foreground writes and syncs, with and without the
+background reclaim tick. Keep foreground pressure reclaim and rebake unchanged.
+
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
 directory creation held at the engine boundary deferred maintenance; the
