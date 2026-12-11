@@ -98,6 +98,52 @@ three regions refused a damaged map and read exactly after restoration.
 | Candidate trace summary | `5dda6e3bc1bba2716feddf4d19bc1e2677328cd88aedbedccf99441729b7f4d9` |
 | Sparse trace summary | `88fbffdff6466c5419b84a86b983893061f876767b2c5d1a8bd915745ed0b63a` |
 
+## Compare allocation sizes
+
+Run `allocation-grain.py` with the same CLI, digest, and scratch arguments
+as `run.py`. Add `--trace-only` to check layout and corruption refusal
+without an OpenZFS run. The existing writer creates 4 KiB objects when
+the fixture syncs each 4 KiB write, and 64 KiB objects when it syncs each
+64 KiB write. Both contain the same 512 KiB. No runtime or format change
+is needed.
+
+On Linux `7.0.0-44-generic`, receipt and map work stayed in the read path.
+The traces verified the allocation lengths in the raw record headers:
+
+| Allocation size | 4 KiB request: member reads / bytes | 128 KiB request: member reads / bytes |
+| --- | ---: | ---: |
+| Separate 4 KiB | 8 / 15,615 | 101 / 164,818 |
+| Packed 64 KiB | 7 / 68,415 | 10 / 134,668 |
+
+Both layouts refused a read of a damaged block on the live device. The
+adjacent block remained readable only when it was in a different
+allocation. Both layouts read the full working set exactly after restoring
+the damaged byte and reattaching. This checks whole-allocation integrity;
+it does not authenticate a slice of a damaged allocation.
+
+Six rotated orders completed 294,912 exact timed reads. Guest CPU steal
+reached 21.6%. The reference exceeded the 5% noise allowance at both
+request sizes, and neither layout showed OpenZFS parity.
+
+| Arm | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Separate 4 KiB allocations | 2,157 / 0.451 ms | 483 / 2.644 ms |
+| Packed 64 KiB allocations | 2,201 / 0.606 ms | 1,139 / 1.050 ms |
+| OpenZFS zvol | 8,608 / 0.139 ms | 4,703 / 0.212 ms |
+
+The initial seeds took 2.33 s for separate allocations, 0.16 s for packed
+allocations, and 0.58 s for the zvol. The former and the zvol each synced
+128 times, versus eight times for packed allocations. The two TideFS
+loop images used 1,716,224 and 618,496 allocated backing bytes after seed,
+respectively. These are fixture setup costs, not a matched write benchmark,
+live space accounting, or physical media traffic.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `912d7cba8f7bad18dbd42823ff5544efbe944f762957f8f8836e85562e5f008d` |
+| Timing summary | `0ada7e08233c2789e03610933794a4f43fd191298e65aa7f399e8b93fd4a55ec` |
+| Integrity and trace summary | `a518ff5583b0b42ca289dc44fcc8ea7899abf6efbc97430134ba3ce201fca05c` |
+
 ## Attribute warm read work
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `nm`, and an

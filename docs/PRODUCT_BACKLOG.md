@@ -13172,10 +13172,14 @@ p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
 The reference did not meet the 5% allowance, so no paired TideFS timings
 were taken. This does not qualify new cache policy or change the runtime.
 
-**Taken — Pool cache delivery:** compare independently receipted 4 KiB
-allocations with packed 64 KiB allocations on standalone named ublk. Use
-the existing writer, check exact reads after reopen, and measure read and
-write costs against a matched zvol. No runtime or format change.
+The [allocation-size comparison](../validation/standalone-zvol-read/#compare-allocation-sizes)
+used the existing standalone ublk writer to create separate 4 KiB
+allocations or packed 64 KiB allocations. Separate allocations cut member
+bytes for a 4 KiB request from 68,415 to 15,615. For a 128 KiB request,
+they increased member reads from 10 to 101. Corruption in a neighboring
+block affected both reads only when the blocks shared one allocation.
+Neither layout qualified against OpenZFS. Keep the existing default;
+the result does not justify splitting all new allocations.
 
 An eligible clean 4 KiB standalone named ublk read pins the published raw
 positions under the Pool owner and checks the receipt and allocation after
