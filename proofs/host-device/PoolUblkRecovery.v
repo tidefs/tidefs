@@ -536,3 +536,55 @@ Proof. now destruct dead. Qed.
 Print Assumptions failed_queue_never_waits_for_descriptor.
 Print Assumptions asynchronous_cleanup_requires_failed_exact_fresh_slot.
 Print Assumptions async_retirement_is_not_clean_close.
+
+(* If a safe-stop worker still owns the request on fatal queue exit, release
+   the data ring and join that worker before inspecting the slot. Neither its
+   result nor asynchronous retirement supplies clean Pool close evidence. *)
+Definition slot_after_failed_queue_with_stop
+    (worker_joined fresh_guard exact_dead : bool) : SlotCleanup :=
+  if worker_joined && fresh_guard
+  then select_slot_cleanup LostServingQueue true exact_dead
+  else RetainUnprovedSlot.
+
+Theorem failed_queue_with_stop_retires_only_joined_exact_dead_fresh
+    joined fresh dead :
+  slot_after_failed_queue_with_stop joined fresh dead = RetireDeadAsync ->
+  joined = true /\ fresh = true /\ dead = true.
+Proof. now destruct joined, fresh, dead; simpl; try discriminate. Qed.
+
+Theorem failed_queue_with_stop_has_no_second_stop_or_clean_close
+    joined fresh dead stopped sync_delete flushed :
+  let cleanup := slot_after_failed_queue_with_stop joined fresh dead in
+  cleanup <> ExistingCleanup /\
+  released_cleanly cleanup stopped sync_delete flushed = false.
+Proof. now destruct joined, fresh, dead; simpl; split. Qed.
+
+Print Assumptions failed_queue_with_stop_retires_only_joined_exact_dead_fresh.
+Print Assumptions failed_queue_with_stop_has_no_second_stop_or_clean_close.
+
+(* Queue cancellation and the final character-device release can complete
+   separately. While that exact slot is still live, another observation is
+   allowed within the budget. A mismatch ends observation, not custody. *)
+Inductive FailedSlotObservation := ExactLive | ExactDead | SlotUnproved.
+
+Fixpoint observe_retirable_slot (observations : list FailedSlotObservation) : bool :=
+  match observations with
+  | nil => false
+  | ExactDead :: _ => true
+  | ExactLive :: rest => observe_retirable_slot rest
+  | SlotUnproved :: _ => false
+  end.
+
+Theorem no_failed_slot_retirement_without_exact_dead observations :
+  observe_retirable_slot observations = true -> List.In ExactDead observations.
+Proof.
+  induction observations as [|head rest IH]; simpl; [discriminate|].
+  destruct head; simpl; auto; discriminate.
+Qed.
+
+Theorem failed_slot_observation_cannot_skip_unproved rest :
+  observe_retirable_slot (SlotUnproved :: rest) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_failed_slot_retirement_without_exact_dead.
+Print Assumptions failed_slot_observation_cannot_skip_unproved.
