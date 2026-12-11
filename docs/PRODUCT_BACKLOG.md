@@ -13301,6 +13301,10 @@ missing name preserved the open file's exact bytes, and those bytes
 survived export and reopen. Reply TTLs and kernel reference accounting
 are unchanged.
 
+**Taken — Pool cache delivery:** release the attribute reply table's excess
+capacity as expirations and invalidations return its inode weight. Keep the
+same TTL, admission, and kernel references.
+
 Ordinary FUSE attribute replies now share the per-dataset inode RAM
 allowance with the inode ARC. In matched mounts with one host slot, the
 admitted mount charged a burst of attribute replies and returned the
