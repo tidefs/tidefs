@@ -1848,12 +1848,14 @@ allowance in addition to commit credit and the live Pool space checks.
 Staging now checks that the current reservation covers every new receipt
 and that the framed batch fits the current append span, including room
 for its tail. It defers a generation extension or span seal to ordinary
-work and still protects foreground space claims. The staging read grant
-covers the exact predecessor and reused inputs before issue. The settled
-raw index checks vacancy without I/O or a history search. Fresh append,
-tail verification, the barrier, and post-barrier readback still need a
-separate charge before issue. Staging may leave
-unselected records allocated. Discarding an attempt does not refund issued
+work and still protects foreground space claims. The staging grant pays
+for the exact predecessor and reused inputs before issue. The settled
+raw index checks vacancy without I/O or a history search. A fresh stage
+also debits one coalesced append, one tail read, one data barrier, and
+one complete prefix readback before the append. A retry of an exact
+existing stage debits only its reads and data barrier. Neither path does
+recovery work or retries a failed transfer. Staging may leave unselected
+records allocated. Discarding an attempt does not refund issued
 I/O or free those records. A stale capture, changed birth, short grant or
 cancellation finishes the attempt without automatic renewal; an uncertain
 write takes the recovery path, not fallback. A later nomination requires

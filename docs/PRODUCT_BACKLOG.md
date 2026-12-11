@@ -11967,10 +11967,18 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, fund the fresh singleton rebake staging seal.**
-Charge the append, tail check, barrier, and persisted readback before
-issue. No retry or recovery I/O under the optional budget. Exercise a
-short grant and member failure; do not enable mounted dispatch.
+**Fresh singleton rebake staging uses a funded seal.**
+The Pool charges the full seal before writing. On a Linux loop member,
+a grant one write byte short performed six preflight reads, no writes,
+and no barriers. The exact grant added one 844-byte append, one tail
+read, one data barrier, and one 844-byte readback. An injected staging
+barrier failure stopped before readback, fenced the live owner, and
+left the old root and snapshot readable on reopen. Exact retries charge
+one data barrier without appending. Mounted dispatch remains disabled.
+Grant trace at `tidefs/tidefs@0ca12d2de`, SHA-256:
+`a3d9b491ada26ebff506ae003bae7297c8a04bab2dc9020a7c4facec1b20363c`.
+Fault trace at `tidefs/tidefs@747b8b8f7`, SHA-256:
+`e8adec47de91be935feba92c5e293d765076f131a6591f8106e9ca7cacc64c46`.
 
 **Optional rebake staging funds exact input reads.**
 The Pool charges the selector, canonical pair, and receipt-generation
@@ -11978,8 +11986,7 @@ marker before reading them. The settled singleton index establishes
 vacancy. Reuse requires the exact live pair; an ambiguous or shadowed
 record never triggers a history search. Mixed batches fund their reused
 input rereads before any append. A grant one read short issued no I/O on
-a Linux loop member. The fresh append, tail check, barrier, and readback
-still need a separate charge. Mounted dispatch remains disabled.
+a Linux loop member. This check is separate from the seal grant.
 Tested at `tidefs/tidefs@f0c8e4ad2`; refusal trace SHA-256:
 `b4304188f0094ea33b8d200522184b48a9f003bd8dc3c73577dd27bea0a51de2`.
 
