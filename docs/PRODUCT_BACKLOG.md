@@ -22927,6 +22927,15 @@ claim does not cover named-volume planning, replica repair, or a new
 product mode. Gate on repeated full copies and exact mounted and cold
 readback, including a retained guard and the release and reuse cuts.
 
+**Session three — reuse retired PUT payloads without changing replay framing.**
+The selected control stream still needs each retired PUT's header and footer.
+Test whether its payload interval can carry a new receipt-bound body after
+exact retirement releases the bytes, even while replay still needs the old
+framing. Keep the existing Pool selector and recovery reserve. First check
+ownership and cold replay on a real singleton member, then require a fresh
+price for the whole mounted publication and its next turnover. Session five
+and the append-admission owners still own their callers.
+
 The `3f2de55ae` partial-deletion build was rerun on separate 256 MiB
 Strict and Writeback loop mounts. Both initially wrote 257,687,552 bytes
 and 61 full files; both still refused the first aligned 128 KiB write
