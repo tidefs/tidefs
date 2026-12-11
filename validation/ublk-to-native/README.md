@@ -95,6 +95,12 @@ replay through ublk on the next boot and verify the whole volume.
 
 ## Mounted ext4 on native block
 
+For an ordinary named raw Pool volume, run `--profile ordinary-ext4-cut
+--ext4-tools /usr/sbin`. The test uses Linux whole-device write exclusion
+and the native ordinary writer on the same member that ublk exported. A
+fresh ublk boot replays the journal, runs `e2fsck`, and verifies both
+files. The replayable-volume control below is a different carrier case.
+
 Run the mounted gate with e2fsprogs from the development guest:
 
 ```sh

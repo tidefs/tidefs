@@ -32587,7 +32587,7 @@ Repeated writes against the selected successor, space reuse, full
 property and shape coverage, physical power loss and performance remain
 unverified.
 
-**Landed candidate — M3 repeated ordinary native writes:** Keep the
+**Landed — M3 repeated ordinary native writes:** Keep the
 Linux whole-device claim and the same ordinary Store format. After an
 exactly verified publication, advance the in-memory writer baseline to
 the selected successor. Require several overwrites on one attachment,
@@ -32621,6 +32621,12 @@ read-only refusal controls passed again. Package manifest SHA-256:
 `7e250a154ee6b7155c4f0ab4cb19c15e25b2ad4bb0547599f5c873dd5061c458`.
 The writer still stops at the verified append and graph limits. This
 run does not establish reclaim, physical power-cut recovery or parity.
+
+The offline `e96423ea4` package repeated the four-write cut and cold
+handback with the intervening ublk changes. It also passed the full
+checkpoint, custody, selector-prefix, witness-error and canonical
+controls. Package manifest SHA-256:
+`39e6f21b5bb1287640e1a0f3fa8fa037c3fcba486c920657d94379b030348263`.
 
 **Taken — session b851, M3 mounted ext4 on ordinary native block:**
 Seed a journaled ext4 filesystem on an ordinary named raw Pool volume

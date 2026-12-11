@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -116,13 +116,52 @@ ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ord
             if [ "$n" -ge 600 ] || ! kill -0 "$owner"; then $bb cat /ordinary-carrier; return 1; fi
             $bb sleep 0.05
         done
-        for command in "$@"; do indexed-cost "$command" /dev/ublkb0; done
+        for command in "$@"; do
+            case "$command" in
+                ext4_seed|ext4_recover) "$command" /dev/ublkb0;;
+                *) indexed-cost "$command" /dev/ublkb0;;
+            esac
+        done
         kill -TERM "$owner"
         wait "$owner"
         [ ! -e /sys/class/block/ublkb0 ]
         status_exported
     }
+    ext4_seed() {
+        mkfs.ext4 -q -F -b 4096 -O has_journal -J size=4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$1" 4096
+        $bb mount -t ext4 -o rw "$1" /mnt
+        ext4-files seed /mnt
+        $bb umount /mnt
+    }
+    ext4_recover() {
+        $bb mount -t ext4 -o rw "$1" /mnt
+        $bb umount /mnt
+        echo M3B:ext4-journaled-volume-remounted
+        e2fsck -fn "$1"
+        echo M3B:ext4-fsck-clean
+        $bb mount -t ext4 -o ro,noload "$1" /mnt
+        ext4-files verify /mnt
+        $bb umount /mnt
+    }
     case "$mode" in
+    ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
+    ordinary-ext4-cut)
+        tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
+        tidefsctl volume create "$target" --size 25165824 --devices /dev/vda
+        ublk_check ext4_seed
+        echo M3B:ublk-ext4-unmounted-and-detached
+        exec 9</dev/vda
+        if ! $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1; then
+            $bb dmesg | $bb tail -40
+            exit 71
+        fi
+        exec 9<&-
+        $bb mount -t ext4 -o rw /dev/tidefs /mnt
+        $bb grep -Fq ' /mnt ' /proc/self/mountinfo
+        rc=0; ext4-files replace /mnt || rc=$?
+        if [ "$rc" != 0 ]; then $bb dmesg | $bb tail -40; exit "$rc"; fi
+        echo M3B:native-ext4-rename-synced
+        while :; do $bb sleep 60; done;;
     ordinary-write-prefix-*)
         before=$($bb sha256sum /dev/vda)
         exec 9</dev/vda
