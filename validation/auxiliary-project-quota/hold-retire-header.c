@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -15,7 +16,17 @@ ssize_t pread64(int fd, void *b, size_t count, off64_t offset)
     ssize_t (*read_at)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     const char *gate = getenv("TIDEFS_TEST_HEADER_GATE");
     if (!read_at) _exit(80);
-    if (!gate || offset != 0 || count != 4096 || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDWR)
+    if (!gate || offset != 0 || count != 4096)
+        return read_at(fd, b, count, offset);
+    // The pinned descriptor still names the anonymous stage through procfs.
+    // Foreground and verification reads reopen the published name instead.
+    char descriptor[64], path[PATH_MAX];
+    if (snprintf(descriptor, sizeof descriptor, "/proc/self/fd/%d", fd) >= (int)sizeof descriptor)
+        _exit(80);
+    ssize_t length = readlink(descriptor, path, sizeof path);
+    static const char anonymous[] = " (deleted)";
+    if (length < (ssize_t)(sizeof anonymous - 1) ||
+        memcmp(path + length - (sizeof anonymous - 1), anonymous, sizeof anonymous - 1))
         return read_at(fd, b, count, offset);
 
     char old[PATH_MAX], attempts[PATH_MAX], release[PATH_MAX];

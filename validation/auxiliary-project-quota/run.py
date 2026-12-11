@@ -3,6 +3,7 @@
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
+import fcntl
 import json
 import mmap
 import os
@@ -11,6 +12,7 @@ import re
 import signal
 import socket
 import secrets
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -39,13 +41,16 @@ BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
+READONLY_UNLINK_S3 = sys.argv[4:] == ['readonly-unlink-s3']
+READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
+BLKDISCARD = 0x1277
 
 
 def until(fn, detail):
@@ -324,12 +329,12 @@ def watch_syscall_error(tid, syscall, error):
         trace.rmdir()
 
 
-def watch_readonly_create(pid):
+def pack_thread(pid):
     tasks = Path(f'/proc/{pid}/task')
     tids = [tid.name for tid in tasks.iterdir()
             if (tid / 'comm').read_text().strip() == 'tidefs-pack-cop']
     assert len(tids) == 1, 'expected one live pack-copy thread'
-    return watch_syscall_error(tids[0], 'openat', errno.EROFS)
+    return tids[0]
 
 
 def interrupted_wait(left, right):
@@ -374,6 +379,71 @@ def interrupted_wait(left, right):
           flush=True)
 
 
+def readonly_unlink(left, right):
+    def remount(access):
+        sp.run(['mount', '-o', f'remount,{access}', ROOT / 'tier'], check=True, timeout=15)
+
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with right.attached('readonly-unlink-sibling') as (b, _):
+        seq_b = right.diskseq
+        with versity_gateway(READONLY_UNLINK_S3) as (mirror, remote), left.attached(
+            'readonly-unlink', follow=True, mirror=mirror, crash=True,
+        ) as (a, log), watch_syscall_error(pack_thread(left.pid), 'unlinkat', errno.EROFS) as refused:
+            old = installed(left, a, 0x21)
+            original = old.read_bytes()
+            if remote is not None:
+                mirrored_bytes(remote / old.name, original)
+            seq_a = left.diskseq
+            assert quota(left.project) == 4 * BLOCK
+            with old.open('rb') as pin:
+                before = os.fstat(pin.fileno())
+                assert before.st_nlink == 1 and before.st_blocks * 512 == 3 * BLOCK
+                remount('ro')
+                try:
+                    assert_pack_reads(old, a, 0x21)
+                    # Selecting the empty live view needs no new pack and
+                    # leaves the initial pack queued for normal retirement.
+                    fcntl.ioctl(a, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+                    os.fsync(a)
+                    exact(a, 0)
+                    until(lambda: refused() >= 1, log.read_text)
+                    print('kernel refused unlink of the queued pack on read-only ext4', flush=True)
+                    write(a, 0x56)
+                    until(lambda: refused() >= 3,
+                          lambda: f'no read-only unlink retry ({refused()} refusals); {log.read_text()}')
+                    assert refused() <= 4, 'retirement did not back off'
+                    assert left.packs() == {old}
+                    assert old.stat().st_ino == before.st_ino and os.fstat(pin.fileno()).st_nlink == 1
+                    exact(a, 0x56)
+                    exact(b, 0x32)
+                    if remote is not None:
+                        assert list(remote.glob('*.tpack')) == [remote / old.name]
+                    print('read-only unlink retried without withdrawing inode custody', flush=True)
+                finally:
+                    remount('rw')
+                until(lambda: not old.exists(), log.read_text)
+                assert os.fstat(pin.fileno()).st_nlink == 0
+                assert quota(left.project) == 4 * BLOCK and not left.packs()
+                exact(a, 0x56)
+            successor = installed(left, a, 0x56, old)
+            assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+            if remote is not None:
+                assert (remote / old.name).read_bytes() == original
+                mirrored_bytes(remote / successor.name, successor.read_bytes())
+                assert {p.name for p in remote.glob('*.tpack')} == {old.name, successor.name}
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        assert left.packs() == {successor}, 'the owner must be killed, not drained'
+        with left.attached('readonly-unlink-cold', readonly=True) as (a, _):
+            exact(a, 0x56)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('readonly-unlink-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+        exact(b, 0x32)
+        assert right.diskseq == seq_b
+    print('PASS: read-only unlink recovered; closing the old pin funded a new pack on the same ublk', flush=True)
+
+
 def readonly_tier(left, right):
     def remount(access):
         sp.run(['mount', '-o', f'remount,{access}', ROOT / 'tier'], check=True, timeout=15)
@@ -403,7 +473,7 @@ def readonly_tier(left, right):
 
             with right.attached('readonly-sibling') as (b, _), left.attached(
                 'readonly-tier', follow=True, mirror=mirror, crash=READONLY_S3,
-            ) as (a, alog), watch_readonly_create(left.pid) as refused:
+            ) as (a, alog), watch_syscall_error(pack_thread(left.pid), 'openat', errno.EROFS) as refused:
                 seq = left.diskseq, right.diskseq
                 until(lambda: refused() >= 1, alog.read_text)
                 # ext4 suspends project quota queries during a read-only remount.
@@ -1165,6 +1235,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if READONLY_UNLINK:
+    readonly_unlink(left, right)
     sys.exit(0)
 
 if READONLY_TIER:
