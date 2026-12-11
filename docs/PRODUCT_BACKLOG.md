@@ -26580,12 +26580,19 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
-**Taken — session three, fail closed on a corrupt raw relocation source.**
-After the replay framing check, a relocation still reads the retained
-source payload. A complete invalid source must fence writes without
-selecting the new inventory. A failed transfer by itself is not evidence
-of damage. Cover the distinction on a disposable Linux block member.
-This does not change native block projection or the mounted admission path.
+**A corrupt relocation source fences the raw writer.** On a 32 MiB Linux
+loop member, changing one retained PUT payload byte without changing its
+framing made the old writer return a checksum error but leave mutation
+enabled. The fixed path stops before copying the damaged record and
+preserves the selectors and append frontier. Read-only reopen saw the
+same predecessor, reported the damaged object and read its surviving
+neighbor exactly. After the test restored the byte, a fresh writer
+relocated the record and recovered the data exactly. All 42 focused raw
+checkpoint tests passed. An incomplete read remains retryable; it is not
+evidence of damage. The [Rocq model](../proofs/local-root/RawCheckpointReplayFence.v)
+checks the decision, not the member or Rust. This is not a power-loss
+or mounted refill result. Linux QA handoff SHA-256:
+`fd4d45ec2f089fa50237e4430c38839421b0e214b05652204f70d9badb0a0618`.
 
 **A failed prefix barrier fences the raw writer.** On a 32 MiB Linux loop
 member an injected `fdatasync` error before checkpoint staging left the

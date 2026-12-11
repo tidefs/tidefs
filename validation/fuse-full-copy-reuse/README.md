@@ -70,3 +70,19 @@ The run must print `CHECKPOINT PREFIX FDATASYNC EIO` once and pass. The
 failing barrier must leave the selectors and append frontier unchanged,
 fence the old writer, and permit a fresh owner to recover and complete the
 checkpoint. This injects a syscall error; it does not cut power.
+
+## Corrupt relocation source
+
+Use a fresh, disposable 32 MiB loop member and the release test executable
+from the preceding section. The test changes and restores one retained
+record's payload byte. Do not point it at an existing Pool.
+
+```sh
+TIDEFS_TEST_DAMAGED_CHECKPOINT_SOURCE_MEMBER="$LOOP" \
+  "$TEST" store::block_device_open_tests::raw_checkpoint_fences_a_corrupt_relocation_source \
+    --exact --nocapture
+```
+
+The writer must stop without changing the selectors, append frontier or
+copy destination. Cold reads must report the checksum error. After the
+test restores the byte, a fresh owner must relocate and recover it exactly.

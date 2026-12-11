@@ -262,3 +262,20 @@ Proof. now split. Qed.
 Print Assumptions complete_first_append_blocks_turnover.
 Print Assumptions ignored_first_bytes_allow_empty_turnover.
 Print Assumptions unreadable_first_append_stops_turnover_without_fencing.
+
+(* Relocation is the first full payload observation for a framed retained
+   PUT. A destination transfer is not an observation of that source. *)
+Definition after_copy_source (prefix source : replay) : decision :=
+  inspect (match prefix with Exact => source | _ => prefix end).
+
+Theorem divergent_copy_source_requires_reopen was_open :
+  writer_open was_open (after_copy_source Exact Diverged) = false.
+Proof. reflexivity. Qed.
+
+Theorem incomplete_copy_source_remains_retryable was_open :
+  after_copy_source Exact ReadFailed = Retry /\
+  writer_open was_open (after_copy_source Exact ReadFailed) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions divergent_copy_source_requires_reopen.
+Print Assumptions incomplete_copy_source_remains_retryable.

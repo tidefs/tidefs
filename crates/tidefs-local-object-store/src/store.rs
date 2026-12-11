@@ -10838,7 +10838,7 @@ impl LocalObjectStore {
     }
 
     fn copy_raw_checkpoint_put(
-        &self,
+        &mut self,
         from: ObjectLocation,
         to: ObjectLocation,
     ) -> Result<InventoryInstall> {
@@ -10848,9 +10848,17 @@ impl LocalObjectStore {
             self.capacity_bytes(),
             from,
             RawPositionedIo::SingleAttempt,
-        )?;
-        let (payload, _) = source.verify(&self.root, from)?;
-        Self::write_inventory_only_put(&self.current_file, &self.root, to, source.header, payload)
+        )
+        .and_then(|source| source.into_verified_record(&self.root, from))
+        .inspect_err(|error| {
+            // Replay verifies PUT framing, not the retained payload. An
+            // invalid source is a divergent predecessor; a failed read or
+            // write to an unselected destination does not establish that.
+            if !matches!(error, StoreError::Io { .. }) {
+                self.fence_raw_checkpoint_predecessor();
+            }
+        })?;
+        Self::write_inventory_only_put(&self.current_file, &self.root, to, source.header, &source.payload)
     }
 
     /// Install one complete frame outside the replay stream. The allocator
@@ -17026,15 +17034,20 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
-        raw_checkpoint_relocation_case(false);
+        raw_checkpoint_relocation_case(false, false);
     }
 
     #[test]
     fn raw_checkpoint_refuses_to_select_a_damaged_staged_copy() {
-        raw_checkpoint_relocation_case(true);
+        raw_checkpoint_relocation_case(true, false);
     }
 
-    fn raw_checkpoint_relocation_case(damage_copy: bool) {
+    #[test]
+    fn raw_checkpoint_fences_a_corrupt_relocation_source() {
+        raw_checkpoint_relocation_case(false, true);
+    }
+
+    fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool) {
         const MIB: u64 = 1 << 20;
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
@@ -17042,6 +17055,8 @@ mod block_device_open_tests {
         #[cfg(target_os = "linux")]
         if let Some(path) = std::env::var_os(if damage_copy {
             "TIDEFS_TEST_DAMAGED_CHECKPOINT_COPY_MEMBER"
+        } else if damage_source {
+            "TIDEFS_TEST_DAMAGED_CHECKPOINT_SOURCE_MEMBER"
         } else {
             "TIDEFS_TEST_RELOCATION_CEILING_MEMBER"
         }) {
@@ -17085,8 +17100,54 @@ mod block_device_open_tests {
         assert_eq!(staging, vec![limit - (508 << 10)..limit]);
 
         let frontier = store.next_sequence;
+        if damage_source {
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+            let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false)
+                .unwrap().unwrap();
+            let [(from, to)] = plan.copies.as_slice() else { panic!("expected one copy"); };
+            assert_eq!(*from, original);
+            let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            let read = |offset, len| {
+                let mut bytes = vec![0; len];
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            };
+            disk.write_all_at(&[bridge_bytes[0] ^ 1], from.payload_offset).unwrap();
+            disk.sync_data().unwrap();
+            let selector_offset = raw_receipt_wire::SPAN_SELECTOR;
+            let selectors = read(selector_offset, 5 * raw_span::ALIGN as usize);
+            let destination = read(to.record_offset, RECORD_HEADER_LEN);
+            let cursor = store.current_offset;
+            assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::ChecksumMismatch {
+                offset, ..
+            }) if offset == original.payload_offset));
+            assert!(gate.transition_requires_reopen());
+            assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+            assert!(store.put_direct(ObjectKey::from_name(b"refused after source damage"), b"new data").is_err());
+            assert_eq!(read(selector_offset, selectors.len()), selectors);
+            assert_eq!(read(to.record_offset, RECORD_HEADER_LEN), destination);
+            drop(store);
+            let cold = LocalObjectStore::open_block_device_read_only_existing(
+                &image, options.clone(), id.pool_guid, id.device_guid,
+            ).unwrap();
+            assert_eq!(cold.location_of(bridge), Some(original));
+            assert!(matches!(cold.get(bridge), Err(StoreError::ChecksumMismatch { .. })));
+            assert_eq!(cold.get(left).unwrap().unwrap(), left_bytes);
+            drop(cold);
+            // Restore the faulted byte, then run the ordinary relocation and
+            // exact recovery assertions with a new owner.
+            disk.write_all_at(&bridge_bytes[..1], original.payload_offset).unwrap();
+            disk.sync_data().unwrap();
+            store = LocalObjectStore::open_block_device_writable_existing(
+                &image, options.clone(), id,
+            ).unwrap();
+            assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
+        }
         #[cfg(target_os = "linux")]
-        if let Ok(injection) = std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR") {
+        if let Some(injection) = (!damage_source)
+            .then(|| std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR").ok()).flatten()
+        {
             let (operation, kind, requires_reopen) = match injection.as_str() {
                 "prefix" => ("sync raw records before checkpoint", io::ErrorKind::Other, true),
                 "source" => ("read_exact_at record", io::ErrorKind::Interrupted, false),
