@@ -9897,10 +9897,16 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
-**Taken — snajpagent, measure one missing shard against a full rewrite.**
-Test a same-member raw `2+1` refill against the existing repair. Check
-the exact new birth and unchanged survivors after reopen. Do not enable
-the selective repair path without the performance gate.
+**One missing shard can avoid a full-stripe rewrite in a Pool trial.**
+On Linux `7.0.0-44-generic`, a test-only raw `2+1` refill wrote one
+128 KiB shard in one record. Full repair wrote three 128 KiB shards in
+eleven total records. For the 256 KiB object, three alternating pairs
+timed the refill at 99, 57, and 110 ms and full repair at 201, 249, and
+241 ms. Without an extra sync after refill, read-only reopen verified the
+original receipt, the exact new record, both unchanged survivor locations,
+and the logical payload. These are local Pool measurements, not matched
+OpenZFS or Ceph results. Production repair is unchanged; power-cut recovery
+and sustained allocator progress remain unqualified.
 
 **Local EC repair checks rebuilt shards against the predecessor receipt.**
 A Linux raw `2+1` fixture recovered the exact logical bytes from two data
