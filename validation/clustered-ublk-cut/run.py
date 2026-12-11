@@ -1290,6 +1290,9 @@ def same_dataset_peer_ram(lab, source):
         owner_ns = timed('TIME-OWNER-FIRST', source, False, 1)
     else:
         probe('READ-OWNER-COLD', source, False)
+    if lab.opts.peer_ram_replace_limit:
+        command('REPLACE-RAM-LIMIT')
+        await_reader('CUT-DATASET-RAM-LIMIT-REPLACED')
     command('START-CONTENDER')
     await_reader('CUT-DATASET-RAM-BYPASSED')
     if lab.opts.peer_ram_timing:
@@ -2345,11 +2348,16 @@ def main():
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
     parser.add_argument('--peer-ram-timing', action='store_true',
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
+    parser.add_argument('--peer-ram-replace-limit', action='store_true',
+                        help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
     parser.add_argument('--peer-ram-all-voters', action='store_true',
                         help='restart all original voters before admitting the same-dataset successor')
     opts = parser.parse_args()
+    require(not opts.peer_ram_replace_limit or (opts.same_dataset_peer_ram and not (
+            opts.peer_ram_timing or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
+            '--peer-ram-replace-limit requires --same-dataset-peer-ram without other variants')
     require(not opts.peer_ram_process_loss or (opts.same_dataset_peer_ram and not opts.peer_ram_timing),
             '--peer-ram-process-loss requires --same-dataset-peer-ram without timing')
     require(not opts.peer_ram_all_voters or (opts.same_dataset_peer_ram and not opts.peer_ram_timing),
@@ -2382,7 +2390,8 @@ def main():
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in (
-                           'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_process_loss', 'peer_ram_all_voters')}
+                           'same_dataset_peer_ram', 'peer_ram_timing', 'peer_ram_replace_limit',
+                           'peer_ram_process_loss', 'peer_ram_all_voters')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--same-dataset-peer-ram requires RXE and --blocks 3 without other scenario or cache options')

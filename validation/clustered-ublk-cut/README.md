@@ -608,6 +608,15 @@ for the bypassed reader. The reserved reader's return took 1.91 and
 later writer progress. Different source routes and variable timing make
 this a diagnostic, not a cache-on/off comparison or Ceph qualification.
 
+### Check the dataset lock across count-file replacement
+
+Add `--peer-ram-replace-limit` to `--same-dataset-peer-ram`. After the first
+reader fills its cache, the fixture atomically replaces `limit` with an
+equivalent file and verifies that `slot-0` is unchanged. The contender
+must continue fetching exact bytes without retaining them. A fresh reader
+gets the allowance after the owner returns its grant. This is a node-local
+check; it does not exercise live slot-roster changes.
+
 ### Check the host peer RAM slot ceiling
 
 Run the RXE fixture with `--blocks 2 --warm-minority-read

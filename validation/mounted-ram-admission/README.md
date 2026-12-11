@@ -24,12 +24,18 @@ host-local filesystem, set `limit` to the number of owner slots (`0..=32`),
 and create empty regular files `slot-0` through `slot-(limit - 1)`. The parent,
 policy directory, limit file, and slot files must be owned by root and not
 writable by group or others. Do not use symlinks or hard links. Managed
-readers need permission to open both `limit` and the slot files read-write
-for Linux range locks; they do not write to the files. All participants
+readers open `limit` read-only and need read-write access to the slot files
+for Linux range locks. They do not write to those files. All participants
 must see the same policy and slot inodes. Stop all participating mounts and
 attachments before enabling, disabling or editing the policy. Never
 replace a slot inode while an owner is running. Recreate the policy before
 mounting after a reboot if `/run` is volatile.
+
+Managed readers take the dataset lock on `slot-0`, outside its payload
+cell range. Replacing just the `limit` inode with the same count no longer
+splits that lock. This does not support live roster changes. Stop older
+managed readers that still lock `limit` before starting readers that lock
+`slot-0`; the two versions do not share the dataset lock.
 
 Keep `/run/tidefs`, `cache-ram`, `limit`, and every slot on the same mount as
 `/run`. A separately mounted directory or entry, including a bind mount

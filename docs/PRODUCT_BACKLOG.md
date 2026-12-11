@@ -14041,10 +14041,13 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
-**Taken — Pool cache delivery, stable node peer RAM accounting:** keep the
-same-dataset Linux ublk cache lock on a stable slot inode when an operator
-replaces the count file with identical contents. Verify competing readers
-and normal grant return. No live slot-roster edits or distributed budget.
+Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
+outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
+replacing only the `limit` inode let the old build admit a second cache.
+The fix kept the contender uncached, preserved exact reads, and let a
+fresh reader retain data after the owner returned. The FUSE sharing and
+last-cell checks also passed. Drain older readers before upgrading. No
+live roster edits or cluster-wide accounting are supported by this fix.
 
 **Not shipped — batch body reads during complete auxiliary pack reuse.**
 On Linux ublk with ext4 project quotas, the candidate reduced the unchanged

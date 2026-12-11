@@ -49,7 +49,7 @@ fn same_mount(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<F
     )?))
 }
 
-fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, File, Vec<File>)>> {
+fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, Vec<File>)>> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY;
     let anchor = match open(anchor, FLAGS | flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
@@ -70,7 +70,7 @@ fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, F
     };
     trusted(&policy, false)?;
     flock(&policy, FlockOperation::NonBlockingLockShared)?;
-    let limit = same_mount(&policy, "limit", access)?;
+    let limit = same_mount(&policy, "limit", OFlags::RDONLY)?;
     let meta = trusted(&limit, true)?;
     if meta.len() > 15 || meta.nlink() != 1 {
         return Err(io::Error::other("expected a cache RAM limit of at most 15 bytes with one name"));
@@ -93,11 +93,11 @@ fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, F
         }
         slots.push(slot);
     }
-    Ok(Some((policy, limit, slots)))
+    Ok(Some((policy, slots)))
 }
 
 pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
-    let Some((policy, _limit, slots)) = policy_and_slots(anchor, OFlags::RDONLY)? else {
+    let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDONLY)? else {
         return Ok(Admission::Unconfigured);
     };
     for slot in slots {
@@ -151,11 +151,20 @@ impl PeerReadReservation {
     }
 
     fn open(anchor: &Path, pool: [u8; 16], dataset: [u8; 16]) -> io::Result<Self> {
-        let Some((policy, key, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else {
+        let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDWR)? else {
             return Ok(Self::without_slot(Admission::Unconfigured));
         };
-        if slots.is_empty() {
+        let Some(first_slot) = slots.first() else {
             return Ok(Self::without_slot(Admission::Full));
+        };
+        // Anchor dataset claims on slot zero, not the replaceable count file.
+        // Use a separate open description so this range lock does not keep a
+        // shared flock on slot zero when the payload cell is in another slot.
+        let key = same_mount(&policy, "slot-0", OFlags::RDWR)?;
+        let key_meta = trusted(&key, true)?;
+        let slot_meta = first_slot.metadata()?;
+        if key_meta.nlink() != 1 || (key_meta.dev(), key_meta.ino()) != (slot_meta.dev(), slot_meta.ino()) {
+            return Err(io::Error::other("cache RAM dataset lock differs from slot zero"));
         }
         // A collision may conservatively deny retention; it cannot grant
         // two claims for one exact (Pool, dataset).
@@ -164,7 +173,7 @@ impl PeerReadReservation {
         hash.update(&dataset);
         let offset = (u32::from_le_bytes(hash.finalize().as_bytes()[..4].try_into().unwrap()) >> 1)
             as libc::off_t;
-        if !try_cell(&key, offset)? {
+        if !try_cell(&key, PEER_CELLS + offset)? {
             return Ok(Self::without_slot(Admission::Full));
         }
         for slot in slots {
@@ -269,5 +278,30 @@ mod tests {
         assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
         drop(peers);
         assert!(matches!(reserve(parent.path()).unwrap(), Admission::Reserved(_)));
+    }
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn dataset_lock_does_not_hold_a_whole_slot_in_flock() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("tidefs/cache-ram");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("limit"), b"2\n").unwrap();
+        File::create(dir.join("slot-0")).unwrap();
+        File::create(dir.join("slot-1")).unwrap();
+        let open_peer = || PeerReadReservation::open(parent.path(), [1; 16], [2; 16]).unwrap();
+        let whole = reserve(parent.path()).unwrap();
+        assert!(matches!(whole, Admission::Reserved(_)));
+        let peer = open_peer();
+        assert_eq!(peer.status(), "reserved");
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+
+        drop(whole);
+        let whole = reserve(parent.path()).unwrap();
+        assert!(matches!(whole, Admission::Reserved(_)));
+        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        assert_eq!(open_peer().status(), "bypassed");
+        drop(peer);
+        assert_eq!(open_peer().status(), "reserved");
     }
 }

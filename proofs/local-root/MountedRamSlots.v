@@ -260,3 +260,20 @@ Proof. unfold attr_table_remove. now rewrite Nat.sub_diag. Qed.
 
 Print Assumptions attr_table_removal_releases_exact_weight.
 Print Assumptions empty_attr_table_drops_high_water.
+
+(* Linux arbitrates exact inode and byte pairs. Claim bytes for dataset
+   identities must be disjoint from the payload cell range on slot zero. *)
+Definition dataset_byte cells hash := cells + hash.
+Definition dataset_lock (slot_zero limit_inode cells hash : nat) :=
+  (slot_zero, dataset_byte cells hash).
+
+Theorem dataset_byte_is_not_a_payload_cell cells hash cell :
+  cell < cells -> dataset_byte cells hash <> cell.
+Proof. unfold dataset_byte. lia. Qed.
+
+Theorem same_dataset_lock_survives_count_file_replacement slot_zero before after cells hash :
+  dataset_lock slot_zero before cells hash = dataset_lock slot_zero after cells hash.
+Proof. reflexivity. Qed.
+
+Print Assumptions dataset_byte_is_not_a_payload_cell.
+Print Assumptions same_dataset_lock_survives_count_file_replacement.

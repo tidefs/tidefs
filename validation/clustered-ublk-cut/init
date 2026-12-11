@@ -642,6 +642,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     wait "$contender_read" || { cat /both-contender.log; fail 'exact overlapping contender read'; }
                     cat /both-owner.log /both-contender.log
                     echo 'CUT-DATASET-RAM-EXACT READ-BOTH';;
+                REPLACE-RAM-LIMIT)
+                    policy=/run/tidefs/cache-ram
+                    old_limit=$(stat -Lc '%d:%i' "$policy/limit") || fail 'missing original limit'
+                    slot_id=$(stat -Lc '%d:%i' "$policy/slot-0") || fail 'missing original slot'
+                    printf '1\n' >"$policy/limit.next"
+                    busybox mv -f "$policy/limit.next" "$policy/limit" || fail 'replace limit file'
+                    [ "$(stat -Lc '%d:%i' "$policy/limit")" != "$old_limit" ] &&
+                        [ "$(stat -Lc '%d:%i' "$policy/slot-0")" = "$slot_id" ] &&
+                        [ "$(cat "$policy/limit")" = 1 ] && kill -0 "$pid" || fail 'wrong limit replacement'
+                    echo 'CUT-DATASET-RAM-LIMIT-REPLACED';;
                 START-CONTENDER)
                     mkdir -m 700 /state/reader4
                     reader "$reader_4_holder" 4 /state/reader4 "$second_source" >/contender.log 2>&1 &
