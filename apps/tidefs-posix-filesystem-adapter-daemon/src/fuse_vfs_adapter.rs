@@ -36217,6 +36217,92 @@ mod tests {
     }
 
     #[test]
+    fn denied_positive_name_replacement_keeps_the_funded_lookup() {
+        let mut fixture = adapter_fixture();
+        let ctx = root_ctx();
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let neighbor = [2; 16].into();
+        let short = b"hot";
+        let long = b"longer-name";
+        let growth = (2 * (long.len() - short.len())) as u64;
+        let mut cache = PathLookupCache::new(1, Duration::from_secs(60));
+        cache.set_inode_budget(governor.clone(), dataset);
+        fixture.adapter.path_lookup_cache = Arc::new(Mutex::new(cache));
+        let (root, hot, other) = {
+            let engine = fixture.adapter.engine.lock().unwrap();
+            let root = engine.get_root_inode(&ctx).unwrap();
+            let (hot, fh) = engine.create(root, short, 0o644, 0, &ctx).unwrap();
+            engine.release(&fh).unwrap();
+            let (other, fh) = engine.create(root, long, 0o644, 0, &ctx).unwrap();
+            engine.release(&fh).unwrap();
+            (root.get(), hot.inode_id, other.inode_id)
+        };
+        let lookup = |name: &[u8]| {
+            fixture
+                .adapter
+                .dispatch_lookup(&ctx, root, name)
+                .unwrap()
+                .inode_id
+        };
+        let used = || governor.partition_pressure_state(dataset, InodeState).used;
+        assert_eq!(lookup(short), hot);
+        let hot_weight = used();
+        assert!(hot_weight > 0);
+        governor
+            .admit_for_partition(neighbor, InodeState, 17)
+            .unwrap();
+        let held = governor.partition_limit(dataset, InodeState) - hot_weight - (growth - 1);
+        governor
+            .admit_for_partition(dataset, InodeState, held)
+            .unwrap();
+        let before = used();
+
+        assert_eq!(
+            lookup(long),
+            other,
+            "refusal does not change the lookup reply"
+        );
+        assert_eq!(used(), before);
+        {
+            let mut cache = fixture.adapter.path_lookup_cache.lock().unwrap();
+            assert!(cache.contains(root, short));
+            assert!(!cache.contains(root, long));
+        }
+        let positive_hits = || {
+            fixture
+                .adapter
+                .path_lookup_cache
+                .lock()
+                .unwrap()
+                .stats()
+                .positive_hits
+        };
+        let hits = positive_hits();
+        assert_eq!(lookup(short), hot);
+        assert_eq!(positive_hits(), hits + 1);
+
+        governor.release_for_partition(dataset, InodeState, 1);
+        assert_eq!(lookup(long), other);
+        assert_eq!(used(), before - 1 + growth);
+        {
+            let mut cache = fixture.adapter.path_lookup_cache.lock().unwrap();
+            assert!(!cache.contains(root, short));
+            assert!(cache.contains(root, long));
+        }
+        assert_eq!(lookup(short), hot);
+        assert_eq!(
+            used(),
+            before - 1,
+            "shrink releases only the replaced weight"
+        );
+        assert_eq!(
+            governor.partition_pressure_state(neighbor, InodeState).used,
+            17
+        );
+    }
+
+    #[test]
     fn positive_path_lookup_cache_invalidates_on_unlink() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();

@@ -10804,10 +10804,15 @@ charge through the burst, released it on unmount, and read and charged
 the same bytes on a read-only remount. The shared host slot stayed held
 until Pool export. This checks payload weights, not process RSS or latency.
 
-**Taken — snajpagent, funded positive FUSE name replacement.** At the
-positive entry limit, preserve the current victim if a larger name
-cannot fund the replacement within the existing mounted inode budget.
-No lookup authority, negative-cache, or kernel TTL change.
+**A denied positive FUSE name replacement preserves the existing entry.**
+At the entry limit, the daemon funds only the added weight before evicting
+the least recently used name. The Linux lookup regression reproduced a
+lost entry on the old path. With the fix, the one-byte-short lookup still
+returned the exact inode and kept the old name cached. The exact grant
+allowed replacement, and a smaller replacement released only the weight
+difference. The mounted name-budget check also passed rename and cold
+reopen. This does not change lookup authority, negative-cache behavior,
+kernel TTLs, or qualify name-cache latency.
 
 Ordinary FUSE positive and negative name replies now share the mounted
 dataset's inode allowance. The live FUSE regression measured 596 bytes

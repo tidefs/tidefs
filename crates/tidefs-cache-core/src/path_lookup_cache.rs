@@ -371,13 +371,31 @@ impl<V: Clone> PathLookupCache<V> {
             return;
         }
 
-        // Evict oldest if at capacity.
-        if self.entries.len() >= self.max_entries {
-            self.evict_one();
-        }
-
-        if !self.admit_budget(Self::positive_budget_bytes(&key)) {
+        let weight = Self::positive_budget_bytes(&key);
+        let full = self.entries.len() >= self.max_entries;
+        let victim_weight = if full {
+            Self::positive_budget_bytes(
+                self.lru_order
+                    .front()
+                    .expect("full positive cache has an LRU entry"),
+            )
+        } else {
+            0
+        };
+        let growth = weight.saturating_sub(victim_weight);
+        if growth != 0 && !self.admit_budget(growth) {
             return;
+        }
+        // Keep the victim's charge until the replacement is funded. The
+        // shared governor never sees those bytes as available to other caches.
+        if full {
+            let oldest = self
+                .lru_order
+                .pop_front()
+                .expect("funded positive cache replacement");
+            self.entries.remove(&oldest).expect("LRU entry is resident");
+            drop(oldest);
+            self.release_budget(victim_weight.saturating_sub(weight));
         }
         self.entries.insert(
             key.clone(),
@@ -542,18 +560,6 @@ impl<V: Clone> PathLookupCache<V> {
     fn unlink_lru(&mut self, key: &PathLookupKey) {
         if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
             self.lru_order.remove(pos);
-        }
-    }
-
-    /// Evict the LRU positive entry (front of the deque).
-    fn evict_one(&mut self) {
-        if let Some(key) = self.lru_order.pop_front() {
-            let weight = Self::positive_budget_bytes(&key);
-            let removed = self.entries.remove(&key).is_some();
-            drop(key);
-            if removed {
-                self.release_budget(weight);
-            }
         }
     }
 
