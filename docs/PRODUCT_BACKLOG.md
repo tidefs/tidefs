@@ -6162,10 +6162,13 @@ member. A separate raw Pool reopen covered snapshot/clone sharing. See
 [the evidence and limits](../validation/performance/hosted-singleton/MOUNTED-BODY-CENSUS.md).
 The probe does not resolve a detached locator or authorize reuse.
 
-**Taken — snajpagent, detached singleton body locator:** prove a
-current Pool receipt binds one exact detached body through ordinary
-reads and cold recovery. Keep the experiment off the mounted route;
-no default format, allocation policy, or reclaim changes.
+**Detached singleton body locator, private:** ordinary and strict Pool
+reads returned the exact body named by the current placement receipt
+through a second checkpoint and cold reopen. A locator without a
+receipt, a valid receipt for a different birth, or a damaged detached
+frame could not return body bytes. The [Linux fixture](../validation/performance/hosted-singleton/CURRENT-BODY-LOCATOR.md)
+uses the test-only Pool path; FUSE, independent read leases, and
+allocator custody are not wired.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
