@@ -22958,6 +22958,12 @@ Check the exact member, root and receipt births, parent, bytes, and fail-closed
 rules through named ublk. This does not claim reads, mounted retirement or
 publication, selector geometry, or the ordinary singleton dependency path.
 
+**Taken — live-packs delivery agent, existing witness on bounded singleton ublk.**
+Test the existing disjoint receipt sector on the standalone named singleton
+shared checkpoint: prepare once, then activate both live selectors and verify.
+Preserve mounted and quorum paths, both cold outcomes, fault fencing and live
+reuse. No new layout or migration. Run a matched OpenZFS timing bracket.
+
 **Landed — separately durable witness for bounded named ublk writes.**
 `9b7de5fc6` puts the third receipt witness in its own sector. In the bounded
 healthy standalone two-member mirror, the witness shares the prepare flush;
