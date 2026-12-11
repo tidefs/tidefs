@@ -10632,6 +10632,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, reserve both publication budgets in signed singleton rebake.**
+Keep the final typed-root read and Pool commit separate. Refuse either
+shortfall before member I/O in the existing signed acceptance carrier.
+
 **A quiet Linux singleton can fund a canonical replacement under the Pool owner.**
 The opt-in Pool path preserves foreground append credit and debits the
 whole publication before its first member read. It refuses dirty state
