@@ -13512,6 +13512,11 @@ retention when all cells were occupied. Both returned exact bytes and
 committed their grant returns. This reduces startup lock calls in the tested
 layout, not the worst-case scan bound or read latency.
 
+**Taken — Pool cache delivery:** check an operator-specified project and
+group on the locked auxiliary pack directory and each new inode before
+payload allocation. Check swapped directories and changed inheritance
+without changing default cache policy or configuring quotas.
+
 Two live canonical ublk volumes enforced [separate project limits and one
 shared group limit](../validation/auxiliary-project-quota/README.md#combine-dataset-and-shared-tier-limits)
 on Linux ext4. One volume received `EDQUOT` at 16/16 KiB with shared space
