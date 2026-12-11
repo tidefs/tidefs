@@ -29061,11 +29061,31 @@ that test fail on Store identity. Coq 8.20.1 checked the three new
 standard-library import prefix. Evidence manifest SHA-256:
 `7b0401e170013b6c489929276cde63ea4c5ec233e3e854f32591bcb032fd57f2`.
 
-**Taken — session b851, M3 ordinary native block read authority:** share
-ordinary raw member receipt and root selection with the kernel before
-admitting a named native block read. First target is the same clean,
-single-member ordinary Pool created by the installed CLI, with persisted
-ublk patterns and holes. Use the existing format and exact member custody;
-refuse unsupported recovery or membership states before registering a disk.
-Do not change mounted Pool ownership, the write publication protocol, or
-claim native writes or complete M3 on a read-only result.
+### M3: ordinary raw receipt selection without userspace I/O
+
+The ordinary Store now uses one allocation-free receipt codec and selection
+function that the kernel can also compile. It keeps the same bytes and
+addresses. An authenticated normal copy takes priority over a prepared
+witness; incompatible copies refuse. A verified choice still names an
+exact birth that recovery must find in the selected member inventory.
+
+The offline package from `1e5baf1d986eeb6d9754a2ca8fc87350689b0838` passed
+`--ordinary-ublk-receipt-witness` in Linux 7.0 KVM. Cold ublk recovered
+exact live and snapshot data after the first selector cut and with only the
+witness left. Loss of all three copies or corruption of the chosen receipt
+payload refused attachment twice without changing the member. Loss of the
+live predecessor's mate fenced the next flush with `EIO`. The test now
+checks the exact corrupted payload offset rather than a CLI error prefix.
+Four Store tests passed. Coq 8.20.1 checked `PreparedReceiptWitness` with no
+open assumptions after adapting the standard-library import prefix.
+`ordinary-native-refusal` still passed: this is not native admission.
+Evidence manifest SHA-256:
+`bddca7a4564b32736d99e6bc9cedfcddb98bcc2ee31eb3bf43b10a38ebe8926b`.
+
+**Taken — session b851, M3 ordinary native block read authority:** bind the
+existing Pool root, catalog and named volume map to verified records on a
+clean, held singleton member. The native module must read the actual ublk
+patterns and holes, refuse unsupported recovery and membership before
+registration, and retain exact custody until teardown. Do not accept a
+userspace-generated map as authority or add another disk format. Mounted
+ownership and native write publication remain outside this read-only slice.
