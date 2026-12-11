@@ -8902,6 +8902,12 @@ mod tests {
                 }).collect();
                 let policy = PoolRedundancyPolicy::Replicated { copies };
                 let mut owner = PoolRuntime::open_block_devices(dir.path(), &images, "tank", policy, &StoreOptions::default()).unwrap();
+                // Raw volume competition withholds one bounded copy, not a
+                // whole span per small promise or a singleton price on mirrors.
+                for (unwritten, workspace) in [(0, 0), (4096, 4096), (16 << 20, 8 << 20)] {
+                    assert_eq!(owner.pool.file_conversion_workspace(unwritten),
+                        if copies == 1 { workspace } else { 0 });
+                }
                 let id = ROOT_DATASET_ID;
                 owner.create_dataset_with_root("root", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
                     SyncGuarantee::Local, 1, b"prior").unwrap();
