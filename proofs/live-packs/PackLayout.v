@@ -108,6 +108,26 @@ Proof. apply checked_pack_read_exact. Qed.
 Theorem span_within_pack count start width slot :
   start + width <= count -> start <= slot < start + width -> body_slot count slot = true.
 Proof. unfold body_slot. rewrite Nat.ltb_lt. lia. Qed.
+
+(* An opening transfer supplies no body until its exact size and header
+   have been checked. The selected body still needs its own reference. *)
+Definition opening_body (complete header_ok : bool) count width (sectors : list (nat * nat)) :=
+  if complete && header_ok && (width <=? count) then Some sectors else None.
+
+Theorem opening_span_needs_full_transfer_and_header complete header_ok count width sectors body :
+  opening_body complete header_ok count width sectors = Some body ->
+  complete = true /\ header_ok = true /\ width <= count /\ body = sectors.
+Proof.
+  unfold opening_body. destruct (complete && header_ok && (width <=? count)) eqn:H;
+    [|discriminate]. rewrite !andb_true_iff, Nat.leb_le in H. intros [= <-]. tauto.
+Qed.
+
+Theorem incomplete_opening_span_uses_exact_read header_ok count width sectors slot single :
+  span_body 0 slot (opening_body false header_ok count width sectors) single = single.
+Proof. reflexivity. Qed.
+
+Print Assumptions opening_span_needs_full_transfer_and_header.
+Print Assumptions incomplete_opening_span_uses_exact_read.
 (* A follow refresh may keep an existing object only as a complete pack.
    Rows are the verified equalities to the newly selected ordered references. *)
 Definition reuse_complete same_inode header_ok first count (rows : list bool) :=

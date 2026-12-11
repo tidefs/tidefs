@@ -100,6 +100,7 @@ pub(super) struct PackRead<'a> {
     rejected_header: Option<(PackId, &'a PackPin)>,
     span: Vec<u8>,
     span_start: u32,
+    span_body_at: usize,
     span_failed: bool,
 }
 pub(super) const PACK_READ_SPAN: u32 = 8;
@@ -136,6 +137,30 @@ impl<'a> PackRead<'a> {
             self.span.clear();
             let (file, len) = self.dir.open_pinned(p.id, &p.pin)?;
             if p.slot == 0 {
+                let width = width().min(PACK_READ_SPAN);
+                if width > 1 && !self.span_failed && u64::from(width) < len / BLOCK {
+                    let size = (width as usize + 1) * FRAME_BYTES;
+                    self.span.resize(size, 0);
+                    if matches!(file.read_at(&mut self.span, 0), Ok(n) if n == size) {
+                        let count = PackDirectory::check_header(&self.span[..FRAME_BYTES], len, p.id)
+                            .inspect_err(|_| {
+                                self.rejected_header = Some((p.id, p.pin.as_ref()));
+                                self.span.clear();
+                            })?;
+                        if width > count {
+                            self.span.clear();
+                            return Err(Error::InvalidPack);
+                        }
+                        self.span_start = 0;
+                        self.span_body_at = FRAME_BYTES;
+                        self.opened = Some(CheckedPack { pin: &p.pin, id: p.id, file, count });
+                        let bytes = &self.span[FRAME_BYTES..2 * FRAME_BYTES];
+                        return Ok(consume(verify(&p.frame, bytes)?));
+                    }
+                    // A partial opening span supplies neither header nor frame.
+                    self.span.clear();
+                    self.span_failed = true;
+                }
                 let mut first = [0; 2 * FRAME_BYTES];
                 let paired = matches!(file.read_at(&mut first, 0), Ok(n) if n == first.len());
                 let (header, bytes) = first.split_at_mut(FRAME_BYTES);
@@ -172,7 +197,7 @@ impl<'a> PackRead<'a> {
             return Err(Error::InvalidPack);
         }
         if let Some(at) = p.slot.checked_sub(self.span_start) {
-            let at = at as usize * FRAME_BYTES;
+            let at = self.span_body_at + at as usize * FRAME_BYTES;
             if let Some(bytes) = self.span.get(at..at + FRAME_BYTES) {
                 return Ok(consume(verify(&p.frame, bytes)?));
             }
@@ -184,6 +209,7 @@ impl<'a> PackRead<'a> {
             let at = (u64::from(p.slot) + 1) * BLOCK;
             if matches!(opened.file.read_at(&mut self.span, at), Ok(n) if n == size) {
                 self.span_start = p.slot;
+                self.span_body_at = 0;
                 let bytes = &self.span[..FRAME_BYTES];
                 return Ok(consume(verify(&p.frame, bytes)?));
             }
@@ -449,6 +475,7 @@ impl PackDirectory {
             rejected_header: None,
             span: Vec::new(),
             span_start: 0,
+            span_body_at: 0,
             span_failed: false,
         }
     }
