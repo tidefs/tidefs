@@ -6077,6 +6077,11 @@ waited until the second copy was repaired. The [Linux fixture](../validation/per
 uses the actual Pool selector with test roots; ordinary FUSE and snapshot
 recovery do not yet supply these references.
 
+**Taken — snajpagent, mounted detached-body root census:** identify
+and verify the actual authenticated filesystem roots and chunk identities
+needed before raw body reuse. Exercise live, snapshot, and clone edges
+on disposable singleton FUSE. No allocator, reclaim, or format change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
