@@ -198,11 +198,14 @@ through a privileged control plane.
 
 This path currently verifies matching clean singleton Pool labels and the
 Store header identity and rejects a destruction witness. Within a bounded
-initial append span, it reads the selected receipt and verifies the exact
-Store record and receipt birth. It refuses sealed spans and checkpoints
-rather than inferring an inventory. It still stops before registration:
-the Pool root, named volume map, Pool import ownership, and claim lifetime
-through queue teardown are not yet established for an ordinary native export.
+initial append span, it verifies the selected receipt and its exact Store
+record. The receipt must name the held member and its topology epoch,
+pass placement replay seal verification, and fall within the generation
+reservation from that member. The latest framed Pool root must pass Store
+integrity checks and match the receipt's length and digest. The driver
+refuses sealed spans and checkpoints rather than inferring an inventory.
+It still stops before registration: catalog and named volume map lookup,
+Pool import ownership, and lifetime through queue teardown remain open.
 
 ## POSIX VFS Front-End
 

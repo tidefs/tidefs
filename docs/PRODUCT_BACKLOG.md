@@ -30101,3 +30101,31 @@ all 71 Pool label tests passed. Coq checked `PreparedReceiptWitness` and
 SHA-256: `7109240e970c6efe66171c07747ff6b31442b128b862de96cca5fc4d1538235e`.
 Next: bind the verified receipt's placement, epoch and generation to the
 exact Pool root, then verify the named volume map before registration.
+
+**Landed — bind the ordinary native Pool root to the selected receipt.**
+The held singleton reader shares the production placement wire decoder,
+replay seal and generation marker checks. It requires the exact member,
+epoch and reserved generation, then checks the current Store root's full
+integrity, length and digest. It does not interpret catalog bytes or
+register an export yet. It refuses unsupported append spans, compression,
+pending deletion records and predecessor recovery rather than guessing.
+
+Offline-installed `02fe7601a6c63b99a36b58fc4cb85c1d239a1a14`, Linux 7.0 KVM:
+`ordinary-native-refusal` verifies the same root from normal selectors or
+only its witness. Replacing the three selectors with their authentic
+pre-write bytes left both records intact but refused the root digest at
+byte 477851, without falling back. Independently damaging the root or
+placement generation marker refused at bytes 477851 and 297484. All arms
+left the member unchanged and registered no ordinary native disk; ublk
+reopen still verified all 2048 sectors. Coq checked `StrictReceiptObservation`
+(10 closed properties); 1,368 Store tests passed with the same three known
+failures filtered, and all 71 label tests passed. Guest evidence manifest
+SHA-256: `3a0052579515dd736da2683d30db3f68f1d7013f682a65fd18d7d487214d63dd`.
+The offline-installed integration candidate
+`f52e38b2a9d339e015f451c90852f5d0cd1dacc8` also passed all eight boots
+and 1,369 Store tests (71 label tests; same three Store failures filtered).
+That run includes the concurrent singleton witness publisher change.
+Guest evidence manifest SHA-256:
+`023fe76e7eec137a1a0fe244f48b4c0eac1a33d27bc8d85dbcda63409af26ef7`.
+Next: share the catalog-bearing root decoder and resolve the exact named
+volume and its referenced root on the same held member.
