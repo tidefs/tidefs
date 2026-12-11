@@ -4661,6 +4661,18 @@ impl Device {
         SingleDevice::open_block_read_only_existing(path, options, identity).map(Device::Single)
     }
 
+    pub(crate) fn open_single_block_read_only_existing_file(
+        file: std::fs::File,
+        path: PathBuf,
+        options: StoreOptions,
+        identity: BlockStoreIdentity,
+    ) -> Result<Self> {
+        let store = LocalObjectStore::open_block_device_read_only_existing_file(
+            file, path, options, identity,
+        )?;
+        Ok(Device::Single(SingleDevice::from_block_store(store)))
+    }
+
     pub(crate) fn open_single_block_preflight_existing(
         path: impl AsRef<Path>,
         options: StoreOptions,

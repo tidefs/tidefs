@@ -622,6 +622,17 @@ fn attach_canonical(
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
+fn open_admitted_volume_read_view(
+    owner: &tidefs_pool_import::PoolImportOwner,
+    metadata_dir: &Path,
+    options: &tidefs_local_object_store::StoreOptions,
+    view: tidefs_local_object_store::pool::AdmittedReadView,
+) -> Result<tidefs_pool_runtime::PoolRuntime, String> {
+    let pool = owner.open_admitted_read_view(metadata_dir, options, view)
+        .map_err(|error| error.to_string())?;
+    tidefs_pool_runtime::PoolRuntime::open(pool).map_err(|error| error.to_string())
+}
+
 fn handle_attach(
     raw_target: &str,
     devices: &[PathBuf],
@@ -779,17 +790,17 @@ fn handle_attach(
             config.redundancy_policy,
         );
     let store_options = tidefs_local_object_store::StoreOptions::default();
-    // The exact import claim excludes a competing owner across both opens.
-    // Do not repair receipts or reclaim anything for an inadmissible target.
-    let admission = PoolRuntime::open_block_devices_for_volume_probe(
-        &metadata_dir,
-        devices,
-        &target.pool,
-        redundancy_policy,
-        &store_options,
+    use tidefs_local_object_store::pool::AdmittedReadView;
+    // Resolve access under the import claim without another member path
+    // lookup. An inadmissible target must not cause recovery or reclamation.
+    let admission = open_admitted_volume_read_view(
+        &import_owner, &metadata_dir, &store_options, AdmittedReadView::VolumeProbe,
     )
-    .and_then(|probe| probe.open_volume_export(&target.dataset))
-    .map(|volume| (*volume.dataset_id().as_bytes(), volume.export_read_only()));
+    .and_then(|probe| {
+        probe.open_volume_export(&target.dataset)
+            .map(|volume| (*volume.dataset_id().as_bytes(), volume.export_read_only()))
+            .map_err(|error| error.to_string())
+    });
     let (dataset_id, read_only) = match admission {
         Ok(target) => target,
         Err(error) => {
@@ -802,17 +813,16 @@ fn handle_attach(
     };
 
     let open = if read_only {
-        PoolRuntime::open_block_devices_read_only
+        open_admitted_volume_read_view(
+            &import_owner, &metadata_dir, &store_options, AdmittedReadView::ReadOnly,
+        )
     } else {
-        PoolRuntime::open_block_devices
+        PoolRuntime::open_block_devices(
+            &metadata_dir, devices, &target.pool, redundancy_policy, &store_options,
+        )
+        .map_err(|error| error.to_string())
     };
-    let runtime = match open(
-        &metadata_dir,
-        devices,
-        &target.pool,
-        redundancy_policy,
-        &store_options,
-    ) {
+    let runtime = match open {
         Ok(runtime) => runtime,
         Err(error) => {
             return Err(finish_import_setup_error(

@@ -66,7 +66,6 @@ const MAX_PENDING_VOLUME_RECLAIM_PLANS: usize = 4096;
 enum BlockDeviceOpenMode {
     Writable,
     ReadOnly,
-    StandaloneVolumeProbe,
 }
 
 /// Stable root-filesystem identity shared by all product compositions.
@@ -710,27 +709,6 @@ impl PoolRuntime {
         )
     }
 
-    /// Resolve a standalone carrier target before writable recovery can run.
-    ///
-    /// Inspect the exact labelled roster using the writable owner's receipt
-    /// projection without replay, publication or reclamation.
-    pub fn open_block_devices_for_volume_probe(
-        metadata_dir: &Path,
-        block_devices: &[PathBuf],
-        pool_name: &str,
-        redundancy_policy: PoolRedundancyPolicy,
-        options: &StoreOptions,
-    ) -> Result<Self> {
-        Self::open_device_paths(
-            metadata_dir,
-            block_devices,
-            pool_name,
-            redundancy_policy,
-            options,
-            BlockDeviceOpenMode::StandaloneVolumeProbe,
-        )
-    }
-
     fn open_device_paths(
         metadata_dir: &Path,
         block_devices: &[PathBuf],
@@ -777,9 +755,6 @@ impl PoolRuntime {
             BlockDeviceOpenMode::Writable => Pool::create(config, properties, options)?,
             BlockDeviceOpenMode::ReadOnly => {
                 Pool::open_read_only_existing(config, properties, options)?
-            }
-            BlockDeviceOpenMode::StandaloneVolumeProbe => {
-                Pool::open_for_standalone_volume_probe(config, properties, options)?
             }
         };
         Self::open(pool)

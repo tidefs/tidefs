@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -19,6 +19,11 @@ use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 
 use tidefs_local_object_store::device_layout::decode_device_layout_v1;
+use tidefs_local_object_store::pool::{AdmittedReadMember, AdmittedReadView};
+use tidefs_local_object_store::{
+    DeviceBacking, DeviceClass as StoreDeviceClass, DeviceConfig, DeviceKind, DeviceMediaClass,
+    Pool, PoolConfig as StorePoolConfig, PoolProperties, PoolRedundancyPolicy, StoreOptions,
+};
 use tidefs_pool_scan::{DeviceType, PoolConfig};
 
 use tidefs_intent_log::{
@@ -360,6 +365,72 @@ impl PoolImportOwner {
     #[must_use]
     pub fn imported(&self) -> &ImportedPool {
         &self.imported
+    }
+
+    /// Open the read projection on the same members and selected label bytes
+    /// checked during carrier admission, without resolving member paths again.
+    /// Keep this owner until the caller has dropped the Pool and drained I/O.
+    pub fn open_admitted_read_view(
+        &self,
+        metadata_dir: &Path,
+        options: &StoreOptions,
+        view: AdmittedReadView,
+    ) -> Result<Pool, ImportError> {
+        let OwnedLabels::PendingActivation { devices, .. } = &self.labels else {
+            return Err(ImportError::Assembly {
+                msg: "no pending carrier admission for the read view".into(),
+            });
+        };
+        let _claim = self.retain_member_io()?;
+        let mut configs = Vec::with_capacity(devices.len());
+        let mut members = BTreeMap::new();
+        for device in devices {
+            let path = &device.device_path;
+            let io = |error: std::io::Error| ImportError::Io {
+                device_path: Some(path.clone()),
+                msg: format!("retain admitted member: {error}"),
+            };
+            let file_type = device.file.metadata().map_err(io)?.file_type();
+            let backing = if file_type.is_block_device() {
+                DeviceBacking::BlockDevice
+            } else if file_type.is_file() {
+                DeviceBacking::RegularFileDev
+            } else {
+                return Err(ImportError::Assembly {
+                    msg: "admitted member is not byte-addressable".into(),
+                });
+            };
+            let selected_label = device.admitted_label.clone().ok_or_else(|| ImportError::Assembly {
+                msg: "missing verified carrier label".into(),
+            })?;
+            let file = device.file.try_clone().map_err(io)?;
+            members.insert(path.clone(), AdmittedReadMember { file, selected_label });
+            configs.push(DeviceConfig {
+                media_class: DeviceMediaClass::Ssd,
+                path: path.clone(),
+                backing,
+                class: StoreDeviceClass::Data,
+                kind: DeviceKind::Block { path: path.clone() },
+                encryption: None,
+                compression: None,
+            });
+        }
+        let config = &self.imported.config;
+        Pool::open_admitted_read_view(
+            StorePoolConfig {
+                name: config.pool_name.clone(),
+                root_path: metadata_dir.to_path_buf(),
+                devices: configs,
+            },
+            PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
+                ..PoolProperties::default()
+            },
+            options,
+            view,
+            members,
+        )
+        .map_err(|error| ImportError::Assembly { msg: error.to_string() })
     }
 
     /// Activate writer labels while retaining the exact import claim.
@@ -1423,6 +1494,8 @@ struct DeviceHandle {
     device_index: u32,
     /// Exact redundant copy selected as complete topology/lifecycle authority.
     label_offset: u64,
+    /// Selected bytes from the opened roster check, retained for carrier reads.
+    admitted_label: Option<Vec<u8>>,
     /// Opened file handle.
     file: File,
 }
@@ -1442,6 +1515,7 @@ impl DeviceHandle {
             device_path: device_path.to_path_buf(),
             device_index,
             label_offset: 0,
+            admitted_label: None,
             file,
         })
     }
@@ -1456,6 +1530,7 @@ impl DeviceHandle {
             device_path: device_path.to_path_buf(),
             device_index,
             label_offset: 0,
+            admitted_label: None,
             file,
         })
     }
@@ -1766,6 +1841,7 @@ fn build_label_agreement_report_for_paths(
 
 fn build_label_agreement_report_for_devices(
     devices: &mut [DeviceHandle],
+    retain_selected_labels: bool,
 ) -> Result<LabelAgreementReport, ImportError> {
     let mut members = Vec::with_capacity(devices.len());
 
@@ -1798,6 +1874,9 @@ fn build_label_agreement_report_for_devices(
             topology_roster_v1,
             pool_lifecycle_v1,
         ));
+        if retain_selected_labels {
+            device.admitted_label = Some(label_buf);
+        }
     }
 
     Ok(LabelAgreementReport { members })
@@ -2642,7 +2721,7 @@ impl PoolImport {
             }
         }
 
-        let report = build_label_agreement_report_for_devices(&mut self.devices)?;
+        let report = build_label_agreement_report_for_devices(&mut self.devices, check_roster)?;
         verify_label_agreement(&report)?;
         if check_roster {
             verify_opened_roster(&self.pool_config, &report)?;
@@ -5550,6 +5629,72 @@ mod tests {
             .export()
             .unwrap();
         assert!(!lock.exists());
+    }
+
+    #[test]
+    fn admitted_block_read_views_keep_the_verified_member_after_path_replacement() {
+        use tidefs_local_object_store::DeviceIoClass;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let held_path = dir.path().join("admitted");
+        let replacement_path = dir.path().join("replacement");
+        let metadata_dir = dir.path().join("metadata");
+        let lock_dir = dir.path().join("locks");
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        fs::create_dir(&metadata_dir).unwrap();
+        let make_pool = |path: &Path, root: &[u8]| {
+            File::create(path).unwrap().set_len(64 << 20).unwrap();
+            let mut pool = Pool::create(
+                StorePoolConfig {
+                    name: "held_roster".into(),
+                    root_path: metadata_dir.clone(),
+                    devices: vec![DeviceConfig {
+                        media_class: DeviceMediaClass::Ssd,
+                        path: path.into(),
+                        backing: DeviceBacking::RegularFileDev,
+                        class: StoreDeviceClass::Data,
+                        kind: DeviceKind::Block { path: path.into() },
+                        encryption: None,
+                        compression: None,
+                    }],
+                },
+                PoolProperties::default(),
+                &options,
+            ).unwrap();
+            let mut started = false;
+            pool.put_canonical_root_with_dependencies(&[], root.len(), None, &mut started,
+                |_| root.to_vec()).unwrap();
+            pool.sync_all().unwrap();
+            pool.pool_guid()
+        };
+        let original = b"original selected root";
+        let replacement = b"replacement selected root";
+        let guid = make_pool(&path, original);
+        assert_ne!(make_pool(&replacement_path, replacement), guid);
+        let owner = pool_import_owned_for_carrier(
+            std::slice::from_ref(&path), &lock_dir, guid, None,
+        ).unwrap();
+
+        fs::rename(&path, &held_path).unwrap();
+        fs::rename(&replacement_path, &path).unwrap();
+        let before = |path| blake3::hash(&fs::read(path).unwrap());
+        let original_digest = before(&held_path);
+        let replacement_digest = before(&path);
+        for view in [AdmittedReadView::VolumeProbe, AdmittedReadView::ReadOnly] {
+            let pool = owner.open_admitted_read_view(&metadata_dir, &options, view).unwrap();
+            assert!(pool.is_read_only());
+            assert_eq!(pool.pool_guid(), guid);
+            let (root, pending) = pool.read_canonical_root_for_open().unwrap();
+            assert_eq!(root.as_deref(), Some(original.as_slice()));
+            assert!(pending.is_none());
+            assert_eq!(pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(original.as_slice()));
+        }
+        owner.export().unwrap();
+        assert_eq!(before(&held_path), original_digest);
+        assert_eq!(before(&path), replacement_digest);
+        assert!(!lock_dir.join(hex_uuid(&guid)).exists());
     }
 
     #[test]
