@@ -21013,14 +21013,41 @@ The focused regression distinguishes an unchanged selected queue after
 clean refusal from an uncertain root sync, which still fences writes.
 The selected-page comparison and the required Store barrier are unchanged.
 
-The pinned row on a regular-file member still produced 329 second-copy
-pathname `EIO` errors per profile. Its first fence is earlier: the required
-space accounting replacement returned `ENOSPC` after the truncate root
-was selected. Neither profile reached recovery checks. Session five is
-pricing required finish writes before root selection on the mounted path.
-Do not treat accounting as optional, hide actual I/O uncertainty, or use
-the harness's zero exit as a passing copy. Session three retains the raw
-refill placement and the first direct data-write refusal.
+Before the first-write improvement, the pinned row on a regular-file
+member returned 329 second-copy pathname `EIO` errors per profile. Its
+first fence followed an `ENOSPC` writing required space accounting after
+the truncate root was selected. That failure did not recur on the exact
+landed `3ec0d279` build. Both `cp` invocations still exited 1 in both
+profiles; copy two accepted 2,359,296 bytes on one path and reported 128
+pathname and 217 data `ENOSPC` errors, with no `EIO`. The test supervisor's
+zero exit is not a copy pass. Neither pinned run tested recovery. Both
+syscall summaries have SHA-256
+`cb0c046d9c17a64b4eae0a0e87661b08397d0d84662641c34cbe46f8acd56ba0`.
+
+**Earlier settlement does not refill the selected window.** On the same
+landed build and fresh 256 MiB loop members, one explicit `fsync` after
+8 or 16 aligned 128 KiB replacement writes reduced the accepted prefix
+from 24 to 23 writes, in both profiles. The cut at 24 left the refusal
+unchanged. After refusal, `fsync` on the still-open file succeeded.
+Killing the mount owner before closing it and reopening read-only
+preserved the exact accepted prefix, the other files, inode identities,
+modes, owners, ACLs and xattrs. This tests recovery after `fsync`, not
+unforced writes, power loss or sustained writable reuse.
+
+An instrumented build reproduced the same boundaries in both profiles.
+The first handoff left 3,264,947 Data append bytes in epoch 32. The
+8- and 16-write syncs left 2,093,200 and 1,037,640 bytes, respectively,
+without advancing that epoch. In the control without early sync, root
+publication used 110,879 bytes and left zero Data credit before the
+1,216-byte accounting replacement or the subsequent 5,051-byte background
+step. This does not price all required finish writes, but removing those
+later appends alone cannot make the observed 25th write fit. Keep
+accounting mandatory. Session three retains raw placement; session five
+retains mounted admission and verification of sustained reuse. Strict
+control, 8-write and 16-write owner log SHA-256, respectively:
+`831df194e25fa540dcf7f228b832d1787e4f510d7f8c3bc275e069414caa035b`,
+`ab336dfdd89512188338418192cf4e469aa555b154e9f672f6c9a428a1c9b3db`,
+`5d986a1220c69aeae33846ad3535641e5d3b83f8cf52154a77072e863d44d84e`.
 
 The mounted handoff is not missing a scheduler turn. On a private build
 with the accounting budget, both loop profiles synced the empty file and
