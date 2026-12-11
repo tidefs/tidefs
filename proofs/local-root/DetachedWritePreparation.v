@@ -489,6 +489,17 @@ Proof.
   apply Nat.ltb_lt in F. symmetry. apply H. lia.
 Qed.
 
+(* A gap wholly outside the predecessor and the patch is absent from the
+   sparse chunk batch. Reading an absent chunk supplies these same zeros. *)
+Theorem skipped_growth_chunk_reads_as_zero eof start next offset prior patch :
+  eof <= offset < start ->
+  overwrite_range_byte start next (fun i => if i <? eof then prior i else 0) patch offset = 0.
+Proof.
+  intros [E S]. unfold overwrite_range_byte.
+  rewrite (proj2 (Nat.leb_gt start offset) S). simpl andb.
+  now rewrite (proj2 (Nat.ltb_ge offset eof) E).
+Qed.
+
 Theorem captured_tail_overwrite_through_eof_matches_guarded
     chunk_start start eof next offset prior captured patch :
   chunk_start <= offset < next -> start < eof ->

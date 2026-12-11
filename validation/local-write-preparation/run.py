@@ -50,7 +50,8 @@ DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
 MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
-                     "extend-tail-gap-skip-chunk", "extend-tail-overlap", "extend-tail-overlap-earlier")
+                     "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
+                     "extend-tail-overlap", "extend-tail-overlap-earlier")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *TAIL_EXTENSIONS, *SHORT_TAIL_GROWTH, *SUFFIX_EXTENSIONS, "extend-shared-chunk")
@@ -118,9 +119,9 @@ def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
     if shape in SHORT_TAIL_GROWTH:
         start = {"extend-tail-gap": 352, "extend-tail-gap-next-chunk": 400,
-                 "extend-tail-gap-skip-chunk": 528,
+                 "extend-tail-gap-skip-chunk": 528, "extend-tail-gap-skip-two": 656,
                  "extend-tail-overlap": 288, "extend-tail-overlap-earlier": 224}[shape] << 10
-        length = (96 if shape == "extend-tail-gap-skip-chunk" else 224) << 10
+        length = (96 if shape.startswith("extend-tail-gap-skip-") else 224) << 10
         return [(start, CHILD[:length])]
     if shape == "extend-shared-chunk":
         return [(EXTENSION_START + (16 << 10), CHILD[:32 << 10]),
@@ -537,10 +538,10 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
             elif shape in SHORT_TAIL_GROWTH:
                 (start, data), = extension(shape)
                 assert child_path.read_bytes() == previous[:start].ljust(start, b"\0") + data
-                if shape == "extend-tail-gap-skip-chunk":
+                if shape.startswith("extend-tail-gap-skip-"):
                     with child_path.open("rb", buffering=0) as f:
                         assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == 384 << 10
-                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == 512 << 10
+                        assert os.lseek(f.fileno(), 384 << 10, os.SEEK_DATA) == (start // (128 << 10)) * (128 << 10)
             elif shape in EXTENSIONS:
                 expected = bytearray(previous)
                 extents = extension(shape)
