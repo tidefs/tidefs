@@ -29,6 +29,7 @@ pub(super) fn create_stage(
         )
         .map_err(io::Error::from)?,
     );
+    let mut custody = None;
     for part in include!("pack_prepare_order.in") {
         match part {
             Part::Body => {
@@ -38,19 +39,19 @@ pub(super) fn create_stage(
             }
             Part::Header => inode.write_all_at(header, 0)?,
             Part::Sync => inode.sync_all()?,
-            // No replacement. Return the create-time custody immediately;
-            // the owner must still verify the name before sealing or unlinking.
-            Part::Link => linkat(
-                CWD,
-                format!("/proc/self/fd/{}", inode.as_raw_fd()),
-                dir,
-                name,
-                AtFlags::SYMLINK_FOLLOW,
-            )
-            .map_err(io::Error::from)?,
+            Part::Link => {
+                // Pin the create-time inode read-only before it has a name.
+                // A failed reopen leaves no stage, and nothing fallible
+                // stands between a successful link and returning custody.
+                let source = format!("/proc/self/fd/{}", inode.as_raw_fd());
+                let read_only = File::open(&source)?;
+                linkat(CWD, source, dir, name, AtFlags::SYMLINK_FOLLOW)
+                    .map_err(io::Error::from)?;
+                custody = Some(read_only);
+            }
         }
     }
-    Ok(inode)
+    Ok(custody.expect("the pack preparation order ends in a link"))
 }
 
 pub(super) fn seal_stage(

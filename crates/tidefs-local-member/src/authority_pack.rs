@@ -289,8 +289,8 @@ impl AuthorityPack {
                     if !same_inode(&stage.inode, &inode)? {
                         return Err(Error::InvalidPack);
                     }
-                    // The exact read-only descriptor now holds custody. Drop
-                    // the writable one before enabling fs-verity.
+                    // The exact named descriptor now holds custody for
+                    // sealing. The original pin was already read-only.
                     slot.staged = None;
                     true
                 } else {
