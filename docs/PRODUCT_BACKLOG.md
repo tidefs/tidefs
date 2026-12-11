@@ -11895,6 +11895,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, price exact reads before optional rebake staging.**
+Use the selected raw index for vacancy and exact receipt reuse. Debit
+member reads before issuance and refuse a shadowed input without a
+history search. Keep ordinary publication and mounted dispatch unchanged.
+
 **Optional rebake staging stays within existing receipt and append windows.**
 The Pool counts only new records and defers the whole batch if it needs
 more receipt generations or would seal the current append span. Exact
