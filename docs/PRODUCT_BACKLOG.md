@@ -24810,13 +24810,21 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, mounted release behind a scrub pin.**
-Pin a detached volume root with the installed scrub command, then release
-that volume and an unrelated one while a primary ublk write holds credit.
-Show which release is stranded after that credit settles. Let the same
-idle owner skip a parked cursor within one fixed total plan-read budget;
-verify the scrub, original FUSE and ublk handles, and cold recovery. This
-is not broader protection scanning, scrub acceleration, or a sync change.
+**Mounted release progresses behind a scrub pin.** On Linux KVM the
+predecessor parked a 22-object plan on an actual scrub pin and stranded a
+second 22-object plan after the primary ublk sync. Installed `dfbc1c6e3986`
+retired from the second plan before the scrub resumed (mounted count fell
+from 176 to 164). The scrub then verified all 16 payload references, the
+original ublk and FUSE descriptors synced and verified additional writes,
+and a fresh boot verified live data and the saved snapshot before export.
+The oversized-plan, physical-reuse, split inventory cut and single-cursor
+regressions also passed. Searching past parked plans still requires their
+full authenticated bodies to fit the shared scan budget. This is not a
+change to protection reachability, the disk format or the write sync path.
+
+CLI SHA-256: `7b2f63aeab83e707629fc8344e8ccd0ec719210e4ca201c0884c01d02aebcac4`.
+Scrub-pin log: `63fbc40e59e952b43ebc56639908143524dc669b2f8f8bbf3a8c60eb37fc7dc4`.
+Predecessor console: `b9c6073d618dd4e2e42b5cf96cef1063eb42d132a9918709a49eb163a880949b`.
 
 **Mounted release progresses behind an oversized plan.** On a disposable
 128 MiB singleton under Linux KVM, the predecessor left a 22-object plan
@@ -24859,7 +24867,8 @@ at most 16 cursor entries with credit for both raw retirement and its
 successor root. A refused batch leaves the cursor selected; an uncertain
 mutation fences the owner. An oversized plan or graph stays pending for the
 existing synchronous path. An oversized plan does not block a later bounded
-plan. A pinned eligible head can still delay later mounted releases.
+plan. A pinned head no longer stalls a later plan if both scans fit the
+same idle turn's total plan-read budget.
 
 The Linux FUSE + ublk regression destroys a different volume while a direct
 write is pending, then syncs the original live ublk descriptor. The old owner
