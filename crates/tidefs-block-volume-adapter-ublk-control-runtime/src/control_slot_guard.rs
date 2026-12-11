@@ -2,7 +2,7 @@
 //! Keep live carriers out of the operator's numeric slot cleanup.
 use super::{
     add_dev_info_for, device_slot, issue_del_dev, issue_get_dev_info2, submit_add_dev, submit_del_dev,
-    UblkControlAddDevInput, UblkControlAddDevOutcome, UblkControlDelDevInput,
+    UblkControlAddDevError, UblkControlAddDevInput, UblkControlAddDevOutcome, UblkControlDelDevInput,
 };
 use std::{
     fs::{self, File},
@@ -134,27 +134,59 @@ impl PendingUblkSlot {
     }
 }
 
+/// Result of a failed attempt to acquire a tagged ublk slot.
+#[derive(Debug)]
+pub enum FreshSlotAllocationError {
+    /// No ADD could have reached Linux, or the exact unstarted slot was removed.
+    Refused(io::Error),
+    /// The caller cannot prove absence of a slot left by this attempt.
+    Uncertain(io::Error),
+}
+
+impl FreshSlotAllocationError {
+    fn add(error: UblkControlAddDevError) -> Self {
+        use UblkControlAddDevError::*;
+        let before_submission = matches!(error,
+            UnsupportedCommand(_) | ZeroHardwareQueues | TooManyHardwareQueues |
+            ZeroQueueDepth | QueueDepthTooLarge | ZeroMaxIoBufferBytes |
+            MissingRequiredFeatureFlag(_) | IoUringSetupErrno(_) |
+            IoUringSetupMissingErrno | SubmissionQueueFull);
+        let error = io::Error::other(format!("ublk ADD_DEV failed: {error:?}"));
+        if before_submission { Self::Refused(error) } else { Self::Uncertain(error) }
+    }
+
+    fn after_add(error: io::Error, cleanup: Result<super::UblkControlDelDevOutcome, super::UblkControlDelDevError>) -> Self {
+        let message = io::Error::other(format!("{error}; unstarted slot cleanup: {cleanup:?}"));
+        if cleanup.is_ok() { Self::Refused(message) } else { Self::Uncertain(message) }
+    }
+
+    fn into_io_error(self) -> io::Error {
+        match self { Self::Refused(error) | Self::Uncertain(error) => error }
+    }
+}
+
 /// Reclaim dead fresh-only FUSE and canonical slots, then allocate a new slot.
 /// Keep the returned sysfs directory locked until the carrier finishes cleanup.
 ///
 /// # Errors
 /// Refuses a contended control lock, failed allocation, or a new slot whose
-/// sysfs directory could not be pinned and locked.
+/// sysfs directory could not be pinned and locked. Distinguishes confirmed
+/// refusal from an allocation with an unproved outcome.
 pub fn allocate_fresh_owned(
     control: File,
     input: UblkControlAddDevInput,
-) -> io::Result<(UblkControlAddDevOutcome, File)> {
+) -> Result<(UblkControlAddDevOutcome, File), FreshSlotAllocationError> {
     // Cooperating allocators and numeric detach cannot replace a slot between
     // GET_DEV_INFO2 and DEL_DEV_ASYNC. Never take a blocking slot lock here.
-    lock(&control, libc::LOCK_EX)?;
-    retire_dead_fresh_owned(&control)?;
+    lock(&control, libc::LOCK_EX).map_err(FreshSlotAllocationError::Refused)?;
+    retire_dead_fresh_owned(&control).map_err(FreshSlotAllocationError::Refused)?;
     let result = add_tagged(&control, input, FRESH_OWNED)?;
     let id = result.dev_info.dev_id;
     match lock_slot(&Path::new(SLOT_CLASS).join(format!("ublkc{id}"))) {
         Ok(guard) => Ok((result, guard)),
         Err(error) => {
             let cleanup = issue_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: id });
-            Err(io::Error::other(format!("pin new ublk slot {id}: {error}; unstarted slot cleanup: {cleanup:?}")))
+            Err(FreshSlotAllocationError::after_add(io::Error::other(format!("pin new ublk slot {id}: {error}")), cleanup))
         }
     }
 }
@@ -220,20 +252,20 @@ fn allocate_tagged(
     tag: u64,
 ) -> io::Result<UblkControlAddDevOutcome> {
     lock(&control, libc::LOCK_SH)?;
-    add_tagged(&control, input, tag)
+    add_tagged(&control, input, tag).map_err(FreshSlotAllocationError::into_io_error)
 }
 
 fn add_tagged(
     control: &File,
     input: UblkControlAddDevInput,
     tag: u64,
-) -> io::Result<UblkControlAddDevOutcome> {
+) -> Result<UblkControlAddDevOutcome, FreshSlotAllocationError> {
     let mut info = add_dev_info_for(input, device_slot::ANY_FREE)
-        .map_err(|e| io::Error::other(format!("ublk ADD_DEV input: {e:?}")))?;
+        .map_err(|e| FreshSlotAllocationError::Refused(io::Error::other(format!("ublk ADD_DEV input: {e:?}"))))?;
     info.ublksrv_flags = tag;
     let fd = control.as_fd();
     let result = submit_add_dev(fd, input, info)
-        .map_err(|e| io::Error::other(format!("ublk ADD_DEV failed: {e:?}")))?;
+        .map_err(FreshSlotAllocationError::add)?;
     if result.dev_info.ublksrv_flags != tag {
         // A successful ADD returned this exact ID; no queue has opened it.
         let cleanup = issue_del_dev(
@@ -242,9 +274,9 @@ fn add_tagged(
                 dev_id: result.dev_info.dev_id,
             },
         );
-        return Err(io::Error::other(format!(
-            "ublk ADD_DEV did not retain the slot tag; unstarted slot cleanup: {cleanup:?}"
-        )));
+        return Err(FreshSlotAllocationError::after_add(
+            io::Error::other("ublk ADD_DEV did not retain the slot tag"), cleanup,
+        ));
     }
     Ok(result)
 }

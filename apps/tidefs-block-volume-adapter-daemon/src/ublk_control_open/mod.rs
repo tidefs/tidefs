@@ -133,6 +133,8 @@ impl UblkDataQueueIoLoopFailureClass {
 
 #[derive(Clone, Debug)]
 pub struct UblkDataQueueIoLoopReport {
+    fresh_allocation_refused: bool,
+    add_dev_error: Option<String>,
     start_dev_uring_cmd_attempted: bool,
     pub(crate) start_dev_uring_cmd_completed: bool,
     ublk_device_pair_created: bool,
@@ -225,6 +227,7 @@ impl UblkDataQueueIoLoopReport {
     fn failure_detail(&self) -> String {
         let class = self.io_loop_failure_class;
         let (detail, errno) = match class {
+            UblkDataQueueIoLoopFailureClass::AddDevFailed => (self.add_dev_error.as_deref(), None),
             UblkDataQueueIoLoopFailureClass::QueueShapeMismatch { requested, granted } =>
                 return queue_shape_refusal(requested, granted),
             UblkDataQueueIoLoopFailureClass::DataQueueOpenFailed =>

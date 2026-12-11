@@ -354,7 +354,7 @@ pub fn run_canonical_ublk_device(
 
 /// Failure to attach, distinguished by whether the Pool owes a carrier drain.
 pub enum NamedUblkError {
-    /// The fresh slot was removed without submitting START.
+    /// Fresh allocation was refused or the slot was removed without submitting START.
     StartupRefused(AppError),
     /// A carrier failed, or startup did not prove that the slot was safely removed.
     Carrier(AppError),
@@ -426,9 +426,9 @@ fn finish_named_device(
     fresh_slot: bool,
 ) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
     if fresh_slot
-        && report.ublk_device_pair_created
         && !report.start_dev_uring_cmd_attempted
-        && report.ublk_device_pair_deleted
+        && (report.fresh_allocation_refused
+            || (report.ublk_device_pair_created && report.ublk_device_pair_deleted))
     {
         return Err(NamedUblkError::StartupRefused(AppError::new(report.failure_detail())));
     }
@@ -728,6 +728,8 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut feature_probe_completed = false;
     let mut feature_mask = None;
     let mut required_features_available = false;
+    let mut fresh_allocation_refused = false;
+    let mut add_dev_error = None;
     let mut add_dev_attempted = false;
     let mut add_dev_completed = false;
     let mut add_dev_dev_id = None;
@@ -908,24 +910,42 @@ fn run_ublk_data_queue_io_loop_impl(
                         ))
                     } else {
                         use tidefs_block_volume_adapter_ublk_control_runtime::control_slot_guard::{
-                            allocate_delegated, allocate_fresh_owned, allocate_local,
+                            allocate_delegated, allocate_fresh_owned, allocate_local, FreshSlotAllocationError,
                         };
                         // The allocation lock ends before the device starts serving.
-                        let allocation = open_control_device_file(&inputs.control_path)
-                            .map_err(|e| AppError::new(format!("open ublk allocation: {}", e.as_str())))?;
-                        let result = if owned_fresh_slot {
-                            allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
-                                _fresh_slot_guard = Some(guard);
-                                disk
+                        let allocation = open_control_device_file(&inputs.control_path);
+                        if owned_fresh_slot {
+                            allocation.map_err(|error| {
+                                fresh_allocation_refused = true;
+                                format!("open ublk allocation: {}", error.as_str())
+                            }).and_then(|allocation| {
+                                allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
+                                    _fresh_slot_guard = Some(guard);
+                                    disk
+                                }).map_err(|error| {
+                                    let cause = match error {
+                                        FreshSlotAllocationError::Refused(cause) => {
+                                            fresh_allocation_refused = true;
+                                            cause
+                                        }
+                                        FreshSlotAllocationError::Uncertain(cause) => cause,
+                                    };
+                                    format!("allocate ublk slot: {cause}")
+                                })
                             })
-                        } else if let Some(publication) = &publish_disk {
-                            publication.slot.allocate(allocation, add_dev_input)
-                        } else if require_no_openers {
-                            allocate_delegated(allocation, add_dev_input)
                         } else {
-                            allocate_local(allocation, add_dev_input)
-                        };
-                        result.map_err(|e| format!("allocate ublk slot: {e}"))
+                            let allocation = allocation.map_err(|e| AppError::new(format!(
+                                "open ublk allocation: {}", e.as_str()
+                            )))?;
+                            let result = if let Some(publication) = &publish_disk {
+                                publication.slot.allocate(allocation, add_dev_input)
+                            } else if require_no_openers {
+                                allocate_delegated(allocation, add_dev_input)
+                            } else {
+                                allocate_local(allocation, add_dev_input)
+                            };
+                            result.map_err(|e| format!("allocate ublk slot: {e}"))
+                        }
                     };
                     if let Ok(add_outcome) = &current_add_dev_result {
                         add_dev_completed = true;
@@ -1951,7 +1971,8 @@ fn run_ublk_data_queue_io_loop_impl(
                         }
                     } else if let Err(error) = current_add_dev_result {
                         io_loop_failure_class = UblkDataQueueIoLoopFailureClass::AddDevFailed;
-                        start_dev_refusal_class = Some(error);
+                        start_dev_refusal_class = Some(error.clone());
+                        add_dev_error = Some(error);
                     }
                 } else if current_probe_result.is_ok() {
                     io_loop_failure_class =
@@ -2088,6 +2109,8 @@ fn run_ublk_data_queue_io_loop_impl(
         started_export_admission_artifact_path.is_some();
 
     let report = UblkDataQueueIoLoopReport {
+        fresh_allocation_refused,
+        add_dev_error,
         start_dev_uring_cmd_attempted,
         start_dev_uring_cmd_completed,
         ublk_device_pair_created,
@@ -2300,6 +2323,8 @@ mod tests {
     fn unstarted_report_does_not_claim_shutdown_or_hide_uncertainty() {
         // Verify that the report struct defaults work for non-shutdown scenarios
         let report = UblkDataQueueIoLoopReport {
+            fresh_allocation_refused: false,
+            add_dev_error: None,
             start_dev_uring_cmd_attempted: false,
             start_dev_uring_cmd_completed: false,
             ublk_device_pair_created: false,
@@ -2363,6 +2388,8 @@ mod tests {
     #[test]
     fn clean_close_result_requires_every_writable_shutdown_boundary() {
         let mut report = UblkDataQueueIoLoopReport {
+            fresh_allocation_refused: false,
+            add_dev_error: None,
             start_dev_uring_cmd_attempted: true,
             start_dev_uring_cmd_completed: true,
             ublk_device_pair_created: true,
@@ -2465,6 +2492,8 @@ mod tests {
     #[test]
     fn shutdown_report_handles_drain_timeout_state() {
         let report = UblkDataQueueIoLoopReport {
+            fresh_allocation_refused: false,
+            add_dev_error: None,
             start_dev_uring_cmd_attempted: true,
             start_dev_uring_cmd_completed: true,
             ublk_device_pair_created: true,

@@ -5242,6 +5242,8 @@ fn data_queue_open_boundary_invalid_runtime_input_and_still_cleans_up() {
 #[test]
 fn io_loop_report_holds_image_backed_io_validation() {
     let report = UblkDataQueueIoLoopReport {
+        fresh_allocation_refused: false,
+        add_dev_error: None,
         start_dev_uring_cmd_attempted: true,
         start_dev_uring_cmd_completed: true,
         ublk_device_pair_created: true,
@@ -5297,6 +5299,8 @@ fn io_loop_report_holds_image_backed_io_validation() {
 #[test]
 fn io_loop_report_image_validation_defaults_to_zero() {
     let report = UblkDataQueueIoLoopReport {
+        fresh_allocation_refused: false,
+        add_dev_error: None,
         start_dev_uring_cmd_attempted: false,
         start_dev_uring_cmd_completed: false,
         ublk_device_pair_created: false,
@@ -5345,6 +5349,8 @@ fn io_loop_report_image_validation_defaults_to_zero() {
 #[test]
 fn io_loop_report_print_includes_image_validation() {
     let report = UblkDataQueueIoLoopReport {
+        fresh_allocation_refused: false,
+        add_dev_error: None,
         start_dev_uring_cmd_attempted: true,
         start_dev_uring_cmd_completed: true,
         ublk_device_pair_created: true,
