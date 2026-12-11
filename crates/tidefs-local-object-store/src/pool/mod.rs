@@ -11383,14 +11383,21 @@ impl Pool {
     /// Pin the exact chunk positions named by a verified manifest, then append
     /// that manifest as the final row. Verify all pairs only off-owner;
     /// callers must fall back on refusal and recheck all live births at seal.
+    /// Keep exclusive admission when an online checkpoint is due so this
+    /// plan cannot prolong a chain of overlapping shared pins under pressure.
     pub fn prepare_member_reads_with_metadata(
         &self,
         keys: &[(ObjectKey, u64, u64)],
         metadata: &PlacementReceipt,
     ) -> Result<Option<PreparedMemberReads>> {
+        let pin = if self.raw_singleton_checkpoint_needed() {
+            MemberReadPin::Exclusive
+        } else {
+            MemberReadPin::Shared
+        };
         self.prepare_bound_member_reads(
             keys.iter().map(|&(key, generation, len)| (key, MemberReadBinding::Generation(generation), len)),
-            MemberReadPin::Exclusive,
+            pin,
             Some(metadata),
         )
     }

@@ -627,6 +627,20 @@ Proof.
   split; [apply drop_of_two|apply release_of_one_does_not_allow_reuse].
 Qed.
 
+(* Second-pass FUSE verification uses one slot unless an online checkpoint
+   is due. Only its admission changes, not what the pinned reads verify. *)
+Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=
+  if checkpoint_due then
+    match pins with Free => Some Exclusive | _ => None end
+  else acquire_detached pins.
+
+Theorem predecessor_pin_keeps_checkpoint_exclusive :
+  acquire_predecessor false One = Some Two /\
+  acquire_predecessor true One = None /\
+  acquire_predecessor true Free = Some Exclusive /\
+  acquire_detached Exclusive = None.
+Proof. repeat split; reflexivity. Qed.
+
 (* Proposed standalone admission, not the current runtime: the same gate
    covers a new detached read and a guarded read or continuation issuing
    more media I/O. A closed turn does not cancel already admitted I/O. *)
