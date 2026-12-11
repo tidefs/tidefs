@@ -9059,6 +9059,13 @@ owner barrier failed; all affected `fsync` calls refused. The
 [four-client gain](../validation/performance/hosted-singleton/HOSTED-OWNER-DRAIN.md)
 did not eliminate the single-client regression or close the OpenZFS gap.
 
+**Hosted body write without worker readback, private:** the owner kept
+live buffered bytes and independently verified the body after the
+barrier. A physical short write and a corrupt post-barrier read both
+refused acknowledgement at the appropriate boundary. The worker
+avoided 80 reads in each trace, but the [matched results](../validation/performance/hosted-singleton/HOSTED-WRITE-ONLY.md)
+still trail native at one client and OpenZFS at four.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open

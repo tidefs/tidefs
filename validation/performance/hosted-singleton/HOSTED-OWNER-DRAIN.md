@@ -74,8 +74,8 @@ Compared with the worker-synced mode, owner sync counts stayed at 80 and
 write arrivals and 12 queued file syncs in both hosted traces; this is not
 proof of independent same-mount worker execution.
 
-The next comparison should separate immutable-input handoff, the
-worker's pre-barrier byte comparison, and the owner's post-barrier
+The [write-only follow-up](HOSTED-WRITE-ONLY.md) removed the worker's
+pre-barrier byte comparison without removing the owner's post-barrier
 verification. The latter is necessary in this design: a worker's
 pre-barrier read does not prove what the owner subsequently sealed. Any
 change to when verification happens needs an exact successor and
