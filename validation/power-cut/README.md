@@ -709,6 +709,13 @@ cuts, verify the entire live volume and snapshot, including holes, and
 complete another synced write. These tests do not erase raw span selectors
 or remove physical power.
 
+A separate clean flush damages only the selected receipt body, leaving all
+three selectors intact. The original ublk descriptor must return `EIO` for
+the flush and later mutations without changing the damaged member. After
+killing the guest, two cold attaches must refuse without writing or creating
+a disk. A separate control copy with the injected bit restored must recover
+the exact live and snapshot bytes and accept another synced write.
+
 Run the same clean check on a two-member raw mirror with
 `--clean-mirror-receipt`. It erases a live selector on each member in
 separate runs and checks that every surviving choice on both members is
