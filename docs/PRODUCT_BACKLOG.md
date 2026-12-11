@@ -13893,6 +13893,11 @@ the control without the last check linked it. Both live devices served
 exact bytes, and both members reopened exactly in the checked run.
 The identity option alone does not verify active limits.
 
+**Taken — Pool cache delivery:** refuse a marked auxiliary quota directory
+when its exact Pool, volume, or quota IDs differ from the requested
+canonical ublk attachment. Check the locked directory before opening
+the member. No automatic enrollment or quota changes.
+
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
 declared ceilings. The [Linux ublk check](../validation/auxiliary-project-quota/#require-enforced-hard-block-limits)
