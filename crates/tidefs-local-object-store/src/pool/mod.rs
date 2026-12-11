@@ -9380,8 +9380,18 @@ impl Pool {
         &mut self,
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
-        mut parent: Option<BatchParent<'_>>,
+        parent: Option<BatchParent<'_>>,
     ) -> Result<PreparedDependencyBatch> {
+        Ok(self.prepare_prepublication_batch(class, entries, parent)?
+            .expect("ordinary batches do not defer"))
+    }
+
+    fn prepare_prepublication_batch(
+        &mut self,
+        class: IoClass,
+        entries: &[(ObjectKey, &[u8])],
+        mut parent: Option<BatchParent<'_>>,
+    ) -> Result<Option<PreparedDependencyBatch>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -9398,10 +9408,10 @@ impl Pool {
             });
         }
         if entries.is_empty() && parent.is_none() {
-            return Ok(PreparedDependencyBatch {
+            return Ok(Some(PreparedDependencyBatch {
                 placements: Vec::new(),
                 direct_member_frontier: None,
-            });
+            }));
         }
         if self.requires_receipt_authority_recovery() {
             self.ensure_receipt_generation_authority_converged()?;
@@ -9575,6 +9585,11 @@ impl Pool {
                 .len()
                 .checked_add(usize::from(publishing_root))
                 .ok_or(StoreError::NoSpace)?;
+            // The final count includes only absent leaves and parents, not
+            // objects proved to be exact retries. No optional marker write.
+            if protected_staging.is_some() && !self.replacement_generations_fit(count) {
+                return Ok(None);
+            }
             let mut credit =
                 self.batch_member_credit(class, &authority_indices, count, publishing_root)?;
             let protected_data = if let Some(plan) = checkpoint {
@@ -9631,23 +9646,22 @@ impl Pool {
                 self.check_write_admission(class, max_charged)?;
             }
             if let Some(protected) = protected_staging {
-                // The ordinary Data plan already charged the reserve, new
-                // receipts, generation marker, and each object's append.
-                let (capacity, free) = self.devices[0]
-                    .store()
-                    .pool_member_append_capacity()
-                    .ok_or(StoreError::NoSpace)?;
-                let available = data_append_credit(capacity, free);
+                let store = self.devices[0].store();
+                let (capacity, free) = store.pool_member_append_capacity().ok_or(StoreError::NoSpace)?;
                 let remaining = *credit.get(&0).ok_or(StoreError::NoSpace)?;
+                let spent = data_append_credit(capacity, free)
+                    .checked_sub(remaining).ok_or(StoreError::NoSpace)?;
+                // The exact placement plan charged framed payloads and
+                // receipts. The Store bound includes room for the tail and
+                // refuses any selector repair or span seal at the endpoint.
+                if !store.can_stage_replacement_in_raw_window(spent) {
+                    return Ok(None);
+                }
                 if remaining < protected {
                     return Err(StoreError::NoSpace);
                 }
-                let charged = available.checked_sub(remaining)
-                    .and_then(|spent| spent.checked_add(protected))
-                    .ok_or(StoreError::NoSpace)?;
-                self.check_write_admission(class, charged)?;
-            }
-            if shared.is_none() {
+                self.check_write_admission(class, spent.checked_add(protected).ok_or(StoreError::NoSpace)?)?;
+            } else if shared.is_none() {
                 self.reserve_placement_receipt_generations(count)?;
             }
             let first_birth = if let Some(shared) = shared.as_mut() {
@@ -9820,10 +9834,10 @@ impl Pool {
         if let Some(shared) = shared_root {
             self.select_shared_checkpoint(&authority_indices, shared)?;
         }
-        Ok(PreparedDependencyBatch {
+        Ok(Some(PreparedDependencyBatch {
             placements,
             direct_member_frontier,
-        })
+        }))
     }
 
     fn fail_staged_batch_readback(&mut self, authority_indices: &[usize]) {
@@ -10073,8 +10087,8 @@ impl Pool {
 
     /// Seal a bounded serial replacement batch without selecting a root or
     /// spending ordinary Data credit held by foreground writers. Returns the
-    /// exact receipt of each input in order, or `None` for a stale root or
-    /// pending deletion authority.
+    /// exact receipt of each input in order. `None` defers stale captures,
+    /// pending authority work, or batches that need a new receipt or append window.
     pub fn stage_canonical_replacement_dependencies(
         &mut self,
         expected: RawCanonicalSelection,
@@ -10133,17 +10147,21 @@ impl Pool {
     ) -> Result<Option<SealedReplacementDependencies>> {
         // The replacement checks a bounded batch of live records. Defer
         // rather than scan pending deletion authority for each staged row.
-        if !self.pending_deletions.is_empty() {
+        if !self.pending_deletions.is_empty()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+        {
             return Ok(None);
         }
         let Some(predecessor) = self.verify_replacement_selection(expected)? else {
             return Ok(None);
         };
-        let batch = self.put_prepublication_batch_and_dependent(
+        let Some(batch) = self.prepare_prepublication_batch(
             IoClass::Data,
             entries,
             Some(parent),
-        )?;
+        )? else {
+            return Ok(None);
+        };
         // Fresh entries were barriered and read back by the batch. For an
         // exact retry, seal the member without draining unrelated Pool work.
         if batch.direct_member_frontier.is_none() {
@@ -10975,8 +10993,15 @@ impl Pool {
     /// In-memory admission hint for the final replacement read. The Pool
     /// rechecks it under the owner; a hit is not live marker verification.
     pub fn has_reserved_replacement_generation(&self) -> bool {
+        self.replacement_generations_fit(1)
+    }
+
+    fn replacement_generations_fit(&self, count: usize) -> bool {
         let next = self.next_placement_receipt_generation;
-        next != 0 && next != u64::MAX && next <= self.reserved_placement_receipt_generation_through
+        next != 0 && u64::try_from(count).ok()
+            .and_then(|count| count.checked_sub(1))
+            .and_then(|offset| next.checked_add(offset))
+            .is_some_and(|last| last < u64::MAX && last <= self.reserved_placement_receipt_generation_through)
     }
 
     /// Try a single append and prepare barrier for ordinary immutable Data
@@ -34490,6 +34515,91 @@ mod tests {
         );
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replacement_staging_refuses_authority_renewal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "replacement-window", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_REPLACEMENT_WINDOW_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let selected = pool.raw_canonical_selection().expect("raw predecessor");
+        let existing = (ObjectKey::from_name(b"staged before the boundary"), b"prior".as_slice());
+        let first = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0)
+            .unwrap().expect("fresh staging fits current authority").placements;
+        let next = pool.next_placement_receipt_generation;
+        let ceiling = pool.reserved_placement_receipt_generation_through;
+        // Treat the previous reservations as burned without issuing thousands
+        // of unrelated appends. The durable marker itself is unchanged.
+        pool.next_placement_receipt_generation = ceiling;
+        let leaf = (ObjectKey::from_name(b"refused new leaf"), b"leaf".as_slice());
+        let parent = ObjectKey::from_name(b"refused new parent");
+        let frontier = pool.raw_member_next_records();
+        let writes = pool.stats().total_write_ops;
+        eprintln!("rebake-window: receipt refusal begin");
+        assert!(pool.stage_canonical_replacement_with_parent(selected, leaf, parent, 0,
+            |leaf| leaf.generation.to_le_bytes().to_vec()).unwrap().is_none());
+        eprintln!("rebake-window: receipt refusal end");
+        assert_eq!(pool.next_placement_receipt_generation, ceiling);
+        assert_eq!(pool.reserved_placement_receipt_generation_through, ceiling);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.stats().total_write_ops, writes);
+
+        pool.next_placement_receipt_generation = ceiling + 1;
+        let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0)
+            .unwrap().expect("exact retry needs no new receipt");
+        assert_eq!(retry.placements, first);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.next_placement_receipt_generation, ceiling + 1);
+        pool.next_placement_receipt_generation = next;
+
+        // Land just below the first serial span seal. This leaves plenty
+        // of ordinary append space, but the optional batch would seal it.
+        let padding = vec![0x6a; 15 * (256 << 10)];
+        for name in [b"first span padding 0", b"first span padding 1"] {
+            pool.devices[0].put_pool_internal(ObjectKey::from_name(name), &padding).unwrap();
+        }
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        let store = pool.raw_primary_store();
+        let payload = vec![0x67; 1 << 20];
+        let bound = store.payload_append_cost(payload.len() as u64) + pool.placement_receipt_record_bytes().unwrap();
+        assert!(store.can_stage_replacement_in_raw_window(0), "quiet before staging");
+        let (capacity, free) = store.pool_member_append_capacity().unwrap();
+        assert!(bound < data_append_credit(capacity, free));
+        assert!(!store.can_stage_replacement_in_raw_window(bound));
+        let key = ObjectKey::from_name(b"would cross the first span seal");
+        let frontier = pool.raw_member_next_records();
+        let writes = pool.stats().total_write_ops;
+        eprintln!("rebake-window: span refusal begin");
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(key, &payload)], 0)
+            .unwrap().is_none());
+        eprintln!("rebake-window: span refusal end");
+        assert_eq!(pool.next_placement_receipt_generation, next);
+        assert_eq!(pool.reserved_placement_receipt_generation_through, ceiling);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.stats().total_write_ops, writes);
+        for absent in [leaf.0, parent, key] {
+            assert!(pool.get_with_current_receipt(IoClass::Data, absent).unwrap().is_none());
+        }
+        assert!(!pool.mutation_requires_reopen());
+        drop(pool);
+        let reopened = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"predecessor");
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, existing.0).unwrap().unwrap().1, first[0]);
     }
 
     #[test]

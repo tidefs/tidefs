@@ -8339,6 +8339,17 @@ impl LocalObjectStore {
         self.can_batch_raw_checkpoint_prepare() && self.fits_raw_checkpoint_prefix(encoded_upper_bound)
     }
 
+    pub(crate) fn can_stage_replacement_in_raw_window(&self, encoded_upper_bound: u64) -> bool {
+        self.can_share_raw_checkpoint_prefix(encoded_upper_bound)
+            // A shorter physical encoding must also fit. Near the end of
+            // a member there may be no room for a seal at the upper bound,
+            // even though an earlier endpoint would trigger one.
+            && self.raw_span.is_some_and(|span| {
+                self.current_offset.checked_add(encoded_upper_bound)
+                    .is_some_and(|end| span.stays_in_append_span(end))
+            })
+    }
+
     /// An exact deletion appends only Pool-owned handoffs and name-binding
     /// retirements. Unlike a dependency barrier, it does not certify, commit,
     /// abort, or replay the open ordinary store transaction. Raw store WAL

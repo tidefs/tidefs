@@ -271,3 +271,19 @@ Proof.
 Qed.
 
 Print Assumptions signed_read_requires_both_grants.
+
+(* Staging counts only records left absent after exact reuse. The owner
+   checks every generation in the consecutive run and the proposed end of
+   the same append span before issuing any new records. *)
+Definition fresh_stage admitted_span next count through :=
+  admitted_span && (0 <? next) && (0 <? count) && (next + count - 1 <=? through).
+
+Theorem fresh_stage_stays_within_existing_authority span next count through :
+  fresh_stage span next count through = true ->
+  span = true /\ (forall index, index < count -> next + index <= through).
+Proof.
+  unfold fresh_stage. rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le.
+  intros [[[Span Pos] Count] Limit]. split; [exact Span | lia].
+Qed.
+
+Print Assumptions fresh_stage_stays_within_existing_authority.
