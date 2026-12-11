@@ -245,6 +245,116 @@ fn owned_stage_does_not_hold_tier_writable_after_identity_error() {
     exercise_stage_retry(Some("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT"), true)
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn owned_stage_can_change_width_at_the_same_root() {
+    let (f, vol) = Fixture::with_slots(192, Some(2));
+    let stage = f.tier.join(".tidefs-bank-stage-1");
+    let notice = f._dir.path().join("stage-width-eio");
+    let (mut srv, dev, fd) = f.attach_with(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
+                .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
+                .env("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT", "1")
+                .env("TIDEFS_TEST_PACK_STAGE", &stage)
+                .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice);
+        },
+    );
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    let recycle = |frames| f.job_with_frames("recycle-one", Some(token), frames);
+    let zero = f.tier.join("tidefs-bank-0.tpack");
+    let one = f.tier.join("tidefs-bank-1.tpack");
+    fd.write_all_at(&Page([0x11; 4096]).0, 0).unwrap();
+    recycle(None);
+    let captured = f.wait("complete")["generation"].as_u64().unwrap();
+    f.snap(&"09".repeat(16), token, captured);
+    let pinned = fs::read(&zero).unwrap();
+    fd.write_all_at(&Page([0x33; 4096]).0, 0).unwrap();
+    fd.sync_data().unwrap();
+    recycle(None);
+    let failed = f.wait("failed");
+    let cut = failed["generation"].as_u64().unwrap();
+    assert_eq!(cut, captured + 2);
+    assert!(notice.exists() && !one.exists());
+    let held = File::open(&stage).unwrap();
+    assert_eq!(held.metadata().unwrap().len(), 8192);
+    let before = fs::read(&f.member).unwrap();
+
+    // Changing width on this cut must not authorize unlink of a substitute.
+    let moved = f.tier.join("held-stage");
+    fs::rename(&stage, &moved).unwrap();
+    fs::write(&stage, b"foreign stage").unwrap();
+    recycle(Some(2));
+    assert_eq!(f.wait("failed")["generation"], cut);
+    assert_eq!(fs::read(&stage).unwrap(), b"foreign stage");
+    assert_eq!(fs::read(&f.member).unwrap(), before);
+    fs::remove_file(&stage).unwrap();
+    fs::rename(&moved, &stage).unwrap();
+
+    recycle(Some(2));
+    let end = Instant::now() + Duration::from_secs(8);
+    let published = loop {
+        let status = f.job("status", None);
+        match status["state"].as_str() {
+            Some("complete") => break status["generation"].as_u64().unwrap(),
+            Some("pending") if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            _ => panic!("a new width could not replace the owned stage at the same root: {status}"),
+        }
+    };
+    assert_eq!(published, cut + 1);
+    assert_eq!(held.metadata().unwrap().nlink(), 0);
+    assert!(!stage.exists());
+    let replacement = fs::read(&one).unwrap();
+    assert_eq!(replacement.len(), 12288);
+    assert!(tidefs_linux_fsverity::enforced(&File::open(&one).unwrap()).unwrap());
+    assert_eq!(fs::read(&zero).unwrap(), pinned);
+    let mut sources = before.chunks_exact(4096).enumerate()
+        .filter(|(_, b)| *b == &replacement[4096..8192]);
+    let source = sources.next().unwrap().0 * 4096;
+    assert!(sources.next().is_none());
+    let mut page = Page([0; 4096]);
+    for value in 1..=96 {
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            match fd.write_at(&Page([value; 4096]).0, 16384) {
+                Ok(4096) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) && Instant::now() < end => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                other => panic!("churn: {other:?}"),
+            }
+        }
+        fd.read_exact_at(&mut page.0, 0).unwrap();
+        assert_eq!(page.0, [0x33; 4096]);
+    }
+    assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
+    let tip = f.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(tip, published + 96);
+    let after = fs::read(&f.member).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_ne!(&after[source..source + 4096], &replacement[4096..8192]);
+    srv.0.kill().unwrap();
+    assert_eq!(srv.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    let mut expected = [0; 20480];
+    expected[..4096].fill(0x33);
+    expected[16384..].fill(96);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x11);
+    expected[16384..].fill(0);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    eprintln!("same-root width retry: source offset {source} reused on the original device; cold bytes exact at {tip}");
+}
+
 struct SeparateTier(PathBuf);
 
 impl SeparateTier {
