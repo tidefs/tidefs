@@ -242,6 +242,13 @@ Use `--extents extend-shared-chunk` with `serial` on the baseline and
 `overlap` on the candidate for two separated writes in the same new chunk.
 Reopen checks both writes, the zeros between them, and the leading hole.
 
+`overwrite-paired-short-eof` supplies two full middle chunks and patches
+the two ends of a 448 KiB file. With `--manifest-gate first`, compare
+`serial` on the baseline and `overlap` on the candidate. The `-full-edges`
+case instead supplies both ends in full and patches the middle chunks.
+The `-third` case needs three old chunks; `-at-cap` has a 512 KiB image.
+Both still wait. Reopen checks the exact file bytes, including the short tail.
+
 Run `ready-serial` on the instrumented baseline and `ready-overlap` on the
 instrumented candidate to pause two 384 KiB encodes at once. The baseline's
 second encoder holds the owner; on the candidate `pool status` still reports

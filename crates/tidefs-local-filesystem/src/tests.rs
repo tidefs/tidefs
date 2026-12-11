@@ -906,6 +906,27 @@ fn detached_three_chunk_overwrite_with_full_edge_refuses_stale_image() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn detached_four_chunk_overwrite_with_two_full_rows_refuses_stale_image() {
+    let g = content_chunk_size() as usize;
+    let size = 3 * g + g / 2;
+    let left = (g / 8, g / 8);
+    let right = (3 * g + g / 8, g / 8);
+    let measure = |eof: usize, extents: &[(usize, usize)]| partial_chunk_pair(
+        g as u32, eof as u64, eof as u64, extents.iter().map(|&(start, len)| (start as u64, len)),
+    );
+    let middle = [left, (g, 2 * g), right];
+    assert_eq!(measure(size, &middle), Some((0, 3, size as u64)));
+    assert_eq!(measure(4 * g, &middle), None);
+    assert_eq!(measure(size, &[left, (g + 1, 2 * g - 1), right]), None);
+    let edges = [(0, g), (g + g / 8, g / 8), (2 * g + g / 8, g / 8), (3 * g, g / 2)];
+    assert_eq!(measure(size, &edges), Some((1, 2, size as u64)));
+    for extents in [&middle[..], &edges[..]] {
+        check_detached_overwrite_is_rejected_after_an_overlapping_write(size, extents);
+    }
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn detached_short_tail_growth_with_two_old_chunks_refuses_stale_image() {
     let g = content_chunk_size() as usize;
     let eof = 2 * g + g / 2;

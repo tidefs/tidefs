@@ -38,11 +38,13 @@ CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
 FULL_SIDE_CROSSINGS = ("overwrite-crossing-full-left", "overwrite-crossing-full-right")
 FULL_TWO_CROSSINGS = ("overwrite-three-full-left", "overwrite-three-full-right")
 PAIRED_FULL_EDGES = ("overwrite-paired-full-first", "overwrite-paired-full-last")
+PAIRED_SHORT_EOF = ("overwrite-paired-short-eof", "overwrite-paired-short-eof-full-edges",
+                    "overwrite-paired-short-eof-third", "overwrite-paired-short-eof-at-cap")
 MIXED_CHUNK_OVERWRITES = ("overwrite-mixed-full-left", "overwrite-mixed-full-right")
 INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
                        "overwrite-same-chunk", "overwrite-separate-chunks", "overwrite-skipped-chunk",
                        "overwrite-three-partials", "overwrite-three-separated", "overwrite-full-middle",
-                       "overwrite-full-middle-sparse", "overwrite-four-on-two", *PAIRED_FULL_EDGES,
+                       "overwrite-full-middle-sparse", "overwrite-four-on-two", *PAIRED_FULL_EDGES, *PAIRED_SHORT_EOF,
                        "overwrite-crossing-with-patches", "overwrite-crossing-with-third",
                        *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, *FULL_TWO_CROSSINGS, *MIXED_CHUNK_OVERWRITES)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
@@ -124,6 +126,13 @@ def overwrite(shape):
                 (272 << 10, CHILD[272 << 10:288 << 10])]
     if shape == "overwrite-full-middle-sparse":
         return [(16 << 10, CHILD[16 << 10:32 << 10]), (256 << 10, LARGE_OVERWRITE[256 << 10:384 << 10]),
+                (400 << 10, LARGE_OVERWRITE[400 << 10:416 << 10])]
+    if shape in PAIRED_SHORT_EOF:
+        if shape.endswith("-full-edges"):
+            return [(0, CHILD[:128 << 10]), (144 << 10, CHILD[144 << 10:160 << 10]),
+                    (272 << 10, CHILD[272 << 10:288 << 10]), (384 << 10, LARGE_OVERWRITE[384 << 10:448 << 10])]
+        middle = (144 if shape.endswith("-third") else 128) << 10
+        return [(16 << 10, CHILD[16 << 10:32 << 10]), (middle, LARGE_OVERWRITE[middle:384 << 10]),
                 (400 << 10, LARGE_OVERWRITE[400 << 10:416 << 10])]
     if shape == "overwrite-paired-full-first":
         return [(0, CHILD[:128 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
@@ -519,6 +528,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     )
                 if shape in TAIL_OVERWRITES:
                     previous = previous[:TAIL_SIZE]
+                if shape in PAIRED_SHORT_EOF:
+                    previous = LARGE_PREVIOUS[:(512 if shape.endswith("-at-cap") else 448) << 10]
                 if shape in (*DISJOINT_OVERWRITES, *INTERIOR_HOLES, "overwrite-hole-zero", "overwrite-skipped-chunk",
                              "overwrite-four-on-two", "overwrite-mixed-full-left", "overwrite-three-separated",
                              "overwrite-full-middle-sparse", *PAIRED_FULL_EDGES):
