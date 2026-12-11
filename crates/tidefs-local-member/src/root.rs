@@ -206,14 +206,16 @@ impl RetainedRoots {
             Err(Error::AmbiguousRoots)
         }
     }
-    pub(super) fn held_chain(&self, held: RecoveredRoot) -> Result<(), Error> {
+    pub(super) fn held_chain(&self, reader: &MemberReader, held: RecoveredRoot) -> Result<(), Error> {
         self.held_tip(held)?;
         // Scan roots are ordered oldest first, ending in self.tip. Genesis has no prior.
-        if include!("held_priors.inc") {
-            Ok(())
-        } else {
-            Err(Error::AmbiguousRoots)
+        if !include!("held_priors.inc") {
+            return Err(Error::AmbiguousRoots);
         }
+        if let Some(redo) = &self.redo {
+            redo.confirm_backups(reader)?;
+        }
+        Ok(())
     }
     pub(super) fn check_takeover(&self, before: &Self, next: RecoveredRoot) -> Result<(), Error> {
         let prior = before.tip;

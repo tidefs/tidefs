@@ -208,6 +208,17 @@ pub(super) struct Scan {
     kept: Vec<Copy>,
 }
 impl Scan {
+    // The held scan deliberately authenticates only headers. Unlike a
+    // foreground edit, a flush must confirm the complete retained copies.
+    pub(super) fn confirm_backups(&self, reader: &MemberReader) -> Result<(), Error> {
+        let confirm = |copy: &Copy| {
+            payload(&reader.file, &copy.image, copy.offsets[1])?
+                .map(|_| ())
+                .ok_or(Error::ReadbackMismatch)
+        };
+        include!("held_redo_bodies.inc")
+    }
+
     pub(super) fn repair(&self, reader: &MemberReader) -> Result<usize, Error> {
         let mut n = 0;
         for copy in &self.kept {

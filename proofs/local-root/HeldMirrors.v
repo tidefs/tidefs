@@ -32,6 +32,22 @@ Proof. unfold chain;rewrite andb_true_iff,tip_exact,prior_exact;tauto. Qed.
 Theorem missing_prior held tip prior r : In r prior -> (p r=None \/ b r=None) -> chain held tip prior=false.
 Proof. intros I M;destruct (chain held tip prior) eqn:C;auto;apply chain_exact in C as (_&_&C);destruct (C r I) as (v&P&B&_);intuition congruence. Qed.
 End Scan.
+(* The elected redo scan supplies only the retained tip and predecessor.
+   A backup observation is true only after reading every bound sector and
+   checking its digest. Bytes from the arena cannot confirm that copy. *)
+Definition redo_bodies_with {A B C} (all:A->B->C) (check:A) (retained:B) :=
+ all check retained.
+Definition redo_bodies {R:Type} (exact:R->bool) :=
+ redo_bodies_with (@forallb R) exact.
+Theorem redo_bodies_exact {R:Type} (exact:R->bool) retained :
+ redo_bodies exact retained = true <-> forall r, In r retained -> exact r = true.
+Proof. apply forallb_forall. Qed.
+Theorem damaged_retained_redo_refuses {R:Type} (exact:R->bool) retained r :
+ In r retained -> exact r = false -> redo_bodies exact retained = false.
+Proof.
+ intros I F. destruct (redo_bodies exact retained) eqn:B; auto.
+ apply redo_bodies_exact with (r:=r) in B; congruence.
+Qed.
 (* The caller has exclusive custody and no in-flight or uncertain work.
    Only a plain local software volume may reuse its already stable writes. *)
 Definition needs_sync_with {A:Type} (any : A -> A -> A) volume_other clocked external :=
@@ -47,13 +63,17 @@ Definition prior_code := prior_with (fun f rs=>rs++".all(|r| "++f++"(r))") "self
 Definition tip_code := tip_with (fun a b=>a++" && "++b) "self.tip.root == held" "self.mirrored(&self.tip.root)".
 Definition sync_code := "if " ++ needs_sync_with (fun a b=>a++" || "++b)
  "!volume" "self.port.is_some()" "!plain_local" ++ " { self.reader().file.sync_all()?; }".
+Definition redo_bodies_code := redo_bodies_with
+ (fun check retained=>retained++".iter().try_for_each(|copy| "++check++"(copy))")
+ "confirm" "self.kept".
 Definition body := HeldBarrier.steps (D:=unit) (V:=string) (A:=string)
  (fun k=>"self.settle_held(volume)?; "++k tt)
- (fun _ k=>"let view = self.checked_pool_view(crate::root::RetainedRoots::held_chain)?; "++k "view")
+ (fun _ k=>"let view = self.checked_pool_view(|scan, held| scan.held_chain(self.reader(), held))?; "++k "view")
  (fun v next=>"validate(&"++v++")?; "++next) (fun v=>"Ok("++v++".stamp())").
 Definition barrier := "{ self.require_writer()?; let result = (|| { "++body++" })(); result.inspect_err(|_| self.fence()) }".
 Set Printing Width 2000.
 Redirect "held-needs-sync" Eval vm_compute in sync_code.
 Redirect "held-priors" Eval vm_compute in prior_code.
 Redirect "held-tip" Eval vm_compute in tip_code.
+Redirect "held-redo-bodies" Eval vm_compute in redo_bodies_code.
 Redirect "joined-barrier" Eval vm_compute in barrier.
