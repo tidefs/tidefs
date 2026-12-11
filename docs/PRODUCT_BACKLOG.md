@@ -27158,6 +27158,16 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
+**Taken — session six, smaller writes to the existing bounded raw receipt slots.**
+Check the earlier sector-write model against the installed mounted mirror.
+Use the retained member's admitted direct-I/O geometry for the witness and
+ordinary choice writes only. Keep the two barriers, all exact readbacks,
+and the layout and failure boundaries. No buffered retry after a submitted
+short or failed write. Keep wider and ineligible media on the existing path.
+This covers shared bounded Store publication, not volume map encoding or
+standalone allocation receipt reads. Require explicit proof of smaller
+backing writes, mixed cuts and matching durable-write timing before landing.
+
 **Landed — mounted named ublk uses the direct mirror inventories.**
 `185714529` lets eligible mounted flushes leave exact canonical predecessors
 for the existing retirement path. Both members still verify their prepared
