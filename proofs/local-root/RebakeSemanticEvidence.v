@@ -123,6 +123,20 @@ Example a_fresh_import_does_not_accept_the_old_completion :
     true true true true true = false.
 Proof. reflexivity. Qed.
 
+(* Cold recovery checks the bytes after selection. A stable identity does
+   not tell the handoff whether an inherited body will pass that check. *)
+Definition cold_admit selected inherited_body_valid := selected && inherited_body_valid.
+
+Example stable_inherited_slot_can_select_but_fail_cold_open :
+  let c := Capture 1 4 8 2 16 17 1 in
+  let e := Edge 1 7 9 in
+  let slot := Identity 1 1 12 13 in
+  let selected := admit c c [e] [Checked e slot] (fun _ => Some slot)
+    true true true true true in
+  selected = true /\ cold_admit selected false = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions stable_inherited_slot_can_select_but_fail_cold_open.
 Print Assumptions recheck_requires_exact_coverage.
 Print Assumptions admit_requires_current_capture_and_typed_root_read.
 
