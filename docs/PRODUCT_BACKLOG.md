@@ -13788,6 +13788,11 @@ path. Preserve snapshot and clone reads, exact digest checks, and corruption
 refusal. This does not claim FUSE close, Pool write publication, reclaim,
 canonical cluster attachment, or voter transport work.
 
+**Taken — Pool cache delivery, auxiliary hard quotas:** check strict Linux
+ublk pack ceilings before staging and linking a new pack. Verify that a
+persistent quota change stops new copies without disrupting member reads.
+This does not claim live quota provisioning or fencing of administrative changes.
+
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
 1,733 IOPS and 0.684 ms median p95, versus 8,537 IOPS and 0.137 ms on the
