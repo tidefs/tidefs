@@ -791,7 +791,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             }
         }
     }
-    if (count == sizeof(selector_bytes) && (offset == 282624 || offset == 286720) &&
+    if ((count == sizeof(selector_bytes) || count == 512 || count == 1024 || count == 2048) &&
+        (offset == 282624 || offset == 286720) &&
         access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
@@ -814,14 +815,23 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                 mark(root_readback.extra ? "ublk-prepared-root-reread" : "ublk-prepared-root-read-once",
                      root_readback.root, root_readback.prefixes + root_readback.extra);
             }
+            int readback_fd = fd;
             if (access("/require-mirror-batch", F_OK) == 0 && selector_fd < 0) {
                 pthread_mutex_lock(&mirror_lock);
                 struct mirror_prepare left = mirror_prepare[0], right = mirror_prepare[1];
                 pthread_mutex_unlock(&mirror_lock);
-                if (left.fd != fd || left.device != opened.st_rdev || left.birth != le64toh(birth) ||
+                if (left.fd < 0 || left.device != opened.st_rdev || left.birth != le64toh(birth) ||
                     !left.sync_tid || !right.sync_tid || !left.generation ||
                     left.generation != right.generation)
                     _exit(74);
+                if (count != sizeof(selector_bytes)) {
+                    int flags = fcntl(fd, F_GETFL);
+                    if (flags < 0 || !(flags & O_DIRECT)) _exit(74);
+                    readback_fd = left.fd;
+                    mark("mixed-mirror-direct-choice-bytes", offset, count);
+                } else if (left.fd != fd) {
+                    _exit(74);
+                }
                 mark("mixed-mirror-both-pairs-synced", offset, left.generation);
                 mark(left.sync_tid == right.sync_tid ? "mixed-mirror-one-prepare-thread" :
                      "mixed-mirror-two-prepare-threads", left.sync_tid, (uint64_t)right.sync_tid);
@@ -831,7 +841,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                 for (;;) pause();
             }
             memcpy(selector_bytes, buf, sizeof(selector_bytes));
-            selector_fd = fd;
+            if (selector_fd < 0) selector_fd = readback_fd;
             selector_offset = offset;
         }
     }
