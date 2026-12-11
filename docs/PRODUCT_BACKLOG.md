@@ -12727,6 +12727,12 @@ publication and independent cold admission before considering a change.
 | Diagnostic module SHA-256 | `2c255a2910ab728f89c4a96eb2036ba3db8ef58358413db2948eb6f849ce2e5e` |
 | Runner, patch, 30 consoles, and evidence manifest SHA-256 | `c9a6119e8230b13ef9459cee169bcaff8dc32e679b71c13800a239f59b909140` |
 
+**Taken — release integration (b851), cross-edit native VFS digest memo.**
+Compare mount-private memo reuse against per-edit reuse with no increase
+in scratch size. Require a new read and full comparison for every hit,
+keep all inspections/barriers, and verify post-publication corruption
+still fences writes. This does not cover ordinary FUSE or native block.
+
 ### M3/M7: do not coalesce the five native VFS staging writes
 
 The candidate on `tidefs/tidefs@62776b78d` built the same five frames
