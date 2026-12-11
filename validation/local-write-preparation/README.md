@@ -100,8 +100,10 @@ gate as the guarded control.
 With the same member read gate, `--extents overwrite-interior-chunk` patches
 64 KiB in the middle of a committed 128 KiB chunk. Compare `serial` on the
 baseline and `overlap` on the candidate. `overwrite-interior-crossing`
-does the same for two materialized chunks. Use `serial --extents
-overwrite-interior-wide` for the guarded three-chunk rewrite with two partial ends.
+does the same for two materialized chunks. `overwrite-interior-wide` fully
+supplies the middle chunk and patches two old ends. Compare `serial` on
+the baseline and `overlap` on the candidate, with `--manifest-gate first`
+or `--manifest-gate chunk-receipt` to hold the left predecessor receipt.
 With `--manifest-gate first`, `overwrite-three-full-left` and
 `overwrite-three-full-right` each fully supply two chunks and leave one
 partial. Use `serial` on the baseline and `overlap` on the candidate.

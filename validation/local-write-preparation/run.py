@@ -786,7 +786,8 @@ if __name__ == "__main__":
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
             if args.manifest_gate == "chunk-receipt" and args.extents not in (
-                "overwrite-interior-crossing", *CHUNK_EDGES, *FULL_SIDE_CROSSINGS, "overwrite-mixed-full-right",
+                "overwrite-interior-crossing", "overwrite-interior-wide", *CHUNK_EDGES,
+                *FULL_SIDE_CROSSINGS, "overwrite-mixed-full-right",
             ):
                 parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
