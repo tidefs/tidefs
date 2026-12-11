@@ -104,6 +104,16 @@ do not add inode weight in strict mode. The same Pool must still charge
 negative replies in writeback mode. The runner also checks exact file
 contents after renaming over a missing name and after reopening the Pool.
 
+Add `--rollback-observations bounded` to check the separate per-mount limit
+of 4,096 name and inode observations used for kernel invalidation on live
+rollback. The runner sends 4,200 distinct missing-name lookups in strict
+mode. Live rollback must refuse twice without changing the files. A write
+must still sync, and offline rollback after export must restore the exact
+snapshot. `--rollback-observations below-limit` verifies that the same build
+can still roll back live with a complete history. Use `control` only with a
+build before the limit was introduced. These modes do not measure cached
+payload capacity, host RSS, or performance.
+
 Add `--expired-names` to check that a fresh lookup returns the charge
 for expired positive names without looking up those names again. The
 test keeps the original lookup references open, checks a neighboring

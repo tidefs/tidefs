@@ -11954,10 +11954,19 @@ capacity shortfall above. The refusal now reports the available bytes from the
 Pool admission check, after subtracting the child grant. Previously the
 filesystem replaced that figure with a fresh query that included the grant.
 
-**Taken — Pool cache delivery:** bound FUSE rollback observation history
-without losing kernel invalidation coverage. If a mount cannot record every
-name and inode, test that live rollback refuses without publishing and that
-ordinary I/O and offline rollback still work. No cache TTL or format change.
+**Verified — FUSE bounds the observation history used for live rollback.**
+Each mount tracks at most 4,096 names and inodes combined. A duplicate
+uses no extra slot. If a new observation cannot fit, that mount refuses
+live rollback rather than evicting an identity it may need to notify.
+This changes neither reply TTLs nor the disk format.
+
+On Linux `7.0.0-44-generic`, 4,200 distinct missing-name lookups made the
+candidate refuse two live rollback requests. It kept the post-snapshot
+file readable and writable, and offline rollback after export restored
+the exact snapshot on reopen. The earlier unbounded build rolled back
+live under the same load, and the candidate rolled back live with eight
+misses. This bounds notification history, not process RSS or cross-node
+cache consumption.
 
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
