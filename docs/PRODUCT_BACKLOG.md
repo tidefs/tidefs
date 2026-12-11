@@ -25466,12 +25466,25 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, prevent auxiliary pack publication on failed canonical ublk startup.**
-After host preflight, hold and fail actual device startup on Linux. A
-refused canonical attachment must leave no auxiliary pack allocation or
-mirror work behind. Keep owner checks, the accepted attach path and local
-pack retirement unchanged. This is separate from ordinary named Pool
-flushes and native admission.
+**Refused canonical ublk startup leaves the auxiliary tier untouched.**
+`63392c568` prepares the worker before startup but releases it only when
+Linux confirms the disk is serving. A late queue refusal stops the dormant
+worker without staging a pack or starting a mirror. The checked
+[`PackStartup` model](../proofs/live-packs/PackStartup.v) assumes the kernel
+start result and worker handoff; the carrier test checks actual allocation.
+
+On Linux `7.0.0-44-generic`, the control linked a 12 KiB pack before
+starting and left the 16 KiB ext4 project full after queue refusal. The
+fixed build kept the charge at 4 KiB throughout. A subsequent attach
+installed a pack, replaced it at the same quota on the same direct
+descriptor, and reopened with exact live bytes. The local quota race,
+unchanged-pack reuse, signed S3 stale PUT and GET, and four owner-kill
+slot-reuse cases passed. These checks do not qualify power-loss behavior
+or OpenZFS parity.
+
+The tested release `b64960ca266f` has the same non-backlog sources as
+`dc47d39eec12`. CLI SHA-256:
+`b24d9fbd9fad008d965e61e42c6078dc306ef8916a14f331a3acbd070d43041a`.
 
 **Taken — session six, replayable ublk retained read windows.** Reduce
 member reads and per-frame work in the existing `Retained::verify_frames`
