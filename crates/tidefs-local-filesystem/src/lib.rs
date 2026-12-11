@@ -8175,6 +8175,7 @@ impl PoolDatasetOwner {
         &self,
         inode_id: InodeId,
         old_layout: &ContentLayout,
+        implicit_empty: bool,
         new_record: &InodeRecord,
         content_write: &ContentWriteOutcome,
     ) -> Result<(RewriteTrimPlan, Option<BTreeMap<ObjectKey, u64>>)> {
@@ -8186,13 +8187,16 @@ impl PoolDatasetOwner {
         };
         validate_content_layout(inode_id, new_record, new_layout)?;
         let keyspace = self.object_keyspace();
+        let trimmable = if implicit_empty {
+            Vec::new()
+        } else {
+            obsolete_extent_keys_after_receipted_full_replace(inode_id, old_layout, new_layout)
+                .into_iter()
+                .map(|key| keyspace.scope(key))
+                .collect()
+        };
         let plan = RewriteTrimPlan {
-            trimmable: obsolete_extent_keys_after_receipted_full_replace(
-                inode_id, old_layout, new_layout,
-            )
-            .into_iter()
-            .map(|key| keyspace.scope(key))
-            .collect(),
+            trimmable,
             ..RewriteTrimPlan::default()
         };
         let allocation_entries = content_allocation_entries_for_layout(inode_id, new_layout)?
@@ -11318,6 +11322,7 @@ impl PoolDatasetOwner {
             self.rewrite_side_state_after_content_write(
                 inode_id,
                 old_layout,
+                predecessor.is_implicit_empty(),
                 &record,
                 &content_write,
             )
@@ -11697,8 +11702,9 @@ impl PoolDatasetOwner {
         let mut files = Vec::with_capacity(selected);
         for &inode_id in &inodes[..selected] {
             let base = &self.filesystem.buffered_write_base_records[&inode_id];
-            let old = self.read_committed_content_layout(inode_id, base)?;
-            if !matches!(&old, ContentLayout::Chunked(manifest)
+            Self::ensure_file_like_content(inode_id, base)?;
+            let old = self.mounted_content_reader().read_patch_predecessor(inode_id, base)?;
+            if !matches!(old.layout(), ContentLayout::Chunked(manifest)
                 if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size())
             {
                 // Preserve the ordinary behavior for legacy or unexpected
@@ -11733,7 +11739,8 @@ impl PoolDatasetOwner {
             .map(|((file, old), outcome)| {
                 self.rewrite_side_state_after_content_write(
                     file.record.inode_id,
-                    old,
+                    old.layout(),
+                    old.is_implicit_empty(),
                     &file.record,
                     outcome,
                 )
@@ -15959,7 +15966,7 @@ impl PoolDatasetOwner {
         // old object until the replacement receipt is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let (rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, &old_layout, &record, &content_write)
+            .rewrite_side_state_after_content_write(inode_id, &old_layout, false, &record, &content_write)
         {
             Ok(side_state) => side_state,
             Err(err) => {
@@ -16084,7 +16091,7 @@ impl PoolDatasetOwner {
         // plan is rollback-owned until the new inode selection is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, &old_layout, &record, &content_write)
+            .rewrite_side_state_after_content_write(inode_id, &old_layout, false, &record, &content_write)
         {
             Ok(side_state) => side_state,
             Err(err) => {
@@ -19703,6 +19710,12 @@ mod mutation_reopen_fence_tests {
             fs.write_file(path, 0, bytes).unwrap();
         }
         let ids = [first.inode_id, second.inode_id];
+        let keyspace = fs.object_keyspace();
+        let implicit_keys = [&first, &second].map(|record| {
+            let key = keyspace.content(record.inode_id, record.data_version);
+            assert!(fs.store.pool().raw_retirement_slots_empty(key));
+            ReclaimObjectKey(*key.as_bytes())
+        });
         let claim_sizes = ids.map(|id| fs.buffered_space[&id].claim.reserved_bytes());
         assert!(claim_sizes.iter().all(|&bytes| bytes > 0));
         let root_before = fs.selected_committed_root_summary().unwrap();
@@ -19724,6 +19737,10 @@ mod mutation_reopen_fence_tests {
             && !fs.buffered_write_base_records.contains_key(id)));
         assert_eq!(fs.selected_committed_root_summary().unwrap(), root_before);
         assert!(ids.iter().all(|id| !fs.buffered_space.contains_key(id)));
+        {
+            let queue = fs.reclaim_queue.lock().unwrap();
+            assert!(implicit_keys.iter().all(|key| queue.get(key).is_none()));
+        }
         fs.fsync_directory("/").unwrap();
         fs.close_mounted().unwrap();
         drop(fs);

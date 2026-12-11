@@ -46,3 +46,37 @@ Proof.
   apply key_exact in E. now subst.
 Qed.
 End Rewrite.
+
+(* The strict observation and raw-slot admission share the mounted owner.
+   Error includes an unreadable or unverifiable receipt. Present includes
+   a stored zero-length layout. [no_raw_debt] requires no selected slots,
+   no pending deletion, and the admitted single-member retirement path. *)
+Inductive predecessor_observation := Absent | Present | Refused.
+
+Definition implicit_empty_predecessor observed empty no_raw_debt : bool :=
+  match observed with
+  | Absent => andb empty no_raw_debt
+  | Present | Refused => false
+  end.
+
+Definition receipted_replacement_retires observed empty no_raw_debt receipted :=
+  match observed with
+  | Refused => false
+  | Absent | Present => andb receipted
+      (negb (implicit_empty_predecessor observed empty no_raw_debt))
+  end.
+
+Theorem implicit_exemption_requires_exact_absence observed empty no_raw_debt :
+  implicit_empty_predecessor observed empty no_raw_debt = true ->
+  observed = Absent /\ empty = true /\ no_raw_debt = true.
+Proof. destruct observed, empty, no_raw_debt; cbn; intros H; try discriminate H; repeat split; reflexivity. Qed.
+
+Theorem exemption_preserves_all_other_retirement observed empty no_raw_debt receipted :
+  implicit_empty_predecessor observed empty no_raw_debt = false ->
+  receipted_replacement_retires observed empty no_raw_debt receipted =
+  match observed with Refused => false | _ => receipted end.
+Proof. destruct observed, empty, no_raw_debt, receipted; cbn; intros H; try discriminate H; reflexivity. Qed.
+
+Theorem stored_empty_predecessor_still_retires no_raw_debt :
+  receipted_replacement_retires Present true no_raw_debt true = true.
+Proof. reflexivity. Qed.
