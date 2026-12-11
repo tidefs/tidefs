@@ -27247,15 +27247,38 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
-**Taken — session six, smaller writes to the existing bounded raw receipt slots.**
-Check the earlier sector-write model against the installed mounted mirror.
-Use the retained member's admitted direct-I/O geometry for the witness and
-ordinary choice writes only. Keep the two barriers, all exact readbacks,
-and the layout and failure boundaries. No buffered retry after a submitted
-short or failed write. Keep wider and ineligible media on the existing path.
-This covers shared bounded Store publication, not volume map encoding or
-standalone allocation receipt reads. Require explicit proof of smaller
-backing writes, mixed cuts and matching durable-write timing before landing.
+**Not shipped — direct sector writes to the existing bounded mirror receipt slots.**
+The installed `0c1aba3dd` trial used aligned 512-byte writes for the witness
+and both selectors on the ordinary mounted path. It retained the two
+barriers, exact readbacks, and separate slots. Both mixed update orders
+passed the prepare and first-member selection cuts and clean export. The
+volume-first arm reached the direct path and recovered through the witness
+after both normal selectors were erased on the selecting member. Sustained
+mixed reuse acknowledged 12,288 block syncs and 1,536 file syncs and recovered
+exact bytes after the VM cut. The model checks slot isolation and complete
+writes, not device persistence. No physical power-loss qualification.
+
+The matched Linux/KVM workload below ran unchanged against parent
+`14de691b7`, the trial, and OpenZFS 2.4.1-1. All nine arms reopened the
+whole 64 MiB image exactly, including the TideFS FUSE guard. The trial
+cut written sectors from 8,600 to 5,240 per member and kept 320 flushes,
+but lost both throughput and p95 in every round. OpenZFS wrote 3,400–3,424
+sectors and issued 162 flushes per member. Keep the existing buffered
+writes; this substitution is not a route to parity. These runs do not
+attribute the added latency to a specific kernel or device wait.
+
+| Installed arm | Writes/s / p95 ms in round order | Medians |
+| --- | --- | --- |
+| Parent | 176.534 / 6.414; 153.677 / 7.342; 167.584 / 6.633 | 167.584 / 6.633 |
+| Trial | 116.920 / 9.773; 103.871 / 10.693; 104.280 / 10.498 | 104.280 / 10.498 |
+| OpenZFS | 328.555 / 3.423; 317.981 / 3.758; 364.787 / 3.241 | 328.555 / 3.423 |
+
+Patch custody: `session6/bounded-raw-choice-io` at `0c1aba3dd`.
+Trial CLI SHA-256 `16d0a99f3aff630ef78d38425da73856d57f857c3bfd3c530453ad264c4ef38e`.
+Paired log SHA-256 `45cb98ff177516a37c6ac421a734487e9229f43cf31e810869af2f50368c9118`;
+prepare `bc206bbbf2d96b7d2f23c8717cf9395275b8cd0f32da8b16c433e7e4e61fdf10`;
+selection `39d7625495c1b73e021cff41a0d9eae4a99c666f3b7391b7bc4e52604afe94c0`;
+sustained `0959d4767da4747ccbfad1be763db37add16e526f1a259be2b1d2e979c5eb7d7`.
 
 **Landed — mounted named ublk uses the direct mirror inventories.**
 `185714529` lets eligible mounted flushes leave exact canonical predecessors
