@@ -6570,9 +6570,13 @@ See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-DETACHE
 This covers one selected singleton chunk per request, not ordinary append
 payloads or a general read allocator.
 
-**Taken — snajpagent, mixed mounted foreground lane saturation:** hold
-one provider lane at its only worker and qualify the opposite lane on
-the same and a different disposable FUSE Pool. No runtime or format change.
+**Mounted foreground lane isolation, private:** with one provider worker
+per lane, holding either lane left the other serving ordinary requests
+on both the held and peer mounts. A peer request on the held lane waited
+until release. Cold reopen returned every file byte-for-byte. See the
+[paired Linux holds](../validation/performance/hosted-singleton/MOUNTED-OPPOSITE-LANES.md).
+The test uses the private detached slots, not ordinary append or a
+sustained allocator. No runtime or format change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
