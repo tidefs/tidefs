@@ -1,72 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{io_error, raw_span, BlockStoreIdentity, RawPositionedIo, Result, StoreError};
+use super::{io_error, BlockStoreIdentity, RawPositionedIo, Result, StoreError};
+use super::raw_receipt_wire::{select, Choice, ChoiceError, LEN, OFFSETS, WITNESS};
+pub(super) use super::raw_receipt_wire::ReceiptBirth;
 use std::{fs::File, os::unix::fs::FileExt, path::Path};
 
 pub(super) const CHECKPOINT_RECEIPT_SELECTION_CHANGED: &str =
     "raw checkpoint canonical receipt selectors changed";
-
-const SLOTS: [u64; 2] = [raw_span::SLOTS_END, raw_span::SLOTS_END + raw_span::ALIGN];
-const WITNESS: usize = 2;
-const WITNESS_OFFSET: u64 = SLOTS[1] + raw_span::ALIGN;
-const OFFSETS: [u64; 3] = [SLOTS[0], SLOTS[1], WITNESS_OFFSET];
-pub(super) const DATA_START: u64 = WITNESS_OFFSET + raw_span::ALIGN;
-const LEN: usize = 80;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct ReceiptBirth {
-    pub sequence: u64,
-    pub digest: [u8; 32],
-}
-
-impl ReceiptBirth {
-    pub fn from_record(sequence: u64, parent: u64, roster_prepared: bool, payload: &[u8]) -> Self {
-        let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:selected-receipt");
-        hash.update(&sequence.to_le_bytes());
-        hash.update(&parent.to_le_bytes());
-        hash.update(&[u8::from(roster_prepared)]);
-        hash.update(payload);
-        Self { sequence, digest: *hash.finalize().as_bytes() }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Choice {
-    generation: u64,
-    receipt: Option<ReceiptBirth>,
-}
-
-impl Choice {
-    const EMPTY: Self = Self { generation: 0, receipt: None };
-
-    fn encode(self, id: BlockStoreIdentity) -> [u8; LEN] {
-        let mut bytes = [0; LEN];
-        bytes[..8].copy_from_slice(&self.generation.to_le_bytes());
-        if let Some(birth) = self.receipt {
-            bytes[8..16].copy_from_slice(&birth.sequence.to_le_bytes());
-            bytes[16..48].copy_from_slice(&birth.digest);
-        }
-        let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:canonical-receipt-choice");
-        hash.update(&id.pool_guid);
-        hash.update(&id.device_guid);
-        hash.update(&bytes[..48]);
-        bytes[48..].copy_from_slice(hash.finalize().as_bytes());
-        bytes
-    }
-
-    fn decode(bytes: [u8; LEN], id: BlockStoreIdentity) -> Option<Self> {
-        let generation = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-        let sequence = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        let choice = Self {
-            generation,
-            receipt: (sequence != 0).then(|| ReceiptBirth {
-                sequence,
-                digest: bytes[16..48].try_into().unwrap(),
-            }),
-        };
-        (choice.encode(id) == bytes && (generation != 0 || choice.receipt.is_none()))
-            .then_some(choice)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Selection {
@@ -155,23 +94,16 @@ impl Selection {
                 }
             }
         });
-        let [a, b, witness] = copies;
-        let choice = match (a, b) {
-            (None, None) => witness.ok_or_else(|| match read_error {
+        let choice = select(copies).map_err(|error| match error {
+            ChoiceError::Missing => match read_error {
                 Some(source) => io_error("read raw receipt selector", path, source),
                 None => invalid("no authenticated raw receipt selector"),
-            })?,
-            (Some(choice), None) | (None, Some(choice)) => choice,
-            (Some(a), Some(b)) if a == b => a,
-            (Some(a), Some(b)) if a.generation.checked_add(1) == Some(b.generation) => b,
-            (Some(a), Some(b)) if b.generation.checked_add(1) == Some(a.generation) => a,
-            (Some(_), Some(_)) => return Err(invalid("raw receipt selector copies disagree")),
-        };
-        if witness.is_some_and(|w| w.generation.abs_diff(choice.generation) > 1
-            || (w.generation == choice.generation && w != choice))
-        {
-            return Err(invalid("raw receipt witness disagrees with the selected birth"));
-        }
+            },
+            ChoiceError::NormalConflict => invalid("raw receipt selector copies disagree"),
+            ChoiceError::WitnessConflict => {
+                invalid("raw receipt witness disagrees with the selected birth")
+            }
+        })?;
         let repair_mask = copies.iter().enumerate().fold(0, |mask, (slot, copy)| {
             if *copy == Some(choice) { mask } else { mask | (1 << slot) }
         });
@@ -380,7 +312,7 @@ mod tests {
         let activation = PreparedActivation::write_witness(current, file, path, Some(new)).unwrap();
         Selection::sync_choices(file, path).unwrap();
         current.activate_prepared(file, path, Some(new), activation).unwrap();
-        for slot in 0..SLOTS.len() {
+        for slot in 0..WITNESS {
             Selection::overwrite_slot(file, slot, &[0; LEN]);
         }
         let mut recovered = reopen();
@@ -407,7 +339,7 @@ mod tests {
         let first = (next.generation & 1) as usize;
         Selection::write_copy(file, path, first, &next.encode(id)).unwrap();
         Selection::write_copy(file, path, first ^ 1, &next.encode(id)).unwrap();
-        file.write_all_at(&[0; LEN], SLOTS[first]).unwrap();
+        file.write_all_at(&[0; LEN], OFFSETS[first]).unwrap();
         file.sync_data().unwrap();
 
         assert!(Selection::verify_written_copy(file, path, first, &next.encode(id))
@@ -428,7 +360,7 @@ mod tests {
         assert_eq!(restore().receipt(), None);
         assert!(Selection::recover(file, path, BlockStoreIdentity { device_guid: [0x35; 16], ..id }).is_err());
         restore().activate(file, path, Some(old)).unwrap();
-        let erase = |slot: usize| file.write_all_at(&[0; LEN], SLOTS[slot]).unwrap();
+        let erase = |slot: usize| file.write_all_at(&[0; LEN], OFFSETS[slot]).unwrap();
 
         // The next generation writes slot 0 first; a failed write preserves 1.
         erase(0);

@@ -171,3 +171,72 @@ Print Assumptions torn_activation_with_exact_peer_parent_recovers.
 Print Assumptions old_witness_cannot_be_reused_after_ack.
 Print Assumptions interrupted_repair_from_exact_witness.
 Print Assumptions ack_needs_the_new_witness_and_both_selectors.
+
+(* Generalize beyond adjacent, nonconflicting authenticated choices. The
+   concrete codec authenticates the complete member identity and bytes, and
+   uses checked addition (never modulo wrap) to establish adjacency. *)
+From Stdlib Require Import Arith.PeanoNat.
+
+Record exact_choice := ExactChoice {
+  generation : nat;
+  birth : nat
+}.
+
+Definition same_choice (a b : exact_choice) :=
+  Nat.eqb (generation a) (generation b) && Nat.eqb (birth a) (birth b).
+
+Definition select_normals (a b w : option exact_choice) :=
+  match a, b with
+  | None, None => w
+  | Some x, None | None, Some x => Some x
+  | Some x, Some y =>
+      if same_choice x y then Some x
+      else if Nat.eqb (S (generation x)) (generation y) then Some y
+      else if Nat.eqb (S (generation y)) (generation x) then Some x
+      else None
+  end.
+
+Definition compatible (x w : exact_choice) :=
+  same_choice x w || Nat.eqb (S (generation x)) (generation w) ||
+    Nat.eqb (S (generation w)) (generation x).
+
+Definition select_exact a b w :=
+  match select_normals a b w, w with
+  | Some x, Some y => if compatible x y then Some x else None
+  | x, None => x
+  | None, _ => None
+  end.
+
+Theorem witness_cannot_select_over_an_intact_normal x w :
+  select_exact (Some x) None w = Some x \/ select_exact (Some x) None w = None.
+Proof.
+  destruct w as [w|].
+  - change ((if compatible x w then Some x else None) = Some x \/
+      (if compatible x w then Some x else None) = None).
+    destruct (compatible x w); auto.
+  - now left.
+Qed.
+
+Theorem conflicting_same_generation_refuses new_gen old_birth new_birth w :
+  old_birth <> new_birth ->
+  select_exact (Some (ExactChoice new_gen old_birth))
+    (Some (ExactChoice new_gen new_birth)) w = None.
+Proof.
+  intro H. unfold select_exact, select_normals, same_choice.
+  cbn [generation birth]. rewrite Nat.eqb_refl. apply Nat.eqb_neq in H. rewrite H.
+  cbn [andb].
+  assert (Nat.eqb (S new_gen) new_gen = false) as E.
+  { apply Nat.eqb_neq. apply Nat.neq_succ_diag_l. }
+  rewrite E. now destruct w.
+Qed.
+
+Theorem witness_can_recover_when_both_normals_missing w :
+  select_exact None None (Some w) = Some w.
+Proof.
+  unfold select_exact, select_normals, compatible, same_choice.
+  now rewrite !Nat.eqb_refl.
+Qed.
+
+Print Assumptions witness_cannot_select_over_an_intact_normal.
+Print Assumptions conflicting_same_generation_refuses.
+Print Assumptions witness_can_recover_when_both_normals_missing.

@@ -231,16 +231,7 @@ pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
 type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
-/// Immutable identity of one byte-addressable member of a labelled Pool.
-///
-/// Mutable topology, capacity, and layout stay in Pool label authority.  A
-/// device can be grown, reordered, exported, or admitted to a later topology
-/// without changing the incarnation of the object log stored on it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct BlockStoreIdentity {
-    pub pool_guid: [u8; 16],
-    pub device_guid: [u8; 16],
-}
+pub(crate) use raw_receipt_wire::BlockStoreIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BlockStoreBootstrapInspection {
@@ -270,12 +261,12 @@ pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
 /// [8192, 8192 + 256 KiB) = [8192, 270336).  Object records start
 /// after this, avoiding interference between commit history and
 /// object-store record scanning.
-const BLOCK_DEVICE_DATA_REGION_OFFSET: u64 = 270_336;
+const BLOCK_DEVICE_DATA_REGION_OFFSET: u64 = raw_receipt_wire::FORMAT_OFFSET;
 
 /// Magic bytes for the identity-bound block-device data-region format header.
 const BLOCK_DATA_MAGIC: [u8; 8] = *b"TFSBLK2\0";
 /// Size of the block-device format header.
-const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = 80;
+const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = raw_receipt_wire::FORMAT_HEADER_LEN;
 /// Block-device format version.
 const BLOCK_DATA_FORMAT_VERSION: u32 = 2;
 const BLOCK_DATA_FORMAT_CHECKSUM_OFFSET: usize = 48;
@@ -289,6 +280,8 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
 mod raw_framing_window;
 mod raw_inventory;
 mod raw_receipt_selection;
+use blake3;
+mod raw_receipt_wire;
 mod raw_span;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
