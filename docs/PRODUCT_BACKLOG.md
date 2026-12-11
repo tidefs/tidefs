@@ -25280,12 +25280,30 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, time the existing replayable ublk ext4 path.**
-On disposable matched members run pinned `generic/263` and `generic/647`
-on ext4 over canonical replayable ublk and over OpenZFS zvol. Require
-both rows to pass as written before comparing elapsed times. This does not
-change default admission, compete with ordinary named ublk flush work,
-or replace the separate replayable guest cuts.
+**Replayable ublk does not close the timed ext4 gate.**
+On installed `c2e6327fd2dd` (Linux `7.0.0-44-generic`), ext4 ran the
+pinned `generic/263` and `generic/647` directly on a 64 MiB replayable
+ublk volume and an equal-size OpenZFS zvol. Both rows passed, but the
+volume devices exposed 4096 and 512-byte logical sectors, respectively,
+so the 302.66 s versus 5.70 s elapsed times are not matched.
+
+A separate run used direct-I/O loop devices on both volumes to expose
+4096-byte logical sectors, with a fresh 1 GiB file on the same RAM-backed
+ext4 for each member. The unmodified `generic/263` used the same two
+10,000-iteration fsx runs and the same 4096-byte alignment. The OpenZFS
+arm passed both rows in 10.88 s; replayable ublk timed out in its second
+fsx run at 360.43 s. The owner drained and removed its disk. The loop
+layer still advertised different discard capabilities, so this is not a
+parity ratio. Do not spend more rounds timing this profile unchanged.
+
+During an eight-second sample filtered to the replayable owner and its
+member file, the serving thread issued 95,014 positional reads, 2,002
+positional writes and 156 `fdatasync` calls. The cost is not isolated to
+durable barriers. Attribute those reads to the retained graph, intent
+fold and readback before changing the write contract. No runtime, format,
+or default changed. Logs and scripts on QA:
+`~/qa-bootstrap/replayable-ext4-926a/evidence.tar.gz` (SHA-256
+`3882ed465658e127c54572cfa0a2f032dedc90c66700ddeb1c8b4738cc1f6d3e`).
 
 **A stalled S3 request no longer delays replacement after its local cut changes.**
 Canonical ublk `--pack-follow` abandons the old curl child when it observes
