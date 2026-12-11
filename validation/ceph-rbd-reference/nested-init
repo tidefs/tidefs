@@ -1,0 +1,118 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -Eeuo pipefail
+export HOME=/root PATH=/bin:/usr/bin:/usr/sbin LC_ALL=C
+umask 077
+trap 'rc=$?; echo "REFERENCE-FAIL line $LINENO status $rc: $BASH_COMMAND"; poweroff -f' ERR
+fail() { echo "REFERENCE-FAIL: $*"; poweroff -f; exit 1; }
+mount -t proc proc /proc
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o size=32m tmpfs /run
+mount -t tmpfs -o size=32m,mode=1777 tmpfs /tmp
+mkdir -p /run/ceph/crash
+mount -t ext4 /dev/vda /state
+. /role
+ip link set lo up
+ip addr add "192.0.2.$slot/24" dev eth0
+ip link set eth0 up
+for n in 1 2 3 6; do
+    [[ $n == "$slot" ]] || ip neigh replace "192.0.2.$n" lladdr "02:00:00:00:0c:0$n" nud permanent dev eth0
+done
+printf 'REFERENCE-BOOT %s %s\n' "$slot" "$(cat /proc/sys/kernel/random/boot_id)"
+ceph_cli() { timeout 60 ceph -c /ceph.conf -n client.admin -k /admin "$@"; }
+rbd_admin() { timeout 30 rbd -c /ceph.conf -n client.admin -k /admin "$@"; }
+phase() {
+    local action
+    IFS= read -r action </dev/ttyS0 && [[ $action == "$1" ]] || fail "expected $1"
+}
+ndisks() { grep -c '^[[:space:]]*[0-9]' /proc/partitions; }
+if [[ $slot != 6 ]]; then
+    [[ -b /dev/vdb && $(ndisks) == 3 && $(blockdev --getro /dev/vdc) == 1 &&
+       $(blockdev --getsize64 /dev/vdb) == 2147483648 ]]
+    mkdir /state/mon
+    ceph-mon -c /ceph.conf -i "$mon" --mon-data /state/mon --mkfs --monmap /monmap --keyring /mon.keyring
+    ceph-mon -f -c /ceph.conf -i "$mon" --mon-data /state/mon --log-to-stderr=true & mon_pid=$!
+    echo REFERENCE-MON
+    phase OSD
+    id=$((slot-1))
+    mkdir /state/osd
+    printf '{"cephx_secret":"%s"}\n' "$(< /osd.key)" | ceph_cli -i - osd new "$osd_uuid" "$id" >/state/osd-id
+    [[ $(< /state/osd-id) == "$id" ]]
+    printf '[osd.%s]\n key = %s\n' "$id" "$(< /osd.key)" >/state/osd/keyring
+    ln -s /dev/vdb /state/osd/block
+    ceph-osd -c /ceph.conf -i "$id" --osd-data /state/osd --mkfs --osd-uuid "$osd_uuid" --keyring /state/osd/keyring
+    ceph-osd -f -c /ceph.conf -i "$id" --osd-data /state/osd --keyring /state/osd/keyring --log-to-stderr=true & osd_pid=$!
+    echo REFERENCE-OSD
+    if [[ $slot == 1 ]]; then
+        phase MGR
+        mkdir /state/mgr
+        ceph_cli auth get-or-create mgr.a mon 'allow profile mgr' osd 'allow *' mds 'allow *' -o /state/mgr/keyring
+        ceph-mgr -f -c /ceph.conf -i a --mgr-data /state/mgr --public-addr 192.0.2.1 >/state/mgr.log 2>&1 & mgr_pid=$!
+        echo REFERENCE-MGR
+    fi
+    phase STOP
+    kill -TERM "$osd_pid"; wait "$osd_pid"
+    if [[ $slot == 1 ]]; then kill -TERM "$mgr_pid"; wait "$mgr_pid"; fi
+    kill -TERM "$mon_pid"; wait "$mon_pid"
+else
+    [[ $(ndisks) == 2 && $(blockdev --getro /dev/vdb) == 1 ]]
+    /sbin/modprobe rbd || { dmesg | busybox tail -50; fail 'load matching RBD modules'; }
+    until ceph_cli quorum_status --format json >/state/quorum.json && python3 -c \
+        'import json; assert sorted(json.load(open("/state/quorum.json"))["quorum_names"]) == ["a", "b", "c"]'; do sleep 1; done
+    echo REFERENCE-QUORUM
+    phase PROBE
+    until ceph_cli mgr stat --format json >/state/mgr.json && python3 -c \
+        'import json; assert json.load(open("/state/mgr.json"))["available"]'; do sleep 1; done
+    ceph_cli osd pool create reference 8 8 replicated
+    ceph_cli osd pool get reference all --format json >/state/pool.json
+    rbd_admin pool init reference
+    rbd_admin create reference/probe --size 64M --image-feature layering
+    ceph_cli auth get-or-create client.probe mon 'profile rbd' osd 'profile rbd pool=reference' mgr 'profile rbd pool=reference' -o /state/writer
+    ceph_cli auth get-or-create client.reader mon 'profile rbd' osd 'profile rbd-read-only pool=reference' -o /state/reader
+    ready() {
+        ceph_cli status --format json >/state/status.json && python3 - <<'PY'
+import json
+from pathlib import Path
+pool, status = (json.loads(Path('/state', x + '.json').read_text()) for x in ('pool', 'status'))
+osds, pgs = status['osdmap'], status['pgmap']
+assert pool['size'] == 3 and pool['min_size'] == 2
+assert osds['num_up_osds'] == osds['num_in_osds'] == 3
+assert pgs['num_pgs'] and pgs['pgs_by_state'] == [dict(state_name='active+clean', count=pgs['num_pgs'])]
+PY
+    }
+    until ready; do sleep 1; done
+    map() {
+        local mode=$1 id=$2 key=$3
+        disk=$(timeout 30 rbd -c /ceph.conf --id "$id" --keyring "/state/$key" device map reference/probe \
+            -o "noudev,ms_mode=secure,mount_timeout=12,osd_request_timeout=12,$mode")
+        [[ $disk =~ ^/dev/rbd[0-9]+$ && -b $disk ]]
+        local sys="/sys/bus/rbd/devices/${disk#/dev/rbd}"
+        [[ $(< "$sys/cluster_fsid") == "$fsid" && $(< "$sys/pool") == reference && $(< "$sys/name") == probe ]]
+        [[ $(blockdev --getsize64 "$disk") == 67108864 ]]
+    }
+    unmap() { timeout 25 rbd -c /ceph.conf device unmap "$disk" --options noudev; }
+    map rw probe writer
+    dd if=/pattern of="$disk" bs=4096 seek=2049 oflag=direct conv=fsync,notrunc status=none
+    unmap
+    ready
+    object=$(rbd_admin info reference/probe --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["block_name_prefix"] + ".0000000000000002")')
+    ceph_cli osd map reference "$object" --format json >/state/placement.json
+    python3 -c 'import json; a = json.load(open("/state/placement.json"))["acting"]; assert set(a) == {0, 1, 2}; print("REFERENCE-ACTING", *a)'
+    map ro reader reader
+    [[ $(blockdev --getro "$disk") == 1 ]]
+    dd if="$disk" of=/state/readback bs=4096 skip=2049 count=3 iflag=direct,fullblock status=none
+    cmp /pattern /state/readback
+    echo REFERENCE-PRIMED
+    for order in 'hot miss' 'miss hot' 'hot miss'; do
+        for arm in $order; do
+            phase "time-$arm"
+            timeout 120 consumer "time-$arm" "$disk" 3
+        done
+    done
+    unmap
+    ready
+fi
+sync
+printf 'REFERENCE-DONE %s\n' "$slot"
+poweroff -f

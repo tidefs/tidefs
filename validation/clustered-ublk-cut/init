@@ -943,6 +943,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         esac
         echo 'CUT-CACHE-PRIMED'
         IFS= read -r action </dev/ttyS0 || fail 'missing warm read command'
+        while [ "$action" = time-hot ] || [ "$action" = time-miss ]; do
+            consumer "$action" /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact timed direct read'; }
+            IFS= read -r action </dev/ttyS0 || fail 'missing post-timing command'
+        done
         if [ "$action" = PROBE-ONE-FRAME ]; then
             for probe in 1 2 3; do
                 if [ "$probe" != 1 ]; then

@@ -1783,6 +1783,31 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
+            if opts.read_timing:
+                orders = (('hot', 'miss'), ('miss', 'hot'), ('hot', 'miss'))
+                for order in orders:
+                    for arm in order:
+                        rx, tcp = lab.roce.copy(), lab.traffic.copy()
+                        start = len(lab.lines[6])
+                        commands.write(f'time-{arm}\n'.encode())
+                        commands.flush()
+                        marker = f'CUT-TIMING {arm} 32 '
+                        try:
+                            lab.wait(marker, lambda: any(line.startswith(marker)
+                                     for line in lab.lines[6][start:]), 240)
+                        except RuntimeError:
+                            for line in lab.lines[6][start:][-24:]:
+                                print(f'reader: {line}', flush=True)
+                            raise
+                        fwd = lab.roce[source, 6] - rx[source, 6]
+                        rev = lab.roce[6, source] - rx[6, source]
+                        require((fwd == rev == 0) if arm == 'hot' else (fwd >= 64 and rev >= 64),
+                                f'{marker}: unexpected RXE traffic {fwd}/{rev}')
+                        require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes),
+                                f'{marker}: no voter response')
+                        result = next(line for line in lab.lines[6][start:] if line.startswith(marker))
+                        print(f'{result}; {fwd}/{rev} RXE datagrams (includes conditioning)', flush=True)
+                # With retention enabled the last measured read warmed the last block again.
             if opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
                 commands.flush()
@@ -2346,6 +2371,8 @@ def main():
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
                         help='record TCP metadata on voter, holder and frame control ports after each uninjected switch send')
+    parser.add_argument('--read-timing', action='store_true',
+                        help='time three paired repetitions and eviction misses on a live managed ublk reader')
     parser.add_argument('--peer-ram-timing', action='store_true',
                         help='time first and repeat direct reads in the same-dataset RAM scenario')
     parser.add_argument('--peer-ram-replace-limit', action='store_true',
@@ -2368,6 +2395,11 @@ def main():
             ((opts.source_return and opts.zero_blocks == 'local' and not opts.minority_read) or
              (opts.mixed_zero_head == 'local' and opts.minority_read and not opts.source_return))),
             '--mixed-zero-head needs two blocks with --source-return --zero-blocks local or --minority-read')
+    require(not opts.read_timing or (opts.warm_minority_read and opts.blocks == 3 and
+            opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free' and
+            not any(value is True and name not in ('read_timing', 'warm_minority_read')
+                    for name, value in vars(opts).items())),
+            '--read-timing needs three blocks, two frames, free host RAM and only --warm-minority-read')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
     require(not opts.rebuild_promoted_member or opts.block_replace,
