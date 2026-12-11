@@ -18461,10 +18461,12 @@ left that inode named and charged, completed its authoritative flush,
 and reopened both members with exact bytes. Unprocessed auxiliary files
 are left in place rather than adopted by a later attachment.
 
-**Taken — Pool cache delivery:** preserve a terminal live retirement
-refusal through the same canonical ublk attachment's clean detach.
-Check that shutdown cannot start a second retirement pass after custody
-was lost, while the authoritative member still drains and reopens.
+The canonical ublk follow worker now carries a terminal retirement refusal
+into clean detach. In the [Linux ublk regression](../validation/auxiliary-project-quota/README.md#stop-detach-retirement-when-pack-custody-is-unconfirmed),
+the old CLI unlinked a later pack after the live worker had refused the
+first pack's header. The fixed CLI left both inodes named and charged,
+flushed the member, and reopened both volumes with exact bytes. Retryable
+header I/O and directory sync failures still permit retirement to resume.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
