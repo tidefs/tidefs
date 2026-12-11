@@ -3786,6 +3786,12 @@ not establish matched OpenZFS performance, near-full reuse, or physical
 power-loss durability. Delivery QA log SHA-256:
 `06b68cc4be089181b29477b7ae76d1c78071e784681220d261becf84e251fa8d`.
 
+**Taken — session four, strict Pool receipt routing:** borrow the existing
+I/O-class device list for unfenced reads instead of allocating and copying
+it per object. Preserve both receipt observations, device order, errors,
+and the fenced lifecycle fallback. Verify strict refusal and exact Linux
+FUSE reopen; do not change detached reads or receipt selection policy.
+
 **Cold singleton filesystem import reads metadata in bounded windows.**
 After authenticating the manifest, the filesystem reads up to 64 rows at
 a time using at most four admitted workers. They borrow the raw member's
