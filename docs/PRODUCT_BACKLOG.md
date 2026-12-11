@@ -10006,9 +10006,13 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, distinguish serial rebake publication refusals.**
-Return the owner's decision and preserve final-read credit only when it was
-not charged. Keep staged evidence and mounted admission unchanged.
+**Serial rebake reports why selection stopped.** The same owner's stale
+capture refused before any member read and kept the full final-read reserve.
+An attempt mismatch and insufficient credit were separate refusals. A
+receipt mismatch on the first member read spent the full reserve without
+selecting a root. An injected post-publication sync failure still required
+reopen. The signed successor and retained snapshot passed cold reopen in
+the success case. Mounted and async rebake remain disabled.
 
 **Serial rebake reserves the final typed-root read.** The publisher
 requires enough positioned reads and framed bytes for both receipts and
