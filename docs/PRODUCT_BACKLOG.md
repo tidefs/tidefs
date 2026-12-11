@@ -20794,15 +20794,45 @@ not the mounted refill gate or physical power loss. Session five retains
 the sustained and pinned-copy trials. Delivery log SHA-256:
 `4f113838815f4fc41efb66fc74026a5af428453f9184cb8ede2be4548b179596`.
 
-**Taken — session three, raw refusal on the shipped mounted refill path.**
-On `7d9531a46`, fresh 256 MiB Linux loop members in Strict and Writeback
-both copied 257,687,552 bytes and 61 full files before reaching capacity.
-After a successful truncate both refused the first aligned direct 128 KiB
-write. In separate six-pass attempts, copy two returned 56 write `ENOSPC`
-and 16 unlink `EIO` errors in each mode; neither reached recovery checks.
-Trace the raw disposition at both boundaries. This does not claim changes
-to the mounted retry, queue comparison, or complete publication charge
-owned by sessions five and eight.
+**First mounted replacement write after exhaustion — landed in `01578dbd7`.**
+On `7d9531a46`, Strict and Writeback both filled 257,687,552 bytes and 61
+full files on fresh 256 MiB loop members, then refused the first aligned
+128 KiB write after a successful truncate. On the captured Strict cut,
+normal packing could only name a 7,417,856-byte no-copy window, below the
+7,673,898-byte predecessor tail. A bounded relocation could open
+11,636,736 bytes instead, leaving 3,265,312 raw Data append bytes after the
+same reserve and replay stop. A diagnostic `fsync` reached the planner;
+waiting alone did not.
+
+The landed path gives that retirement a bounded turn before accepting
+new bytes, only on an exhausted singleton serial predecessor. It settles
+previously acknowledged work, stages in predecessor-free space, and
+re-enters ordinary admission after the exact selector checks. No reserve
+or selector rule changed. The 1 MiB raw placement floor is not a quote
+for the next write. Rocq checked reserve arithmetic and prefix visibility,
+not the Rust or I/O; 38 raw-checkpoint checks, three mounted refused-truncate
+checks, and focused release checking also passed.
+
+The exact landed release binary passed the unchanged `--first-write`
+gate in both profiles on fresh 256 MiB regular-file and loop members.
+Each admitted all 131,072 bytes without an intervening sync, recovered
+exact bytes and metadata on writable reopen after owner loss, and passed
+the final read-only check. Binary SHA-256:
+`da1860508f638dba63d9f81d4e8365172ee1e14d6b99c12b366d5d142f04c8a6`.
+A separate same-guest healthy control and candidate both recovered 24,193
+names and 128 MiB after owner loss; write-and-sync was 1.701 vs 1.712 s,
+namespace-and-sync 4.221 vs 3.738 s (one run each, not OpenZFS acceptance).
+
+**Sustained refill remains open.** On the exact same landed binary, both
+unchanged six-pass loop runs stopped on copy two with 61 write `ENOSPC`
+and 11 unlink `EIO` errors apiece and did not reach cold recovery. Strict
+and Writeback runner SHA-256:
+`d351da18b0e13972f808e4e3c7a7311b9a88e132b01335d1a7df11d607b2b403` and
+`21b119dbd228db54c3e055c158a057d1ed9a8f4fa2da369775c92cadb4d668ee`.
+This narrows the first-write defect; it does not fix a general low-space
+retry, the selected-queue fence, required finish pricing or pinned
+`generic/077`. Sessions five and eight retain those publication and queue
+boundaries. Session three retains repeatable raw placement and credit.
 
 **Mounted `generic/077`: two distinct post-selection space refusals.**
 The shipped 256 MiB loop run produced 16 second-copy `EIO` errors in each
