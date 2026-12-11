@@ -26756,10 +26756,32 @@ was merged.
 
 ### M2: fail closed on damaged recovered ublk data
 
-**Taken — release integration agent:** Extend the canonical M2 two-cut fixture
-and its physical bench procedure to check a damaged copy of the recovered
-volume, as it already does for the filesystem. Require `EIO` on a real direct
-read after a successful read on the same ublk descriptor, then require fresh
-admission to refuse the same damaged member. Scope is the M2 fixture and
-installed-package VM rehearsal, not ordinary Pool, auxiliary pack, or mirror
-repair. The physical cut still needs the approved bench.
+The M2 fixture now checks corruption through both real carriers after the
+original two machine cuts. It copies the recovered volume, verifies a 4 KiB
+`O_DIRECT` read on a read-only ublk attachment, flips the unique payload
+marker's first byte and syncs it, then requires `EIO` and an unchanged buffer
+on the same descriptor. After teardown, a fresh writable attachment must
+refuse with `DigestMismatch`, expose no block device, and leave the damaged
+copy and the original recovered volume unchanged. The initial fixture attempt
+observed live `EIO` but did not reach cold admission: it required a clean
+writable detach from the damaged member. The corrected test uses read-only
+attachment for the live probe; the cold probe is still writable.
+
+On December 11, 2026, both the ordinary virtio-blk VM and the external-boot
+emulated NVMe rehearsal passed using `.#default` and `.#linuxKernel_7_0`
+from `a6aac6cef7a41b0d90e21360242965ec2bfa96ae` and the retained fixture patch.
+The installed CLI SHA-256 was
+`b4cff26a0aec5f5c7e34da7f0ab915d8e5e0bc6e1f71de7984a3afb4075fb07b`;
+the kernel SHA-256 was
+`6c04feae855c3fa0178b228545f287fa21800ce3cf6eef6e4d83e9cba3c378b9`.
+Both runs recovered the exact replacement, both acknowledged blocks and the
+hole before checking the two damaged copies. Build, install, boot logs and
+losslessly compressed post-cut media are in `m2-ublk-corruption.uZflNn`
+in the authorized guest's `tidefs-b851-dataset.lSL8sD` workroot. The checked
+`verified.sha256` manifest has SHA-256
+`6fef98346f42cb0fe47d65441e4c8a090553838abbbd19900fedb7350c868063`.
+Coq 8.20.1 rechecked `AuthenticatedExtentRead.v:a_digest_mismatch_refuses`
+(with the Stdlib namespace adapted in a temporary copy). This is validation
+of existing behavior, not a product-code change or physical power-loss
+result. M2 still needs the approved scratch NVMe, independent console and
+controller that can cut power to both the test machine and the device.

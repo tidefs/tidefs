@@ -71,7 +71,7 @@ run_block() {
             --queue-depth 8 --devices "$v"
     fi
     exec tidefsctl block attach "$pool/$dataset" --canonical-member "$member" \
-        --queue-depth 8 --devices "$v" > /block-carrier.log 2>&1
+        --queue-depth 8 "$@" --devices "$v" > /block-carrier.log 2>&1
 }
 wait_for() {
     i=0
@@ -161,7 +161,7 @@ owner-loss)
     $bb umount /work;;
 write)
     if [ -f /external-boot ]; then
-        for path in "$f" "$v" /work/bad.member; do
+        for path in "$f" "$v" /work/bad.member /work/bad-volume.member; do
             [ ! -e "$path" ] && [ ! -L "$path" ] || exit 3
         done
     fi
@@ -201,7 +201,8 @@ verify)
     $bb umount /work
     echo 'M2:verified';;
 corrupt)
-    $bb cp /work/filesystem.member /work/bad.member
+    [ ! -e /work/bad.member ] && [ ! -L /work/bad.member ]
+    $bb cp "$f" /work/bad.member
     run_fuse --read-only /work/bad.member & fsrv=$!
     wait_for fuse_exists
     m2-consumer corrupt /mnt /work/bad.member
@@ -213,7 +214,32 @@ corrupt)
     $bb cat /corrupt.log
     $bb grep -Fq 'DigestMismatch' /corrupt.log
     ! fuse_exists
-    $bb umount /work
-    echo 'M2:corruption-denied';;
+    echo 'M2:corruption-denied'
+    [ ! -e /work/bad-volume.member ] && [ ! -L /work/bad-volume.member ]
+    original=$($bb sha256sum "$v")
+    $bb cp "$v" /work/bad-volume.member
+    v=/work/bad-volume.member
+    # The corruption probe must not require a successful writer flush to
+    # reach the next admission check on deliberately invalid media.
+    run_block --read-only & srv=$!
+    wait_for block_exists
+    m2-consumer corrupt-volume /dev/ublkb0 "$v"
+    damaged=$($bb sha256sum "$v")
+    kill -TERM "$srv"
+    rc=0
+    wait "$srv" || rc=$?
+    $bb cat /block-carrier.log
+    [ "$rc" = 0 ] && [ ! -e /sys/class/block/ublkb0 ] || exit 1
+    # A fresh writable attachment must reject the selected root, without
+    # serving a device or rewriting the damaged member to an older root.
+    if (run_block); then $bb cat /block-carrier.log; exit 1; fi
+    $bb cat /block-carrier.log
+    $bb grep -Fq 'DigestMismatch' /block-carrier.log
+    ! $bb grep -Fq 'tidefs ublk carrier: serving ' /block-carrier.log
+    [ ! -e /sys/class/block/ublkb0 ]
+    [ "$($bb sha256sum "$v")" = "$damaged" ]
+    [ "$($bb sha256sum /work/volume.member)" = "$original" ]
+    echo 'M2:volume-corruption-denied'
+    $bb umount /work;;
 *) exit 2;;
 esac

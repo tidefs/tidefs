@@ -1567,7 +1567,9 @@ def main():
     shutil.copyfile(disk, dst / 'after-torn-cut.raw')
     boot(opts, 'verify', disk, expect=(*selected, 'M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'),
          extra_cmdline=external)
-    boot(opts, 'corrupt', disk, expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied'),
+    boot(opts, 'corrupt', disk,
+         expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied',
+                 'M2:volume-corrupted-byte=', 'M2:volume-corrupt-read-eio', 'M2:volume-corruption-denied'),
          extra_cmdline=external)
     with (dst / 'sha256.txt').open('x') as out:
         inputs = [opts.cli, opts.kernel, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']
