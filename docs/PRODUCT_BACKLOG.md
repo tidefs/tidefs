@@ -10173,9 +10173,14 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, keep receipt-generation rollover out of serial rebake selection.**
-Defer when the next generation is not already reserved. Check the real
-raw Pool across writable reopen, without changing ordinary allocation.
+**Serial rebake selection uses an already reserved receipt generation.**
+After writable reopen burns the old reservation, an exact restage can reuse
+all records without reserving any new generations. In that case the Pool
+deferred selection without member reads or writes, preserved the final-read
+reserve and left the selected root and append frontier unchanged. An ordinary
+Data write reserved a fresh range; the same staged replacement then selected
+and reopened. Foreground allocation and recovery are unchanged. This gate
+does not bound staging or the remaining canonical publication I/O.
 
 **Serial rebake reuses the fresh selector barrier on a quiet raw singleton.**
 The Pool must verify that this publication's selector covers the final
