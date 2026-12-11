@@ -383,6 +383,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery, canonical ublk job-socket restart.**
+After loss of an owner, recover the same configured private job endpoint
+without replacing a live endpoint or another application's socket. Verify
+stale instance refusal after exact cold recovery on Linux ublk. Scope is
+only canonical job-socket custody, not replay or ordinary Pool flush.
+
 **Canonical ublk node jobs wait for the serving disk.**
 `9fe89d2f7` reserves resources early but binds the job control only after
 Linux confirms `START_DEV`. An early status fails without an instance
