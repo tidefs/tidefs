@@ -24421,6 +24421,14 @@ latest exact-turnover control. Session five retains whole mounted demand,
 admission, and prefix recovery; named volumes and mirrored selection stay
 with their current owners. Do not ship a new layout based on a single retry.
 
+**Taken — session three, fund mounted raw deletion from ordinary credit.**
+Check the exact Pool batch used by mounted reclaim. Reserve the existing
+recovery allowance and any held payload or file credit before appending a
+prepared handoff. Leave standalone recovery and the close-time queue/root
+publisher unchanged. Verify the cutoff on an actual Linux raw member and
+repeat the unchanged Strict and Writeback copy gate. Session five retains
+truncate selection, mounted publication pricing, and retry.
+
 **Matched mounted second refusal: retirement and window placement are separate.**
 After the successful write at 3,932,160, the next 128 KiB write at
 4,063,232 refused at the same epoch and head in Strict and Writeback.
