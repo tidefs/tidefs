@@ -26,6 +26,7 @@ CHUNK = 128 << 10
 MANIFEST_PATCH = UPDATE[:CHUNK // 4]
 EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 OVERWRITE_ADMISSION = {"overwrite-admission": MANIFEST_PATCH, "overwrite-small": MANIFEST_PATCH[:2048]}
+APPEND_ADMISSION = ("append-admission", "append-unaligned")
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -82,7 +83,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
         finally:
             os.close(fd)
     else:
-        with open(path, "ab" if kind == "append" else "r+b", buffering=0) as f:
+        with open(path, "ab" if kind == "append" or kind in APPEND_ADMISSION else "r+b", buffering=0) as f:
             print("open", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             if kind == "append":
@@ -97,6 +98,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             elif kind in OVERWRITE_ADMISSION:
                 payload = OVERWRITE_ADMISSION[kind]
                 assert os.pwrite(f.fileno(), payload, offset) == len(payload)
+                print("written", flush=True)
+            elif kind in APPEND_ADMISSION:
+                f.seek(0)
+                assert f.write(MANIFEST_PATCH) == len(MANIFEST_PATCH)
                 print("written", flush=True)
             else:
                 payload = PLACEMENT.get(kind, UPDATE)
@@ -200,6 +205,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
+        if overwrite_admission == "append-unaligned":
+            readable += PREFIX[:4096]
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
@@ -555,7 +562,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert second_path.read_bytes() == PLACEMENT["write-B"]
             if verify_reader:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
-                if overwrite_admission:
+                if overwrite_admission in APPEND_ADMISSION:
+                    expected_read += MANIFEST_PATCH
+                elif overwrite_admission:
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
                     expected_read = readable[:offset] + patch + readable[offset + len(patch):]
                 if punch_mode == "reader":
@@ -612,8 +621,8 @@ if __name__ == "__main__":
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
-        parser.add_argument("--overwrite-admission", choices=tuple(OVERWRITE_ADMISSION),
-                            help="hold a positional overwrite at its admission manifest")
+        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION),
+                            help="hold an overwrite or append at its admission manifest")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
@@ -656,6 +665,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.overwrite_admission in APPEND_ADMISSION and args.primary_reader:
+            parser.error("append admission rows require an attached file")
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
             or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer
