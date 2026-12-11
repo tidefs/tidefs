@@ -6311,6 +6311,11 @@ import record blocked takeover until the provider finished. See the
 [raw Linux trial](../validation/performance/hosted-singleton/CURRENT-BODY-PROVIDER.md).
 The current FUSE dispatcher does not yet submit or collect these jobs.
 
+**Taken — snajpagent, current FUSE body ingress:** qualify a private
+pending reply carrying one stable provider body on the raw singleton.
+Keep ordinary authorization and ordered filesystem publication. No
+native placement, refill, or product activation changes.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
