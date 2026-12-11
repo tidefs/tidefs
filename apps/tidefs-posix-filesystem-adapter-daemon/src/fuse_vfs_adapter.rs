@@ -1165,7 +1165,7 @@ impl NegativeLookupCache {
     }
 
     /// Insert a negative entry with the default TTL.
-    /// If the cache is full the oldest entry is evicted.
+    /// At capacity, evict the oldest entry only if its replacement fits.
     fn insert(&mut self, parent_ino: u64, name: &[u8], now_ns: u64) {
         if self.bypass || self.max_entries == 0 {
             return;
@@ -1176,16 +1176,26 @@ impl NegativeLookupCache {
             entry.2 = now_ns + self.default_ttl_ns;
             entry
         } else {
-            if self.entries.len() >= self.max_entries {
-                let (_, name, _) = self.entries.remove(0);
-                let weight = Self::weight(&name);
-                drop(name);
-                self.release(weight);
-            }
+            let weight = Self::weight(name);
+            let full = self.entries.len() >= self.max_entries;
+            let victim_weight = if full {
+                Self::weight(&self.entries[0].1)
+            } else {
+                0
+            };
+            let growth = weight.saturating_sub(victim_weight);
             if let Some((governor, dataset)) = &self.budget {
-                if governor.admit_for_partition(*dataset, InodeState, Self::weight(name)).is_err() {
+                if growth != 0
+                    && governor
+                        .admit_for_partition(*dataset, InodeState, growth)
+                        .is_err()
+                {
                     return;
                 }
+            }
+            if full {
+                drop(self.entries.remove(0));
+                self.release(victim_weight.saturating_sub(weight));
             }
             (parent_ino, name.to_vec(), now_ns + self.default_ttl_ns)
         };
@@ -35999,6 +36009,79 @@ mod tests {
         drop(cache);
         assert_eq!(governor.partition_pressure_state(dataset, InodeState).used, existing);
         assert_eq!(governor.partition_pressure_state(neighbor, InodeState).used, 17);
+    }
+
+    #[test]
+    fn denied_negative_name_replacement_keeps_the_live_miss() {
+        let mut fixture = adapter_fixture();
+        let ctx = root_ctx();
+        let root = fixture
+            .adapter
+            .engine
+            .lock()
+            .unwrap()
+            .get_root_inode(&ctx)
+            .unwrap()
+            .get();
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let neighbor = [2; 16].into();
+        let mut cache = NegativeLookupCache::new(1, Duration::from_secs(60));
+        cache.set_inode_budget(governor.clone(), dataset);
+        fixture.adapter.negative_cache = Arc::new(Mutex::new(cache));
+        let short = b"missing";
+        let long = b"longer-missing-name";
+        let weight = NegativeLookupCache::weight(short);
+        let growth = NegativeLookupCache::weight(long) - weight;
+        let lookup = |name: &[u8]| fixture.adapter.dispatch_lookup(&ctx, root, name);
+        let used = || governor.partition_pressure_state(dataset, InodeState).used;
+        assert_eq!(lookup(short), Err(Errno::ENOENT));
+        assert_eq!(used(), weight);
+        let expires = fixture.adapter.negative_cache.lock().unwrap().entries[0].2;
+        let limit = governor.partition_limit(dataset, InodeState);
+        governor
+            .admit_for_partition(dataset, InodeState, limit - weight - growth + 1)
+            .unwrap();
+        governor
+            .admit_for_partition(neighbor, InodeState, 17)
+            .unwrap();
+        assert_eq!(lookup(long), Err(Errno::ENOENT));
+        assert_eq!(used(), limit - growth + 1);
+        assert_eq!(
+            fixture.adapter.negative_cache.lock().unwrap().entries,
+            [(root, short.to_vec(), expires)]
+        );
+
+        governor.release_for_partition(dataset, InodeState, 1);
+        assert_eq!(lookup(long), Err(Errno::ENOENT));
+        assert_eq!(used(), limit);
+        assert_eq!(
+            fixture.adapter.negative_cache.lock().unwrap().entries[0].1,
+            long
+        );
+        assert_eq!(lookup(short), Err(Errno::ENOENT));
+        assert_eq!(used(), limit - growth);
+        assert_eq!(
+            fixture.adapter.negative_cache.lock().unwrap().entries[0].1,
+            short
+        );
+
+        fixture
+            .adapter
+            .dispatch_create(&ctx, root, short, 0o644, 0)
+            .unwrap();
+        assert!(fixture
+            .adapter
+            .negative_cache
+            .lock()
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(lookup(short).is_ok());
+        assert_eq!(
+            governor.partition_pressure_state(neighbor, InodeState).used,
+            17
+        );
     }
 
     #[test]

@@ -10836,9 +10836,14 @@ charge through the burst, released it on unmount, and read and charged
 the same bytes on a read-only remount. The shared host slot stayed held
 until Pool export. This checks payload weights, not process RSS or latency.
 
-**Taken — snajpagent, funded negative FUSE name replacement.** Preserve a
-live negative entry when the mounted inode budget denies a larger FIFO
-replacement. Keep expiry and create/rename invalidation unchanged.
+**A denied negative FUSE name replacement keeps the cached miss.**
+At capacity, the daemon funds growth before evicting the oldest name.
+The Linux lookup regression reproduced a lost 47-byte entry on the old
+path. With the fix, a one-byte-short lookup still returned `ENOENT` and
+preserved the resident entry and its expiry. Exact fit allowed replacement;
+a smaller entry released only the difference. Creation invalidated the
+cached miss, and the mounted name-budget check passed rename and cold
+reopen. No change to TTLs or memory limits, and no latency claim.
 
 **A denied positive FUSE name replacement preserves the existing entry.**
 At the entry limit, the daemon funds only the added weight before evicting
