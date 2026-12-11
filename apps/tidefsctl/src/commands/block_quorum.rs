@@ -2,7 +2,7 @@
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
 use super::super::quorum_holder::{
-    acquire, acquire_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
+    acquire, acquire_managed_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
 };
 use crate::commands::cluster::{
     cluster_message,
@@ -169,15 +169,33 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let result = (|| {
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
-        // Keep a separate pin until the reader has dropped its cache and
-        // reservation. Releasing local RAM on recall cannot return the grant.
+        let budget = client.peer_cache_slots();
+        let mut reservation = if budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0) {
+            let (scope, _) = holder.principal();
+            let local = PeerReadReservation::on_host(scope.pool, scope.dataset);
+            cluster_message(format_args!("cluster block attach-reader: cache host preflight {}", local.status()));
+            local.is_reserved().then_some(local)
+        } else {
+            None
+        };
+        let (first, offer, charged) = rt.block_on(acquire_managed_reader(
+            &client, &holder, &stop, reservation.is_some(),
+        ))?;
+        if budget.is_some() {
+            cluster_message(format_args!("cluster block attach-reader: cache cluster admission {}",
+                if charged { "allowed" } else { "bypassed" }));
+            if !charged {
+                // No payload can have been retained before acquisition.
+                reservation = None;
+            }
+        }
+        // Local cache drain and committed return are separate. A failed
+        // return leaves the cluster credit charged to this exact grant.
         let (residency, _) = holder
             .begin_read_view(offer.serial)
             .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
         // Declare the reservation before the cache in this scope so implicit
         // drop on an error also discards resident frames before unlocking.
-        let mut reservation;
         let cache = cache;
         let mut sink = client.canonical_frame_sink(
             first,
@@ -203,20 +221,20 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            let host_cell = (config.cache_frames != Some(0))
-                .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
-            if let Some(admission) = &host_cell {
-                if !admission.permits_retention() {
-                    cache.set_frame_limit(0).map_err(|error| {
-                        io::Error::other(format!("cache admission: {error:?}"))
-                    })?;
-                }
+            if budget.is_none() && config.cache_frames != Some(0) {
+                reservation = Some(PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
+            }
+            if !reservation.as_ref().is_some_and(PeerReadReservation::permits_retention) {
+                cache.set_frame_limit(0).map_err(|error| {
+                    io::Error::other(format!("cache admission: {error:?}"))
+                })?;
+            }
+            if let Some(admission) = &reservation {
                 cluster_message(format_args!(
                     "cluster block attach-reader: cache host admission {}",
                     admission.status()
                 ));
             }
-            reservation = host_cell;
             match endpoint.run_peer_reader(
                 ReaderDevice {
                     client: &client,
@@ -245,7 +263,6 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         } else {
             // No device or receive has been admitted. Return the idle
             // grant even if the source is unavailable or shutdown was requested.
-            reservation = None;
             drop(sink);
         }
         drop(cache);
