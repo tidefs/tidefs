@@ -28177,9 +28177,25 @@ Ordinary named native volume admission still needs a verified selected root
 and exclusive Pool custody. This refusal does not implement that carrier
 or qualify M3 performance.
 
-**Taken — session b851, M3 shared opened-member admission:** ordinary
-standalone ublk and named guest block must check the opened members
-against the exact assembled Pool roster before label activation.
-Reuse the mounted FUSE roster check in `tidefs-pool-import`; test a
-mismatched roster and the ordinary installed volume reopen. This does not
-introduce a native export or change recovery or on-disk formats.
+### M3: bind opened members to the claimed roster before deferred activation
+
+Standalone ublk and named guest block now use the same opened-label roster
+check as mounted FUSE. Agreement among the opened copies is not enough:
+the Pool UUID, topology generation, count, and each selected member must
+match the roster used to take the claim. A refused fresh import releases
+its claim without changing labels. A refused recovery retains a carrier
+claim so ordinary import cannot take over that Linux device.
+
+The offline Nix install from `6a0c35deb75be2f41caada2fe45d7ccee38584be` passed
+`validation/ublk-to-native/run.py --profile ordinary-native-refusal` and
+`validation/guest-block/named.py --inflight` on Linux 7.0 KVM. Ordinary
+ublk reopened all 2,048 blocks, including the holes. The named guest reset
+while a write was held, then handed the same member back for exact ublk
+readback. All 134 import tests passed. Disabling only the roster comparison
+made the new test admit the mismatched member instead of refusing it.
+Coq 8.20.1 rechecked both `OpenedMountRoster` properties with no open
+assumptions after adapting the standard-library import prefix.
+Evidence manifest SHA-256: `110cba8536519620bfb3e7741af2a0b3efd1bf7db80ca159a8b95135e9e80c9b`.
+
+This binds the labels on the import handles; it does not pin the runtime's
+separate path opens, establish a native ownership handoff, or qualify M3.
