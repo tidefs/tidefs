@@ -28,7 +28,7 @@ pub struct PackProgress {
     pub remote_verified_bytes: u64,
     pub remote_failures: u64,
     pub remote_retries: u64,
-    pub remote_retries_omitted: u64,
+    pub remote_retry_pending: usize,
     pub remote_last_error: Option<String>,
     pub retired_packs: u64,
     pub retired_bytes: u64,
@@ -294,6 +294,7 @@ impl CopyService {
                     return self.retry_one(&shared, limit);
                 }
                 self.repairs.clear();
+                self.progress.lock().map_err(|_| Error::WriterFenced)?.remote_retry_pending = 0;
                 self.plan = Some(o.plan_pack_copy(self.store.clone())?);
             }
         }
@@ -466,14 +467,9 @@ impl CopyService {
                     if self.stop.load(Ordering::Acquire) {
                         return Err(Error::WriterFenced);
                     }
-                    plan.accept_mirror_attempt(&o, &receipt)?;
+                    let first = plan.accept_mirror_attempt(&o, &receipt)?;
                     if self.follow && result.is_err() {
-                        if self.repairs.has_room() {
-                            self.repairs.enqueue(receipt);
-                        } else {
-                            let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                            p.remote_retries_omitted = p.remote_retries_omitted.saturating_add(1);
-                        }
+                        self.repairs.remember(first);
                     }
                     let (per, overhead) = transfer_budget(true);
                     r.items_consumed = count;
@@ -484,15 +480,18 @@ impl CopyService {
             }
             let mut copy = self.plan.take().ok_or(Error::StalePackCopy)?.finish(&o)?;
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
+            let cut = copy.mirror_cut();
             o.install_pack_copy(copy)?;
+            self.repairs.bind(cut);
             self.stage_retry = None;
             let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
             p.installed = true;
+            p.remote_retry_pending = self.repairs.len();
             p.error = None;
             if !self.follow {
                 self.stop.store(true, Ordering::Release);
             }
-            // Give queued mirror retries an active tick after installation.
+            // Give pending mirror retries an active tick after installation.
             r.has_more = self.follow;
         }
         Ok(r)
@@ -523,6 +522,7 @@ impl BackgroundService for CopyService {
             self.repairs.clear();
             if let Ok(mut p) = self.progress.lock() {
                 p.stale_passes += 1;
+                p.remote_retry_pending = 0;
             }
             return Ok(TickReport {
                 has_more: true,

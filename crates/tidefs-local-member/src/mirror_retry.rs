@@ -1,30 +1,36 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Only the failed receipts of one local pack map; no remote object listing,
-//! new sealing, persisted retry authority, or references to a foreground FD.
+//! Only failed pack starts on one installed auxiliary map. No durable
+//! authority, remote listing or retained pack pins between attempts.
 use super::*;
-use crate::PackReceipt;
-use std::collections::VecDeque;
+use crate::pool::PackMirrorCut;
+use std::{collections::BTreeSet, ops::Bound::{Excluded, Unbounded}};
 const FIRST: Duration = Duration::from_millis(250);
 const MAX: Duration = Duration::from_secs(30);
-// PackTarget also caps the frame count in each retained receipt.
-const MAX_QUEUED_RETRIES: usize = 8;
 #[derive(Default)]
 pub(super) struct Repairs {
-    queue: VecDeque<PackReceipt>,
+    cut: Option<PackMirrorCut>,
+    pending: BTreeSet<u64>,
+    after: Option<u64>,
     not_before: Option<Instant>,
     delay: Duration,
 }
 impl Repairs {
-    pub(super) fn has_room(&self) -> bool {
-        self.queue.len() < MAX_QUEUED_RETRIES
+    pub(super) fn remember(&mut self, first: u64) {
+        self.pending.insert(first);
     }
-    pub(super) fn enqueue(&mut self, receipt: PackReceipt) {
-        debug_assert!(self.has_room());
-        if self.queue.is_empty() {
+    pub(super) fn bind(&mut self, cut: PackMirrorCut) {
+        if !self.pending.is_empty() {
+            self.cut = Some(cut);
             self.delay = FIRST;
-            self.not_before = Some(Instant::now() + FIRST)
+            self.not_before = Some(Instant::now() + FIRST);
         }
-        self.queue.push_back(receipt)
+    }
+    pub(super) fn len(&self) -> usize {
+        self.pending.len()
+    }
+    fn next(&self) -> Option<u64> {
+        self.after.and_then(|after| self.pending.range((Excluded(after), Unbounded)).next())
+            .or_else(|| self.pending.first()).copied()
     }
     pub(super) fn clear(&mut self) {
         *self = Self::default()
@@ -56,50 +62,57 @@ impl CopyService {
         limit: usize,
     ) -> Result<TickReport, Error> {
         let mut r = TickReport::default();
-        let Some(receipt) = self.repairs.queue.front() else {
+        let (Some(first), Some(cut)) = (self.repairs.next(), self.repairs.cut.clone()) else {
             return Ok(r);
         };
-        let count = receipt.frames();
-        {
+        let receipt = {
             let o = shared.lock().map_err(|_| Error::WriterFenced)?;
-            let current = receipt.installed_on(&o)?;
-            if !current {
-                self.repairs.clear();
-                return Ok(r);
-            }
+            let copy = cut.installed(&o)?;
+            let current = copy.is_some();
+            let count = match copy {
+                Some(copy) => copy.retry_width(first)?,
+                None => 0,
+            };
             let due = self.repairs.not_before.is_none_or(|t| Instant::now() >= t);
             let stopped = self.stop.load(Ordering::Acquire);
             if !include!("mirror_retry.in") {
-                r.has_more = !stopped;
+                if !current {
+                    self.repairs.clear();
+                    self.progress.lock().map_err(|_| Error::WriterFenced)?.remote_retry_pending = 0;
+                }
+                r.has_more = current && !stopped;
                 return Ok(r);
             }
-        }
-        // Retry exactly the initially verified object from its pinned source. A
-        // later publication cannot revoke an already-issued conditional PUT.
-        let receipt = self.repairs.queue.pop_front().ok_or(Error::StalePackCopy)?;
+            copy.ok_or(Error::StalePackCopy)?.retry_receipt(first)?
+        };
+        // Only this attempt owns pins. A later publication cannot revoke an
+        // already-issued conditional PUT but prevents any more for its old cut.
+        let count = receipt.frames() as u64;
         let result = receipt.mirror(&self.store, self.mirror.as_ref().ok_or(Error::InvalidPack)?);
         let o = shared.lock().map_err(|_| Error::WriterFenced)?;
         let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
         observed(&mut p, &result, true);
         let stopped = self.stop.load(Ordering::Acquire);
-        let current = receipt.installed_on(&o)?;
+        let current = cut.installed(&o)?.is_some();
         let failed = result.is_err();
+        self.repairs.after = Some(first);
         match include!("mirror_settle.in") {
             RetryNext::Discard => self.repairs.clear(),
             RetryNext::Rotate => {
-                self.repairs.queue.push_back(receipt);
                 self.repairs.delay = (self.repairs.delay * 2).min(MAX);
                 self.repairs.not_before = Some(Instant::now() + self.repairs.delay)
             }
             RetryNext::Consume => {
+                self.repairs.pending.remove(&first);
                 self.repairs.delay = FIRST;
                 self.repairs.not_before = None;
             }
         }
-        r.items_consumed = count as u64;
+        p.remote_retry_pending = self.repairs.len();
+        r.items_consumed = count;
         let (per, overhead) = transfer_budget(true);
-        r.bytes_consumed = (per * count as u64 + overhead) * BLOCK;
-        r.has_more = !self.repairs.queue.is_empty();
+        r.bytes_consumed = (per * count + overhead) * BLOCK;
+        r.has_more = p.remote_retry_pending != 0;
         Ok(r)
     }
 }

@@ -47,6 +47,34 @@ pub struct PackReceipt {
     start: usize,
     places: Vec<PackedFrame>,
 }
+// A retry binds to the installed cut, not to an inode or a member descriptor.
+#[derive(Clone)]
+pub(crate) struct PackMirrorCut(Arc<Cut>);
+impl PackMirrorCut {
+    pub(crate) fn installed<'a>(&self, v: &'a AttachedVolume) -> Result<Option<&'a PackedVolume>, Error> {
+        Ok(match v.packed.as_ref() {
+            Some(p) if Arc::ptr_eq(&self.0, &p.cut) && self.0.root == v.pack_current_root()? => Some(p),
+            _ => None,
+        })
+    }
+}
+
+fn whole_pack<'a>(
+    first: &PackedFrame, rows: impl Iterator<Item = &'a PackedFrame>,
+) -> Result<Vec<PackedFrame>, Error> {
+    if first.slot() != 0 {
+        return Err(Error::InvalidPack);
+    }
+    let width = first.pack_frames();
+    let places: Vec<_> = rows.take(width).enumerate()
+        .take_while(|(i, p)| first.adjacent_at(p, *i as u32))
+        .map(|(_, p)| p.clone()).collect();
+    if places.len() != width {
+        return Err(Error::InvalidPack);
+    }
+    Ok(places)
+}
+
 pub(crate) struct PackReuse(PackReceipt);
 
 pub(crate) enum InstalledPrefix {
@@ -66,12 +94,6 @@ impl PackReuse {
 impl PackReceipt {
     pub(crate) fn frames(&self) -> usize {
         self.places.len()
-    }
-    pub(crate) fn installed_on(&self, v: &AttachedVolume) -> Result<bool, Error> {
-        Ok(v.packed
-            .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&self.cut, &p.cut))
-            && self.cut.root == v.pack_current_root()?)
     }
     pub(crate) fn mirror(
         &self,
@@ -144,6 +166,18 @@ impl PackedVolume {
             width
         };
         Some(reader.with_frame(p, width, consume))
+    }
+    pub(crate) fn mirror_cut(&self) -> PackMirrorCut {
+        PackMirrorCut(self.cut.clone())
+    }
+    pub(crate) fn retry_width(&self, first: u64) -> Result<usize, Error> {
+        self.rows.get(&first).filter(|p| p.slot() == 0)
+            .map(PackedFrame::pack_frames).ok_or(Error::InvalidPack)
+    }
+    pub(crate) fn retry_receipt(&self, first: u64) -> Result<PackReceipt, Error> {
+        let head = self.rows.get(&first).ok_or(Error::InvalidPack)?;
+        let places = whole_pack(head, self.rows.range(first..).map(|(_, p)| p))?;
+        Ok(PackReceipt { cut: self.cut.clone(), start: 0, places })
     }
     pub(crate) fn set_read_mirror(&mut self, mirror: Option<Arc<crate::S3Mirror>>) {
         self.remote = mirror;
@@ -438,13 +472,7 @@ impl VolumePackPlan {
         let Some(first) = remaining.first() else {
             return Ok(None);
         };
-        if first.slot() != 0 {
-            return Err(Error::InvalidPack);
-        }
-        let places = remaining.iter().enumerate()
-            .take_while(|(i, next)| first.adjacent_at(next, *i as u32))
-            .map(|(_, p)| p.clone())
-            .collect();
+        let places = whole_pack(first, remaining.iter())?;
         Ok(Some(PackReceipt {
             cut: self.cut.clone(),
             start: self.mirror_cursor,
@@ -454,13 +482,14 @@ impl VolumePackPlan {
 
     pub(crate) fn accept_mirror_attempt(
         &mut self, v: &AttachedVolume, receipt: &PackReceipt,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         self.cut.check(v)?;
         if !Arc::ptr_eq(&self.cut, &receipt.cut) || receipt.start != self.mirror_cursor {
             return Err(Error::StalePackCopy);
         }
+        let first = self.rows[receipt.start].0;
         self.mirror_cursor += receipt.frames();
-        Ok(())
+        Ok(first)
     }
 
     pub fn finish(self, v: &AttachedVolume) -> Result<PackedVolume, Error> {
