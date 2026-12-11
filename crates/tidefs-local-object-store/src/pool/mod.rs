@@ -21190,19 +21190,23 @@ mod tests {
         assert!(!pool.read_only);
         assert_eq!(
             pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
-            Some((payload.to_vec(), receipt))
+            Some((payload.to_vec(), receipt.clone()))
+        );
+        assert_eq!(
+            pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key).unwrap(),
+            Some((payload.to_vec(), receipt, Some(crate::checksum64(payload)))),
         );
         let receipt_key = placement_receipt_object_key(key);
         pool.devices[0]
             .put_pool_internal(receipt_key, b"invalid receipt")
             .unwrap();
         assert_invalid_options_reason_contains(
-            pool.get_with_current_receipt(IoClass::Data, key),
+            pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key),
             "corrupt or unverifiable placement receipt",
         );
         pool.devices[0].delete_pool_internal(receipt_key).unwrap();
         assert_invalid_options_reason_contains(
-            pool.get_with_current_receipt(IoClass::Data, key),
+            pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key),
             "receiptless raw payload",
         );
     }
