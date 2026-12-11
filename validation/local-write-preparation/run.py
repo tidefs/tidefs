@@ -79,6 +79,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial",
                      "extend-tail-prefix-full", "extend-tail-prefix-partial",
                      "extend-tail-paired", "extend-tail-paired-wide", "extend-tail-paired-at-cap",
+                     "extend-tail-paired-full-old", "extend-tail-paired-full-old-untouched",
+                     "extend-tail-paired-full-old-third-partial",
                      "extend-tail-pair-within",
                      "extend-tail-pair-within-three")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
@@ -201,6 +203,12 @@ def extension(shape):
         earlier = [(16 << 10, CHILD[16 << 10:32 << 10])] if shape.endswith("-three") else []
         return [*earlier, (160 << 10, CHILD[160 << 10:176 << 10]),
                 (336 << 10, CHILD[336 << 10:352 << 10])]
+    if shape.startswith("extend-tail-paired-full-old"):
+        start = (16 if shape.endswith("-partial") else 0) << 10
+        old = [(start, CHILD[start:128 << 10]), (160 << 10, CHILD[160 << 10:176 << 10])]
+        if not shape.endswith("-untouched"):
+            old.append((272 << 10, CHILD[272 << 10:288 << 10]))
+        return [*old, (8208 << 10, CHILD[16 << 10:48 << 10])]
     if shape.startswith("extend-tail-paired"):
         length = {"extend-tail-paired": 32, "extend-tail-paired-wide": 160,
                   "extend-tail-paired-at-cap": 240}[shape] << 10

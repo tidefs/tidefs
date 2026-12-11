@@ -167,6 +167,12 @@ before extending across a sparse gap. Use `serial` on the baseline and
 but fits below 512 KiB because the final chunk is short. Use `serial` on
 the baseline and `overlap` on the candidate; `extend-tail-paired-at-cap`
 fills the final chunk and still waits. Reopen checks exact bytes and holes.
+`extend-tail-paired-full-old` fully replaces one old chunk, patches an
+earlier chunk and the short old tail, then extends into a short new chunk.
+`extend-tail-paired-full-old-untouched` leaves the old tail unwritten, but
+preparation still enlarges it. Both use `serial` on the baseline and
+`overlap` on the candidate. The `-third-partial` case needs another old
+chunk read and still waits. Reopen checks exact bytes and holes.
 `extend-tail-pair-within` patches an earlier chunk but grows only within
 the old short tail. Compare `serial` on the baseline with `overlap` on the
 candidate. Reopen checks the old tail, the unwritten zeros between the
