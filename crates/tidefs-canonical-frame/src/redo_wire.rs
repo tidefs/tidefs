@@ -58,7 +58,8 @@ pub fn bind(
 }
 
 /// I/O against the exclusive member whose arena frames were already staged.
-/// Stores and reads are exact; stabilization covers the arena and both seals.
+/// Stores and reads are exact. A successful stabilization makes all preceding
+/// stores durable before a later store can be submitted.
 pub trait SealIo {
     type Error;
 
@@ -77,7 +78,8 @@ pub enum SealError<E> {
 /// Publish one already validated, bound checkpoint package. No data move,
 /// allocator grant or root selection is implicit in this receipt. On any
 /// uncertain error the owner must fence and recover, even if a complete
-/// successor later survives on one mirror. Scratch is supplied by the caller.
+/// successor later survives on one mirror. A package with no rows references
+/// an already stable graph. Scratch is supplied by the caller.
 pub fn publish<P: SealIo>(
     generation: NonZeroU64,
     arena_end: u64,
@@ -100,9 +102,10 @@ pub fn publish<P: SealIo>(
     // The full bounded package fits in one slot wholly within the label.
     let primary = redo_layout::relative(generation);
     let backup = arena_end + primary;
-    port.store(backup, package).map_err(SealError::Io)?;
-    port.store(primary, header).map_err(SealError::Io)?;
-    port.stabilize().map_err(SealError::Io)?;
+    // A surviving primary is evidence of publication. Do not submit a
+    // primary that depends on unstabilized bodies: program order alone
+    // does not prevent writeback from making the header durable first.
+    include!("redo_publish.inc");
     for (offset, expected) in [(backup, package), (primary, header)] {
         let observed = &mut readback[..expected.len()];
         port.read(offset, observed).map_err(SealError::Io)?;

@@ -83,30 +83,51 @@ Redirect "redo-offset" Eval vm_compute in rust_offset.
 Definition rust_slots := if Nat.eqb slots 3 then "3" else "model slot count changed without updating the bound".
 Redirect "redo-slots" Eval vm_compute in rust_slots.
 
-(* Stores in this order: complete backup package, primary header, then the
-   lower barrier. Readback tests the complete backup and exact header. The
-   next candidate must not use a failed attempt's custody/receipt. A failed
-   receipt does not imply the candidate is absent from media. *)
-Definition seal_steps backup primary barrier verify_b verify_p : list bool :=
-  [backup; primary; barrier; verify_b; verify_p].
-Definition seal_receipt backup primary barrier verify_b verify_p :=
-  forallb (fun x => x) (seal_steps backup primary barrier verify_b verify_p).
+(* A crash may persist any submitted sector before its barrier. A successful
+   prepare stabilizes the exact backup package and arena; neither later
+   primary submission nor a crash rolls that barrier back. With no rows the
+   authenticated primary is already a complete copy: its referenced graph
+   was verified and made stable by the caller before entering publication. *)
+Inductive seal_step := StoreBackup | PrepareBody | StorePrimary | StabilizePair.
+Definition seal_steps (has_body : bool) :=
+  (StoreBackup :: (if has_body then [PrepareBody] else []) ++
+   [StorePrimary; StabilizePair])%list.
+Definition issued_primary has_body backup prepare := backup && (negb has_body || prepare).
+Definition seal_receipt has_body backup prepare primary barrier verify_b verify_p :=
+  issued_primary has_body backup prepare && primary && barrier && verify_b && verify_p.
 
-Theorem seal_receipt_exact backup primary barrier verify_b verify_p :
-  seal_receipt backup primary barrier verify_b verify_p = true <->
-  backup = true /\ primary = true /\ barrier = true /\
-  verify_b = true /\ verify_p = true.
-Proof. unfold seal_receipt, seal_steps. cbn. now rewrite !andb_true_iff. Qed.
+Theorem seal_receipt_exact body backup prepare primary barrier verify_b verify_p :
+  seal_receipt body backup prepare primary barrier verify_b verify_p = true <->
+  backup = true /\ (body = false \/ prepare = true) /\ primary = true /\
+  barrier = true /\ verify_b = true /\ verify_p = true.
+Proof. unfold seal_receipt, issued_primary. rewrite !andb_true_iff, orb_true_iff, negb_true_iff. tauto. Qed.
 
 Theorem cut_after_backup_can_select_without_receipt g :
-  seal_receipt true false false false false = false /\
+  seal_receipt true true true false false false false = false /\
   select g false false true true = S g.
 Proof. split; reflexivity. Qed.
 
 Theorem cut_inside_backup_preserves_prior g :
-  seal_receipt false false false false false = false /\
+  seal_receipt true false false false false false false = false /\
   select g false false true false = g.
 Proof. split; reflexivity. Qed.
+
+Definition rust_seal_step s :=
+  match s with
+  | StoreBackup => "port.store(backup, package).map_err(SealError::Io)?; "
+  | PrepareBody => "port.stabilize().map_err(SealError::Io)?; "
+  | StorePrimary => "port.store(primary, header).map_err(SealError::Io)?; "
+  | StabilizePair => "port.stabilize().map_err(SealError::Io)?; "
+  end%string.
+
+Definition rust_seal :=
+  match seal_steps false, seal_steps true with
+  | b :: rest, _ :: prep :: _ =>
+      ("{ " ++ rust_seal_step b ++ "if n != 0 { " ++ rust_seal_step prep ++ "} " ++
+       String.concat "" (List.map rust_seal_step rest) ++ "}")%string
+  | _, _ => "invalid redo steps"%string
+  end.
+Redirect "redo-publish" Eval vm_compute in rust_seal.
 
 (* The same one-row package used for a recycled takeover allocator binds
    the physical slot and its exact bytes. Staging into a slot not marked by
@@ -138,12 +159,26 @@ Theorem cold_header_refuses_fallback single exact linked :
   cold_header_repair single true false linked = false.
 Proof. now destruct single. Qed.
 
-(* The publisher attempts the primary header only after storing the backup
-   package. Its authenticated presence can also outlive an acknowledged
-   write. Neither case lets an unrecoverable body authorize rollback.
+(* A complete primary header is acknowledgment evidence. Its body may be
+   lost to subsequent media damage; that is never permission to roll back.
    A lone incomplete backup can be a cut inside the first store. *)
 Definition lost_primary_seal primary_header primary_body matching_backup :=
   primary_header && negb (primary_body || matching_backup).
+
+(* An authenticated primary must have been submitted, which requires the
+   first barrier to succeed when rows are present. A pure crash can retain
+   an arbitrary subset of unstabilized data, not discard stabilized data. *)
+Theorem ordered_cut_cannot_lose_body body backup prepared primary arena_body matching_backup :
+  (primary = true -> issued_primary body backup prepared = true) ->
+  (body = false -> arena_body = true) ->
+  (prepared = true -> matching_backup = true) ->
+  lost_primary_seal primary arena_body matching_backup = false.
+Proof.
+  intros issued empty stable. destruct primary, body; cbn in *; try reflexivity.
+  - specialize (issued eq_refl). apply andb_true_iff in issued as [_ H].
+    now rewrite (stable H), orb_true_r.
+  - now rewrite (empty eq_refl).
+Qed.
 
 Theorem primary_without_recoverable_body_is_lost :
   lost_primary_seal true false false = true.
