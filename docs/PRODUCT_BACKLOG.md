@@ -20434,10 +20434,16 @@ It did not produce a repeatable throughput gain against the matched
 control; the runtime patch stays on `experiment/canonical-root-topology-once`.
 Do not repeat this change as a standalone performance fix.
 
-**Taken — Pool cache delivery:** trial a bounded exact-image check for
-fresh reads of cached auxiliary pack frames. Keep root, placement and
-current pack checks, and compare steady-state ublk against the unchanged
-reader and OpenZFS. Keep the trial off master pending the performance gate.
+**Not shipped — exact-image verification for auxiliary pack reads.**
+The [matched Linux ublk comparison](../validation/auxiliary-pack-zvol/README.md#compare-exact-image-verification)
+completed 262,144 exact direct reads. The candidate matched almost all
+fresh pack body frames to a previously verified image. Both builds still
+read the same backing ranges and fell back for one damaged frame. At
+128 KiB, median throughput rose from 1,907 to 2,151 IOPS, while p95 fell
+from 0.628 to 0.544 ms. OpenZFS reached 5,613 IOPS and 0.175 ms p95, and
+the reference varied more than the 5% allowance. Keep the runtime at
+`tidefs/tidefs@a0dff93cd` on `experiment/canonical-exact-frame-images`.
+Do not extend RAM admission on this result.
 
 The [canonical ublk page-residency comparison](../validation/auxiliary-pack-zvol/README.md#compare-warm-packs-with-warm-and-cold-members)
 completed 32,768 exact reads. At 4 KiB, enabling a warm pack increased

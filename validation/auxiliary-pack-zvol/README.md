@@ -173,6 +173,39 @@ The small packed median differences did not establish a repeatable gain.
 The runtime patch remains on `experiment/canonical-root-topology-once`,
 not `master`. The OpenZFS gate remains unmet.
 
+### Compare exact-image verification
+
+The experiment at `tidefs/tidefs@a0dff93cd` keeps up to 256 verified
+4 KiB frame images per attachment. It still reads the current pack and checks
+the root, live map, and pinned pack header. It skips a body hash only when
+the complete fresh frame and its expected reference match a verified image.
+It does not serve data from the image. Both builds fell back to the member
+for exactly one damaged frame inside a pack span.
+
+Four rotated trials on Linux `7.0.0-44-generic` used `--samples 8192`
+with `--control` and completed 262,144 exact direct reads. Each packed trial
+reported 291,202 frame hits including warm-up and zero fallbacks. The
+candidate matched 291,071 images and retained 131 frame images (524 KiB of
+frame bytes), excluding bookkeeping. The fixture's working set fits in
+the image table.
+
+| Arm | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Unchanged pack reader | 4,330 / 0.291 ms | 1,907 / 0.628 ms |
+| Exact-image check | 4,787 / 0.266 ms | 2,151 / 0.544 ms |
+| OpenZFS zvol | 10,467 / 0.112 ms | 5,613 / 0.175 ms |
+
+The candidate was faster in three of four 4 KiB pairs and all four 128 KiB
+pairs. At both sizes, the candidate remained below half of zvol throughput,
+and the reference varied by more than the 5% allowance. No runtime change
+landed. This does not qualify RAM admission or cold-tier performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `d7780977a51beb244cbf213da06c77d429d8bfcfb8cb1c392d6fc471ea42b3d0` |
+| Control CLI | `ffae82552f3efcda53e5a4044c985ae5a8baa81acf79d82a5612ad7dfe65dba9` |
+| Matched run | `e66349d0a2759ab9b0e1236a95c1869f9775c8dbf8ee9d9be95e46698dbf2ffb` |
+
 ### Compare warm packs with warm and cold members
 
 Run the page-residency probe as root in a private mount namespace on a
