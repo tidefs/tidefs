@@ -571,6 +571,16 @@ Proof.
   destruct (i <? split); auto.
 Qed.
 
+Theorem fully_covered_side_uses_only_patch old patch start len side_begin side_end i :
+  start <= side_begin -> side_end <= start + len -> side_begin <= i < side_end ->
+  partial_chunk_byte old patch start len i = patch (i - start).
+Proof.
+  intros. unfold partial_chunk_byte.
+  assert (A : (start <=? i) = true) by (apply Nat.leb_le; lia).
+  assert (B : (i <? start + len) = true) by (apply Nat.ltb_lt; lia).
+  now rewrite A, B.
+Qed.
+
 Theorem two_predecessor_overwrite_refuses_stale_birth lr rr lb rb :
   lb = false \/ rb = false -> live_predecessor_pair lr rr lb rb = false.
 Proof. destruct lr, rr, lb, rb; cbn; intuition discriminate. Qed.

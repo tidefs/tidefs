@@ -11479,7 +11479,15 @@ impl PoolDatasetOwner {
             self.ensure_mutation_allowed("flush inode write buffer")?;
             // Choose the range again: the speculative read only proved the
             // immutable base, not the shape or contents of this dirty write.
-            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, initial)? else {
+            let covered = if crossing {
+                let (start, bytes) = self.filesystem.write_buffers[&inode].segments().next().expect("one crossing extent");
+                [index, index + 1].into_iter().find(|&side| {
+                    patch_covers_chunk(content_chunk_size(), base.size, side, start, bytes.len())
+                })
+            } else {
+                None
+            };
+            let Some(predecessors) = self.mounted_content_reader().capture_chunk_predecessors(inode, base, index, crossing, covered, initial)? else {
                 return Ok(None);
             };
             (Some(predecessors), None)

@@ -34,7 +34,9 @@ LARGE_PREVIOUS = hashlib.shake_256(b"the larger predecessor").digest(len(LARGE_O
 TAIL_SIZE = 320 << 10
 TAIL_OVERWRITES = ("overwrite-tail", "overwrite-tail-partial")
 CHUNK_EDGES = ("overwrite-chunk-prefix", "overwrite-chunk-suffix")
-INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide", *CHUNK_EDGES)
+FULL_SIDE_CROSSINGS = ("overwrite-crossing-full-left", "overwrite-crossing-full-right")
+INTERIOR_OVERWRITES = ("overwrite-interior-chunk", "overwrite-interior-crossing", "overwrite-interior-wide",
+                       *CHUNK_EDGES, *FULL_SIDE_CROSSINGS)
 DATA_TO_HOLE = ("overwrite-data-to-hole", "overwrite-data-to-hole-zero")
 TWO_HOLES = ("overwrite-two-holes", "overwrite-two-holes-zero", "overwrite-two-holes-zero-left")
 INTERIOR_HOLES = ("overwrite-interior-hole", "overwrite-interior-hole-zero", "overwrite-interior-hole-crossing", *DATA_TO_HOLE, *TWO_HOLES)
@@ -70,6 +72,9 @@ def overwrite(shape):
         return [(160 << 10, bytes(96 << 10) + CHILD[256 << 10:288 << 10])]
     if shape in CHUNK_EDGES:
         start, end = ((128, 160) if shape == "overwrite-chunk-prefix" else (224, 256))
+        return [(start << 10, CHILD[start << 10:end << 10])]
+    if shape in FULL_SIDE_CROSSINGS:
+        start, end = ((128, 288) if shape == "overwrite-crossing-full-left" else (96, 256))
         return [(start << 10, CHILD[start << 10:end << 10])]
     if shape in (*INTERIOR_OVERWRITES, *INTERIOR_HOLES):
         start = 160 << 10
@@ -288,7 +293,7 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
 
         def locate_predecessor_receipt(file_size):
             # Fixture only: find the last committed manifest of this size,
-            # then the sole receipt naming it or its left crossing chunk.
+            # then the sole receipt naming it or the selected chunk.
             with member.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 def records(magic):
                     pos = image.rfind(magic)
@@ -300,11 +305,12 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                                 if int.from_bytes(image[pos + 28:pos + 36], "little") == file_size)
                 record = manifest
                 if manifest_gate == "chunk-receipt":
-                    # Match the inode and data version of the row at the
-                    # start of this fixture's overwrite.
+                    # Match the inode and data version of the chosen row.
                     inode = image[manifest + 12:manifest + 20]
                     grain = int.from_bytes(image[manifest + 36:manifest + 40], "little")
                     index = overwrite(shape)[0][0] // grain
+                    if shape == "overwrite-crossing-full-left":
+                        index += 1  # Only the partially covered side is read.
                     entry = manifest + 52 + index * 40
                     assert int.from_bytes(image[entry:entry + 8], "little") == index
                     version = image[entry + 8:entry + 16]
@@ -600,7 +606,7 @@ if __name__ == "__main__":
         parser.add_argument("--member-read-gate", type=Path, help="use local-read-progress/stall.c's pread gate")
         parser.add_argument("--manifest-gate", nargs="?", const="second",
                             choices=("first", "second", "receipt", "receipt-second", "chunk-receipt"),
-                            help="hold a manifest body/receipt read, or the first affected chunk's receipt")
+                            help="hold a manifest body/receipt read, or the predecessor chunk's receipt")
         geometry = parser.add_mutually_exclusive_group()
         geometry.add_argument("--sparse", action="store_true", help="write one child extent after a leading hole")
         geometry.add_argument("--extents", choices=(*EXTENTS_KIB, *OVERWRITES, *APPENDS, *EXTENSIONS),
@@ -609,7 +615,9 @@ if __name__ == "__main__":
         if (args.child_sync != "close" or args.sparse or args.extents) and args.mode not in ("plain", "serial", "overlap"):
             parser.error("--child-sync, --sparse and --extents apply to plain, serial, and overlap")
         if args.manifest_gate:
-            if args.manifest_gate == "chunk-receipt" and args.extents not in ("overwrite-interior-crossing", *CHUNK_EDGES):
+            if args.manifest_gate == "chunk-receipt" and args.extents not in (
+                "overwrite-interior-crossing", *CHUNK_EDGES, *FULL_SIDE_CROSSINGS,
+            ):
                 parser.error("--manifest-gate chunk-receipt requires a crossing or one-sided chunk overwrite")
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, "overwrite-chunk", "overwrite-disjoint", "regrow-from-zero",

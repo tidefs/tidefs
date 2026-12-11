@@ -155,7 +155,7 @@ fn detached_partial_hole_overwrite_keeps_zero_hole_and_rejects_stale_patch() {
         fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
         let initial = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
         let mut image = fs.pin_detached_file(inode, initial.read().unwrap()).unwrap().unwrap();
-        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest { index: 1, right_len: None, .. })));
+        assert!(matches!(image.predecessors, Some(CapturedChunkPredecessors::ManifestOnly { left: CapturedChunkPredecessor::Hole { index: 1, .. }, right: None, .. })));
         let mut prepared = image.encode().unwrap().unwrap();
         assert!(prepared.retained_manifest.is_some());
         let zero = patch[0] == 0;
@@ -204,8 +204,9 @@ fn detached_two_holes_keep_zero_allocation_and_refuse_a_stale_image() {
     };
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
     let mut stale = select(&mut fs);
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest {
-        index: 1, right_len: Some(_), ..
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::ManifestOnly {
+        left: CapturedChunkPredecessor::Hole { index: 1, .. },
+        right: Some(CapturedChunkPredecessor::Hole { index: 2, .. }), ..
     })));
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     // Replace the same extent, changing its right half but not the left.
@@ -250,7 +251,7 @@ fn detached_hole_crossing_keeps_zero_hole_and_rejects_stale_patch() {
     assert_eq!(fs.detached_file_image_size(inode), Some((2 * grain) as u64));
     let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
-        Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: Some((1, _)), .. })));
+        Some(CapturedChunkPredecessors::LeasedOneWithManifest { other: Some(CapturedChunkPredecessor::Hole { index: 1, .. }), .. })));
     // Busy lease: do not capture a second image or read the body under the owner.
     assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
@@ -293,7 +294,7 @@ fn detached_data_to_hole_keeps_zero_suffix_and_rejects_stale_patch() {
     fs.write_file_by_inode(inode, offset as u64, &patch).unwrap();
     let mut stale = fs.pin_detached_file(inode, None).unwrap().unwrap();
     assert!(matches!(stale.predecessors,
-        Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: Some((2, _)), .. })));
+        Some(CapturedChunkPredecessors::LeasedOneWithManifest { other: Some(CapturedChunkPredecessor::Hole { index: 2, .. }), .. })));
     assert!(fs.pin_detached_file(inode, None).unwrap().is_none());
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     patch[..4096].fill(0x63);
@@ -423,6 +424,18 @@ fn detached_aligned_overwrite_retains_only_a_current_manifest() {
 }
 
 #[test]
+fn detached_crossing_with_one_full_side_stays_within_two_chunks() {
+    let grain = content_chunk_size();
+    let g = u64::from(grain);
+    let crossing = |eof, start, end| partial_chunk_crossing(grain, eof, eof, start, (end - start) as usize);
+    assert_eq!(crossing(3 * g, g, 2 * g + g / 4), Some(1));
+    assert_eq!(crossing(3 * g, g / 2, 2 * g), Some(0));
+    assert_eq!(crossing(2 * g + g / 2, g + g / 2, 2 * g + g / 2), Some(1));
+    assert_eq!(crossing(3 * g, g, 3 * g), None); // Two full replacements.
+    assert_eq!(crossing(3 * g, g / 2, 2 * g + g / 2), None); // Three touched chunks.
+}
+
+#[test]
 fn detached_one_sided_overwrites_reject_a_stale_image() {
     let grain = content_chunk_size() as usize;
     for (size, start, len) in [
@@ -477,7 +490,7 @@ fn detached_short_tail_append_keeps_new_hole_and_rejects_stale_suffix() {
     assert_eq!(fs.detached_file_image_size(inode), Some((grain * 5 / 4) as u64));
     let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
     let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedOneWithManifest { hole: None, .. })));
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedOneWithManifest { other: None, .. })));
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     fs.write_file_by_inode(inode, eof as u64, &[0x63; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
@@ -522,7 +535,7 @@ fn detached_sparse_tail_append_preserves_holes_and_rejects_stale_suffix() {
     fs.write_file_by_inode(inode, eof as u64, &suffix).unwrap();
     let first = fs.prepare_initial_detached_manifest(inode).unwrap().unwrap();
     let mut stale = fs.pin_detached_file(inode, first.read().unwrap()).unwrap().unwrap();
-    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::LeasedHolesWithManifest { index: 2, right_len: None, .. })));
+    assert!(matches!(stale.predecessors, Some(CapturedChunkPredecessors::ManifestOnly { left: CapturedChunkPredecessor::Hole { index: 2, .. }, right: None, .. })));
     assert!(stale.encode().unwrap().unwrap().retained_manifest.is_some());
     fs.write_file_by_inode(inode, boundary as u64, &[0x52; 4096]).unwrap();
     assert!(!fs.detached_file_image_is_current(inode, &stale));
