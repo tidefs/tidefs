@@ -27866,3 +27866,10 @@ power loss. To run the physical rows in `validation/power-cut/PHYSICAL.md`,
 use an approved sacrificial NVMe device, an independent console recorder,
 and an independent controller that can cut power to both machine and device.
 The circuit result is simulation, not M6 on-board acceptance.
+
+**Taken — session b851, M3 native block raw-export refusal:** verify whether
+an ordinary Pool member can be exposed through the unnamed native block
+bring-up path, and reject that attachment if reproduced. Cover primary and
+backup Pool labels, the native raw format veto, and same-module Linux
+registration controls. This does not implement native named-volume admission
+or change ordinary ublk ownership.
