@@ -10105,7 +10105,15 @@ impl LocalObjectStore {
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
+        self.raw_online_checkpoint_needed() && !self.raw_read_pins_active()
+    }
+
+    pub(crate) fn raw_online_checkpoint_needed(&self) -> bool {
         self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
+    }
+
+    pub(crate) fn raw_read_pins_active(&self) -> bool {
+        self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK != 0
     }
 
     pub(crate) fn raw_retirement_checkpoint_due(&self) -> bool {
@@ -10115,7 +10123,7 @@ impl LocalObjectStore {
     fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
         self.raw_checkpoint_attempts().is_none_or(|attempt| {
             attempt.retirements.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
-        }) && self.raw_online_checkpoint_has_pressure(demand)
+        }) && !self.raw_read_pins_active() && self.raw_online_checkpoint_has_pressure(demand)
     }
 
     /// These states can settle without advancing the raw replay frontier.
@@ -10136,7 +10144,6 @@ impl LocalObjectStore {
             && !self.raw_span_transition_uncertain
             && self.raw_checkpoint_authority_settled()
             && self.raw_receipt_selection.is_some_and(|s| !s.needs_repair())
-            && self.raw_read_generation.load(Ordering::Acquire) & RawReadLease::PIN_MASK == 0
             && self.supports_raw_retirement()
             && self
                 .pool_member_append_capacity()

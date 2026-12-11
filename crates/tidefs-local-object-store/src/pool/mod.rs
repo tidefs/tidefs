@@ -16321,6 +16321,18 @@ impl Pool {
         self.raw_checkpoint_roster_ready() && self.devices.iter().any(Device::raw_online_checkpoint_due)
     }
 
+    /// Pressure and attempt eligibility before waiting for read pins.
+    /// A positive result is not a quote or a grant to reuse space.
+    pub fn raw_singleton_checkpoint_needed(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
+            && self.devices[0].store().raw_online_checkpoint_needed()
+    }
+
+    /// Check only a singleton already selected by the caller.
+    pub fn raw_singleton_read_pins_active(&self) -> bool {
+        self.has_single_raw_checkpoint_inventory() && self.devices[0].store().raw_read_pins_active()
+    }
+
     /// Whether a nonempty bounded file batch can try checkpoint retirement.
     /// A different batch can fit at the same frontier. Its exact request is
     /// checked by the selector, not by this pressure probe.

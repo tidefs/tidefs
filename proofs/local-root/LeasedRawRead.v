@@ -654,3 +654,13 @@ Theorem no_pin_turnover_during_reserved_turn g pins next :
 Proof. intro H. inversion H; subst; simpl; auto with arith. Qed.
 
 Print Assumptions no_pin_turnover_during_reserved_turn.
+
+(* An expired reservation may be withdrawn, but not install or revoke.
+   The initiating writer makes at most one new admission after its turn. *)
+Definition expire_turn (g : nat) (pins : pin_state) := (OpenTurn, (g, pins)).
+
+Theorem expired_turn_preserves_custody g pins :
+  snd (expire_turn g pins) = (g, pins).
+Proof. reflexivity. Qed.
+
+Print Assumptions expired_turn_preserves_custody.

@@ -615,6 +615,68 @@ impl CommittedDatasetCatalog {
 }
 
 /// Neutral owner shared by filesystem and volume dataset engines.
+/// One turn per imported standalone owner. The Pool mutex serializes
+/// closing admission with media selection, but is never held while parked.
+#[derive(Default, Debug)]
+pub struct StandaloneCheckpointAdmission {
+    closed: std::sync::atomic::AtomicBool,
+    event: Mutex<u64>,
+    changed: std::sync::Condvar,
+}
+
+impl StandaloneCheckpointAdmission {
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// The caller holds the Pool owner and has found a retryable append refusal.
+    pub fn reserve(&self) -> Option<StandaloneCheckpointTurn<'_>> {
+        (!self.closed.swap(true, Ordering::AcqRel)).then(|| StandaloneCheckpointTurn(self))
+    }
+
+    fn signal(&self) {
+        let mut event = self.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *event = event.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    /// Called only after a detached plan has consumed or dropped its pin.
+    pub fn read_stage_finished(&self) {
+        if self.closed() {
+            self.signal();
+        }
+    }
+
+    pub fn wait_open(&self) {
+        let event = self.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(self.changed.wait_while(event, |_| self.closed())
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+}
+
+pub struct StandaloneCheckpointTurn<'a>(&'a StandaloneCheckpointAdmission);
+
+impl StandaloneCheckpointTurn<'_> {
+    // Observe before checking the live pin count. A completion between
+    // checking the count and going to sleep cannot lose its notification.
+    pub fn event(&self) -> u64 {
+        *self.0.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn wait(&self, seen: u64, remaining: std::time::Duration) {
+        let event = self.0.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(self.0.changed.wait_timeout_while(event, remaining, |current| *current == seen)
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+}
+
+impl Drop for StandaloneCheckpointTurn<'_> {
+    fn drop(&mut self) {
+        self.0.closed.store(false, Ordering::Release);
+        self.0.signal();
+    }
+}
+
 #[derive(Debug)]
 pub struct PoolRuntime {
     committed_catalog: CommittedDatasetCatalog,
@@ -630,6 +692,7 @@ pub struct PoolRuntime {
     volume_read_pins: Arc<Mutex<VolumeReadPins>>,
     pending_payload: Arc<PendingPayload>,
     canonical_root_len: u64,
+    standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
 impl PoolRuntime {
@@ -676,6 +739,7 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::default(),
+            standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
         runtime.root.catalog.validate_published_lineage()?;
@@ -2824,10 +2888,39 @@ impl PoolRuntime {
         }
     }
 
+    pub fn standalone_checkpoint_closed(&self) -> bool {
+        self.standalone_turn.closed()
+    }
+
+    pub fn standalone_checkpoint_admission(&self) -> Arc<StandaloneCheckpointAdmission> {
+        Arc::clone(&self.standalone_turn)
+    }
+
+    pub fn standalone_checkpoint_turn_needed(&self) -> bool {
+        self.external_mutation_deadline.is_none()
+            && self.root.replicated_volume.is_none()
+            && self.pending_metadata.is_none()
+            && self.pending_payload.total() == 0
+            && !self.publication_requires_reopen()
+            && self.pool.raw_singleton_checkpoint_needed()
+    }
+
+    pub fn standalone_checkpoint_pins_active(&self) -> bool {
+        self.pool.raw_singleton_read_pins_active()
+    }
+
+    pub fn finish_standalone_checkpoint_turn(&mut self, turn: &StandaloneCheckpointTurn<'_>) -> Result<()> {
+        assert!(std::ptr::eq(turn.0, &*self.standalone_turn));
+        if self.standalone_checkpoint_turn_needed() {
+            self.checkpoint_raw_retirement(None, &[], |_, _| false, true)?;
+        }
+        Ok(())
+    }
+
     /// Reuse the Pool's named retirement path from a standalone idle worker
     /// or at a clean write admission boundary. Never touch held append credit.
     pub fn checkpoint_standalone_raw_retirement(&mut self) -> Result<()> {
-        if self.external_mutation_deadline.is_some()
+        if self.standalone_turn.closed() || self.external_mutation_deadline.is_some()
             || self.publication_requires_reopen()
             || self.pending_payload.total() != 0
             || !(self.pool.has_single_raw_checkpoint_inventory() || self.pool.has_complete_raw_protection_mirror())
