@@ -37,7 +37,6 @@
 
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::convert::TryFrom;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -352,7 +351,7 @@ const COMPACTION_MANIFEST_ENTRY_LEN: usize = 8
     + COMPACTION_MANIFEST_EXTENT_LEN
     + COMPACTION_MANIFEST_RECEIPT_LEN;
 use crate::constants::{
-    INDEX_BASE_FILE_NAME, INDEX_BASE_FORMAT_VERSION, INDEX_BASE_MAGIC, KEY_DERIVE_SEED,
+    INDEX_BASE_FILE_NAME, INDEX_BASE_FORMAT_VERSION, INDEX_BASE_MAGIC,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -754,14 +753,7 @@ impl ObjectKey {
     }
 
     pub fn from_name(name: impl AsRef<[u8]>) -> Self {
-        let name = name.as_ref();
-        let mut out = [0_u8; 32];
-        for lane in 0..4 {
-            let seed = KEY_DERIVE_SEED ^ (lane as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            let digest = checksum64_with_seed_and_len(name, seed);
-            out[lane * 8..(lane + 1) * 8].copy_from_slice(&digest.to_le_bytes());
-        }
-        Self(out)
+        Self(record_wire::name_key(name.as_ref()))
     }
 
     /// Derive a content-addressed object key from payload bytes.
@@ -12635,6 +12627,23 @@ pub(crate) struct RecordHeader {
     pub(crate) compression_algorithm: u8,
 }
 
+impl RecordHeader {
+    fn wire(self) -> record_wire::Header {
+        record_wire::Header {
+            format_version: self.format_version,
+            raw_window_epoch: self.raw_window_epoch,
+            raw_receipt_parent: self.raw_receipt_parent,
+            raw_receipt_prepared: self.raw_receipt_prepared,
+            kind: self.kind,
+            sequence: self.sequence,
+            key: self.key.as_bytes32(),
+            payload_len: self.payload_len,
+            payload_checksum: self.payload_checksum.get(),
+            compression_algorithm: self.compression_algorithm,
+        }
+    }
+}
+
 pub(crate) struct ReplaySegmentRequest<'a> {
     segments_dir: &'a Path,
     segment_id: u64,
@@ -13069,35 +13078,7 @@ fn encode_record_frame(record: RecordHeader, payload: &[u8]) -> EncodedRecordFra
 }
 
 pub(crate) fn encode_header(dst: &mut [u8; RECORD_HEADER_LEN], record: RecordHeader) {
-    dst[0..8].copy_from_slice(&RECORD_MAGIC);
-    write_u16(&mut dst[8..10], record.format_version);
-    write_u16(&mut dst[10..12], record.kind.as_u16());
-    write_u16(
-        &mut dst[12..14],
-        u16::try_from(RECORD_HEADER_LEN).expect("RECORD_HEADER_LEN fits in u16"),
-    );
-    dst[14] = record.compression_algorithm;
-    dst[15] = u8::from(record.raw_receipt_parent.is_some()) + u8::from(record.raw_receipt_prepared);
-    write_u64(&mut dst[16..24], record.sequence);
-    write_u64(&mut dst[24..32], record.payload_len);
-    write_u64(&mut dst[32..40], record.payload_checksum.get());
-    write_u64(&mut dst[40..48], 0);
-    write_u64(
-        &mut dst[48..56],
-        // The raw receipt is already framed by its header checksum, footer,
-        // and production-integrity trailer. Use this word for its parent.
-        record.raw_receipt_parent.unwrap_or_else(|| commit_marker(
-            record.kind,
-            record.sequence,
-            record.payload_len,
-            record.payload_checksum,
-            record.key,
-        )),
-    );
-    dst[56..88].copy_from_slice(&record.key.as_bytes32());
-    write_u64(&mut dst[88..96], record.raw_window_epoch);
-    let header_checksum = checksum_header(dst);
-    write_u64(&mut dst[40..48], header_checksum.get());
+    record_wire::encode_header(dst, record.wire());
 }
 
 pub(crate) fn decode_header(
@@ -13105,89 +13086,24 @@ pub(crate) fn decode_header(
     segment_id: u64,
     offset: u64,
 ) -> Result<RecordHeader> {
-    if src[0..8] != RECORD_MAGIC[..] {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "record magic does not match local object-store format",
-        });
-    }
-    let version = read_u16(&src[8..10]);
-    if version != RECORD_FORMAT_VERSION_V1_NO_FOOTER
-        && version != RECORD_FORMAT_VERSION_V2_FOOTER
-        && version != RECORD_FORMAT_VERSION
-    {
-        return Err(StoreError::UnsupportedVersion {
-            segment_id,
-            offset,
-            version,
-        });
-    }
-    let raw_kind = read_u16(&src[10..12]);
-    let kind = RecordKind::try_from(raw_kind).map_err(|_| StoreError::UnknownRecordKind {
-        segment_id,
-        offset,
-        kind: raw_kind,
+    let decoded = record_wire::decode_header(src, || {
+        (segment_id == 0).then(|| crate::pool::canonical_root_receipt_key().as_bytes32())
+    }).map_err(|error| match error {
+        record_wire::HeaderError::Corrupt(reason) => StoreError::CorruptHeader { segment_id, offset, reason },
+        record_wire::HeaderError::Version(version) => StoreError::UnsupportedVersion { segment_id, offset, version },
+        record_wire::HeaderError::Kind(kind) => StoreError::UnknownRecordKind { segment_id, offset, kind },
     })?;
-    let header_len = read_u16(&src[12..14]);
-    if usize::from(header_len) != RECORD_HEADER_LEN {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "record header length is not supported",
-        });
-    }
-    let compression_algorithm = src[14];
-    let raw_window_epoch = read_u64(&src[88..96]);
-    if src[15] > 2 || (version != RECORD_FORMAT_VERSION && (src[15] != 0 || raw_window_epoch != 0)) {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "reserved header bytes are not zero",
-        });
-    }
-    let sequence = read_u64(&src[16..24]);
-    let payload_len = read_u64(&src[24..32]);
-    let payload_checksum = IntegrityDigest64(read_u64(&src[32..40]));
-    let declared_header_checksum = IntegrityDigest64(read_u64(&src[40..48]));
-    let mut key = [0_u8; 32];
-    key.copy_from_slice(&src[56..88]);
-    let key = ObjectKey::from_bytes32(key);
-    let word = read_u64(&src[48..56]);
-    let raw_receipt_parent = (src[15] != 0).then_some(word);
-    let raw_receipt_prepared = src[15] == 2;
-    let valid_marker = if let Some(parent) = raw_receipt_parent {
-        segment_id == 0 && kind == RecordKind::Put && compression_algorithm == 0
-            && key == crate::pool::canonical_root_receipt_key() && parent < sequence
-    } else {
-        word == commit_marker(kind, sequence, payload_len, payload_checksum, key)
-    };
-    if !valid_marker {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "commit marker does not match the record fields",
-        });
-    }
-    let actual_header_checksum = checksum_header(src);
-    if declared_header_checksum != actual_header_checksum {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "header checksum does not match the record fields",
-        });
-    }
     Ok(RecordHeader {
-        format_version: version,
-        raw_window_epoch,
-        raw_receipt_parent,
-        raw_receipt_prepared,
-        kind,
-        sequence,
-        key,
-        payload_len,
-        payload_checksum,
-        compression_algorithm,
+        format_version: decoded.format_version,
+        raw_window_epoch: decoded.raw_window_epoch,
+        raw_receipt_parent: decoded.raw_receipt_parent,
+        raw_receipt_prepared: decoded.raw_receipt_prepared,
+        kind: decoded.kind,
+        sequence: decoded.sequence,
+        key: ObjectKey::from_bytes32(decoded.key),
+        payload_len: decoded.payload_len,
+        payload_checksum: IntegrityDigest64(decoded.payload_checksum),
+        compression_algorithm: decoded.compression_algorithm,
     })
 }
 
@@ -13197,36 +13113,9 @@ const fn max_payload_bytes_for_format(options: &StoreOptions, format_version: u1
         .saturating_sub(record_overhead_for_format(format_version))
 }
 
-pub(crate) const fn record_overhead_for_format(format_version: u16) -> u64 {
-    RECORD_HEADER_LEN_U64
-        .saturating_add(if record_has_footer(format_version) {
-            RECORD_FOOTER_LEN_U64
-        } else {
-            0
-        })
-        .saturating_add(if record_has_production_integrity_trailer(format_version) {
-            INTEGRITY_TRAILER_V2_LEN_U64
-        } else {
-            0
-        })
-}
-
-pub(crate) const fn record_has_footer(format_version: u16) -> bool {
-    format_version >= RECORD_FORMAT_VERSION_V2_FOOTER
-}
-
-pub(crate) const fn record_has_production_integrity_trailer(format_version: u16) -> bool {
-    format_version >= RECORD_FORMAT_VERSION
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CheckedRecordRange {
-    payload_offset: u64,
-    payload_end_offset: u64,
-    footer_offset: u64,
-    integrity_trailer_offset: Option<u64>,
-    end_offset: u64,
-}
+pub(crate) use record_wire::{record_has_footer, record_has_production_integrity_trailer,
+    record_overhead_for_format};
+use record_wire::CheckedRecordRange;
 
 /// Join the exact framing reads for a current PUT and the following header.
 /// The intervening integrity trailer is not used as authority here. Only
@@ -13360,44 +13249,10 @@ fn checked_record_range(
     segment_id: u64,
     record_offset: u64,
 ) -> Result<CheckedRecordRange> {
-    let payload_offset = checked_record_offset(
-        record_offset,
-        RECORD_HEADER_LEN_U64,
-        segment_id,
-        record_offset,
-    )?;
-    let payload_end_offset = checked_record_offset(
-        payload_offset,
-        record.payload_len,
-        segment_id,
-        record_offset,
-    )?;
-    let footer_offset = payload_end_offset;
-    let mut end_offset = payload_end_offset;
-    if record_has_footer(record.format_version) {
-        end_offset =
-            checked_record_offset(end_offset, RECORD_FOOTER_LEN_U64, segment_id, record_offset)?;
-    }
-    let integrity_trailer_offset = if record_has_production_integrity_trailer(record.format_version)
-    {
-        let offset = end_offset;
-        end_offset = checked_record_offset(
-            end_offset,
-            INTEGRITY_TRAILER_V2_LEN_U64,
-            segment_id,
-            record_offset,
-        )?;
-        Some(offset)
-    } else {
-        None
-    };
-    Ok(CheckedRecordRange {
-        payload_offset,
-        payload_end_offset,
-        footer_offset,
-        integrity_trailer_offset,
-        end_offset,
-    })
+    record_wire::checked_record_range(record.format_version, record.payload_len, record_offset)
+        .ok_or(StoreError::CorruptHeader {
+            segment_id, offset: record_offset, reason: "record byte range overflows u64",
+        })
 }
 
 fn decode_stored_record_after_header(
@@ -13525,11 +13380,8 @@ fn validate_location_record(
 }
 
 fn validate_location_header(location: ObjectLocation, record: RecordHeader) -> Result<()> {
-    if record.kind != RecordKind::Put
-        || record.key != location.key
-        || record.sequence != location.sequence
-        || record.payload_len != location.payload_len
-        || record.payload_checksum != location.payload_checksum
+    if !record.wire().matches_put(location.key.as_bytes32(), location.sequence,
+        location.payload_len, location.payload_checksum.get())
     {
         return Err(StoreError::CorruptHeader {
             segment_id: location.segment_id,
@@ -13541,10 +13393,7 @@ fn validate_location_header(location: ObjectLocation, record: RecordHeader) -> R
 }
 
 pub(crate) fn encode_footer(record: RecordHeader) -> [u8; RECORD_FOOTER_LEN] {
-    let mut out = [0_u8; RECORD_FOOTER_LEN];
-    out[0..8].copy_from_slice(&RECORD_FOOTER_MAGIC);
-    write_u64(&mut out[8..16], footer_marker(record));
-    out
+    record_wire::encode_footer(record.wire())
 }
 
 fn decode_footer(
@@ -13553,23 +13402,8 @@ fn decode_footer(
     segment_id: u64,
     offset: u64,
 ) -> Result<()> {
-    if src[0..8] != RECORD_FOOTER_MAGIC[..] {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "record footer magic does not match local object-store format",
-        });
-    }
-    let declared = read_u64(&src[8..16]);
-    let expected = footer_marker(record);
-    if declared != expected {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "record footer commit marker does not match the record fields",
-        });
-    }
-    Ok(())
+    record_wire::decode_footer(src, record.wire())
+        .map_err(|reason| StoreError::CorruptHeader { segment_id, offset, reason })
 }
 
 fn digest_from_slice(src: &[u8]) -> ProductionIntegrityDigest {
@@ -13578,66 +13412,13 @@ fn digest_from_slice(src: &[u8]) -> ProductionIntegrityDigest {
     ProductionIntegrityDigest::from_bytes32(out)
 }
 
-fn checksum_header(src: &[u8; RECORD_HEADER_LEN]) -> IntegrityDigest64 {
-    let mut tmp = *src;
-    write_u64(&mut tmp[40..48], 0);
-    IntegrityDigest64(checksum64_with_seed(&tmp, HEADER_CHECKSUM_SEED))
-}
-
-/// Compact payload checksum shared by raw records and filesystem references.
-/// The 64-bit value does not replace production record or receipt digests.
+/// Compact damage prefilter; this does not replace the record or receipt digests.
 #[must_use]
 pub fn checksum64(bytes: &[u8]) -> IntegrityDigest64 {
-    let digest = blake3::derive_key("TideFS payload checksum", bytes);
-    IntegrityDigest64(u64::from_le_bytes(digest[..8].try_into().unwrap()))
+    IntegrityDigest64(record_wire::checksum64(bytes))
 }
 
-fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
-    let mut framed = [0_u8; 8];
-    framed.copy_from_slice(&(bytes.len() as u64).to_le_bytes());
-    let hash = checksum64_with_seed(&framed, seed);
-    checksum64_continue(bytes, hash)
-}
-
-fn checksum64_with_seed(bytes: &[u8], seed: u64) -> u64 {
-    checksum64_continue(bytes, FNV_OFFSET_BASIS ^ seed)
-}
-
-fn checksum64_continue(bytes: &[u8], mut state: u64) -> u64 {
-    for byte in bytes {
-        state ^= u64::from(*byte);
-        state = state.wrapping_mul(FNV_PRIME);
-        state ^= state.rotate_left(23);
-    }
-    state
-}
-
-fn footer_marker(record: RecordHeader) -> u64 {
-    checksum64_with_seed(&record.key.as_bytes32(), FOOTER_CHECKSUM_SEED)
-        ^ u64::from(record.format_version).rotate_left(5)
-        ^ u64::from(record.kind.as_u16()).rotate_left(13)
-        ^ record.raw_window_epoch.rotate_left(7)
-        ^ record.sequence.rotate_left(17)
-        ^ record.payload_len.rotate_left(31)
-        ^ record.payload_checksum.get().rotate_left(47)
-        ^ record.raw_receipt_parent.map_or(0, |parent| !parent).rotate_left(59)
-        ^ if record.raw_receipt_prepared { 0x8061_3d14_899a_5db2 } else { 0 }
-}
-
-fn commit_marker(
-    kind: RecordKind,
-    sequence: u64,
-    payload_len: u64,
-    payload_checksum: IntegrityDigest64,
-    key: ObjectKey,
-) -> u64 {
-    COMMIT_MARKER_BASE
-        ^ u64::from(kind.as_u16()).rotate_left(3)
-        ^ sequence.rotate_left(11)
-        ^ payload_len.rotate_left(29)
-        ^ payload_checksum.get().rotate_left(41)
-        ^ checksum64_with_seed(&key.as_bytes32(), KEY_DERIVE_SEED).rotate_left(7)
-}
+use record_wire::checksum64_with_seed;
 
 pub(crate) fn discover_segment_ids(segments_dir: &Path) -> Result<Vec<u64>> {
     let mut ids = Vec::new();
@@ -14336,12 +14117,6 @@ pub(crate) fn write_u64(dst: &mut [u8], value: u64) {
     dst.copy_from_slice(&value.to_le_bytes());
 }
 
-pub(crate) fn read_u16(src: &[u8]) -> u16 {
-    let mut bytes = [0_u8; 2];
-    bytes.copy_from_slice(src);
-    u16::from_le_bytes(bytes)
-}
-
 pub(crate) fn read_u64(src: &[u8]) -> u64 {
     let mut bytes = [0_u8; 8];
     bytes.copy_from_slice(src);
@@ -14417,52 +14192,13 @@ pub fn encode_integrity_trailer_v2(trailer: &IntegrityTrailerV2) -> [u8; INTEGRI
 pub fn decode_integrity_trailer_v2(
     src: &[u8; INTEGRITY_TRAILER_V2_LEN],
 ) -> Result<IntegrityTrailerV2> {
-    if src[0..8] != INTEGRITY_TRAILER_V2_MAGIC_BYTES[..] {
-        return Err(StoreError::CorruptHeader {
-            segment_id: 0,
-            offset: 0,
-            reason: "production integrity trailer magic does not match local object-store format",
-        });
-    }
-    let format_version = read_u16(&src[8..10]);
-    let digest_suite = read_u16(&src[10..12]);
-    if digest_suite != INTEGRITY_TRAILER_V2_DIGEST_SUITE_ID {
-        return Err(StoreError::CorruptHeader {
-            segment_id: 0,
-            offset: 10,
-            reason: "production integrity digest suite is not supported",
-        });
-    }
-    let declared_len = read_u16(&src[12..14]);
-    if usize::from(declared_len) != INTEGRITY_TRAILER_V2_LEN {
-        return Err(StoreError::CorruptHeader {
-            segment_id: 0,
-            offset: 12,
-            reason: "production integrity trailer length is not supported",
-        });
-    }
-    if read_u16(&src[14..16]) != 0 {
-        return Err(StoreError::CorruptHeader {
-            segment_id: 0,
-            offset: 14,
-            reason: "production integrity trailer reserved bytes are not zero",
-        });
-    }
-    let payload_digest = digest_from_slice(&src[16..48]);
-    let record_digest = digest_from_slice(&src[48..80]);
-    let shard_count = src[80];
-    let shard_index = src[81];
-    let ec_k = src[82];
-    let ec_m = src[83];
+    let t = record_wire::decode_trailer(src)
+        .map_err(|(offset, reason)| StoreError::CorruptHeader { segment_id: 0, offset, reason })?;
     Ok(IntegrityTrailerV2 {
-        format_version,
-        digest_suite,
-        payload_digest,
-        record_digest,
-        shard_count,
-        shard_index,
-        ec_k,
-        ec_m,
+        format_version: t.format_version, digest_suite: t.digest_suite,
+        payload_digest: ProductionIntegrityDigest::from_bytes32(t.payload_digest),
+        record_digest: ProductionIntegrityDigest::from_bytes32(t.record_digest),
+        shard_count: t.shard_count, shard_index: t.shard_index, ec_k: t.ec_k, ec_m: t.ec_m,
     })
 }
 
@@ -14496,20 +14232,8 @@ pub(crate) fn verify_integrity_trailer_v2(
     segment_id: u64,
     offset: u64,
 ) -> Result<ProductionIntegrityRecordDigests> {
-    if trailer.format_version != record.format_version {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "production integrity trailer version does not match record version",
-        });
-    }
-    if trailer.digest_suite != INTEGRITY_TRAILER_V2_DIGEST_SUITE_ID {
-        return Err(StoreError::CorruptHeader {
-            segment_id,
-            offset,
-            reason: "production integrity digest suite is not supported",
-        });
-    }
+    record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, record.format_version)
+        .map_err(|reason| StoreError::CorruptHeader { segment_id, offset, reason })?;
     let actual = production_integrity_digests_v2(record, header, payload, footer);
     if trailer.payload_digest != actual.payload_digest {
         return Err(StoreError::ProductionIntegrityMismatch {
@@ -14543,34 +14267,20 @@ fn production_integrity_digests_v2(
     footer: &[u8; RECORD_FOOTER_LEN],
 ) -> ProductionIntegrityRecordDigests {
     static PUT: LazyLock<blake3::Hasher> =
-        LazyLock::new(|| blake3::Hasher::new_derive_key(DOMAIN_CONTEXT_PUT_RECORD));
+        LazyLock::new(|| blake3::Hasher::new_derive_key(record_wire::DOMAIN_CONTEXT_PUT_RECORD));
     static DELETE: LazyLock<blake3::Hasher> =
-        LazyLock::new(|| blake3::Hasher::new_derive_key(DOMAIN_CONTEXT_DELETE_RECORD));
+        LazyLock::new(|| blake3::Hasher::new_derive_key(record_wire::DOMAIN_CONTEXT_DELETE_RECORD));
     let mut record_hasher = match record.kind {
         RecordKind::Put => (*PUT).clone(),
         RecordKind::Delete | RecordKind::Retire => (*DELETE).clone(),
     };
-    record_hasher.update(&record.format_version.to_le_bytes());
-    record_hasher.update(&record.kind.as_u16().to_le_bytes());
-    record_hasher.update(&record.sequence.to_le_bytes());
-    record_hasher.update(&record.payload_len.to_le_bytes());
-    record_hasher.update(&record.payload_checksum.get().to_le_bytes());
-    record_hasher.update(&record.key.as_bytes32());
-
-    // Both digests start with these exact fields. Fork before adding the
-    // payload: the record digest still binds the original wire framing.
-    let payload_digest = record_hasher.clone().update(payload).finalize();
-    record_hasher.update(payload_digest.as_bytes());
-    record_hasher.update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
-    record_hasher.update(header);
-    record_hasher.update(payload);
-    record_hasher.update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
-    record_hasher.update(footer);
+    let (payload_digest, record_digest) = record_wire::integrity_digests(
+        &mut record_hasher, |prefix, bytes| *prefix.clone().update(bytes).finalize().as_bytes(),
+        record.wire(), header, payload, footer,
+    );
     ProductionIntegrityRecordDigests {
-        payload_digest: ProductionIntegrityDigest::from_bytes32(*payload_digest.as_bytes()),
-        record_digest: ProductionIntegrityDigest::from_bytes32(
-            *record_hasher.finalize().as_bytes(),
-        ),
+        payload_digest: ProductionIntegrityDigest::from_bytes32(payload_digest),
+        record_digest: ProductionIntegrityDigest::from_bytes32(record_digest),
     }
 }
 

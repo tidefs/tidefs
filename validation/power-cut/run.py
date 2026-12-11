@@ -296,6 +296,19 @@ def ordinary_ublk_receipt_witness(opts):
            damaged, 'M2:ublk-selected-body-damage-refused',
            f'tidefs_bad_receipt_offset={payload_offset}')
 
+    # Keep the header, payload, footer, and compact checksum intact. Only
+    # the full record digest in the trailer is wrong.
+    payload_len = struct.unpack_from('<Q', interrupted, positions[0] + 24)[0]
+    trailer = payload_offset + payload_len + 16
+    if interrupted[trailer:trailer + 8] != b'VLOSINT4':
+        raise RuntimeError('selected receipt has no production integrity trailer')
+    record_digest_offset = trailer + 48
+    damaged = bytearray(interrupted)
+    damaged[record_digest_offset] ^= 0x80
+    refuse('volume-fence-witness-refuse-record-digest', write_arm('split-damaged-record-digest', damaged),
+           damaged, 'M2:ublk-selected-record-digest-refused',
+           f'tidefs_bad_receipt_offset={record_digest_offset}')
+
     for name, erased in [('intact', ()), ('first', offsets[:1]),
                          ('second', offsets[1:]), ('witness-only', offsets),
                          ('all', (*offsets, witness))]:

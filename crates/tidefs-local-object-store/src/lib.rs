@@ -139,7 +139,6 @@
 //! are replayed into the latest-object index at open, keeping this crate
 //! focused on object persistence plus pool/device plumbing.
 
-use std::convert::TryFrom;
 use std::fmt;
 use std::fmt::Write as _;
 use std::time::SystemTime;
@@ -147,6 +146,8 @@ use tidefs_durability_layout::DurabilityLayoutV1;
 
 pub mod block_device_store;
 pub mod constants;
+use blake3;
+mod record_wire;
 pub mod device_layout;
 pub mod fault_catalog;
 pub mod fault_injection;
@@ -284,48 +285,7 @@ impl fmt::Display for IntegrityDigest64 {
         write!(f, "{:016x}", self.0)
     }
 }
-#[repr(u16)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecordKind {
-    Put = 1,
-    Delete = 2,
-    Retire = 3,
-}
-
-/// Decode error for `RecordKind::try_from(u16)`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecordKindDecodeError {
-    UnknownRecordKind(u16),
-}
-
-impl RecordKind {
-    #[must_use]
-    pub const fn as_u16(self) -> u16 {
-        self as u16
-    }
-
-    #[must_use]
-    pub const fn human_name(self) -> &'static str {
-        match self {
-            Self::Put => "put object bytes",
-            Self::Delete => "delete object tombstone",
-            Self::Retire => "retire exact raw Pool payload",
-        }
-    }
-}
-
-impl TryFrom<u16> for RecordKind {
-    type Error = RecordKindDecodeError;
-
-    fn try_from(value: u16) -> std::result::Result<Self, Self::Error> {
-        match value {
-            1 => Ok(Self::Put),
-            2 => Ok(Self::Delete),
-            3 => Ok(Self::Retire),
-            _ => Err(RecordKindDecodeError::UnknownRecordKind(value)),
-        }
-    }
-}
+pub use record_wire::{RecordKind, RecordKindDecodeError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalObjectStoreFormatTopic {

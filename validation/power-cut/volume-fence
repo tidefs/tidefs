@@ -336,8 +336,8 @@ witness-cold-*)
     close_disk
     exit 0
     ;;
-witness-refuse|witness-refuse-body)
-    if [ "$phase" = witness-refuse-body ]; then
+witness-refuse|witness-refuse-body|witness-refuse-record-digest)
+    if [ "$phase" != witness-refuse ]; then
         bad_offset=
         for arg in $($bb cat /proc/cmdline); do
             case "$arg" in tidefs_bad_receipt_offset=*) bad_offset=${arg#*=};; esac
@@ -348,15 +348,18 @@ witness-refuse|witness-refuse-body)
         if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >"/owner.log" 2>&1; then
             exit 1
         fi
-        if [ "$phase" = witness-refuse-body ]; then
-            $bb grep -F "checksum mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null
-        else
-            $bb grep -F 'no authenticated raw receipt selector' /owner.log
-        fi
+        case "$phase" in
+            witness-refuse-body)
+                $bb grep -F "checksum mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null ;;
+            witness-refuse-record-digest)
+                $bb grep -F "production integrity record digest mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null ;;
+            *) $bb grep -F 'no authenticated raw receipt selector' /owner.log ;;
+        esac
         [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
     done
     case "$phase" in
         witness-refuse-body) echo M2:ublk-selected-body-damage-refused;;
+        witness-refuse-record-digest) echo M2:ublk-selected-record-digest-refused;;
         *) echo M2:ublk-no-receipt-witness-refused;;
     esac
     exit 0
