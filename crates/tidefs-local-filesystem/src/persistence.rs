@@ -2214,7 +2214,10 @@ mod prior_manifest_tests {
         use std::os::unix::fs::FileExt;
 
         use crate::content::MountedContentReadAuthority;
-        use crate::recovery::bounded_rebake::{select_and_install_file, Grant, Validated, ValidationSlot};
+        use crate::recovery::bounded_rebake::{
+            select_and_install_file, stage_exact_chunk_move, Grant, StagedChunkMove, Validated,
+            ValidationSlot,
+        };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
         use crate::recovery::{
@@ -2313,59 +2316,94 @@ mod prior_manifest_tests {
             .capture_filesystem_root_replacement(id)
             .unwrap();
         let reader = MountedContentReadAuthority::for_dataset(fs.pool_runtime().pool(), id);
-        let ContentLayout::Chunked(mut layout) = reader.read_layout(inode, &old_inode).unwrap()
+        let ContentLayout::Chunked(layout) = reader.read_layout(inode, &old_inode).unwrap()
         else {
             panic!("expected a chunked fixture");
         };
-        let inherited_chunk = layout.chunks.iter().filter(|row| !row.is_hole()).nth(1)
-            .map(|row| keyspace.content_chunk(inode, row.data_version, row.chunk_index))
-            .expect("an inherited chunk");
+        let mut data = layout.chunks.iter().filter(|row| !row.is_hole());
+        let source = data.next().expect("chunk to move");
+        let neighbor = data.next().expect("inherited chunk");
+        assert_ne!(source.chunk_index, 0, "the fixture starts with a hole");
+        let inherited_chunk = keyspace.content_chunk(inode, neighbor.data_version, neighbor.chunk_index);
         let inherited_directory = *candidate.committed_directory_keys.values().next()
             .expect("an inherited directory");
-        let row = layout.chunks.iter_mut().find(|row| !row.is_hole()).unwrap();
-        let old_key = keyspace.content_chunk(inode, row.data_version, row.chunk_index);
-        let old_receipt = fs
-            .pool_runtime()
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, old_key)
-            .unwrap()
-            .unwrap()
-            .1;
-        let verified = reader.read_chunk(inode, row).unwrap().bytes;
-        assert_eq!(verified, payload[..chunk_size]);
-
-        // Prepare from committed state, leaving the live owner unchanged.
-        candidate.generation = old_root.generation + 1;
-        let mut new_inode = old_inode.clone();
-        new_inode.data_version += 1;
-        let new_key = keyspace.content_chunk(inode, new_inode.data_version, row.chunk_index);
-        let encoded = encode_content_chunk(
-            &new_inode,
-            row.chunk_index,
-            &verified,
-            &ContentCompressionPolicy::off(),
-        )
-        .unwrap();
+        let inode_key = candidate.committed_inode_keys[&inode];
+        let source_key = keyspace.content_chunk(inode, source.data_version, source.chunk_index);
         let runtime = fs.pool_runtime_mut("stage serial rebake fixture").unwrap();
-        let new_receipt = runtime
-            .stage_filesystem_replacement_dependencies(&before, &[(new_key, &encoded)])
-            .unwrap()
-            .unwrap()
-            .pop()
-            .unwrap();
+        let source_location = runtime.pool().raw_primary_store().location_of(source_key).unwrap();
+        let credit = Grant {
+            metadata: ReplacementReadCredit { reads: 5, bytes: 32 << 10 },
+            content: ReplacementReadCredit { reads: 1, bytes: source_location.payload_len },
+            control: ReplacementReadCredit { reads: 32, bytes: 32 << 10 },
+            final_read: ReplacementReadCredit::default(),
+        };
+        if case == RebakeCase::Select {
+            let frontier = runtime.pool().raw_member_next_records();
+            let mut changed_inode = old_inode.clone();
+            changed_inode.mode ^= 0o040;
+            let mut short = credit;
+            short.content.bytes -= 1;
+            eprintln!("signed-rebake-source: clean refusals begin");
+            for (record, index, mut grant, reason) in [
+                (&changed_inode, source.chunk_index, credit, "live inode differs from signed rebake source"),
+                (&old_inode, 0, credit, "rebake source is a hole"),
+                (&old_inode, source.chunk_index, short, "source read unavailable within rebake grant"),
+            ] {
+                let error = stage_exact_chunk_move(runtime, &before, auth, (record, inode_key), index, &mut grant)
+                    .err().expect("unfit source must not stage");
+                assert!(matches!(error, FileSystemError::CorruptState { reason: actual } if actual == reason), "{error:?}");
+                assert_eq!(grant.content, if reason.starts_with("source read") { short.content } else { credit.content });
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            }
+            eprintln!("signed-rebake-source: clean refusals end");
+            let member = std::fs::OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
+            let position = source_location.payload_offset + source_location.payload_len - 1;
+            let mut saved = [0];
+            member.read_exact_at(&mut saved, position).unwrap();
+            member.write_all_at(&[saved[0] ^ 1], position).unwrap();
+            member.sync_data().unwrap();
+            let mut damaged = credit;
+            eprintln!("signed-rebake-source: damaged frame refusal begin");
+            let refusal = stage_exact_chunk_move(runtime, &before, auth, (&old_inode, inode_key), source.chunk_index, &mut damaged);
+            eprintln!("signed-rebake-source: damaged frame refusal end");
+            member.write_all_at(&saved, position).unwrap();
+            member.sync_data().unwrap();
+            assert!(matches!(refusal, Err(FileSystemError::Store(_))), "damaged source did not return a Store error");
+            assert_eq!(damaged.content, ReplacementReadCredit::default(), "an issued read is charged even when corrupt");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+        }
+        let mut grant = credit;
+        eprintln!("signed-rebake-source: stage begin");
+        let StagedChunkMove { inode: new_inode, old_key, old_receipt, new_key, new_receipt } =
+            stage_exact_chunk_move(runtime, &before, auth, (&old_inode, inode_key), source.chunk_index, &mut grant)
+                .unwrap();
+        eprintln!("signed-rebake-source: stage end");
+        assert_eq!(grant.content, ReplacementReadCredit::default());
+        assert_eq!(grant.metadata.reads, 0);
+        assert_eq!(old_key, source_key);
         assert_ne!(new_receipt.generation, old_receipt.generation);
         assert_eq!(new_receipt.policy, old_receipt.policy);
         assert_eq!(new_receipt.epoch, old_receipt.epoch);
-        row.data_version = new_inode.data_version;
-        row.checksum = checksum64(&encoded);
-        row.placement_receipt_generation = new_receipt.generation;
-        layout.data_version = new_inode.data_version;
-        let manifest = encode_content_manifest_sparse(&layout);
-        let manifest_key = keyspace.content(inode, new_inode.data_version);
-        assert!(runtime
-            .stage_filesystem_replacement_dependencies(&before, &[(manifest_key, &manifest)])
-            .unwrap()
-            .is_some());
+        let ContentLayout::Chunked(next_layout) = MountedContentReadAuthority::for_dataset(runtime.pool(), id)
+            .read_layout(inode, &new_inode).unwrap()
+        else {
+            panic!("staged layout must remain chunked");
+        };
+        let mut exact_layout = layout.clone();
+        let moved = exact_layout.chunks.iter_mut().find(|row| row.chunk_index == source.chunk_index).unwrap();
+        moved.data_version = new_inode.data_version;
+        moved.placement_receipt_generation = new_receipt.generation;
+        moved.checksum = next_layout.chunks.iter().find(|row| row.chunk_index == source.chunk_index).unwrap().checksum;
+        exact_layout.data_version = new_inode.data_version;
+        assert_eq!(next_layout, exact_layout);
+        let mut exact_inode = old_inode.clone();
+        exact_inode.data_version += 1;
+        assert_eq!(new_inode, exact_inode);
+
+        // Prepare the signed graph from committed state, leaving the live owner unchanged.
+        candidate.generation = old_root.generation + 1;
         std::sync::Arc::make_mut(&mut candidate.inodes).insert(inode, new_inode.clone());
         candidate.dirty_inodes.insert(inode);
         candidate.dirty_content.insert(inode);

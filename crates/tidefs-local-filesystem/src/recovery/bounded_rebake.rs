@@ -21,6 +21,112 @@ pub(crate) struct Grant {
     pub final_read: ReplacementReadCredit,
 }
 
+pub(crate) struct StagedChunkMove {
+    pub inode: InodeRecord,
+    pub old_key: ObjectKey,
+    pub old_receipt: PlacementReceipt,
+    pub new_key: ObjectKey,
+    pub new_receipt: PlacementReceipt,
+}
+
+/// The signed singleton fixture's staging boundary. Copy one exact materialized
+/// row; the caller supplies no bytes, layout, or successor version. The owner
+/// remains borrowed across these bounded reads and immutable staging writes.
+pub(crate) fn stage_exact_chunk_move(
+    runtime: &mut PoolRuntime,
+    captured: &FilesystemRootReplacement,
+    auth: RootAuthenticationKey,
+    source_inode: (&InodeRecord, ObjectKey),
+    chunk_index: u64,
+    grant: &mut Grant,
+) -> Result<StagedChunkMove> {
+    use TransactionManifestObjectRole::{TransactionInode, VersionedContent, VersionedContentChunk};
+
+    let source = runtime.filesystem_replacement_source(captured)
+        .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
+    let (inode, inode_key) = source_inode;
+    if inode.kind() != NodeKind::File {
+        return Err(refuse("rebake source is not a regular file"));
+    }
+    let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
+    let (mut layout, old_key, old_receipt, encoded, new_inode) = {
+        let pool = runtime.pool();
+        let mut read = |key, metadata| {
+            let body = if metadata { &mut grant.metadata } else { &mut grant.content };
+            pool.read_raw_replacement_dependency(key, body, &mut grant.control)?
+                .map(|(bytes, receipt, _)| (bytes, receipt))
+                .ok_or_else(|| refuse("source read unavailable within rebake grant"))
+        };
+        let (bytes, _) = read(source.object_key, true)?;
+        let root = decode_root_commit(&bytes)?;
+        if blake3::hash(&bytes).as_bytes() != &source.digest
+            || root.generation != source.semantic_generation
+            || root.inode_count > 8 || root.manifest_entry_count > 32
+        {
+            return Err(refuse("invalid or oversized signed rebake predecessor"));
+        }
+        let (superblock, signed, _) = read_authenticated_transaction_envelope(&root, auth, keyspace, |part, key| {
+            if part == TransactionEnvelopePart::Page {
+                return Err(refuse("rebake source does not read paged manifests"));
+            }
+            read(key, true).map(|row| Some(row.0))
+        })?;
+        decode_candidate_superblock(&root, &superblock)?;
+        let signed_row = |key, role| {
+            signed.entries.iter().find(|row| row.object_key == key && row.role == role)
+                .ok_or_else(|| refuse("source row missing from signed rebake predecessor"))
+        };
+        let expected = signed_row(inode_key, TransactionInode)?;
+        let (inode_bytes, _) = read(inode_key, true)?;
+        if checksum64(&inode_bytes) != expected.checksum
+            || !crate::transaction_inodes::decode_object(&inode_bytes)?.iter().any(|row| row == inode)
+        {
+            return Err(refuse("live inode differs from signed rebake source"));
+        }
+        let layout_key = keyspace.content(inode.inode_id, inode.data_version);
+        let expected = signed_row(layout_key, VersionedContent)?;
+        let (layout_bytes, _) = read(layout_key, true)?;
+        if checksum64(&layout_bytes) != expected.checksum {
+            return Err(refuse("source layout differs from signed rebake row"));
+        }
+        let (_, _, count) = decode_manifest_header(&layout_bytes)?;
+        if count > 32 {
+            return Err(refuse("rebake source layout exceeds row cap"));
+        }
+        let layout = decode_content_manifest(&layout_bytes)?;
+        crate::content::validate_content_manifest(inode.inode_id, inode, &layout)?;
+        let row = layout.chunks.iter().find(|row| row.chunk_index == chunk_index && !row.is_hole())
+            .ok_or_else(|| refuse("rebake source is a hole"))?;
+        let old_key = keyspace.content_chunk(inode.inode_id, row.data_version, chunk_index);
+        let expected = signed_row(old_key, VersionedContentChunk)?;
+        let (raw, receipt) = read(old_key, false)?;
+        if expected.checksum != row.checksum || receipt.generation != row.placement_receipt_generation {
+            return Err(refuse("rebake source chunk receipt or signed checksum changed"));
+        }
+        let (decoded, _) = try_validate_chunk_bytes_with_get(inode.inode_id, row, &raw, |_| Ok(None))?
+            .ok_or_else(|| refuse("rebake source chunk is not an exact direct frame"))?;
+        let mut next = inode.clone();
+        next.data_version = next.data_version.checked_add(1)
+            .ok_or_else(|| refuse("rebake data version exhausted"))?;
+        let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
+        (layout, old_key, receipt, encoded, next)
+    };
+    let new_key = keyspace.content_chunk(inode.inode_id, new_inode.data_version, chunk_index);
+    let new_receipt = runtime.stage_filesystem_replacement_dependencies(captured, &[(new_key, &encoded)])?
+        .and_then(|mut receipts| receipts.pop())
+        .ok_or_else(|| refuse("rebake chunk could not be staged"))?;
+    let row = layout.chunks.iter_mut().find(|row| row.chunk_index == chunk_index).expect("verified source row");
+    row.data_version = new_inode.data_version;
+    row.checksum = checksum64(&encoded);
+    row.placement_receipt_generation = new_receipt.generation;
+    layout.data_version = new_inode.data_version;
+    let manifest = encode_content_manifest_sparse(&layout);
+    let layout_key = keyspace.content(inode.inode_id, new_inode.data_version);
+    runtime.stage_filesystem_replacement_dependencies(captured, &[(layout_key, &manifest)])?
+        .ok_or_else(|| refuse("rebake layout could not be staged"))?;
+    Ok(StagedChunkMove { inode: new_inode, old_key, old_receipt, new_key, new_receipt })
+}
+
 /// The exact staged attempt and checked graph. No caller supplies the rows.
 pub(crate) struct Validated<'a> {
     captured: &'a FilesystemRootReplacement,

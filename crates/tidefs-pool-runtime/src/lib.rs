@@ -1359,6 +1359,15 @@ impl PoolRuntime {
             && self.dataset_root(captured.source.dataset_id) == Some(&captured.source)
     }
 
+    /// Return the exact predecessor of a still-current replacement capture.
+    /// This is a local check, not a member read or authority to publish.
+    pub fn filesystem_replacement_source(
+        &self,
+        captured: &FilesystemRootReplacement,
+    ) -> Option<DatasetRootRef> {
+        self.is_current_filesystem_replacement(captured).then_some(captured.source)
+    }
+
     /// Seal immutable dependencies using ordinary Data credit, while leaving
     /// foreground claims and selected file reservations untouched. `None`
     /// means the capture is stale or publication must wait for metadata or
