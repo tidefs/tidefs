@@ -12053,12 +12053,30 @@ reclaim fix once it lands. Session three owns reclaim ordering and root
 protection. Keep the existing acknowledged rename and recovery boundary;
 clustered rename, shared close, and OpenZFS are separate lanes.
 
-**Taken — session three, inode authority for mounted file open.**
-Check Linux FUSE reopens of an inode that still has an open descriptor but
-whose last name was removed or replaced. Both file type and `O_TRUNC` must
-use that same inode; the replacement name and inode must remain intact
-through sync and cold reopen. This does not change selecting-truncate
-pricing, named lookup, or rename publication.
+**Mounted file open follows the inode after the last unlink.** FUSE file
+open checks and truncates the requested inode, not a pathname cache entry.
+`getattr` returns live attributes while that inode is retained and uses the
+saved unlink attributes only when the inode is absent and the kernel still
+holds a lookup reference. An I/O error cannot fall back to those attributes.
+
+On Linux `7.0.0-44-generic`, the matched control returned `ENOENT` on
+`/proc/self/fd` in Strict and Writeback. Both fixed profiles reopened
+retained inodes after unlink and rename-over, then truncated and synced
+only those inodes. The replacement names, inodes and bytes remained exact
+after immediate owner `SIGKILL` and a fresh read-only import. The read-only
+mount refused a truncate and exported cleanly. The integrated release
+build repeated both profiles. The filesystem all-targets and adapter
+production binary checks passed; the adapter's all-targets check still
+fails on two existing `unsafe_code` errors in the unchanged directory
+unit test, also witnessed on the control.
+
+[`MountedOpenInode.v`](../proofs/local-root/MountedOpenInode.v) checks
+inode-local truncation and the attributes fallback rule, not Rust, the
+kernel or media ordering. This does not change near-full admission or
+establish power-loss durability. Integrated CLI SHA-256:
+`4f11617fd40acccaf7a8522054f02c427c682eeb829c2ea9d1d6deadfe5f2406`.
+Evidence archive `linux-fuse-retained-open.tar.gz` SHA-256:
+`bdf3b977d43c029e1e49950f2c8a39a714453c8a694522b20cd52a86af1727e2`.
 
 ### Raw mirror checkpoint preparation
 

@@ -259,10 +259,9 @@ pub(crate) fn check_file_open_target(kind: NodeKind, flags: u32) -> Result<(), E
 
 /// Open a regular file by inode.
 ///
-/// The caller has already resolved the inode to a path and confirmed the
-/// inode exists. This function checks that the inode is a regular file
-/// (not a directory — directories use `opendir`), then allocates a file
-/// handle in `table` and returns the [`EngineFileHandle`].
+/// The caller supplies the kind of the resolved inode. This checks file
+/// open flags (directories use `opendir`), then allocates a file handle in
+/// `table` and returns the [`EngineFileHandle`].
 ///
 /// For `O_TRUNC`, the caller is responsible for performing the actual
 /// truncation only after checking the target. This function records the

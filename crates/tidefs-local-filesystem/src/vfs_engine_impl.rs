@@ -7737,19 +7737,18 @@ impl VfsEngine for VfsLocalFileSystem {
         if self.read_only && (open_flags_allow_write(flags) || flags & O_TRUNC != 0) {
             return Err(Errno::EROFS);
         }
-        let path = self.inode_path(inode)?;
-        let kind = {
-            let record = self.fs.borrow().stat(&path).map_err(|e| map_errno(&e))?;
-            record.kind()
-        };
-
+        // FUSE OPEN already names the inode. An open file may outlive its
+        // last name, and a new inode may now own that name.
+        let kind = fuse_getattr::inode_record(&self.fs.borrow(), inode.get())
+            .map_err(|error| error.to_errno())?
+            .kind();
         open_dispatch::check_file_open_target(kind, flags)?;
 
-        // O_TRUNC: truncate before allocating the handle.
+        // Truncate the same inode before allocating the handle.
         if flags & O_TRUNC != 0 {
             self.fs
                 .borrow_mut()
-                .truncate_file(&path, 0)
+                .truncate_file_by_inode(inode, 0)
                 .map_err(|e| map_errno(&e))?;
         }
 

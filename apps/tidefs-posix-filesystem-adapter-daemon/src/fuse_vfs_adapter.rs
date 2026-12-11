@@ -5107,10 +5107,6 @@ impl FuseVfsAdapter {
     ) -> Result<FuseAttrOut, Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
 
-        if let Some(attr_out) = self.removed_lookup_attr_out(ino) {
-            return Ok(attr_out);
-        }
-
         // Check the short-lived getattr cache before acquiring engine lock.
         if let Some(attr_out) = self.getattr_cache.lock().unwrap().get(ino, std::time::Instant::now()) {
             return Ok(attr_out);
@@ -5125,7 +5121,9 @@ impl FuseVfsAdapter {
         };
         let inode_attr = match engine_attr {
             Ok(attr) => attr,
-            Err(Errno::ENOENT | Errno::ESTALE | Errno::EIO) => {
+            Err(Errno::ENOENT | Errno::ESTALE) => {
+                // A saved unlink reply only covers a lookup reference to
+                // an absent inode. An open unlinked inode can still change.
                 if let Some(attr_out) = self.removed_lookup_attr_out(ino) {
                     return Ok(attr_out);
                 }
