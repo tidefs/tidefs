@@ -22322,6 +22322,12 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
+**Taken — session three, initialized Store readback scratch.** Test
+retaining already initialized storage across ordinary raw publication
+batches. Decode only the exact length overwritten by a successful
+positioned read, never a previous batch or a partially read range.
+Keep verification, barrier ordering, and existing capacity policy.
+
 **Shipped — skip dirty staging fingerprints when the FUSE scheduler
 refuses the entry.** A full queue, out-of-range extent or exhausted
 work-item IDs now reject before hashing. Admitted entries retain the
