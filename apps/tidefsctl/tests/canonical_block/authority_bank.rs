@@ -5,27 +5,45 @@ use std::os::unix::fs::MetadataExt;
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
-    exercise(false, false)
+    exercise(false, BankFault::None)
 }
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_only_page_pins_entire_group_while_other_pack_turns_over() {
-    exercise(true, false)
+    exercise(true, BankFault::None)
 }
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn retired_bank_slot_retries_sync_on_the_same_writer() {
-    exercise(false, true)
+    exercise(false, BankFault::RetirementSync)
 }
-fn exercise(grouped: bool, fault: bool) {
-    let (f, vol) = Fixture::with_slots(192, Some(2));
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn incompatible_stage_does_not_hide_an_owned_unmarked_bank_slot() {
+    exercise(false, BankFault::UnrelatedStage)
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BankFault {
+    None,
+    RetirementSync,
+    UnrelatedStage,
+}
+fn exercise(grouped: bool, fault: BankFault) {
+    let obstructed = fault == BankFault::UnrelatedStage;
+    let (f, vol) = Fixture::with_slots(192, Some(if obstructed { 3 } else { 2 }));
+    let stage = f.tier.join(".tidefs-bank-stage-2");
+    let unrelated = [0x73; 8192];
+    let foreign = obstructed.then(|| {
+        fs::write(&stage, unrelated).unwrap();
+        File::open(&stage).unwrap()
+    });
     let notice = f._dir.path().join("retirement-sync-failed");
     let retiring = f._dir.path().join("retiring-pack");
     let (mut srv, dev, fd) = f.attach_with(
         vol["generation"].as_u64().unwrap(),
         vol["root_digest"].as_str().unwrap(),
         |cmd| {
-            if fault {
+            if fault == BankFault::RetirementSync {
                 cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
                     .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
                     .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
@@ -86,13 +104,26 @@ fn exercise(grouped: bool, fault: bool) {
     for i in 0..8u8 {
         let held = File::open(&one).unwrap();
         write(0x50 + i);
-        assert_eq!(job("blocked"), g + 1);
+        let refusal = if obstructed { "failed" } else { "blocked" };
+        let before = obstructed.then(|| fs::read(&f.member).unwrap());
+        assert_eq!(job(refusal), g + 1);
+        if let Some(before) = before {
+            assert_eq!(fs::read(&f.member).unwrap(), before);
+        }
         assert_eq!(
             held.metadata().unwrap().ino(),
             fs::metadata(&one).unwrap().ino()
         );
         write(0x60 + i);
-        if fault && i == 0 {
+        if obstructed && i == 0 {
+            let before = fs::read(&f.member).unwrap();
+            f.job("compact-one", Some(token));
+            assert_eq!(f.wait("failed")["generation"], g + 2);
+            assert_eq!(fs::read(&f.member).unwrap(), before);
+            assert_eq!(fs::metadata(&one).unwrap().ino(), held.metadata().unwrap().ino());
+            eprintln!("bank: unrelated stage and retained predecessor refused as expected; retrying explicit recycle at {}", g + 2);
+        }
+        if fault == BankFault::RetirementSync && i == 0 {
             std::os::unix::fs::symlink(&one, &retiring).unwrap();
             assert_eq!(job("failed"), g + 2);
             assert!(notice.exists() && !one.exists());
@@ -135,7 +166,13 @@ fn exercise(grouped: bool, fault: bool) {
         );
         assert_eq!(fs::metadata(&zero).unwrap().ino(), inode);
         assert_eq!(fs::read(&zero).unwrap(), first);
-        assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 2);
+        if let Some(foreign) = &foreign {
+            assert_eq!(fs::metadata(&stage).unwrap().ino(), foreign.metadata().unwrap().ino());
+            assert_eq!(fs::read(&stage).unwrap(), unrelated);
+            assert!(!tidefs_linux_fsverity::enforced(foreign).unwrap());
+            assert!(!f.tier.join("tidefs-bank-2.tpack").exists());
+        }
+        assert_eq!(fs::read_dir(&f.tier).unwrap().count(), if obstructed { 3 } else { 2 });
     }
     let mut retries = 0;
     let mut page = Page([0; 4096]);
