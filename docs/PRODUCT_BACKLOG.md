@@ -3776,10 +3776,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
-**Taken — aligned FUSE growth with two partial old chunks (snajpagent):**
-use the paired lease when both partial chunks are below aligned EOF and
-one full chunk extends the file. Check held manifest, exact sparse reopen,
-and guarded fallback for four touched chunks.
+**Aligned FUSE growth with two partial old chunks:** the paired lease
+reads the old chunks when a fully supplied chunk extends the file. On
+Linux, an unrelated root fsync finished during the held manifest read.
+The `3b69d81cc` baseline, four-chunk control, and partial-new-chunk control
+waited. Reopen verified exact contents and the intervening hole.
 
 **Three-chunk FUSE overwrite with a full first or last chunk:** the paired
 lease reads only the two partial predecessors. On Linux, root fsync finished
