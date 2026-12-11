@@ -267,7 +267,7 @@ unsafe extern "C" fn tidefs_rw_operate(
                 offset,
                 buf,
                 candidate,
-                &replay_scratch(replay.as_mut_slice()),
+                replay_scratch(replay.as_mut_slice()),
                 hash,
             )
             .map_err(|_| code::EIO),

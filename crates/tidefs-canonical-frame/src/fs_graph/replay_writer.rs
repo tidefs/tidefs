@@ -198,12 +198,15 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         }
     }
 
+    /// Return the base read alone unless pending bytes overlap it. Before
+    /// using those bytes, recheck both copies of every intent for the held
+    /// base. The ordered caller must not publish `out` on error.
     pub fn read_replayable(
         &mut self,
         offset: u64,
         out: &mut Sector,
         scratch: &mut Sector,
-        log: &ReplayScratch<'_>,
+        mut log: ReplayScratch<'_>,
         hash: impl Fn(&[u8]) -> [u8; 32],
     ) -> Result<(), GraphError> {
         if !self.replayable || self.fenced || !self.port.held() {
@@ -215,9 +218,20 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             out,
             scratch,
             |off, dst| self.port.read(off, dst),
-            hash,
+            &hash,
         )?;
-        self.log.overlay(offset, out, log.writes);
+        let end = offset + BLOCK; // read_volume checked the complete sector range.
+        if self.log.offsets[..self.log.len]
+            .iter()
+            .any(|&at| at < end && offset < at + BLOCK)
+        {
+            let backup = self.bytes - LABEL_AREA_BYTES;
+            if self.confirm_held_intents(&mut log, backup, &hash).is_err() {
+                self.fenced = true;
+                return Err(GraphError::Io);
+            }
+            self.log.overlay(offset, out, log.writes);
+        }
         Ok(())
     }
 
