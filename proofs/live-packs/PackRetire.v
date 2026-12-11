@@ -180,6 +180,24 @@ Theorem selective_withdraw_needs_exact_failed_batch current failed owned changed
 Proof. unfold selective_withdraw. rewrite !andb_true_iff, Nat.eqb_eq. tauto. Qed.
 Print Assumptions selective_withdraw_needs_exact_failed_batch.
 
+(* The accepted prefix contains verified placements, not just logical row
+   numbers or frame hashes. A growth refusal neither installs a partial view
+   nor relinquishes pins on the already installed prefix. *)
+Definition preserve_growth (local : bool) (current failed : nat)
+    (installed accepted : list nat) : Prop :=
+  local = true /\ current = failed /\ installed <> nil /\
+  firstn (List.length installed) accepted = installed.
+
+Theorem growth_refusal_keeps_exact_accepted_prefix local current failed installed accepted :
+  preserve_growth local current failed installed accepted ->
+  exists suffix, accepted = installed ++ suffix.
+Proof.
+  intros (_ & _ & _ & E). exists (skipn (List.length installed) accepted).
+  pose proof (firstn_skipn (List.length installed) accepted) as P.
+  now rewrite E in P.
+Qed.
+Print Assumptions growth_refusal_keeps_exact_accepted_prefix.
+
 Theorem superseded_refusal_can_free_stale_copy refused current installed now deadline :
   refused <> current -> installed <> current ->
   capacity_waits refused current now deadline = false /\

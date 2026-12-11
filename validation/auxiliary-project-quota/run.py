@@ -21,6 +21,7 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
+GROWTH_REFUSAL = sys.argv[4:] == ['growth-refusal']
 DAMAGE = sys.argv[4:] == ['reuse-damaged']
 REUSE = sys.argv[4:] == ['reuse'] or DAMAGE
 SELECTIVE_S3 = sys.argv[4:] == ['selective-pressure-s3']
@@ -48,7 +49,7 @@ READONLY_UNLINK_S3 = sys.argv[4:] == ['readonly-unlink-s3']
 READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
-assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -222,6 +223,63 @@ def assert_pack_reads(p, disk, value, offset=0):
         until(reads_pack, lambda: f'not reading from {p}')
     finally:
         os.close(watch)
+
+
+def growth_refusal(left, right):
+    gate = ROOT / 'edquot'
+    gate.mkdir()
+    tail = 2 * BLOCK
+    with left.attached('growth', follow=True, gate=gate) as (a, alog), \
+            right.attached('growth', follow=True) as (b, blog):
+        head = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        head_inode = head.stat().st_ino
+        sibling_inode = sibling.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        assert (quota(21), quota(22)) == (4 * BLOCK, 4 * BLOCK)
+        write(a, 0x78, tail)
+        try:
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {head} and quota(21) == 4 * BLOCK
+            exact(a, 0x78, tail)
+        finally:
+            (gate / 'release').touch()
+
+        def retry_refused():
+            assert left.packs() == {head}, 'quota refusal withdrew the verified growth prefix'
+            return (gate / 'retry-refused').exists()
+
+        until(retry_refused, alog.read_text)
+        assert head.stat().st_ino == head_inode and quota(21) == 4 * BLOCK
+        assert_pack_reads(head, a, 0x21)
+        exact(a, 0x78, tail)
+        assert_pack_reads(sibling, b, 0x32)
+        assert sibling.stat().st_ino == sibling_inode and quota(22) == 4 * BLOCK
+        # Make room without another member write or attachment. The old
+        # verified prefix must be reused, not replaced to warm the new cut.
+        set_limit(21, 28)
+        def extended():
+            packs = left.packs()
+            assert head in packs and head.stat().st_ino == head_inode, 'prefix was replaced'
+            return packs - {head} if len(packs) == 2 and quota(21) == 7 * BLOCK else None
+
+        (new,) = until(extended, alog.read_text)
+        assert new.stat().st_size == 3 * BLOCK
+        assert_pack_reads(new, a, 0x78, tail)
+        assert_pack_reads(head, a, 0x21)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq
+    assert ' retired=2 ' in alog.read_text() and ' error=None' in alog.read_text(), alog.read_text()
+    assert ' quota_bypasses=0 error=None' in blog.read_text(), blog.read_text()
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('growth-reopen', readonly=True) as (a, _):
+        exact(a, 0x21)
+        exact(a, 0, BLOCK)
+        exact(a, 0x78, tail)
+    with right.attached('growth-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print(alog.read_text(), blog.read_text(), sep='', end='', flush=True)
+    print('PASS: repeated EDQUOT preserved the verified prefix; added pack after quota increase', flush=True)
 
 
 def quota_publication_race(left, right):
@@ -1374,6 +1432,10 @@ if SHORT_REUSE:
 
 if REUSE:
     follow_reuse(left, right)
+    sys.exit(0)
+
+if GROWTH_REFUSAL:
+    growth_refusal(left, right)
     sys.exit(0)
 
 if RACE:
