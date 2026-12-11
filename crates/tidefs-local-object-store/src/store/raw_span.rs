@@ -852,6 +852,27 @@ mod checkpoint_activation_tests {
     }
 
     #[test]
+    fn grant_relocation_can_move_a_costly_bridge_but_not_a_pinned_one() {
+        let mib = 1 << 20;
+        let at = |i| DATA_START + i * mib;
+        let stage = at(12)..at(16);
+        let choose = |movable: bool, grant: bool| {
+            // Two 3 MiB holes straddle one 3 MiB live bridge. The 4 MiB
+            // staging gap can't itself pay the requested 8 MiB window.
+            let records = vec![(at(3)..at(6), movable), (at(9)..at(12), false)];
+            plan_relocation(at(16), std::slice::from_ref(&stage), records,
+                ALIGN, 4 * mib, 4 * mib, false, grant.then_some(8 * mib), grant)
+        };
+        assert!(choose(true, false).is_none());
+        let selected = choose(true, true).unwrap();
+        assert_eq!(selected.window, at(0)..at(9));
+        assert!(selected.copies_start >= stage.start);
+        assert!(selected.copies_start + 3 * mib <= selected.descriptor);
+        assert!(selected.descriptor + ALIGN <= stage.end);
+        assert!(choose(false, true).is_none());
+    }
+
+    #[test]
     fn relocation_window_matches_all_aligned_ranges_in_a_fragmented_member() {
         let at = |sector| DATA_START + sector * ALIGN;
         let limit = at(12);
