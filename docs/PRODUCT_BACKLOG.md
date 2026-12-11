@@ -9474,6 +9474,15 @@ allocator dirtiness, raw extent reuse, reclaim, or send and receive policy.
 Sampling and owner-cut profile analysis log SHA-256:
 `9c38a438be747815ec17556e5baa003b20eaab4f26eebc0924cea8a23d860cfc`.
 
+**Taken — session eight, construct checked singleton committed extents.**
+The extent allocator's in-memory commit preparation sampled roughly 0.9
+through 9.7 s of owner CPU per 1,024-file window as the real Linux source
+prefix grew. Test constructing the same inline tracking state directly
+for one checked data extent, including pending data. Keep dirty tracking,
+media observations, allocation identity, fallible range checks and the
+existing path for unwritten or multiple entries. This builds the same map;
+it does not change raw extent reuse or its wire representation.
+
 **Reclaim freeze and fold contract, design only.**
 [The reclaim design](design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
 and `ReclaimDebtFold.v` check ordered replacement, bounded admission,
