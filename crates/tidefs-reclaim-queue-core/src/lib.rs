@@ -585,6 +585,40 @@ impl BPlusTreeReclaimQueue {
     /// an invalid magic, an unsupported version, a corrupt entry, or a
     /// BLAKE3 integrity footer mismatch.
     pub fn decode(data: &[u8]) -> Result<Self, ReclaimQueueDecodeError> {
+        let rows = Self::encoded_rows(data)?;
+        let mut tree = BPlusTree::new();
+        let count = rows.len();
+        let entries = rows.map(|row| row.map(|entry| (entry.object_key, entry)));
+        match tree.try_rebuild_compact_from_sorted_iter(count, entries) {
+            Ok(()) => {}
+            Err(RebuildFromSortedIterError::Source(error)) => return Err(error),
+            Err(RebuildFromSortedIterError::Tree(error)) => {
+                return Err(ReclaimQueueDecodeError::Tree(error));
+            }
+        }
+        Ok(Self { tree })
+    }
+
+    /// Validate a predecessor before comparing its encoded bytes. Unlike
+    /// `decode`, this does not build a tree that the caller would discard.
+    pub fn validate_encoded(data: &[u8]) -> Result<(), ReclaimQueueDecodeError> {
+        let mut previous = None;
+        for entry in Self::encoded_rows(data)? {
+            let key = entry?.object_key;
+            if previous.is_some_and(|prior| prior >= key) {
+                return Err(ReclaimQueueDecodeError::Tree(BTreeError::KeyOrderViolation));
+            }
+            previous = Some(key);
+        }
+        Ok(())
+    }
+
+    fn encoded_rows(
+        data: &[u8],
+    ) -> Result<
+        impl ExactSizeIterator<Item = Result<ReclaimQueueEntry, ReclaimQueueDecodeError>> + '_,
+        ReclaimQueueDecodeError,
+    > {
         // Minimum size: header (12) + footer (32) = 44 bytes
         if data.len() < 44 {
             return Err(ReclaimQueueDecodeError::Truncated);
@@ -636,31 +670,10 @@ impl BPlusTreeReclaimQueue {
             return Err(ReclaimQueueDecodeError::TrailingData);
         }
 
-        // Parse the canonical key-ordered stream and construct the tree once.
-        // Repeated BPlusTree::insert calls collect and rebuild the complete
-        // tree for every entry, making queue decode quadratic in queued
-        // objects on the mounted persistence path.
-        let entries = (0..count).map(|i| {
-            let offset = 12 + i * ReclaimQueueEntry::ENCODED_SIZE;
-            let entry_bytes: &[u8; ReclaimQueueEntry::ENCODED_SIZE] = data
-                [offset..offset + ReclaimQueueEntry::ENCODED_SIZE]
-                .try_into()
-                .map_err(|_| ReclaimQueueDecodeError::Truncated)?;
-            let entry = ReclaimQueueEntry::decode(entry_bytes)
-                .map_err(|e| ReclaimQueueDecodeError::EntryDecode(alloc::format!("{e}")))?;
-            Ok((entry.object_key, entry))
-        });
-
-        let mut tree = BPlusTree::new();
-        match tree.try_rebuild_compact_from_sorted_iter(count, entries) {
-            Ok(()) => {}
-            Err(RebuildFromSortedIterError::Source(error)) => return Err(error),
-            Err(RebuildFromSortedIterError::Tree(error)) => {
-                return Err(ReclaimQueueDecodeError::Tree(error));
-            }
-        }
-
-        Ok(Self { tree })
+        Ok(data[12..body_len].chunks_exact(ReclaimQueueEntry::ENCODED_SIZE).map(|row| {
+            ReclaimQueueEntry::decode(row.try_into().expect("exact entry width"))
+                .map_err(|e| ReclaimQueueDecodeError::EntryDecode(alloc::format!("{e}")))
+        }))
     }
 
     /// Estimate the serialized byte size without allocating.
@@ -1590,6 +1603,40 @@ mod tests {
 
         assert_eq!(
             BPlusTreeReclaimQueue::decode(&data),
+            Err(ReclaimQueueDecodeError::Tree(BTreeError::KeyOrderViolation))
+        );
+        assert_eq!(
+            BPlusTreeReclaimQueue::validate_encoded(&data),
+            Err(ReclaimQueueDecodeError::Tree(BTreeError::KeyOrderViolation))
+        );
+    }
+
+    #[test]
+    fn encoded_validation_checks_rows_even_with_a_valid_footer() {
+        let first = numbered_entry(7, -1);
+        let second = numbered_entry(8, -2);
+        let valid = encode_entries_with_trailing(&[first, second], &[]);
+        assert_eq!(BPlusTreeReclaimQueue::validate_encoded(&valid), Ok(()));
+
+        let mut bad_family = valid.clone();
+        let family = 12 + ReclaimQueueEntry::ENCODED_SIZE - 2;
+        bad_family[family..family + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        let end = bad_family.len() - 32;
+        let digest = blake3_domain_digest(
+            &bad_family[..end],
+            BPlusTreeReclaimQueue::FAMILY_ID,
+            BPlusTreeReclaimQueue::TYPE_ID,
+            BPlusTreeReclaimQueue::VERSION,
+            BPlusTreeReclaimQueue::DOMAIN_TAG,
+        );
+        bad_family[end..].copy_from_slice(&digest);
+        let descending = encode_entries_with_trailing(&[second, first], &[]);
+        assert!(matches!(
+            BPlusTreeReclaimQueue::validate_encoded(&bad_family),
+            Err(ReclaimQueueDecodeError::EntryDecode(_))
+        ));
+        assert_eq!(
+            BPlusTreeReclaimQueue::validate_encoded(&descending),
             Err(ReclaimQueueDecodeError::Tree(BTreeError::KeyOrderViolation))
         );
     }

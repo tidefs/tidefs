@@ -572,16 +572,11 @@ fn pending_legacy_filesystem_reclaim_queue(
     let key = keyspace.scope(filesystem_reclaim_queue_object_key());
     let changed = match pool.get_with_current_receipt(DeviceIoClass::Data, key)? {
         Some((bytes, _)) => {
-            let current = BPlusTreeReclaimQueue::decode(&bytes).map_err(|_| {
+            BPlusTreeReclaimQueue::validate_encoded(&bytes).map_err(|_| {
                 FileSystemError::CorruptState {
                     reason: "mounted filesystem reclaim queue failed integrity-checked decode",
                 }
             })?;
-            current
-                .validate()
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "mounted filesystem reclaim queue failed B+tree validation",
-                })?;
             bytes != encoded
         }
         None => !queue.is_empty(),
