@@ -3135,6 +3135,78 @@ fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     assert_eq!(blake3::hash(&fs::read(&pool.member).unwrap()), before);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount namespaces and writable TideFS runtime directories"]
+fn offline_integrity_refuses_while_a_read_only_mount_holds_the_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "owned-integrity");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let witness = pool.mount.join("witness");
+    let bytes = b"authenticated bytes after a busy offline integrity check";
+    fs::write(&witness, bytes).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let pool_name = pool.name.clone();
+    let check = ["pool", "integrity-check", &pool_name, "--devices"];
+    assert_eq!(json(ctl().args(check).arg(&pool.member))["state_source"], "live-owner");
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let labels = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+    let uuid = labels["pool_uuid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let digest = |pool: &Pool<'_>| blake3::hash(&fs::read(&pool.member).unwrap());
+    let before = digest(&pool);
+    assert!(!claim.exists());
+    assert_eq!(labels["state"], "EXPORTED");
+    pool.mount_again(&["--read-only"]);
+    use std::os::unix::fs::MetadataExt;
+    let claim_inode = claim.metadata().unwrap().ino();
+    let claim_bytes = fs::read(&claim).unwrap();
+
+    // Hide only the live administration directory, not the import claim or
+    // the member. Routing cannot reach the owner from this namespace.
+    let refused = Command::new("unshare")
+        .args(["--mount", "--propagation", "private", "sh", "-ec"])
+        .arg("mount -t tmpfs -o size=1m,mode=0755 tmpfs /run/tidefs/pools; exec \"$@\"")
+        .arg("sh")
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(check)
+        .arg(&pool.member)
+        .arg("--json")
+        .env(KEY, "42".repeat(32))
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["state_source"], "offline-explicit-devices");
+    assert_eq!(report["pass"], false);
+    assert!(report["error"].as_str().unwrap().contains("already imported"), "{report}");
+    assert_eq!(claim.metadata().unwrap().ino(), claim_inode);
+    assert_eq!(fs::read(&claim).unwrap(), claim_bytes);
+    assert_eq!(fs::read(&witness).unwrap(), bytes);
+    assert_eq!(digest(&pool), before);
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+
+    let failed = ctl().args(check).arg(&pool.member).arg("--json")
+        .env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["pass"], false);
+    assert!(report["error"].as_str().unwrap().contains("root authentication"), "{report}");
+    assert!(!claim.exists());
+    let report = json(ctl().args(check).arg(&pool.member));
+    assert_eq!(report["state_source"], "offline-explicit-devices");
+    assert_eq!(report["pass"], true);
+    assert!(report["verifier"]["checked_content_objects"].as_u64().unwrap() > 0);
+    assert!(!claim.exists());
+    assert_eq!(digest(&pool), before);
+}
+
 #[cfg(feature = "block-volume")]
 #[path = "local_operator_lifecycle/shared_space.rs"]
 mod shared_space;
