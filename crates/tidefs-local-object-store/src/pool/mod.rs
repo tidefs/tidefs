@@ -9382,7 +9382,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         parent: Option<BatchParent<'_>>,
     ) -> Result<PreparedDependencyBatch> {
-        Ok(self.prepare_prepublication_batch(class, entries, parent)?
+        Ok(self.prepare_prepublication_batch(class, entries, parent, None)?
             .expect("ordinary batches do not defer"))
     }
 
@@ -9391,6 +9391,7 @@ impl Pool {
         class: IoClass,
         entries: &[(ObjectKey, &[u8])],
         mut parent: Option<BatchParent<'_>>,
+        mut exact_reads: Option<&mut ReplacementReadCredit>,
     ) -> Result<Option<PreparedDependencyBatch>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
@@ -9436,7 +9437,9 @@ impl Pool {
                 reason: "device lifecycle allocation fence leaves no eligible write target",
             });
         }
-        self.validate_receipt_generation_high_water()?;
+        if exact_reads.is_none() {
+            self.validate_receipt_generation_high_water()?;
+        }
 
         let mut dependent_payloads = Vec::new();
         let mut expected_payloads = BTreeMap::<ObjectKey, (&[u8], IntegrityDigest64)>::new();
@@ -9473,7 +9476,12 @@ impl Pool {
                     reason: "prepublication batch refuses pending deletion state",
                 });
             }
-            match self.get_with_current_receipt(class, key)? {
+            match if let Some(credit) = exact_reads.as_deref_mut() {
+                let Some(observation) = self.read_replacement_stage_input(key, credit)? else { return Ok(None); };
+                observation
+            } else {
+                self.get_with_current_receipt(class, key)?
+            } {
                 Some((current, receipt)) if current.as_slice() == payload => {
                     expected_receipts.insert(key, receipt);
                 }
@@ -9543,7 +9551,12 @@ impl Pool {
                 }
                 let checksum = crate::store::checksum64(&payload);
                 let key = parent.key;
-                let existing = match self.get_with_current_receipt(class, key)? {
+                let existing = match if let Some(credit) = exact_reads.as_deref_mut() {
+                let Some(observation) = self.read_replacement_stage_input(key, credit)? else { return Ok(None); };
+                observation
+            } else {
+                self.get_with_current_receipt(class, key)?
+            } {
                     Some((current, receipt)) if all_leaves_exist && current == payload => {
                         expected_receipts.insert(key, receipt);
                         true
@@ -9562,6 +9575,27 @@ impl Pool {
             expected_payloads.insert(*key, (bytes, *checksum));
             if !existing {
                 absent.push((*key, bytes, *checksum));
+            }
+        }
+
+        let mut reused_births = BTreeMap::new();
+        let mut reused_readback = ReplacementReadCredit::default();
+        if exact_reads.is_some() {
+            for key in expected_receipts.keys().copied() {
+                let Some(birth) = self.raw_replacement_pair(key) else { return Ok(None); };
+                let cost = self.raw_replacement_pair_bound(birth);
+                reused_readback.reads += cost.reads;
+                reused_readback.bytes += cost.bytes;
+                reused_births.insert(key, birth);
+            }
+        }
+        // Reserve exact rereads of reused inputs before any fresh append.
+        // An all-existing retry needs no second observation of those inputs.
+        if !absent.is_empty() {
+            if let Some(credit) = exact_reads.as_deref() {
+                if credit.reads < reused_readback.reads || credit.bytes < reused_readback.bytes {
+                    return Ok(None);
+                }
             }
         }
 
@@ -9663,6 +9697,9 @@ impl Pool {
                 self.check_write_admission(class, spent.checked_add(protected).ok_or(StoreError::NoSpace)?)?;
             } else if shared.is_none() {
                 self.reserve_placement_receipt_generations(count)?;
+            }
+            if let Some(credit) = exact_reads.as_deref_mut() {
+                assert!(credit.charge(reused_readback), "reused readback was admitted");
             }
             let first_birth = if let Some(shared) = shared.as_mut() {
                 // The shared entry point bounded all input receipts and the
@@ -9787,7 +9824,14 @@ impl Pool {
                     )?;
                     continue;
                 }
-                match self.get_with_current_receipt(class, key)? {
+                if exact_reads.is_some() && newly_staged.is_empty() {
+                    continue;
+                }
+                match if exact_reads.is_some() {
+                    self.read_raw_replacement_pair(key, reused_births[&key], expected_receipts.get(&key))?
+                } else {
+                    self.get_with_current_receipt(class, key)?
+                } {
                     Some((current, receipt))
                         if current.as_slice() == payload
                             && expected_receipts.get(&key) == Some(&receipt) => {}
@@ -10094,6 +10138,7 @@ impl Pool {
         expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         protected_data: u64,
+        credit: &mut ReplacementReadCredit,
     ) -> Result<Option<SealedReplacementDependencies>> {
         if entries.is_empty()
             || entries.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS
@@ -10104,7 +10149,7 @@ impl Pool {
                 reason: "invalid bounded replacement staging batch",
             });
         }
-        self.seal_canonical_replacement_batch(expected, entries, BatchParent::ProtectedStaging(protected_data))
+        self.seal_canonical_replacement_batch(expected, entries, BatchParent::ProtectedStaging(protected_data), credit)
     }
 
     /// Seal one immutable leaf and its dependent parent with the same Data
@@ -10117,6 +10162,7 @@ impl Pool {
         leaf: (ObjectKey, &[u8]),
         parent: ObjectKey,
         protected_data: u64,
+        credit: &mut ReplacementReadCredit,
         mut encode: impl FnMut(PrepublicationLeaf) -> Vec<u8>,
     ) -> Result<Option<SealedReplacementDependencies>> {
         let canonical = Self::canonical_root_key();
@@ -10136,6 +10182,7 @@ impl Pool {
                 encode: &mut |_, leaves| encode(leaves[0]),
                 protected_data: Some(protected_data),
             },
+            credit,
         )
     }
 
@@ -10144,6 +10191,7 @@ impl Pool {
         expected: RawCanonicalSelection,
         entries: &[(ObjectKey, &[u8])],
         parent: BatchParent<'_>,
+        credit: &mut ReplacementReadCredit,
     ) -> Result<Option<SealedReplacementDependencies>> {
         // The replacement checks a bounded batch of live records. Defer
         // rather than scan pending deletion authority for each staged row.
@@ -10152,13 +10200,14 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(predecessor) = self.verify_replacement_selection(expected)? else {
+        let Some(predecessor) = self.verify_replacement_selection(expected, credit)? else {
             return Ok(None);
         };
         let Some(batch) = self.prepare_prepublication_batch(
             IoClass::Data,
             entries,
             Some(parent),
+            Some(credit),
         )? else {
             return Ok(None);
         };
@@ -10949,8 +10998,20 @@ impl Pool {
         })
     }
 
-    fn verify_replacement_selection(&mut self, expected: RawCanonicalSelection) -> Result<Option<PlacementReceipt>> {
+    fn verify_replacement_selection(&mut self, expected: RawCanonicalSelection, credit: &mut ReplacementReadCredit) -> Result<Option<PlacementReceipt>> {
         if self.raw_canonical_selection() != Some(expected) {
+            return Ok(None);
+        }
+        let store = self.raw_primary_store();
+        let Some(marker) = self.raw_replacement_generation_location(store) else { return Ok(None); };
+        let (reads, bytes) = LocalObjectStore::raw_receipt_selector_read_bound();
+        let mut cost = ReplacementReadCredit { reads, bytes };
+        for location in [expected.records.receipt, expected.records.payload, marker] {
+            let (reads, bytes) = store.raw_frame_read_bound(location);
+            cost.reads += reads;
+            cost.bytes += bytes;
+        }
+        if !credit.charge(cost) {
             return Ok(None);
         }
         let Device::Single(device) = &mut self.devices[0] else { unreachable!("checked raw singleton") };
@@ -10967,7 +11028,26 @@ impl Pool {
             return Ok(None);
         };
         verify_detached_payload(&bytes, &predecessor)?;
+        self.verify_raw_replacement_generation(store, |location| {
+            accounting.observe(store.read_raw_plain_frame_once(location))
+        })?;
         Ok(Some(predecessor))
+    }
+
+    // Outer None defers the stage; inner None means both live slots are
+    // vacant on the settled singleton. An ambiguous slot is never vacant.
+    fn read_replacement_stage_input(
+        &self, key: ObjectKey, credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<Option<(Vec<u8>, PlacementReceipt)>>> {
+        if self.raw_retirement_slots_empty(key) {
+            return Ok(Some(None));
+        }
+        let Some(birth) = self.raw_replacement_pair(key) else { return Ok(None); };
+        if !credit.charge(self.raw_replacement_pair_bound(birth)) {
+            return Ok(None);
+        }
+        let result = self.read_raw_replacement_pair(key, birth, None)?;
+        Ok(result.filter(|(_, receipt)| self.raw_replacement_predecessor_matches_roster(receipt)).map(Some))
     }
 
     fn check_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<()> {
@@ -34538,8 +34618,22 @@ mod tests {
         pool.sync_all().unwrap();
         let selected = pool.raw_canonical_selection().expect("raw predecessor");
         let existing = (ObjectKey::from_name(b"staged before the boundary"), b"prior".as_slice());
-        let first = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0)
+        let mut read_credit = ReplacementReadCredit { reads: 512, bytes: 16 << 20 };
+        let first = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut read_credit)
             .unwrap().expect("fresh staging fits current authority").placements;
+        let frontier = pool.raw_member_next_records();
+        let writes = pool.stats().total_write_ops;
+        let mut short = ReplacementReadCredit { reads: 5, bytes: 16 << 20 };
+        let original = short;
+        let fresh = ObjectKey::from_name(b"would spend an unfunded staging read");
+        eprintln!("rebake-window: read refusal begin");
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(fresh, b"unfunded")], 0, &mut short)
+            .unwrap().is_none());
+        eprintln!("rebake-window: read refusal end");
+        assert_eq!(short, original);
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.stats().total_write_ops, writes);
+
         let next = pool.next_placement_receipt_generation;
         let ceiling = pool.reserved_placement_receipt_generation_through;
         // Treat the previous reservations as burned without issuing thousands
@@ -34550,7 +34644,7 @@ mod tests {
         let frontier = pool.raw_member_next_records();
         let writes = pool.stats().total_write_ops;
         eprintln!("rebake-window: receipt refusal begin");
-        assert!(pool.stage_canonical_replacement_with_parent(selected, leaf, parent, 0,
+        assert!(pool.stage_canonical_replacement_with_parent(selected, leaf, parent, 0, &mut read_credit,
             |leaf| leaf.generation.to_le_bytes().to_vec()).unwrap().is_none());
         eprintln!("rebake-window: receipt refusal end");
         assert_eq!(pool.next_placement_receipt_generation, ceiling);
@@ -34559,7 +34653,7 @@ mod tests {
         assert_eq!(pool.stats().total_write_ops, writes);
 
         pool.next_placement_receipt_generation = ceiling + 1;
-        let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0)
+        let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut read_credit)
             .unwrap().expect("exact retry needs no new receipt");
         assert_eq!(retry.placements, first);
         assert_eq!(pool.raw_member_next_records(), frontier);
@@ -34585,7 +34679,7 @@ mod tests {
         let frontier = pool.raw_member_next_records();
         let writes = pool.stats().total_write_ops;
         eprintln!("rebake-window: span refusal begin");
-        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(key, &payload)], 0)
+        assert!(pool.stage_canonical_replacement_dependencies(selected, &[(key, &payload)], 0, &mut read_credit)
             .unwrap().is_none());
         eprintln!("rebake-window: span refusal end");
         assert_eq!(pool.next_placement_receipt_generation, next);

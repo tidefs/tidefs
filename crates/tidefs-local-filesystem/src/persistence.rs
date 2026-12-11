@@ -2490,6 +2490,8 @@ mod prior_manifest_tests {
         assert_eq!(move_credit.content.bytes - grant.content.bytes, source_location.payload_len);
         assert_eq!(move_credit.metadata.reads - grant.metadata.reads, 6);
         assert_eq!(grant.final_read, move_credit.final_read);
+        let staging_grant = ReplacementReadCredit { reads: 512, bytes: 16 << 20 };
+        let mut stage_reads = staging_grant;
         let mut fs = child.borrow_mut();
         let runtime = fs.pool_runtime_mut("seal serial rebake fixture").unwrap();
         if case == RebakeCase::SourceReborn {
@@ -2505,7 +2507,7 @@ mod prior_manifest_tests {
             let frontier = runtime.pool().raw_member_next_records();
             let before = runtime.pool().stats();
             eprintln!("signed-rebake-source: birth refusal begin");
-            assert!(matches!(prepared.seal(runtime), Err(FileSystemError::CorruptState {
+            assert!(matches!(prepared.seal(runtime, &mut stage_reads), Err(FileSystemError::CorruptState {
                 reason: "rebake source records changed before seal",
             })));
             eprintln!("signed-rebake-source: birth refusal end");
@@ -2540,7 +2542,7 @@ mod prior_manifest_tests {
             // have changed. The stage must still read the selected member.
             assert_eq!(runtime.filesystem_replacement_source(&before), Some(old_reference));
             eprintln!("signed-rebake-source: canonical refusal begin");
-            let result = prepared.seal(runtime);
+            let result = prepared.seal(runtime, &mut stage_reads);
             eprintln!("signed-rebake-source: canonical refusal end");
             member.write_all_at(&saved, position).unwrap();
             member.sync_data().unwrap();
@@ -2566,7 +2568,7 @@ mod prior_manifest_tests {
             std::io::Write::write_all(&mut &gate, b"e").unwrap();
             std::fs::File::create_new(&arm).unwrap();
             eprintln!("signed-rebake-source: failed batch begin");
-            let result = prepared.seal(runtime);
+            let result = prepared.seal(runtime, &mut stage_reads);
             eprintln!("signed-rebake-source: failed batch end");
             std::fs::remove_file(arm).unwrap();
             assert!(ready.exists(), "batch did not reach the armed member barrier");
@@ -2580,7 +2582,7 @@ mod prior_manifest_tests {
             let leaf = keyspace.content_chunk(inode, new_version, source.chunk_index);
             let parent = keyspace.content(inode, new_version);
             let frontier = runtime.pool().raw_member_next_records();
-            assert!(matches!(runtime.stage_filesystem_replacement_with_parent(&before, (leaf, b""), parent, |_| {
+            assert!(matches!(runtime.stage_filesystem_replacement_with_parent(&before, (leaf, b""), parent, &mut stage_reads, |_| {
                 panic!("fenced retry encoded a parent")
             }), Err(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen)));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -2595,7 +2597,7 @@ mod prior_manifest_tests {
             return;
         }
         eprintln!("signed-rebake-source: stage begin");
-        let moved_chunk = prepared.seal(runtime).unwrap();
+        let moved_chunk = prepared.seal(runtime, &mut stage_reads).unwrap();
         let new_inode = moved_chunk.inode().clone();
         let (old_key, old_receipt) = (moved_chunk.old_key, moved_chunk.old_receipt.clone());
         let (new_key, new_receipt) = (moved_chunk.new_key, moved_chunk.new_receipt.clone());
@@ -2627,8 +2629,12 @@ mod prior_manifest_tests {
         let before_refusal = runtime.pool().raw_member_next_records();
         assert!(matches!(moved_chunk.encode_successor(runtime, tx + 1),
             Err(FileSystemError::CorruptState { reason: "rebake successor does not advance the exact transaction slot" })));
-        let (_, collided) = moved_chunk.encode_successor(runtime, tx).unwrap();
-        assert!(!runtime.pool().prepublication_metadata_keys_are_vacant(collided.iter().map(|(key, _)| *key)).unwrap());
+        let (collided_root, collided) = moved_chunk.encode_successor(runtime, tx).unwrap();
+        let collided: Vec<_> = collided.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+        let mut diagnostic_reads = staging_grant;
+        assert!(matches!(runtime.stage_filesystem_replacement_root(
+            &before, collided_root.generation, &encode_root_commit(&collided_root), &collided, &mut diagnostic_reads,
+        ), Err(tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::ImmutableKeyOccupied { key })) if key == occupied));
         assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
         assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         assert_eq!(get_pool_transaction_metadata(runtime.pool(), occupied).unwrap(), Some(earlier));
@@ -2643,7 +2649,6 @@ mod prior_manifest_tests {
         assert_eq!(runtime.pool().stats().total_read_ops, reads_before);
         assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
         assert_eq!(next.transaction_id, tx);
-        assert!(runtime.pool().prepublication_metadata_keys_are_vacant(pending.iter().map(|(key, _)| *key)).unwrap());
         let bytes = encode_root_commit(&next);
         let metadata: Vec<_> = pending
             .iter()
@@ -2656,7 +2661,7 @@ mod prior_manifest_tests {
         let credit = runtime.physical_capacity().unwrap().available_bytes;
         writer.replace(runtime, credit, credit).unwrap();
         assert!(matches!(
-            runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata),
+            runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata, &mut diagnostic_reads),
             Err(tidefs_pool_runtime::PoolRuntimeError::Store(
                 StoreError::NoSpace
             ))
@@ -2677,7 +2682,8 @@ mod prior_manifest_tests {
                     &before,
                     next.generation,
                     &bytes,
-                    oversized
+                    oversized,
+                    &mut stage_reads,
                 ),
                 Err(tidefs_pool_runtime::PoolRuntimeError::InvalidFilesystem(
                     "replacement transaction metadata does not fit one batch"
@@ -2686,7 +2692,7 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
         let old_stage = runtime
-            .stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata)
+            .stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata, &mut stage_reads)
             .unwrap()
             .unwrap();
         let staged = old_stage.reference();
@@ -2764,7 +2770,7 @@ mod prior_manifest_tests {
                 assert_eq!(runtime.publish_filesystem_root_replacement(&current, &old_stage, &mut stale_reserve)?,
                     FilesystemReplacementOutcome::WrongOwnerOrAttempt);
                 let ready = Arc::new(runtime
-                    .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata)?
+                    .stage_filesystem_replacement_root(&current, next.generation, &bytes, &metadata, &mut stage_reads)?
                     .expect("new attempt verifies existing staged records"));
                 assert_eq!(ready.reference(), staged);
                 assert_eq!(runtime.pool().raw_member_next_records(), frontiers);

@@ -10710,6 +10710,11 @@ impl LocalObjectStore {
     /// Check the live receipt selector before a Pool-level retirement uses
     /// evidence from both members, including the member not being moved.
     /// Read all three raw receipt choices without repairing or fencing the Store.
+    pub(crate) fn raw_receipt_selector_read_bound() -> (u64, u64) {
+        let reads = raw_receipt_wire::OFFSETS.len() as u64;
+        (reads, reads * raw_receipt_wire::LEN as u64)
+    }
+
     pub(crate) fn verify_raw_receipt_selector(&self) -> Result<()> {
         let selection = self.raw_receipt_selection.ok_or(StoreError::InvalidOptions {
             reason: "raw canonical member selection unavailable",
