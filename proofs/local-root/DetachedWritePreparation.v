@@ -1060,3 +1060,17 @@ Proof.
   now apply (fully_covered_side_uses_only_patch
     (partial_chunk_byte old a left left_len) b middle middle_len middle (middle + middle_len) i).
 Qed.
+
+(* The paired read may skip a hole before the fully supplied middle.
+   No overlay maps the hole; only the two partial ends require old bytes. *)
+Theorem sparse_paired_overwrite_preserves_skipped_hole
+    i left left_len middle middle_len right right_len a b c :
+  left + left_len <= i < middle -> middle <= right ->
+  partial_chunk_byte
+    (partial_chunk_byte (partial_chunk_byte (fun _ => 0) a left left_len) b middle middle_len)
+    c right right_len i = 0.
+Proof.
+  intros Gap Ordered.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  now apply separated_overwrite_preserves_skipped_hole.
+Qed.

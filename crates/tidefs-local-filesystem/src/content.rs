@@ -3136,11 +3136,16 @@ impl PreparedFileChunks {
             predecessors: None,
             retained_manifest: None,
         };
-        let middle = left.index() + 1;
+        let grain = content_chunk_size();
+        let between = left.index() + 1..right.index();
+        // Find a fully covered chunk without walking the untouched gap.
+        let middle = extents.clone().find_map(|(start, bytes)| {
+            let index = start.div_ceil(u64::from(grain)).max(between.start);
+            (between.contains(&index) && patch_covers_chunk(grain, record.size, index, start, bytes.len()))
+                .then_some(index)
+        });
         let Some(left) = prepared.push_partial_chunk(record, left, extents.clone(), policy)? else { return Ok(None); };
-        if right.index() == middle + 1 && extents.clone().any(|(start, bytes)|
-            patch_covers_chunk(content_chunk_size(), record.size, middle, start, bytes.len()))
-        {
+        if let Some(middle) = middle {
             if prepared.push_partial_chunk(record, CapturedChunkPredecessor::Replaced { index: middle }, extents.clone(), policy)?.is_none() {
                 return Ok(None);
             }
@@ -4086,9 +4091,7 @@ pub(crate) fn partial_chunk_pair(
         &[(left, full_left), (right, full_right)] if !full_left || !full_right => {
             Some((left, right, chunk_bytes(left) + chunk_bytes(right)))
         }
-        &[(left, false), (middle, true), (right, false)]
-            if middle == left + 1 && right == middle + 1 =>
-        {
+        &[(left, false), (middle, true), (right, false)] => {
             Some((left, right, chunk_bytes(left) + chunk_bytes(middle) + chunk_bytes(right)))
         }
         _ => None,
