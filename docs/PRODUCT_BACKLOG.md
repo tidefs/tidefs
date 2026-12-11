@@ -23592,6 +23592,32 @@ cut. The next design needs to select the bounded mapping and body
 placements together, with verified predecessor retirement and a funded
 publication path. Keep the trial private; `generic/077` remains open.
 
+**The apparent 253,952-byte body gap still holds the selected inventory.**
+On new Strict and Writeback FUSE runs, pause the owner on the first refused
+last grain of `blob-000`, after the write-free turnover refusal. Capture
+both 256 MiB loop members at epoch 6, cursor 539,869, next birth 4,876 and
+next receipt 2,335. Both selector slots still name the descriptor at
+21,057,536. Its aligned descriptor and inventory occupy exactly
+`[21057536, 21311488)`. This is the entire gap the prospective planner
+lists after replacing that inventory, not space for staging before
+selection. On both saved images, cold read-only FUSE recovered the exact
+3,932,160-byte second-copy prefix at inode 6, all 71 sibling payloads,
+and the guard bytes, ACL presence, and guard xattr. Neither capture
+establishes repeated reuse, writable recovery of a successor, or power loss.
+
+For the joint test, the aligned preselection side range
+`[268103680, 268173312)` offers 69,632 bytes outside the selected inventory
+and append range. This is a staging bound, not a recovery grant. A bounded
+update can be considered there only if its authenticated predecessor and
+all state still needed after the switch remain readable. A link that still
+replays the old inventory cannot free it; a full 253,952-byte replacement
+cannot stage in this side range. Verify the replacement selector before
+handing the retired interval to any body, then price the signed update and
+its continuation. Session three retains raw selection and release; session
+five retains mounted demand, admission and the whole-prefix oracle.
+[MountedInventoryCustody.v](../proofs/local-root/MountedInventoryCustody.v)
+checks the interval and authority conditions, not the Rust or device path.
+
 
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
