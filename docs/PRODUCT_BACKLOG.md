@@ -22009,13 +22009,28 @@ explicit demand, not Rust or I/O. Patches, proof and Linux logs:
 `~/tidefs-session-handoffs/raw-replay-turnover-20261211/linux-replay-turnover.tar.gz`
 (SHA-256 `8c0f128d5d9625895bf0ead96f34682bceed68bd5d29c4834cbbab606eea0760`).
 
-**Taken — session three, preserve reusable body placements during raw
-replay turnover.** Within the raw Store planner, quote a bounded successor
-and its staged inventory against the surviving full body frames and a
-separate following staging opportunity. Compare the candidate and a
-negative control on the ordinary near-full Linux FUSE copy; preserve the
-reserve and existing installer. Session five retains mounted admission,
-retry and actual pending publication construction.
+**Not shipped — body-slot ranking and the ordinary Pool batch are too
+late to fix near-full refill.** On 256 MiB Linux loops, a private trial
+starting at `926b85415` ranked successor windows by the number of whole
+128 KiB body frames left after withholding space for one following
+inventory. The second stock copy completed 48 Strict / 49 Writeback
+files against 52 / 52 in the fixed-floor comparison. Both profiles still
+failed the first direct 128 KiB replacement after donor truncate.
+
+A separate trial checked actual immutable batch keys and lengths against
+the successor, including existing receipt charges, the generation marker
+and held staging passed to the Pool. No mounted case reached candidate
+selection through that batch hook; it did not cover the selecting root
+or change mounted admission. It is not evidence that a correctly priced
+mounted operation would not fit. Both trials still completed six 104 MiB
+copies with cold recovery in each profile. Do not rank more candidates
+or add another late fallback without a witness at the first unadmitted
+operation. Session five retains that mounted demand and retry boundary.
+
+Rocq checked aligned-interval debit and explicit reserve arithmetic, not
+Rust, complete mounted demand, or I/O. Patches and Linux logs:
+`~/tidefs-session-handoffs/raw-joint-turnover-20261211/linux-joint-turnover.tar.gz`
+(SHA-256 `88382251b63383202c686d1c68d64d5f26cec254deb62b4efe5393fd2fa977af`).
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
