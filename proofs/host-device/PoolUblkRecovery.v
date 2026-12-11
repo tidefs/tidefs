@@ -426,15 +426,15 @@ Proof. intro H. inversion H; discriminate. Qed.
 
 Print Assumptions invalid_queue_has_no_admission_effect.
 
-(* The transport measures the shape before attempting START for a fresh
-   attachment. Only confirmed removal of that unstarted disk makes the
-   exact-shape refusal independent of the Pool's later drain. Unknown
-   outcomes still fail the drain. The attach caller always sees failure. *)
+(* A fresh slot removed before any START submission cannot have served
+   I/O. Only that observation separates startup refusal from failed drain.
+   Successful deletion of the exact slot and the transport's START attempt
+   record are platform premises. A refused caller still observes failure. *)
 Inductive AttachedFinish := AttachedStopped | AttachedStartupRefused | AttachedFailed.
 
-Definition finish_attachment (shape_refused started created removed : bool)
+Definition finish_attachment (fresh start_attempted created removed : bool)
     (clean : bool) : AttachedFinish :=
-  if shape_refused && negb started && created && removed then AttachedStartupRefused
+  if fresh && negb start_attempted && created && removed then AttachedStartupRefused
   else if clean then AttachedStopped else AttachedFailed.
 
 Definition attach_succeeded (finish : AttachedFinish) : bool :=
@@ -443,19 +443,19 @@ Definition attach_succeeded (finish : AttachedFinish) : bool :=
 Definition attach_drain_ok (finish : AttachedFinish) : bool :=
   match finish with AttachedFailed => false | _ => true end.
 
-Theorem removed_shape_refusal_is_not_failed_drain :
+Theorem removed_unstarted_slot_is_not_failed_drain :
   let finish := finish_attachment true false true true false in
   attach_succeeded finish = false /\ attach_drain_ok finish = true.
 Proof. simpl; auto. Qed.
 
-Theorem uncertain_or_started_attachment_failure_still_fails_drain shape started created removed :
-  shape = false \/ started = true \/ created = false \/ removed = false ->
-  attach_drain_ok (finish_attachment shape started created removed false) = false.
+Theorem uncertain_or_attempted_startup_failure_still_fails_drain fresh attempted created removed :
+  fresh = false \/ attempted = true \/ created = false \/ removed = false ->
+  attach_drain_ok (finish_attachment fresh attempted created removed false) = false.
 Proof. unfold attach_drain_ok, finish_attachment.
   intros [-> | [-> | [-> | ->]]]; simpl; rewrite ?andb_false_r; reflexivity. Qed.
 
-Print Assumptions removed_shape_refusal_is_not_failed_drain.
-Print Assumptions uncertain_or_started_attachment_failure_still_fails_drain.
+Print Assumptions removed_unstarted_slot_is_not_failed_drain.
+Print Assumptions uncertain_or_attempted_startup_failure_still_fails_drain.
 
 (* The same transport outcome can release a fresh standalone claim, but
    cannot release custody of a previous disk in takeover. A started but
@@ -466,7 +466,7 @@ Definition standalone_may_export (fresh unpublished_removed siblings_clean : boo
   siblings_clean && (attach_succeeded finish || unpublished_removed ||
     (fresh && match finish with AttachedStartupRefused => true | _ => false end)).
 
-Theorem removed_shape_refusal_releases_fresh_claim :
+Theorem removed_unstarted_slot_releases_fresh_claim :
   let finish := finish_attachment true false true true false in
   attach_succeeded finish = false /\ standalone_may_export true false true finish = true.
 Proof. simpl; auto. Qed.
@@ -475,7 +475,7 @@ Theorem failed_startup_preserves_claim fresh :
   standalone_may_export fresh false true AttachedFailed = false.
 Proof. now destruct fresh. Qed.
 
-Theorem no_shape_release_in_takeover :
+Theorem unstarted_refusal_cannot_release_takeover :
   standalone_may_export false false true AttachedStartupRefused = false.
 Proof. reflexivity. Qed.
 
@@ -483,7 +483,7 @@ Theorem sibling_error_withholds_standalone_export fresh removed finish :
   standalone_may_export fresh removed false finish = false.
 Proof. reflexivity. Qed.
 
-Print Assumptions removed_shape_refusal_releases_fresh_claim.
+Print Assumptions removed_unstarted_slot_releases_fresh_claim.
 Print Assumptions failed_startup_preserves_claim.
-Print Assumptions no_shape_release_in_takeover.
+Print Assumptions unstarted_refusal_cannot_release_takeover.
 Print Assumptions sibling_error_withholds_standalone_export.
