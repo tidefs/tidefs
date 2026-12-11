@@ -458,7 +458,7 @@ def expired_name_budget(cli, scratch):
     assert filled - after > 4096, ('expired positive names still charged after an unrelated fill', filled, after)
 
 
-def rollback_observation_limit(cli, scratch, control):
+def rollback_observation_limit(cli, scratch, mode):
     work = Path(tempfile.mkdtemp(prefix='mounted-rollback-observations-', dir=scratch))
     with ExitStack() as stack:
         pool = Pool(cli, work / 'pool', b's')
@@ -473,21 +473,21 @@ def rollback_observation_limit(cli, scratch, control):
             f.write(b'live bytes')
             f.flush()
             os.fsync(f.fileno())
-        for i in range(4200):
+        for i in range(8 if mode == 'below-limit' else 4200):
             assert not (pool.mnt / f'absent-{i:04}-{"x" * 180}').exists()
         assert_locked(policy / 'slot-0', True)
-        for _ in range(1 if control else 2):
+        for _ in range(2 if mode == 'bounded' else 1):
             p = sp.run([cli, 'snapshot', 'rollback', target], env=pool.env,
                        text=True, capture_output=True, timeout=60)
             print(f'live rollback exit={p.returncode}: {p.stdout.strip()} {p.stderr.strip()}', flush=True)
-            if control:
+            if mode != 'bounded':
                 assert p.returncode == 0 and not later.exists(), (p.stdout, p.stderr)
             else:
                 assert p.returncode != 0 and 'mounted kernel invalidation history is incomplete' in p.stderr, (
                     p.stdout, p.stderr)
                 assert later.read_bytes() == b'live bytes'
             assert pool.file.read_bytes() == pool.payload
-        if not control:
+        if mode == 'bounded':
             with later.open('ab') as f:
                 f.write(b' still writable')
                 f.flush()
@@ -495,12 +495,12 @@ def rollback_observation_limit(cli, scratch, control):
             assert later.read_bytes() == b'live bytes still writable'
         pool.export()
         assert_locked(policy / 'slot-0', False)
-        if not control:
+        if mode == 'bounded':
             pool.ctl('snapshot', 'rollback', target, '--devices', pool.member)
         pool.mount('reopen', '--read-only')
         assert pool.file.read_bytes() == pool.payload and not later.exists()
         pool.export()
-        print(f'PASS: exact reopen after {"live control rollback" if control else "offline rollback"}', flush=True)
+        print(f'PASS: exact reopen after {"offline" if mode == "bounded" else "live"} rollback', flush=True)
 
 
 def retained_datasets(pool, category, limit):
@@ -786,7 +786,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
          strict_negative=False, rollback_observations=None):
     require_private_runtime()
     if rollback_observations:
-        rollback_observation_limit(cli, scratch, rollback_observations == 'control')
+        rollback_observation_limit(cli, scratch, rollback_observations)
         return
     if pool_payload or refused_refill:
         pool_payload_budget(cli, scratch, refused_refill)
@@ -986,8 +986,8 @@ if __name__ == '__main__':
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
-    mode.add_argument('--rollback-observations', choices=('bounded', 'control'),
-                      help='check live rollback after filling the FUSE observation history')
+    mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
+                      help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
