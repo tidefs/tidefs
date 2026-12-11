@@ -12396,6 +12396,11 @@ without publishing bytes, recovered on the same device, and drained before
 handoff. These short software RoCE runs isolate peer work; they do not
 establish general clustered latency or parity.
 
+**Taken — Pool cache delivery:** avoid the peer receive for a zero tail
+whose complete reference matches the fresh block witness. Keep normal
+peer verification for a nonzero head, and test exact reads and traffic
+over Linux ublk/RXE. No change to voter, source, or cache admission policy.
+
 The warm witness diagnostic (`59b7e6777`) completed 96 exact 4 KiB direct
 reads in three Linux ublk runs. Each run used host RAM without sending RXE
 payload and returned both grants. Per-run medians were 36–40 ms for the
