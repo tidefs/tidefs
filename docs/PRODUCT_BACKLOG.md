@@ -3969,6 +3969,10 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
+**Taken — Pool cache delivery:** release the mounted whole-file cache's
+resident tables after invalidation drains the cache. Check the real Linux
+FUSE path without changing payload limits, eviction, or read authority.
+
 **Taken — inode-scoped withdrawal of parked FUSE read views (snajpagent):**
 keep a clean attached inode's open read view when a typed operation changes
 another inode on the dataset. Check an exact nonzero-offset read during a
