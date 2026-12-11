@@ -6807,6 +6807,11 @@ custody blocked takeover; cold reopen selected the predecessor. See the
 [Linux trial](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md).
 No product runtime or on-disk change.
 
+**Taken — snajpagent, ordinary hosted append readback and publication cuts:**
+exercise the private singleton mounted write with a provider readback
+mismatch and with owner loss after a stable prefix but before root selection.
+No allocator or product runtime change.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
