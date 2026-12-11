@@ -21186,6 +21186,11 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
+**Taken — live-packs delivery agent, stop during auxiliary S3 transfer.**
+Make graceful canonical ublk shutdown drain the local owner without waiting
+for a stalled optional mirror PUT or GET. Exercise both real transport waits
+and separately check local live and snapshot recovery without the endpoint.
+
 **Shipped — retry every failed auxiliary S3 pack on the installed cut.**
 The worker records the starting ordinal of each failed upload, bounded by
 that map's pack count. It reconstructs at most one exact pinned receipt per
