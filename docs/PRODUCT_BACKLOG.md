@@ -12515,10 +12515,24 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
-**Taken — release integration (b851), installed guest handback matrix.**
-Use one fresh installed package for pinned virtiofs successor and pinned
-guest-block drain with host handback, plus named block reset and the named
-virtiofs admission probe. No change to clustered or ordinary FUSE owners.
+### M4: retest local guest handback on one installed package
+
+The default Nix profile from `tidefs/tidefs@f3c6eecae` exercised these
+histories without a development binary or worker:
+
+| Path | Observed result |
+| --- | --- |
+| Pinned virtiofs | Held write across queue stop; replacement guest synced through the same scrubbed RAM. Fresh guest and host FUSE verified the expected contents. |
+| Pinned vhost-user-blk | Held write across reset, then full host ublk readback including holes. The stale host root was refused. |
+| Named vhost-user-blk | Seeded through ublk, held a guest write across reset, and reopened the same named volume through ublk with exact bytes. |
+| Named virtiofs | Still no `filesystem guest` entrypoint. A real guest connection using the ordinary Pool's GUIDs was refused at the pinned worker's label check. The member was unchanged; host FUSE reopened the original contents and modes. |
+
+Evidence: `m4-installed-handoff.8mNCXG`, manifest SHA-256
+`c5b5187dfd415229dd20111fa22173a3ec45dde579569d46e5d75773d995e26c`.
+The manifest retains package and fixture hashes and runner logs; the copy
+filter omitted the nonempty per-case console files. The named filesystem
+refusal is not a successful handback. The ordinary mounted path still
+needs its matched performance gate and named virtiofs remains open.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
