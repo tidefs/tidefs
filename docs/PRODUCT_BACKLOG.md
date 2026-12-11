@@ -23378,6 +23378,21 @@ carrier logs: `linux-detached-coupled.tar.gz` in the December 11 raw-release
 handoff, SHA-256
 `eb6a6d9a49f6f4657aaa928eda60b8a349b05c7cdb92f315b03e1d54c9f7a36c`.
 
+**Mounted admission refused before the detached Pool quote.** In one
+instrumented Strict run of the private coupled prototype, the buffered
+claim for the next file required 132,642 bytes with 31,683 bytes of raw
+append credit. No detached quote was reached in that run. Reordering the
+bounded set of already nominated objects by distance from the active
+append end did not improve refill. That private change left the reserve,
+release verification and six-copy runner unchanged. Both Linux loop
+profiles again wrote 257,687,552 bytes and 61 files on the first pass,
+then 3,145,728 bytes and no complete file on the second. Neither reached
+cold recovery. Do not ship the reordering. The mounted claim needs an
+allocator-backed reservation for the next publication, not evidence that
+a similarly sized release once fit. Trace and trial patch:
+`linux-mounted-claim-trace.tar.gz` in the December 11 raw-release handoff,
+SHA-256 `8faa084d7b7e8a0780bceff525f51162aba11ed95d3ee17d2b44e83d7fa305dc`.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
