@@ -13725,6 +13725,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, recover mixed file grants and volume data after mirror member loss.**
+After the guest acknowledges both file prefixes and the volume fill, remove
+one member. Rebuild from the read-only survivor onto a blank device, then
+reimport the pair and finish both reservations. Check the acknowledged volume
+and both files again after guest loss. No writable degraded service is implied.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
