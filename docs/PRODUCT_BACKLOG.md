@@ -1842,6 +1842,31 @@ qualify mirrored reuse, sustained refill, performance, or physical power loss.
 | Queue refusal and exact retry | `c6aa1a4b16a17cefb24fc4f6f6b8539a8a0256bd1fbba432e02743a1cac62ee5` |
 | Fresh inventory cut rerun | `0df632b5f41d434b374bd1ba173a3c5d5411418c855e2b570d08764ef2ce4f97` |
 
+### Installed queue cleanup, mounted reclaim, and sparse reads
+
+An independent default Nix install from `tidefs/tidefs@6619f149` passed all
+four runs on Linux `7.0.0-44-generic`:
+
+- **ublk queue refusal (KVM):** A malformed request left the member unchanged.
+  A standalone queue-shape mismatch removed the disk before START and left the
+  Pool available for immediate FUSE import. The mounted owner also removed
+  the refused disk, then attached, synced, detached, and exported normally.
+  A fresh owner verified the synced bytes.
+- **Mounted reclaim (KVM):** The owner skipped an oversized release plan and
+  reduced the mounted object count from 4,336 to 4,324 while the original FUSE
+  and ublk handles remained open. A fresh boot after the VM cut verified the
+  live and snapshot data and exported cleanly.
+- **All-hole read (FUSE):** A direct read of a cold, nonzero-offset hole on an
+  attached dataset returned exact zeros while an unrelated writer's member
+  barrier was held. Reopen verified the contents and hole boundaries.
+- **Rewrite control (FUSE):** The same open reader waited after its file was
+  rewritten, returned the replacement bytes, and verified them after reopen.
+
+CLI SHA-256: `3f16e550f90ceeed7b94f8db3228cd4af4196161ebe54ec242f09e210e7cae51`.
+Combined log SHA-256: `4771c1bee431367eef77e6bb6eceb77cf2dad2c8033930851debd9bc233ea921`.
+These are singleton checks, not sustained near-full refill, physical
+power-loss, or performance qualification.
+
 ### Installed filesystem quota and nonvoting block learner
 
 The default Nix install from `3034212aba40967e2edc74b302cfe4c29c922bef`
