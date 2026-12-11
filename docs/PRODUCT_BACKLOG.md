@@ -27586,13 +27586,21 @@ format or live write change; losing both headers is not this case. Tested
 CLI SHA-256 `68ec44a7752d3403de7675211c0b568f7c5d127d6d6b927e09f1f760f4931222`;
 console SHA-256 `40411200b593fca73d47cf189daeae7f2ba306126241835ad5ef5f83f95a3fdc`.
 
-**Taken — live-packs delivery agent, replayable ublk full-tail recovery with a missing redo mirror.**
-Recover with the exact caller-pinned root when some retained redo mirrors
-need repair and a killed writer left no append room. Require complete
-retained graphs and stable mirror repair before replacing an unreferenced
-prefix frame. Check no mutation on refusal, a new synced direct write,
-and exact cold live and snapshot bytes. Leave ordinary and native
-admission unchanged.
+**Replayable ublk can recover a full append tail with one missing redo header.**
+A Linux `7.0.0-44-generic` guest kill left 24 KiB of unsealed staging and
+no append room. With the primary redo header removed, the old CLI refused
+even with the exact digest. The new owner marks both verified roots, repairs
+and rereads their exact mirrors, then seals its allocator in an unreachable
+prefix frame at offset 1,048,576. The new attachment synced an 8 KiB write;
+reopen verified exact live and unchanged snapshot bytes. A wrong or absent
+pin and an injected failure of the repair write all refused with the member
+unchanged. The intact-mirror control and seven replay cuts passed.
+
+`TakeoverBudget` and `RedoSeal` check the mark and ordering rules, not media
+behavior. No format, hot-path, ordinary admission or native change. Tested
+source `59be647d10eb`, CLI SHA-256
+`0fd7c3d9cf6b0c31f69c9d94d29e9ae975b59c16abbb75e10c08e18b1d2d70d5`;
+console SHA-256 `ac42907b05485ce4a2f38e516794921b6a05d4d13cfbaf761e715987d17d6629`.
 
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`

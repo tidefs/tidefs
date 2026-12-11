@@ -72,7 +72,9 @@ even when the caller provides no minimum generation or exact digest.
 Pass `--replayable-full-tail` to cut after staging the last append slots
 but before publishing a checkpoint. Cold attach must recover the exact
 prior live and snapshot bytes and accept a new write by reusing a slot
-outside both retained roots.
+outside both retained roots. Run once with intact mirrors and once with
+one removed redo header. In the damaged case the exact pin permits repair;
+an absent or wrong pin, or a failed repair write, must not change the member.
 
 Pass `--replayable-native` instead to cut a snapshot-free replayable member
 immediately after a real ublk write is acknowledged. Pass the matching
