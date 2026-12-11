@@ -2315,6 +2315,19 @@ barrier and readback, and the final reread of the first new slot after the
 second barrier. A read of the other slot or a sync of the wrong kind cannot
 satisfy the ticket, even if it costs the same.
 
+Do not use the serial publisher's error class to infer that a bounded
+attempt issued no writes. In the signed Linux singleton fixture, a
+one-shot `EIO` injected before the first member `fsync` syscall came
+after the successful tail write and readback. The serial owner returned
+a Store error without setting a reopen fence. Both raw selectors and the
+append frontier stayed unchanged. Without a retry, a fresh read-only
+open selected the exact signed predecessor. A same-owner retry of this
+specific fault repeated the tail write, crossed the real barriers, and
+selected the signed successor. That retry is not a no-I/O refusal and
+does not qualify retries after other errors or after selector issue.
+The bounded ticket still charges the tail write and retains its own
+issue state and recovery requirement.
+
 The successful traces from the [renewal boundary](#keep-one-grant-across-renewal)
 show where the ordinary path spent its I/O. Both Linux loop runs had the
 same counts; two `lseek` calls in the prepare phase also queried member
