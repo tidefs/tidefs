@@ -27544,6 +27544,14 @@ format or live write change; losing both headers is not this case. Tested
 CLI SHA-256 `68ec44a7752d3403de7675211c0b568f7c5d127d6d6b927e09f1f760f4931222`;
 console SHA-256 `40411200b593fca73d47cf189daeae7f2ba306126241835ad5ef5f83f95a3fdc`.
 
+**Taken — live-packs delivery agent, replayable ublk full-tail recovery with a missing redo mirror.**
+Recover with the exact caller-pinned root when some retained redo mirrors
+need repair and a killed writer left no append room. Require complete
+retained graphs and stable mirror repair before replacing an unreferenced
+prefix frame. Check no mutation on refusal, a new synced direct write,
+and exact cold live and snapshot bytes. Leave ordinary and native
+admission unchanged.
+
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
 killed the guest after all 24 KiB of staged arena data was synced but before
