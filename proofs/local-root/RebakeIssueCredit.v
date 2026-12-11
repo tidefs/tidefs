@@ -157,3 +157,20 @@ Proof.
 Qed.
 
 Print Assumptions short_write_cannot_issue_the_remainder.
+
+(* The staged prefix already includes its terminal header. Verification of
+   the same header on either side of the barrier does not authorize a new
+   tail write, and a short pre-barrier read must not issue that barrier. *)
+Definition prepared_prefix start bytes tail header :=
+  (WriteAt start bytes :: ReadAt tail header :: Sync DataSync ::
+   ReadAt tail header :: nil)%list.
+
+Corollary short_prepare_tail_read_cannot_sync t tail header x :
+  may_have_written t = true -> issue t (ReadAt tail header) = Some x ->
+  submit (collect (Outstanding x) false) (Sync DataSync) = None.
+Proof.
+  intros W I. rewrite (failed_command_after_write_requires_recovery _ _ _ W I).
+  reflexivity.
+Qed.
+
+Print Assumptions short_prepare_tail_read_cannot_sync.

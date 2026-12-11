@@ -7345,7 +7345,12 @@ impl LocalObjectStore {
         }
     }
 
-    fn flush_prepublication_append_bytes(&mut self) -> Result<bool> {
+    fn prepublication_tail_offset(&self, start: u64) -> Option<u64> {
+        let records = self.prepublication_append_bytes.strip_suffix(&[0_u8; RECORD_HEADER_LEN])?;
+        start.checked_add(u64::try_from(records.len()).ok()?)
+    }
+
+    fn flush_prepublication_append_bytes(&mut self, write: RawPositionedIo) -> Result<bool> {
         if self.prepublication_append_bytes.is_empty() {
             self.prepublication_append_start = None;
             return Ok(false);
@@ -7356,14 +7361,8 @@ impl LocalObjectStore {
                 reason: "prepublication append bytes are missing their block offset",
             })?;
         let readback_len = self.prepublication_append_bytes.len();
-        let includes_current_tail = self
-            .prepublication_append_bytes
-            .strip_suffix(&[0_u8; RECORD_HEADER_LEN])
-            .and_then(|records| u64::try_from(records.len()).ok())
-            .and_then(|len| start.checked_add(len))
-            == Some(self.current_offset);
-        self.current_file
-            .write_all_at(&self.prepublication_append_bytes, start)
+        let includes_current_tail = self.prepublication_tail_offset(start) == Some(self.current_offset);
+        write.write_at(&self.current_file, &self.prepublication_append_bytes, start)
             .map_err(|source| {
                 io_error(
                     "write coalesced prepublication records and tail",
@@ -7381,7 +7380,7 @@ impl LocalObjectStore {
         if !self.block_device_mode {
             return Ok(());
         }
-        if !self.flush_prepublication_append_bytes()? {
+        if !self.flush_prepublication_append_bytes(RawPositionedIo::Recovery)? {
             // No successful write of this exact tail in this attempt. That
             // includes an empty batch or a retry after a tail read failed.
             self.write_block_device_tail_terminator(self.current_offset)?;
@@ -8354,6 +8353,7 @@ impl LocalObjectStore {
         let result = (|| {
             self.ensure_writable("prepare raw canonical receipt witness")?;
             self.ensure_pool_raw_mutation_allowed()?;
+            let tail = self.prepared_witness_tail(birth, payload.len())?;
             let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
                 .filter(|_| self.prepared_receipt_activation.is_none())
                 .ok_or(StoreError::InvalidOptions {
@@ -8364,7 +8364,15 @@ impl LocalObjectStore {
             let activation = raw_receipt_selection::PreparedActivation::write_witness(
                 selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
             )?;
-            self.sync_raw_checkpoint_prepare()?;
+            let once = RawPositionedIo::SingleAttempt;
+            // The checked prefix already includes the terminator. Do not
+            // enter the ordinary seal, which can repair or rotate a span.
+            self.flush_prepublication_append_bytes(once)?;
+            self.verify_block_device_tail_terminator_with_read(tail, once)?;
+            self.prepublication_tail_verification_deferred = false;
+            self.sync_raw_records(&self.root, true, "sync prepared raw receipt and witness")?;
+            self.verify_block_device_tail_terminator_with_read(tail, once)?;
+            self.prepublication_checksums_dirty = false;
             activation.verify_witness(&self.current_file, &self.root)?;
             self.prepared_receipt_activation = Some(activation);
             Ok(())
@@ -8373,6 +8381,34 @@ impl LocalObjectStore {
             self.fence_raw_checkpoint_predecessor();
         }
         result
+    }
+
+    fn prepared_witness_tail(&self, birth: u64, receipt_len: usize) -> Result<u64> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "receipt witness requires a contiguous staged prefix in a settled raw span",
+        };
+        let start = self.prepublication_append_start.ok_or_else(invalid)?;
+        let tail = self.current_offset;
+        let end = tail.checked_add(RECORD_HEADER_LEN_U64).ok_or_else(invalid)?;
+        let span = self.raw_span.ok_or_else(invalid)?;
+        let receipt = self.version_locations(crate::pool::canonical_root_receipt_key()).last();
+        if !self.supports_raw_retirement()
+            || self.raw_span_transition_uncertain
+            || !self.prepublication_tail_verification_deferred
+            || self.prepublication_tail_offset(start) != Some(tail)
+            || birth.checked_add(1) != Some(self.next_sequence)
+            || !receipt.is_some_and(|receipt| {
+                receipt.sequence == birth && receipt.payload_len == receipt_len as u64
+                    && receipt.record_offset >= start
+                    && receipt.record_offset.checked_add(Self::checked_record_total_len_u64(receipt.payload_len)) == Some(tail)
+            })
+            || start < span.start
+            || end > span.end.min(self.capacity_bytes())
+            || span.strict_barrier_has_work(tail)
+        {
+            return Err(invalid());
+        }
+        Ok(tail)
     }
 
     pub(crate) fn sync_raw_checkpoint_prepare(&mut self) -> Result<()> {
