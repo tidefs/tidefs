@@ -3502,6 +3502,14 @@ leave archive extraction, mounted mutation admission, body allocation and
 Pool-root publication with their current owners. Beating OpenZFS on the
 same guarantees is the target, not a result.
 
+**Taken — session three, mounted `stat` on fragmented files:** count
+allocated bytes directly from the live extent map instead of collecting
+and copying all extent rows. Preserve data, pending data, holes, and
+unwritten reservations past EOF. Compare the Strict Linux FUSE path
+with its parent and a matched OpenZFS control; verify block counts and
+exact bytes after owner loss. Leave partial-range accounting, mutations,
+and kernel attribute cache policy unchanged.
+
 The Linux loop baseline (`efdeb117e`) wrote and synced 2 GiB and then
 acknowledged 122,880 consecutive entries. At 124,928 entries `fsyncdir`
 returned `EIO`: a 4,247,588-byte directory object exceeded the 4,194,080-byte
