@@ -11434,6 +11434,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, signed rebake cancellation during member I/O.**
+Hold a real positioned read in the signed validation fixture, cancel while
+its raw pin is live, and check worker and publication custody through join.
+Do not enable mounted dispatch.
+
 **One signed rebake validation holds its worker slot through collection.**
 The acceptance path refuses a second walk while the first is running or
 its result is uncollected. On a Linux loop member, cancellation between
