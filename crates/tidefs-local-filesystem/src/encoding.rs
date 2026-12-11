@@ -1407,11 +1407,15 @@ pub(crate) fn decode_manifest_header(
             reason: "reserved chunk-size field is non-zero",
         });
     }
-    // Each chunk entry is 40 bytes (v6) or 32 bytes (v5).
-    // Cap count from remaining bytes to prevent OOM from corrupt or
-    // malicious count values.
-    let max_chunks = decoder.remaining() / 32;
-    let count = decoder.read_count_bounded(max_chunks)?;
+    // A row always contains its receipt field, including an explicit zero
+    // for a hole. Check the entire frame before allocating or projecting it.
+    let count = decoder.read_count()?;
+    if count.checked_mul(MANIFEST_ENTRY_WIRE_BYTES as usize) != Some(decoder.remaining()) {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem content manifest",
+            reason: "chunk count does not match manifest row bytes",
+        });
+    }
     if count > file_size as usize {
         return Err(FileSystemError::Decode {
             object: "local filesystem content manifest",
@@ -1439,13 +1443,7 @@ pub(crate) fn decode_manifest_row(decoder: &mut Decoder<'_>) -> Result<ContentCh
         });
     }
     let checksum = IntegrityDigest64(decoder.read_u64()?);
-    // placement_receipt_generation was introduced in format v6.
-    // Earlier manifests have 32-byte chunk entries without this field.
-    let placement_receipt_generation = if FILESYSTEM_FORMAT_VERSION >= 6 && decoder.remaining() >= 8 {
-        decoder.read_u64()?
-    } else {
-        0
-    };
+    let placement_receipt_generation = decoder.read_u64()?;
     Ok(ContentChunkRef {
         chunk_index,
         data_version: chunk_data_version,

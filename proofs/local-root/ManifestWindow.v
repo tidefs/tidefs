@@ -48,3 +48,14 @@ Proof.
   apply andb_true_iff in Bounds as [Lo Hi].
   apply Nat.leb_le in Lo. apply Nat.ltb_lt in Hi. apply in_seq. lia.
 Qed.
+
+(* The current row is 32 bytes of mapping followed by an 8-byte receipt.
+   A range projection may discard the row, not its framing obligation. *)
+Definition exact_rows (rows bytes : nat) := Nat.eqb bytes (40 * rows).
+Theorem complete_rows_accepted rows : exact_rows rows (40 * rows) = true.
+Proof. apply Nat.eqb_refl. Qed.
+Theorem incomplete_last_receipt_refused preceding receipt_bytes :
+  receipt_bytes < 8 ->
+  exact_rows (S preceding) (40 * preceding + 32 + receipt_bytes) = false.
+Proof. intros H. apply Nat.eqb_neq. lia. Qed.
+Print Assumptions incomplete_last_receipt_refused.
