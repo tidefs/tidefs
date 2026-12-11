@@ -29710,6 +29710,14 @@ green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
 Fixed redo fault runner log SHA-256
 `a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
+**Taken — snajpagent, native replayable intent flush.** On the original
+native block descriptor, flush after two acknowledged writes must verify
+both copies of the held intent prefix and fence if either copy is damaged.
+Keep the current flush barrier, explicit checkpoint policy and layout.
+Check damaged primary, damaged backup and healthy controls through a VM
+cut, fresh ublk replay and native handoff. This does not cover ordinary
+named ublk performance, retained redo roots or pack placement.
+
 **Replayable ublk final flush verifies both retained redo backups.**
 The Linux control (`d6f6bb90b496`) reported a successful final flush and
 exited zero even though a retained backup sector was erased after a synced
