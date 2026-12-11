@@ -25982,6 +25982,17 @@ comparison. The owner drained and removed the ublk device. No runtime or
 durability contract changed. Evidence SHA-256:
 `0a62f28194dd7ce9b1b2ce0fe403f8ad1f4a75e2c697a2da7c3bfd01705c4efc`.
 
+**Replayable writes and local pack publication passed the same guest cuts.**
+The Linux `7.0.0-44-generic` CLI and test build `12068e62cdc1` (the runtime
+and fixture landed at `1c09cd182`) passed all seven replayable ublk cases
+and all six local pack publication cases in fresh KVM guests. Both injected
+primary I/O errors fenced the live writer. The cold boots checked exact
+roots, live bytes and snapshots; the pack cases also verified the surviving
+pack inode and bytes before resuming job work. The host killed the guest,
+not physical media. Neither the format nor the performance gates changed.
+Console archive SHA-256:
+`bae113c60a8ae62ade8b5ee1d06af263ae853e4d6c25048e0054fac9d2bbe902`.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
