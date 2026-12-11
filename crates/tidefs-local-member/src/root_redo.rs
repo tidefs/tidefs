@@ -248,6 +248,7 @@ pub(super) fn scan(
     let mut copies = Vec::with_capacity(SLOTS as usize + 1);
     let backup = reader.layout.backup();
     let mut unreadable_header = None;
+    let mut lost_seal = None;
     for slot in 0..SLOTS {
         let rel = slot_start(slot);
         let offsets = [rel, backup + rel];
@@ -307,14 +308,31 @@ pub(super) fn scan(
                 });
                 continue;
             }
+            if same {
+                lost_seal = lost_seal.max(Some(record.generation()));
+            }
         }
         if let Some(error) = unreadable {
             return Err(error.into());
         }
     }
     copies.sort_unstable_by_key(|c| c.record.root.stamp.generation);
-    let top = copies.pop().ok_or(Error::NoPublishedRoot)?;
+    let Some(top) = copies.pop() else {
+        return Err(if lost_seal.is_some() {
+            Error::InvalidRoot
+        } else {
+            Error::NoPublishedRoot
+        });
+    };
     let tip = top.record;
+    let generation = tip.root.stamp.generation;
+    // Both authenticated headers could be from an acknowledged write.
+    // Unlike a torn backup-only candidate, we cannot discard such a seal
+    // without risking rollback. Only the expired slot can be ignored; the
+    // two recovered roots must still link below.
+    if lost_seal.is_some_and(|lost| lost.get() >= generation.get().saturating_sub(1)) {
+        return Err(Error::InvalidRoot);
+    }
     if let Some((rel, error)) = unreadable_header {
         // A complete lower root or a mate in another slot does not settle
         // the failed read. Selection must prove this exact caller-pinned tip.
@@ -322,7 +340,6 @@ pub(super) fn scan(
             return Err(error.into());
         }
     }
-    let generation = tip.root.stamp.generation;
     if generation.get() < floor {
         return Err(Error::RootBelowFloor);
     }
@@ -482,6 +499,8 @@ mod tests {
         let stable = fs::read(&source).unwrap();
         let attempt = pool.write_volume(volume, 0, &[41; 4096]).unwrap();
         let final_image = fs::read(&source).unwrap();
+        pool.write_volume(volume, 0, &[44; 4096]).unwrap();
+        let latest = pool.write_volume(volume, 0, &[47; 4096]).unwrap();
         drop(pool);
         let rel = relative(attempt.generation);
         let backup = size - LABEL_AREA_BYTES + rel;
@@ -526,6 +545,17 @@ mod tests {
                 drop(file);
                 let installed = (header_a && arena == full) || (header_b && mask_b == full);
                 let reader = MemberReader::open(&path, id).unwrap();
+                if header_a && header_b && !installed {
+                    // This cut is indistinguishable from loss after a
+                    // successful receipt; neither may roll back silently.
+                    assert!(matches!(reader.recover_pool(0), Err(Error::InvalidRoot)));
+                    drop(reader);
+                    let before = fs::read(&path).unwrap();
+                    assert!(matches!(LocalPool::import(&path, id, 0), Err(Error::InvalidRoot)));
+                    assert!(fs::read(&path).unwrap() == before);
+                    fs::remove_file(path).unwrap();
+                    continue;
+                }
                 let view = reader.recover_pool(previous.generation.get()).unwrap();
                 assert_eq!(
                     view.stamp(),
@@ -556,6 +586,23 @@ mod tests {
                 fs::remove_file(path).unwrap();
             }
         }
+        // A later pair of complete linked roots no longer depends on the
+        // expired seal. The old arena data need not be recovered just to
+        // interpret the bodies in this now unselected third slot.
+        let expired = t.path().join("expired-body-loss");
+        fs::copy(&source, &expired).unwrap();
+        assert_eq!(latest.generation.get(), attempt.generation.get() + 2);
+        let raw = OpenOptions::new().write(true).open(&expired).unwrap();
+        let obsolete = rows(redo).next().unwrap().0;
+        for at in [obsolete, backup + BLOCK] {
+            raw.write_all_at(&[0; FRAME_BYTES], at).unwrap();
+        }
+        raw.sync_all().unwrap();
+        let reader = MemberReader::open(&expired, id).unwrap();
+        let view = reader.recover_pool(0).unwrap();
+        assert_eq!(view.stamp(), latest);
+        assert_eq!(view.read_volume(volume, 0, 4096).unwrap(), [47; 4096]);
+
         // The entire arena batch may be lost with an intact backup; after
         // both copies are lost a known generation floor forbids fallback.
         let multi = t.path().join("ack-double-damage");

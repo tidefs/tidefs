@@ -137,3 +137,17 @@ Theorem cold_header_refuses_fallback single exact linked :
   cold_header_repair single false exact linked = false /\
   cold_header_repair single true false linked = false.
 Proof. now destruct single. Qed.
+
+(* Matching authenticated mirrors are evidence of a seal, even when both
+   bodies fail their hashes. A lower complete root cannot make that seal
+   absent. The expired third slot is outside the two-root recovery set. *)
+Definition lost_retained_seal lost complete_tip :=
+  Nat.leb (Nat.pred complete_tip) lost.
+
+Theorem no_fallback_past_lost_seal lost complete_tip :
+  Nat.pred complete_tip <= lost -> lost_retained_seal lost complete_tip = true.
+Proof. apply Nat.leb_le. Qed.
+
+Theorem expired_seal_loss_is_outside_recovery lost complete_tip :
+  lost < Nat.pred complete_tip -> lost_retained_seal lost complete_tip = false.
+Proof. apply Nat.leb_gt. Qed.
