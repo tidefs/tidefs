@@ -72,7 +72,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-crossing-patches", "extend-tail-crossing-wide",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial",
                      "extend-tail-prefix-full", "extend-tail-prefix-partial",
-                     "extend-tail-paired", "extend-tail-paired-wide")
+                     "extend-tail-paired", "extend-tail-paired-wide", "extend-tail-pair-within",
+                     "extend-tail-pair-within-three")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *MIXED_NEW_EXTENTS, *ALIGNED_CROSSINGS, *ALIGNED_CROSSING_GAPS,
@@ -182,6 +183,10 @@ def overwrite(shape):
 
 def extension(shape):
     tail = (EXTENSION_START, APPEND_BYTES)
+    if shape.startswith("extend-tail-pair-within"):
+        earlier = [(16 << 10, CHILD[16 << 10:32 << 10])] if shape.endswith("-three") else []
+        return [*earlier, (160 << 10, CHILD[160 << 10:176 << 10]),
+                (336 << 10, CHILD[336 << 10:352 << 10])]
     if shape.startswith("extend-tail-paired"):
         length = (160 if shape.endswith("-wide") else 32) << 10
         return [(160 << 10, CHILD[160 << 10:176 << 10]), (272 << 10, CHILD[272 << 10:288 << 10]),
@@ -671,6 +676,9 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     expected.extend(bytes(max(0, start + len(data) - len(expected))))
                     expected[start:start + len(data)] = data
                 assert child_path.read_bytes() == expected
+                if shape.startswith("extend-tail-pair-within"):
+                    with child_path.open("rb", buffering=0) as f:
+                        assert os.lseek(f.fileno(), 0, os.SEEK_HOLE) == len(expected)
                 if shape.startswith(("extend-tail-mixed", "extend-tail-four", "extend-tail-crossing-",
                                      "extend-tail-earlier-", "extend-tail-prefix-", "extend-tail-paired")):
                     with child_path.open("rb", buffering=0) as f:

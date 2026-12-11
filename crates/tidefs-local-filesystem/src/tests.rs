@@ -926,6 +926,25 @@ fn detached_short_tail_growth_with_two_old_chunks_refuses_stale_image() {
 
 #[test]
 #[cfg(not(feature = "policy-observation"))]
+fn detached_growth_within_short_tail_and_earlier_chunk_refuses_stale_image() {
+    let g = content_chunk_size() as usize;
+    let eof = 2 * g + g / 2;
+    let prefix = (g + g / 4, g / 8);
+    for (offset, len) in [(eof + g / 8, g / 8), (eof - g / 8, 3 * g / 8)] {
+        let next = offset + len;
+        let extents = [prefix, (offset, len)];
+        assert_eq!(partial_chunk_pair(g as u32, eof as u64, next as u64,
+            extents.into_iter().map(|(start, len)| (start as u64, len))),
+            Some((1, 2, (next - g) as u64)));
+        check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &extents);
+    }
+    let extents = [(g / 8, g / 8), prefix, (eof + g / 8, g / 8)];
+    assert_eq!(partial_chunk_pair(g as u32, eof as u64, (eof + g / 4) as u64,
+        extents.into_iter().map(|(start, len)| (start as u64, len))), None);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
 fn detached_aligned_growth_with_two_old_chunks_refuses_stale_image() {
     let g = content_chunk_size() as usize;
     let eof = 3 * g;
