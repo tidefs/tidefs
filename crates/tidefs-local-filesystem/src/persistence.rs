@@ -2612,6 +2612,10 @@ mod prior_manifest_tests {
                 assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 assert!(!runtime.publication_requires_reopen());
 
+                // This carrier supplies an already quiet Pool. The funded
+                // selection must never drain the preceding foreground write.
+                runtime.pool_mut().sync_all()?;
+                let frontier = runtime.pool().raw_member_next_records();
                 let mut remaining = exact_grant;
                 let mut validated = Validated::read(runtime, &current, &ready, auth, &mut remaining)?;
                 for left in [remaining.metadata, remaining.content, remaining.control, remaining.final_read] {
