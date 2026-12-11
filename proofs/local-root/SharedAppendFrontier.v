@@ -214,3 +214,21 @@ Proof. destruct f, waiting; simpl; intuition discriminate. Qed.
 
 Print Assumptions later_body_cannot_overtake_file_sync.
 Print Assumptions held_or_fenced_frontier_cannot_resume_file_sync.
+
+(* Existing handle registration needs live authority but owns no append.
+   A truncating open is instead a mutation at the frontier. *)
+Definition writable_open f (live truncates : bool) :=
+  live && match f, truncates with Fenced, _ => false | Idle, _ => true
+                               | _, true => false | _, false => true end.
+
+Lemma writable_open_respects_permanent_fence live truncates :
+  writable_open Fenced live truncates = false.
+Proof. destruct live; reflexivity. Qed.
+
+Lemma ready_writable_open_does_not_authorize_truncation k p :
+  writable_open (Reserved k p) true false = true /\
+  writable_open (Reserved k p) true true = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions writable_open_respects_permanent_fence.
+Print Assumptions ready_writable_open_does_not_authorize_truncation.
