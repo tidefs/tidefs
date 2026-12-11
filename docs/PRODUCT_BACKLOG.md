@@ -10701,6 +10701,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, detach bounded signed rebake validation from the Pool owner.**
+Reuse the raw read pin and the signed acceptance carrier. Validate off-owner
+without holding the append frontier; keep terminal publication owner-local.
+
 **Signed singleton rebake reserves both publication budgets before I/O.**
 The acceptance carrier checks the final typed-root budget and reserves
 the Pool commit under the same owner. In two Linux loop runs, a one-byte
