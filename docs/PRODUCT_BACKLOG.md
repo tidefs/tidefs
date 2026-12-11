@@ -10999,9 +10999,21 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, validate inline reclaim debt without rebuilding its tree.**
-Keep the existing Pool read, queue integrity checks and sync ordering on
-ordinary FUSE; avoid materializing the predecessor only to compare bytes.
+**Inline reclaim validates the predecessor without rebuilding its tree.**
+The queue comparison still reads through the current Pool receipt and
+checks the header, integrity footer, entry families and strict key order.
+It no longer allocates a temporary B+tree. Queue bytes, retirement and
+sync ordering are unchanged. The queue package passed 303 tests, and
+both Linux mounted recycling cases recovered exact live and snapshot data
+after owner loss.
+
+In three interleaved runs per arm of the 96-overwrite fixture below,
+median run p95 `fsync` was 40.22 ms before and 40.27 ms after the change;
+the same-host OpenZFS reference measured 6.46 ms. Paced rates were
+14.34, 14.39 and 23.96 MiB/s respectively. All nine runs verified exact
+live and retained data after read-only reopen. The change removes an
+allocation and rebuild, not a measurable latency bottleneck on this
+fixture. The remaining barriers still need separate accounting.
 
 **Raw idle reclaim protects the signed graph and its selected root records.**
 The two failing assertions compared the idle plan to the signed graph
