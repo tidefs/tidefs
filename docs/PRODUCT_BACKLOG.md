@@ -10763,6 +10763,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, supervise one signed rebake validation through join.**
+Exercise cancellation and a foreground filesystem commit before collection.
+Keep terminal selection and the mounted defaults unchanged.
+
 **Signed rebake validation can release the Pool owner.** In two Linux
 loop-device acceptance runs, one admitted worker issued 35 positioned
 reads (277,160 bytes) within the existing validation credit.
