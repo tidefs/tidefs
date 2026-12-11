@@ -9227,6 +9227,10 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
+**Taken — snajpagent, one signed transaction envelope reader.** Use the
+same authentication and page traversal for Pool recovery and a bounded
+caller-supplied read source. Keep publication and mounted dispatch unchanged.
+
 **Signed metadata projection uses only the checked candidate.** The
 filesystem decoder no longer receives a Store as a metadata source when
 it has captured objects. A Linux raw-member test omitted an inode object
