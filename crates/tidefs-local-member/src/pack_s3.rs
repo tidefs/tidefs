@@ -4,8 +4,8 @@
 use crate::{Error, PackId, PackedFrame, FRAME_BYTES};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, Read},
+    fs::OpenOptions,
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -119,9 +119,8 @@ impl S3Mirror {
             &format!("{}-{}", start, start + FRAME_BYTES as u64 - 1),
             "--max-filesize",
             &FRAME_BYTES.to_string(),
-        ])
-        .stdin(Stdio::null());
-        let (exit, code, got) = Self::response(get, FRAME_BYTES)?;
+        ]);
+        let (exit, code, got) = Self::response(get, FRAME_BYTES, None)?;
         // curl exit 28 is a transport timeout. HTTP 503 also describes
         // service availability, unlike a missing or invalid object.
         if exit.code() == Some(28) || code == 503 {
@@ -170,8 +169,29 @@ impl S3Mirror {
     }
     /// Return the status suffix and at most the allowed response bytes. No
     /// diagnostic includes credentials, URLs, response content or subprocess stderr.
-    fn response(mut cmd: Command, limit: usize) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
-        let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    fn response(
+        mut cmd: Command,
+        limit: usize,
+        payload: Option<&[u8]>,
+    ) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
+        let mut child = cmd
+            .stdin(if payload.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .spawn()?;
+        if let Some(bytes) = payload {
+            // curl --data-binary @- consumes stdin through EOF before it
+            // submits a request or writes its response. Drop the pipe here.
+            let write = child.stdin.take().expect("piped upload input").write_all(bytes);
+            if let Err(error) = write {
+                // An early curl exit closes stdin. Read its bounded response
+                // and retain the existing ambiguous-PUT readback behavior.
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error.into());
+                }
+            }
+        }
         let mut data = Vec::new();
         let read = child
             .stdout
@@ -202,12 +222,12 @@ impl S3Mirror {
             EMPTY_PAYLOAD,
             "--max-filesize",
             &limit.to_string(),
-        ])
-        .stdin(Stdio::null());
-        Self::response(get, limit)
+        ]);
+        Self::response(get, limit, None)
     }
-    pub(crate) fn mirror(&self, id: PackId, source: File, expected: &[u8]) -> Result<(), Error> {
-        // stdin is the already-open verified pack, not a second pathname lookup.
+    pub(crate) fn mirror(&self, id: PackId, expected: &[u8]) -> Result<(), Error> {
+        // Sign and send the same verified bytes. A second read from even
+        // the pinned inode could differ from what the worker checked.
         let mut put = self.command(id)?;
         put.args([
             "--header",
@@ -224,9 +244,8 @@ impl S3Mirror {
             "PUT",
             "--data-binary",
             "@-",
-        ])
-        .stdin(Stdio::from(source));
-        let (_, code, _) = Self::response(put, 1024)?;
+        ]);
+        let (_, code, _) = Self::response(put, 1024, Some(expected))?;
         if !matches!(code, 0 | 200 | 412 | 500..=599) {
             return Err(bad("S3 conditional PUT was refused"));
         }

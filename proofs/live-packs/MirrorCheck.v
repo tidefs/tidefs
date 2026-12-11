@@ -37,6 +37,15 @@ Print Assumptions no_upload_for_incomplete_plan.
 Print Assumptions settling_exact_mirror_advances.
 Print Assumptions stale_completion_leaves_successor_cursor.
 
+(* The caller verifies a private bounded buffer. The upload consumes that
+   same buffer; trust the pipe and curl's ordinary stdin contract, not a
+   second device read. A new read of the inode is not an input here. *)
+Definition upload_octets (checked : option (list nat)) : option (list nat) := checked.
+Theorem upload_uses_verified_octets checked sent :
+  upload_octets checked = Some sent -> checked = Some sent.
+Proof. exact (fun H => H). Qed.
+Print Assumptions upload_uses_verified_octets.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Transport=>"ok"|FullObject=>"code == 200"|SameBytes=>"got == expected" end.
 Definition guard := concat " && " (map rustcheck required).
