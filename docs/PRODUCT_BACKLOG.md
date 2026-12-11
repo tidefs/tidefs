@@ -10296,6 +10296,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, fence serial rebake at the first possible tail write.**
+Distinguish a read-only refusal from failure after the empty dependency
+batch can write the member tail. Keep the ordinary checkpoint contract.
+
 **Serial rebake bounds its first Pool authority check.** The Pool reads
 the indexed generation marker, then the selected receipt and its adjacent
 payload on a raw singleton. This check issues at most five positioned reads
