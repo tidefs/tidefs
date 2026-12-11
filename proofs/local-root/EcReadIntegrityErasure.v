@@ -123,3 +123,24 @@ Print Assumptions mounted_body_read_requires_authority_and_exact_payload.
 Print Assumptions mounted_body_read_recovers_without_satisfying_strict_read.
 Print Assumptions mounted_body_read_refuses_two_errors_or_fatal.
 Print Assumptions mounted_body_read_refuses_absent_authority_or_body.
+
+(* Each flag is the comparison of one reconstructed shard to the digest
+   at its predecessor receipt index. Serving does not spend this work. *)
+Definition permits_repair k stripe digest_matches rebuilt_matches :=
+  permits_read false k stripe digest_matches && forallb (fun match_ => match_) rebuilt_matches.
+
+Theorem repair_requires_each_rebuilt_shard_match k stripe payload_digest rebuilt_matches :
+  permits_repair k stripe payload_digest rebuilt_matches = true ->
+  forall matched, In matched rebuilt_matches -> matched = true.
+Proof.
+  unfold permits_repair. intros Allowed matched Present.
+  apply andb_true_iff in Allowed as [_ Agree].
+  exact (proj1 (forallb_forall _ _) Agree matched Present).
+Qed.
+
+Example logical_payload_match_does_not_authorize_divergent_parity :
+  permits_read true 2 [Verified; Verified; Unavailable] true = true /\
+  permits_repair 2 [Verified; Verified; Unavailable] true [false] = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions repair_requires_each_rebuilt_shard_match.
