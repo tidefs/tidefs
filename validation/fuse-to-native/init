@@ -328,6 +328,26 @@ refuse_native() {
     $bb grep -Fq "(os error $want)" /mount-output || return 1
     ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
 }
+if $bb grep -qw tidefs_native=syncfs-fence /proc/cmdline; then
+    printf '%s\n' "$fuse_ino" > /work/expected-ino
+    /bin/canonical-mount overwrite "$f" /native "$p" "$m" "$ds" "$root"
+    /bin/syncfs-probe clean /native/live /native
+    token=$(/bin/raw-corrupt damage "$f" /dev/vda 'published through FUSE')
+    echo M3:damaged-selected-frame-below-mounted-writer
+    /bin/syncfs-probe fenced /native/live /native
+    /bin/raw-corrupt restore "$f" /dev/vda "$token"
+    $bb umount /native
+    $bb rmmod tidefs_posix_vfs
+    echo 3 > /proc/sys/vm/drop_caches
+    open_fuse "$ds" --read-only --expected-root-digest "$root"
+    contents='published through FUSE'
+    selected_bytes /mnt
+    $bb umount /mnt
+    wait "$pid"
+    echo M3:fuse-reopened-exact-bytes-after-restored-damage
+    $bb umount /work
+    exit 0
+fi
 if $bb grep -qw tidefs_native=overwrite /proc/cmdline; then
     printf '%s\n' "$fuse_ino" > /work/expected-ino
     $bb sync /work/expected-ino

@@ -31,6 +31,10 @@ def stage(opts, dst):
                 out / 'bin' / 'canonical-mount'], check=True)
         sp.run(['cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static',
                 HERE / 'corrupt.c', '-o', out / 'bin' / 'corrupt'], check=True)
+        if opts.native_syncfs_fence:
+            for source, name in (('raw-corrupt.c', 'raw-corrupt'), ('syncfs.c', 'syncfs-probe')):
+                sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                        HERE / source, '-o', out / 'bin' / name], check=True)
         if opts.native_overwrite:
             sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     HERE / 'overwrite.c', '-o', out / 'bin' / 'overwrite'], check=True)
@@ -92,6 +96,8 @@ def main():
                    help='truncate and re-extend a linked file, then cold-reopen the exact bytes')
     p.add_argument('--native-overwrite', action='store_true',
                    help='cut the VM after an acknowledged native overwrite and reopen via FUSE')
+    p.add_argument('--native-syncfs-fence', action='store_true',
+                   help='require syncfs to report a native writer fence after selected-frame corruption')
     p.add_argument('--descriptor-cut', choices=('backup', 'primary'),
                    help='hold a descriptor write below the guest, kill QEMU and reopen read-only')
     p.add_argument('--native-takeover', action='store_true',
@@ -110,8 +116,9 @@ def main():
     if opts.handback and opts.native_takeover:
         p.error('select one recovery path')
     if sum(map(bool, (opts.native_extend, opts.native_links, opts.native_create, opts.native_append,
-                     opts.native_rename and not opts.descriptor_cut, opts.native_truncate, opts.native_overwrite, opts.descriptor_cut))) > 1:
-        p.error('select one native write cut profile')
+                     opts.native_rename and not opts.descriptor_cut, opts.native_truncate,
+                     opts.native_overwrite, opts.native_syncfs_fence, opts.descriptor_cut))) > 1:
+        p.error('select one native validation profile')
     if opts.descriptor_cut or opts.native_truncate or opts.native_rename or opts.native_append or opts.native_create or opts.native_links or opts.native_extend:
         opts.native_overwrite = True
     if opts.native_overwrite and opts.neighbor_ublk is None:
@@ -125,7 +132,7 @@ def main():
     disk = dst / 'scratch.raw'
     with disk.open('xb') as image:
         image.truncate(64 * 1024 * 1024)
-    sp.run(['mkfs.ext4', '-q', '-F', *(['-b', '4096'] if opts.descriptor_cut else []), disk], check=True)
+    sp.run(['mkfs.ext4', '-q', '-F', *(['-b', '4096'] if opts.descriptor_cut or opts.native_syncfs_fence else []), disk], check=True)
     console = dst / 'console'
     start = time.monotonic()
     argv = ['qemu-system-x86_64', '-machine', f'q35,accel={opts.accel}',
@@ -135,6 +142,9 @@ def main():
             '-initrd', dst / 'boot.cpio.gz', '-append', 'console=ttyS0 rdinit=/init loglevel=5 panic=-1',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-m3-scratch']
+    if opts.native_syncfs_fence:
+        command_line = argv.index('-append') + 1
+        argv[command_line] += ' tidefs_native=syncfs-fence'
     if opts.native_overwrite:
         command_line = argv.index('-append') + 1
         argv[command_line] += ' tidefs_native=overwrite'
@@ -213,6 +223,13 @@ def main():
     markers += ('M3:created-neighbor-volume',)
     if opts.neighbor_ublk is not None:
         markers += ('M3:ublk-indexed-neighbor-verified', 'M3:unselected-volume-corruption-refused')
+    if opts.native_syncfs_fence:
+        markers = ('M3:clean-file-fsync-and-syncfs-confirmed',
+                   'M3:damaged-selected-frame-below-mounted-writer',
+                   'M3:read-corruption-fenced-native-writer',
+                   'M3:file-fsync-reported-native-fence',
+                   'M3:syncfs-reported-native-fence',
+                   'M3:fuse-reopened-exact-bytes-after-restored-damage', 'M3:exit=0')
     if opts.native_overwrite:
         markers = ('M3:fuse-recovered-native-overwrite-and-hard-link', 'M3:exit=0')
     if opts.native_truncate:
