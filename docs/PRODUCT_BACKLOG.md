@@ -13373,6 +13373,12 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, file reservations under mirrored volume pressure.**
+On a healthy two-member replica pool, reserve a file in the parent and child,
+fill a named ublk volume to refusal, then spend both reservations in small
+synced writes. Check both file balances and all three datasets after owner
+loss. This covers the mounted FUSE/ublk path, not missing-member repair.
+
 **Spending two file reservations after a sibling volume fills a singleton.**
 On a 96 MiB raw member, the mounted parent and child each reserved and
 synced 8 MiB. Previously the named ublk volume could sync 71 MiB, but
