@@ -21514,6 +21514,26 @@ complete files, and 72 `ENOSPC` / zero `EIO` in both profiles. It does not
 reach cold recovery. The fix is not sustained refill, power-loss evidence,
 or performance parity.
 
+**Mounted publication with selected accounting.** On an independent
+`bad2b54e6` build, the pinned `generic/077` runner reached both copies,
+but both `cp` commands failed in both profiles. Copy two accepted
+2,359,296 bytes on one path, with 127 pathname and 217 data `ENOSPC`
+returns and no `EIO`. This test used fresh regular-file members.
+
+Separate fresh loop-member tests measured 3,165,721 append bytes through
+content staging for a 3 MiB replacement prefix, then 110,943 more for
+canonical selection. With two earlier diagnostic truncates, a full
+4 MiB replacement consumed 4,220,705 bytes through content staging and
+108,615 more through selection. The stopping points and byte counts
+matched in Strict and Writeback. The remaining mandatory steps did not
+advance the append head on those cuts; the optional reclaim tick spent
+3,784 bytes. Recovery after `fsync` and owner loss verified file bytes,
+EOF, inode, ACLs and xattrs. These are costs from completed publications,
+not preflight quotes or evidence of sustained reuse. Build the mounted
+quote from the actual prepared content and selecting records, and keep
+the next handoff separate. Do not retain a separate charge for the
+obsolete post-selection usage write.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
