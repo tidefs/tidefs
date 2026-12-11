@@ -11919,6 +11919,11 @@ capacity shortfall above. The refusal now reports the available bytes from the
 Pool admission check, after subtracting the child grant. Previously the
 filesystem replaced that figure with a fresh query that included the grant.
 
+**Taken — Pool cache delivery:** bound FUSE rollback observation history
+without losing kernel invalidation coverage. If a mount cannot record every
+name and inode, test that live rollback refuses without publishing and that
+ordinary I/O and offline rollback still work. No cache TTL or format change.
+
 **Competing file reservations.** `fallocate` checks the other filesystems'
 selected reservations, unpublished growth on attached siblings, and pending
 Pool payload claims before adding unwritten bytes. On a 96 MiB member, a
