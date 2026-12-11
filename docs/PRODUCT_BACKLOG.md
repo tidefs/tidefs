@@ -916,6 +916,8 @@ The tested code and fixture are unchanged in the landing series ending at
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
+The [installed `ef076eef` comparison](#four-carriers-on-the-shipped-chunk-framing-build)
+links one build's recovery checks and remaining blockers across all four modes.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
@@ -2131,6 +2133,27 @@ Neither run reached the owner cut; neither qualifies sustained reuse.
 Exact recovery SHA-256: `7d917f9142fede62c3fe9b759fe0e426d9ca4403a02f3446c7a2a2d6dabf22a2`.
 Rollback and attach SHA-256: `000bda7589621dce7c1b187d40e296096be5c5d02c8dad7b6b39e0b872671586`.
 Refill SHA-256: `5822b41902a2c925606fe7a463976c78ca688e9838633760471008564b68c7fd`.
+
+### Four carriers on the shipped chunk framing build
+
+The default install from `tidefs/tidefs@ef076eef220f49676248ce9f1ffd5313d176bbe9`
+passed these focused checks on Linux `7.0.0-44-generic`. This is not a
+release acceptance run.
+
+| Carrier | What the exact install verified | What remains open |
+| --- | --- | --- |
+| Local FUSE | [Copy member error, codec recovery, and rollback](#filesystem-chunk-framing-on-the-mounted-copy-path). An injected final member sync error fenced a later rename and directory sync. Cold import recovered the first name, original inode and bytes only. An acknowledged rename also survived owner loss with no later sync. | Second near-full copy still leaves 62 files short in each profile. The [stock row timing](#timed-generic001-on-the-shipped-lookup-build) was on an earlier install and did not verify a FUSE drain. |
+| Local ublk | [Canonical queue refusal and quota reuse](#filesystem-chunk-framing-on-the-mounted-copy-path) left pack quota unchanged and recovered exact bytes on fresh attach. | Sustained equal-durability OpenZFS comparison and exact-build integration with the later node-job and range-read changes. |
+| Clustered FUSE | A lone voter refused reads, writes, `fsync`, and `fdatasync`. After a separate cut with the second durable reply withheld on the original connection, replacement ownership recovered the exact selected image and returned its grant. | Repeat across the supported roster and qualify equivalent-durability performance. |
+| Clustered ublk | Two runs verified all 1,024 blocks after all three voters restarted. Each observed 32,768 RoCEv2 packets to the reader, 2,048 in reverse, and a committed grant return. In a separate run, zero blocks opened no peer route and a mixed zero-tail block used one. After the source retired, the sink refused cold nonresident data, drained and returned its grant, and the next writer verified existing bytes and appended. | Cold reads took 161.220 s and 159.502 s; neither is performance acceptance. These runs do not explain the [earlier intermittent `EIO`](#integrated-recovery-pass-and-open-transport-cases). |
+
+The local rename probe targeted the exact installed binary's final sync
+call; it did not alter production code or the recovery assertions. The
+cluster cuts used separate KVM guests on one host. Neither proves physical
+power-loss recovery or independent media failure domains.
+
+Rename log SHA-256: `13d05f5e90855d8ebeed352893f9132351ca3cd9a7804bb420b2c1561ed7a0bc`.
+Cluster log SHA-256: `05efda54f764500d69284218c824a25eb47414539815910d515bd35ba08ff0f9`.
 
 ### Mirrored copy and rename fault recovery on the shipped lookup build
 
