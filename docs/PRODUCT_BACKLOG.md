@@ -6798,10 +6798,14 @@ takeover blocked by the provider's import record. After the provider
 exited, cold reopen returned the exact bytes. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-PROVIDER-READ-SHUTDOWN.md).
 No product activation or on-disk change.
 
-**Taken — snajpagent, one ordinary singleton append through the provider:**
-stage the absent plain Data frame and its ordinary receipt at the live
-append frontier, then let the same FUSE owner finish publication.
-No change to the allocator, EC, or canonical selector policy.
+**Mounted ordinary singleton append through the provider, private:** one
+write worker installed the ordinary Data frame, its receipt, and the zero
+replay tail without moving the live Store frontier. A second worker let
+another mounted Pool sync and reopen while the first was held. A same-Pool
+competitor got `EAGAIN` without touching media. After owner loss, provider
+custody blocked takeover; cold reopen selected the predecessor. See the
+[Linux trial](../validation/performance/hosted-singleton/MOUNTED-ORDINARY-APPEND-WRITE.md).
+No product runtime or on-disk change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
