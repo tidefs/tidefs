@@ -5191,6 +5191,12 @@ mod tests {
         assert_eq!(projected.chunks.capacity(), 4);
         assert!(read(&bytes, 9 * chunk_size as usize).unwrap().is_none());
 
+        // A complete last row is required even if the request never reads it.
+        for missing in 1..=8 {
+            let short = &bytes[..bytes.len() - missing];
+            assert!(read(short, 4 * chunk_size as usize).is_err());
+            assert!(decode_content_manifest(short).is_err());
+        }
         let mut trailing = bytes.clone();
         trailing.push(0);
         assert!(read(&trailing, 4 * chunk_size as usize).is_err());
