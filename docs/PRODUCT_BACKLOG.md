@@ -22187,13 +22187,40 @@ signed publication against a successor that also leaves a separate following
 inventory and append. Run the pinned `generic/077` only as the final real-mount
 qualification, not as a substitute for these missing checks.
 
-**Taken — session three, clean-page candidate selection on sustained
-strict FUSE writes.** A first-copy Linux CPU sample placed 57% of
-ordinary inline member owner cycles in page-cache insertion, mostly
-looking past ineligible pages; the detached prototype spent 35% there.
-Remove the search in the cache layer. Keep oldest-eligible selection,
-writeback refusal, and budget accounting. Measure the same 104 MiB
-copy separately from the syscall trace and Linux archive work.
+**Shipped — select clean page-cache victims without scanning dirty
+pages.** A separate CPU sample on the first ordinary 104 MiB Strict
+FUSE copy put 57% of sampled owner userspace cycles in cache insertion,
+mostly in victim selection. The cache now keeps clean candidates in
+recency order and retains the original age while a page is ineligible.
+Eviction still checks the resident flags and the dirty index before
+removal. No writeback or disk publication rule changed.
+
+Three runs per arm, rotating the order, used the same `7.0.0-44-generic`
+guest, one zeroed 256 MiB loop member, 26 incompressible 4 MiB files,
+and two copies including every file and copied directory fsync. Compare
+base `c2ceb091a`, the cache change alone, and OpenZFS 2.4.1:
+
+| Arm | First copy, median | Refill, median | Two-copy median throughput | Median pass p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Base TideFS | 1.045 s | 1.498 s | 81.6 MiB/s | 1.498 s |
+| Indexed TideFS | 0.612 s | 1.056 s | 124.3 MiB/s | 1.056 s |
+| OpenZFS | 0.288 s | 1.600 s | 110.6 MiB/s | 1.600 s |
+
+Every candidate run was faster than every base run. The two-copy
+throughput and first-copy spreads on the candidate were 6.6% and 17.0%;
+these runs do not qualify parity. The first copy still takes more than
+twice as long as on OpenZFS. All six TideFS runs recovered exact file
+bytes, inode metadata, ACLs, and an untouched guard after owner kill,
+writable reopen, and read-only reopen. OpenZFS used clean export and
+read-only import; neither arm exercised power loss. This does not
+qualify near-full refill, six passes, or the Linux archive workload.
+
+534 cache tests passed (two ignored). Rocq checked oldest-eligible
+selection in a list model and that touch and removal preserve the
+filtered order; there is no machine-checked Rust refinement. Scripts,
+individual timings, binaries' hashes and test logs:
+`~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
+(SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
 **Not shipped — coalescing detached readback did not speed up the first
 copy.** A separate syscall trace on the 104 MiB Strict loop workload
