@@ -547,6 +547,24 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     ssize_t n = real(fd, buf, count, offset);
     // Both ordered and joint activation read back the just-written choice
     // only after their selecting sync, which can bypass libc's fdatasync.
+    // The bounded prepare can issue fdatasync directly. Its first
+    // exact witness readback follows that barrier, before either member
+    // can start selecting. Match the append's birth and member here too.
+    if (offset == 290816 && n == sizeof(selector_bytes) &&
+        !access("/require-mirror-batch", F_OK)) {
+        struct stat opened;
+        if (fstat(fd, &opened) == 0 && S_ISBLK(opened.st_mode)) {
+            uint64_t birth = le64_at((const unsigned char *)buf + 8);
+            pthread_mutex_lock(&mirror_lock);
+            for (size_t i = 0; i < 2; ++i) {
+                struct mirror_prepare *prepared = &mirror_prepare[i];
+                if (prepared->fd == fd && prepared->device == opened.st_rdev &&
+                    prepared->birth == birth && !prepared->sync_tid)
+                    prepared->sync_tid = gettid();
+            }
+            pthread_mutex_unlock(&mirror_lock);
+        }
+    }
     if (fd == selector_fd && offset == selector_offset && n == sizeof(selector_bytes)) {
         if (memcmp(buf, selector_bytes, sizeof(selector_bytes))) _exit(36);
         mark("mixed-first-member-selected", selector_offset, selector_generation);
