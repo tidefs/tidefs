@@ -706,6 +706,13 @@ unstarted disk. The fresh standalone refusal must return the Pool to
 first retrying the named volume. A valid mounted attach, synced write,
 detach, export and exact standalone reopen must then succeed.
 
+Use `--ordinary-ublk-startup queue-open-refused` for the same sequence
+with an added queue open failure on the mounted owner. The attach must
+report `EIO` and Linux must remove the unstarted slot. A valid retry then
+syncs and reopens exact data; the first refusal must not prevent a clean
+Pool export. The retained-startup and standalone sibling close-error gates
+still cover uncertain recovery and a failed final barrier separately.
+
 ## Standalone named ublk siblings
 
 ```sh

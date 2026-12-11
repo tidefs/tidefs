@@ -2297,7 +2297,7 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_fields_default_to_false_in_non_shutdown_report() {
+    fn unstarted_report_does_not_claim_shutdown_or_hide_uncertainty() {
         // Verify that the report struct defaults work for non-shutdown scenarios
         let report = UblkDataQueueIoLoopReport {
             start_dev_uring_cmd_attempted: false,
@@ -2339,6 +2339,25 @@ mod tests {
         assert!(!report.shutdown_graceful);
         assert!(!report.drain_timed_out);
         assert!(!report.final_flush_completed);
+        let mut removed = report;
+        removed.ublk_device_pair_created = true;
+        removed.ublk_device_pair_deleted = true;
+        removed.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::DataQueueOpenFailed;
+        removed.data_queue_open_error_str = Some("data_queue_open_errno".into());
+        removed.data_queue_open_errno = Some(libc::EIO);
+        assert!(matches!(finish_named_device(removed.clone(), false, true),
+            Err(NamedUblkError::StartupRefused(error))
+                if error.to_string().contains("Input/output error")));
+        assert!(matches!(finish_named_device(removed.clone(), false, false),
+            Err(NamedUblkError::Carrier(_))));
+        removed.ublk_device_pair_deleted = false;
+        assert!(matches!(finish_named_device(removed.clone(), false, true),
+            Err(NamedUblkError::Carrier(_))));
+        removed.ublk_device_pair_deleted = true;
+        removed.start_dev_uring_cmd_attempted = true;
+        removed.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::StartDevFailed;
+        assert!(matches!(finish_named_device(removed, false, true),
+            Err(NamedUblkError::Carrier(_))));
     }
 
     #[test]
