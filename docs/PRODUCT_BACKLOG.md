@@ -12993,6 +12993,11 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, simultaneous parent and child file reservations:**
+spend one synced file grant in each mounted filesystem on the same local
+Pool, then verify both files and both reservation balances after owner loss.
+This covers shared grant admission, not ordinary fill or volume placement.
+
 **Competing file reservations on one member.** Two files in the same
 filesystem can each spend an 8 MiB reservation after a 64 MiB sibling is
 durable. The [mounted regression](../validation/fuse-reservation-spend/README.md)
