@@ -3994,10 +3994,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — primary-root FUSE direct reads without a retained view (snajpagent):**
-use the existing owner-selected payload lease for clean root reads on a
-writable handle. Hold the member payload read and check that an attached
-writer can sync, with strict fallback and exact reopen.
+**Primary-root FUSE direct reads without a retained view:** on Linux, an
+attached writer synced before release of a held member payload read from
+a clean primary file opened with `O_RDWR | O_DIRECT`. The baseline
+`d93d85109` waited. A 128 KiB request still waited, and all three rows
+reopened exactly. The eligible path selects and verifies the layout and
+receipt under the Pool owner, then uses the existing pinned payload read.
+It does not bypass the owner when selecting a read or change publication.
 
 **Two primary-root FUSE read views:** both clean root inodes returned
 exact bytes from nonzero offsets during a held attached writer's member

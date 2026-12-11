@@ -103,6 +103,13 @@ the untouched inode must complete before release and only the rewritten
 inode must wait. The fixture checks both primary files and the writer after
 reopen.
 
+For the reverse stall, use `child --nonzero-offset --sibling-writer
+--primary-reader --read-first --require-overlap`. The primary reader opens
+with `O_RDWR | O_DIRECT`, so it cannot use a retained read view. The
+interposer holds a payload read and the attached writer must sync before
+release. Use `--expect-wait` instead on the baseline, or with
+`--short-read aligned` for the guarded 128 KiB control on the candidate.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
