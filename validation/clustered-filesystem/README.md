@@ -1,5 +1,39 @@
 # Canonical filesystem seed
 
+## Experimental shared RAM for clustered directory handles
+
+On an isolated Linux guest with a fresh private tmpfs at `/run`, run the
+cluster-enabled experimental CLI with:
+
+```sh
+sudo unshare --mount --net --propagation private sh -c '
+  mount -t tmpfs -o mode=0755 tmpfs /run
+  python3 validation/clustered-filesystem/voter.py "$1" "$2" \
+    --mounted --shared-directories --directory-host-ram
+' sh CLI NEW_WORK_DIR
+```
+
+The test gives ordinary FUSE and clustered FUSE one shared host RAM
+slot. While ordinary FUSE holds it, clustered FUSE refuses new directory
+opens with `ENOMEM` but still serves exact direct file reads. In the
+reverse order, ordinary FUSE serves exact reads without retention. The
+test then verifies stable open directory listings across rename, refusal
+under a minority, and exact recovery after all three voters restart.
+Closing the last directory handle returns the RAM cell without unmounting
+or returning the writer grant. The mount can reacquire it later.
+
+This test exercises host-slot contention, not exhaustion of the 128 KiB
+capture limit. It does not measure process RSS, cluster-wide residency,
+or performance against OpenZFS. The runtime remains experimental.
+
+| Linux `7.0.0-44-generic` artifact | SHA-256 |
+| --- | --- |
+| Experimental CLI | `24c7265ad4d828ca96dfb89adfd3652379f202e6b38fff5387daee995cc51023` |
+| Shared host-slot log | `e51547fa7da279a1b611552011b210b684ed9b3d85210cd3e15ad20fa51638e0` |
+| No-policy regression log | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
+
+## Run the seed fixture
+
 Run in an authorized Linux test guest with `/dev/fuse`, the cluster-enabled
 CLI, and permission to mount and unmount. Give the fixture a new output
 directory on an admitted local filesystem:

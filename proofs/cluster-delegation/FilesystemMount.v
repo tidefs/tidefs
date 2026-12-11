@@ -30,6 +30,22 @@ Theorem minority_never_serves_directory {A} s (capture : list A) :
   directory_rows s false capture = None.
 Proof. now destruct s. Qed.
 
+(* A reservation is accounting only: it neither authenticates a capture
+   nor permits an existing handle to answer after a quorum loss. *)
+Definition retain_capture confirmed reserved fits delivered :=
+  confirmed && reserved && fits && delivered.
+
+Theorem configured_capture_needs_quorum_and_cell q cell fits sent :
+  retain_capture q cell fits sent = true -> q = true /\ cell = true.
+Proof. destruct q, cell, fits, sent; simpl; intuition discriminate. Qed.
+
+Theorem failed_open_reply_retains_no_capture q cell fits :
+  retain_capture q cell fits false = false.
+Proof. destruct q, cell, fits; reflexivity. Qed.
+
+Print Assumptions configured_capture_needs_quorum_and_cell.
+Print Assumptions failed_open_reply_retains_no_capture.
+
 (* File and directory sync share the exact retry and final barrier. A
    directory capture is only a handle check here, never a durability token. *)
 Definition directory_sync live s exact retry_majority barrier_majority :=

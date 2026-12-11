@@ -141,6 +141,12 @@ impl PeerReadReservation {
         }
     }
 
+    /// Whether this exact dataset holds one configured node RAM cell.
+    #[must_use]
+    pub fn has_slot(&self) -> bool {
+        matches!(self.state, Admission::Reserved(_))
+    }
+
     #[must_use]
     pub fn permits_retention(&self) -> bool {
         !matches!(self.state, Admission::Full)

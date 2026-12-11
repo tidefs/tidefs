@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tidefs_cache_core::PeerReadReservation;
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tidefs_pool_log::write_rpc::{
     FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
@@ -27,7 +28,7 @@ struct Adapter<'q, 'h> {
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
-    directories: BTreeMap<u64, Arc<DirectoryEntries>>,
+    directories: DirectoryCaptures,
     last: u64,
     atomic_trunc: bool,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
@@ -36,16 +37,66 @@ struct Adapter<'q, 'h> {
     writes_need_remount: bool,
 }
 
-// Reuse storage, not authority. The caller has already checked a fresh
-// observation, including names, order and inode numbers. At most 64 handles
-// participate, and no capture outlives its last handle.
-fn share_directory(
-    directories: &BTreeMap<u64, Arc<DirectoryEntries>>,
-    rows: DirectoryEntries,
-) -> Arc<DirectoryEntries> {
-    match directories.values().rev().find(|prior| prior.as_ref() == &rows) {
-        Some(prior) => Arc::clone(prior),
-        None => Arc::new(rows),
+// These are live directory handles, not authority to answer another request.
+// A shared capture is charged once, until its last handle closes.
+#[derive(Default)]
+struct DirectoryCaptures {
+    handles: BTreeMap<u64, Arc<DirectoryEntries>>,
+    reservation: Option<PeerReadReservation>,
+    used: u64,
+}
+
+impl DirectoryCaptures {
+    fn weight(rows: &DirectoryEntries) -> u64 {
+        (std::mem::size_of::<DirectoryEntries>() + 2 * std::mem::size_of::<usize>()) as u64
+            + (rows.capacity() * std::mem::size_of::<(Vec<u8>, Nz)>()) as u64
+            + rows.iter().map(|(name, _)| name.capacity() as u64).sum::<u64>()
+    }
+
+    fn prepare(&self, rows: DirectoryEntries, identity: ([u8; 16], [u8; 16]))
+        -> Result<(Arc<DirectoryEntries>, u64, Option<PeerReadReservation>), i32>
+    {
+        if let Some(prior) = self.handles.values().rev().find(|prior| prior.as_ref() == &rows) {
+            return Ok((Arc::clone(prior), 0, None));
+        }
+        let weight = Self::weight(&rows);
+        let reservation = if self.reservation.is_none() {
+            let slot = PeerReadReservation::on_host(identity.0, identity.1);
+            if !slot.permits_retention() {
+                return Err(libc::ENOMEM);
+            }
+            Some(slot)
+        } else {
+            None
+        };
+        let configured = self.reservation.as_ref().or(reservation.as_ref()).is_some_and(PeerReadReservation::has_slot);
+        if configured && self.used + weight > PeerReadReservation::PAYLOAD_BYTES {
+            return Err(libc::ENOMEM);
+        }
+        Ok((Arc::new(rows), weight, reservation))
+    }
+
+    fn insert(&mut self, fh: u64, rows: Arc<DirectoryEntries>, weight: u64,
+              pending: Option<PeerReadReservation>) {
+        if let Some(slot) = pending {
+            self.reservation = Some(slot);
+        }
+        self.used += weight;
+        let replaced = self.handles.insert(fh, rows);
+        debug_assert!(replaced.is_none());
+    }
+
+    fn remove(&mut self, fh: u64) -> bool {
+        let Some(rows) = self.handles.remove(&fh) else { return false; };
+        if Arc::strong_count(&rows) == 1 {
+            self.used -= Self::weight(&rows);
+        }
+        drop(rows);
+        if self.handles.is_empty() {
+            debug_assert_eq!(self.used, 0);
+            self.reservation = None;
+        }
+        true
     }
 }
 
@@ -213,7 +264,7 @@ impl Filesystem for Adapter<'_, '_> {
         if node == ROOT {
             return reply.error(libc::EISDIR);
         }
-        if self.handles.len() + self.directories.len() >= 4096 {
+        if self.handles.len() + self.directories.handles.len() >= 4096 {
             return reply.error(libc::EMFILE);
         }
         let Some(fh) = self.last.checked_add(1) else {
@@ -389,7 +440,7 @@ impl Filesystem for Adapter<'_, '_> {
         }
         // Each capture is at most one Names frame. Keep a separate small
         // limit on retained snapshots, not just the shared handle counter.
-        if self.directories.len() >= 64 || self.handles.len() + self.directories.len() >= 4096 {
+        if self.directories.handles.len() >= 64 || self.handles.len() + self.directories.handles.len() >= 4096 {
             return reply.error(libc::EMFILE);
         }
         let Some(fh) = self.last.checked_add(1) else {
@@ -397,17 +448,22 @@ impl Filesystem for Adapter<'_, '_> {
         };
         match self.confirmed(Observe::Directory) {
             Ok(FilesystemResult::Directory(rows)) => {
+                // A failed reply drops a tentative cell and rows without
+                // inserting a handle. Existing handles are untouched.
+                let (rows, weight, slot) = match self.directories.prepare(rows, self.queue.dataset_identity()) {
+                    Ok(prepared) => prepared,
+                    Err(error) => return reply.error(error),
+                };
                 self.last = fh;
                 if reply.try_opened(fh, 0).is_ok() {
-                    let rows = share_directory(&self.directories, rows);
-                    self.directories.insert(fh, rows);
+                    self.directories.insert(fh, rows, weight, slot);
                 }
             }
             _ => reply.error(libc::EIO),
         }
     }
     fn readdir(&mut self, _: &Request<'_>, node: u64, fh: u64, offset: i64, reply: ReplyDirectory) {
-        if node != ROOT || !self.directories.contains_key(&fh) {
+        if node != ROOT || !self.directories.handles.contains_key(&fh) {
             return reply.error(libc::EBADF);
         }
         // An open handle preserves ordering and cookies, not authority to
@@ -415,10 +471,10 @@ impl Filesystem for Adapter<'_, '_> {
         if let Err(e) = self.barrier() {
             return reply.error(e);
         }
-        super::canonical_mount::directory_page(&self.directories[&fh], offset, reply);
+        super::canonical_mount::directory_page(&self.directories.handles[&fh], offset, reply);
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
-        if node != ROOT || self.directories.remove(&fh).is_none() {
+        if node != ROOT || !self.directories.remove(fh) {
             return reply.error(libc::EBADF);
         }
         reply.ok();
@@ -430,7 +486,7 @@ impl Filesystem for Adapter<'_, '_> {
         self.sync_queue(reply);
     }
     fn fsyncdir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
-        if node != ROOT || !self.directories.contains_key(&fh) {
+        if node != ROOT || !self.directories.handles.contains_key(&fh) {
             return reply.error(libc::EBADF);
         }
         self.sync_queue(reply);
@@ -472,7 +528,7 @@ pub fn run_quorum_mount(
             rustix::process::getegid().as_raw(),
         ),
         handles: BTreeMap::new(),
-        directories: BTreeMap::new(),
+        directories: DirectoryCaptures::default(),
         last: 0,
         atomic_trunc: false,
         writes_need_remount: false,
@@ -498,25 +554,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn directory_storage_shares_exact_rows_and_drops_after_last_close() {
-        let entries = |name: u8, inode| vec![(vec![name], Nz::new(inode).unwrap())];
-        let mut handles = BTreeMap::new();
-        for id in 0..64 {
-            let rows = share_directory(&handles, entries(b'a', 2));
-            handles.insert(id, rows);
-        }
-        let first = &handles[&0];
-        assert!(handles.values().all(|other| Arc::ptr_eq(first, other)));
-        let renamed = share_directory(&handles, entries(b'b', 2));
-        let replaced = share_directory(&handles, entries(b'a', 3));
-        assert!(!Arc::ptr_eq(first, &renamed));
-        assert!(!Arc::ptr_eq(first, &replaced));
-        let old = Arc::downgrade(first);
-        handles.pop_first();
-        assert!(old.upgrade().is_some());
-        handles.clear();
-        assert!(old.upgrade().is_none());
-        assert_eq!(*renamed, entries(b'b', 2));
-        assert_eq!(*replaced, entries(b'a', 3));
+    fn directory_storage_returns_weight_only_after_the_last_handle() {
+        let mut captures = DirectoryCaptures::default();
+        let rows = Arc::new(vec![(vec![b'a'], Nz::MIN)]);
+        let weight = DirectoryCaptures::weight(&rows);
+        captures.insert(1, Arc::clone(&rows), weight, None);
+        captures.insert(2, rows, 0, None);
+        assert!(captures.remove(1));
+        assert_eq!(captures.used, weight);
+        assert!(!captures.remove(1));
+        assert!(captures.remove(2));
+        assert_eq!(captures.used, 0);
     }
 }

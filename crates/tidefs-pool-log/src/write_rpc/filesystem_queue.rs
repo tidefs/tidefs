@@ -98,6 +98,11 @@ impl Client {
 }
 
 impl FilesystemQueue<'_> {
+    /// Pool and dataset of the authenticated writer queue.
+    pub fn dataset_identity(&self) -> ([u8; 16], [u8; 16]) {
+        (self.client.domain.pool, self.client.domain.dataset)
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }

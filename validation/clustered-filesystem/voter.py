@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,8 @@ def main():
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
+    p.add_argument('--directory-host-ram', action='store_true',
+                   help='exercise directory capture contention with an ordinary FUSE Pool')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -87,6 +90,8 @@ def main():
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
+    if args.directory_host_ram and not args.shared_directories:
+        p.error('--directory-host-ram requires --shared-directories')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -289,6 +294,19 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
+        if args.directory_host_ram:
+            ram = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission' / 'run.py'))
+            runtime_mount = sp.check_output(['findmnt', '-rnf', '-T', '/run', '-o', 'TARGET,FSTYPE,PROPAGATION'],
+                                            text=True, timeout=5).split()
+            require(os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+                    and runtime_mount == ['/run', 'tmpfs', 'private'] and not any(Path('/run').iterdir()),
+                    'directory RAM fixture requires a fresh private tmpfs at /run')
+            ram['RUNTIME'].mkdir(mode=0o755)
+            ram['require_private_runtime']()
+            slot = ram['configure']('one') / 'slot-0'
+            neighbor = ram['Pool'](args.cli, args.work / 'local-neighbor', b'R')
+            stack.callback(neighbor.close)
+            neighbor.seed()
         if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -634,6 +652,18 @@ def main():
         renamed = sorted([*guards, 'destination'])
         captured = None
         if not (args.overwrite or args.resize):
+            if args.directory_host_ram:
+                neighbor.mount('first')
+                with ExitStack() as reads:
+                    neighbor.read(reads, 'reserved')
+                    ram['assert_locked'](slot, True)
+                    fail_with(errno.ENOMEM, lambda: os.listdir(mount),
+                              'cluster directory captured despite a full host slot')
+                    require((mount / 'source').read_bytes() == DATA,
+                            'RAM refusal affected direct clustered file reads')
+                    neighbor.assert_status('reserved', True)
+                neighbor.export()
+                ram['assert_locked'](slot, False)
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
@@ -646,6 +676,13 @@ def main():
                     os.close(os.open(mount, os.O_RDONLY | os.O_DIRECTORY))
                 fail_with(errno.EMFILE, check_full, 'directory handle limit was not enforced')
                 os.close(extra_directories.pop())
+            if args.directory_host_ram:
+                ram['assert_locked'](slot, True)
+                neighbor.mount('second')
+                with ExitStack() as reads:
+                    neighbor.read(reads, 'bypassed')
+                    require(os.listdir(captured) == initial, 'local read changed the open capture')
+                print('cluster directory and ordinary FUSE obeyed the same host slot', flush=True)
         if args.rename_preflight:
             before = {i: (boundary(i), fingerprint(seeded[i][1][0])) for i in SLOTS}
             os.rename(mount / 'source', mount / 'alias')
@@ -849,6 +886,26 @@ def main():
                         'closing equal captures changed the last handle or fresh listing')
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
+            if args.directory_host_ram:
+                # RELEASEDIR is asynchronous with close(2).
+                def slot_is_free():
+                    with slot.open('rb') as fd:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return False
+                        return True
+                wait_for(slot_is_free, 'last directory release kept the host cell')
+                neighbor.export()
+                neighbor.mount('third')
+                with ExitStack() as reads:
+                    neighbor.read(reads, 'reserved')
+                    fail_with(errno.ENOMEM, lambda: os.listdir(mount),
+                              'cluster directory could not release and reacquire its reservation')
+                neighbor.export()
+                require(os.listdir(mount) == renamed, 'same clustered mount could not reacquire its cell')
+                wait_for(slot_is_free, 'new directory release kept the host cell')
+                print('last clustered directory release returned the slot without unmount or grant return', flush=True)
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
