@@ -253,6 +253,9 @@ def clean_mirror_receipt(opts):
             image.truncate(16 << 20)
     boot(opts, 'volume-fence-witness-mirror-seed', seed[0], members=seed[1:],
          expect=('M2:ublk-receipt-witness-seed',))
+    if opts.mirror_receipt_body:
+        clean_mirror_receipt_body(opts, seed)
+        return
     for arm in ('lost-b', 'lost-a', 'healthy'):
         disks = tuple(opts.artifacts / f'mirror-{arm}-{member}.raw' for member in 'ab')
         for source, disk in zip(seed, disks):
@@ -265,6 +268,39 @@ def clean_mirror_receipt(opts):
         boot(opts, f'volume-fence-witness-cold-after-{phase}', disks[0], members=disks[1:], expect=(
             'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
             'M2:ublk-receipt-clean-advanced'))
+
+
+def clean_mirror_receipt_body(opts, seed):
+    marker = 'M2:ublk-mirror-clean-body-flush '
+    for arm in ('a', 'b', 'both'):
+        disks = tuple(opts.artifacts / f'mirror-body-{arm}-{member}.raw' for member in 'ab')
+        for source, disk in zip(seed, disks):
+            shutil.copyfile(source, disk)
+        phase = f'witness-clean-mirror-body-{arm}'
+        seen = boot(opts, f'volume-fence-{phase}', disks[0], members=disks[1:],
+                    cut_when=(f'M2:ublk-receipt-{phase}-checked',), expect=(marker,))
+        fields = next(line.removeprefix(marker).split() for line in seen if line.startswith(marker))
+        result = {key: int(value) for key, value in (field.split('=') for field in fields)}
+        expected = 'M2:mirror-body-acked' if opts.observe_mirror_receipt_body else 'M2:mirror-body-fenced'
+        if expected not in seen:
+            raise RuntimeError(f'{phase}: expected {expected}, observed {result}')
+        images = [disk.read_bytes() for disk in disks]
+        boot(opts, 'volume-fence-witness-mirror-body-cold', disks[0], members=disks[1:],
+             console=f'{phase}-cold', expect=('M2:mirror-body-cold-refused',),
+             extra_cmdline=f'tidefs_bad_receipt_offset={result["first"] + 96}')
+        if [disk.read_bytes() for disk in disks] != images:
+            raise RuntimeError(f'{phase}: cold refusal modified the mirror')
+        restored = tuple(opts.artifacts / f'mirror-restored-{arm}-{member}.raw' for member in 'ab')
+        order = ('second', 'first') if arm == 'b' else ('first', 'second')
+        for disk, image, offset in zip(restored, images, (result[key] for key in order)):
+            if offset:
+                at = offset + 96 + 76
+                image = image[:at] + bytes([image[at] ^ 0x80]) + image[at + 1:]
+            disk.write_bytes(image)
+        boot(opts, 'volume-fence-witness-cold-after-witness-clean-mirror-body-restored',
+             restored[0], members=restored[1:], console=f'{phase}-restored',
+             expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
+                     'M2:ublk-receipt-clean-advanced'))
 
 
 def ordinary_ublk_receipt_witness(opts):
@@ -1172,6 +1208,10 @@ def main():
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
     modes.add_argument('--clean-mirror-receipt', action='store_true',
                        help='test a clean standalone mirror flush after one member loses a receipt selector')
+    p.add_argument('--mirror-receipt-body', action='store_true',
+                   help='with --clean-mirror-receipt, corrupt selected receipt bodies instead of selectors')
+    p.add_argument('--observe-mirror-receipt-body', action='store_true',
+                   help='expect the old release to acknowledge a clean flush despite receipt body loss')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
     modes.add_argument('--mixed-release-cursor', action='store_true',
@@ -1273,6 +1313,10 @@ def main():
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if opts.mirror_receipt_body and not opts.clean_mirror_receipt:
+        p.error('--mirror-receipt-body requires --clean-mirror-receipt')
+    if opts.observe_mirror_receipt_body and not opts.mirror_receipt_body:
+        p.error('--observe-mirror-receipt-body requires --mirror-receipt-body')
     if opts.expect_native_checkpoint_refusal and not opts.ordinary_native_checkpoint:
         p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:

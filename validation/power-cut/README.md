@@ -742,6 +742,14 @@ Run the same clean check on a two-member raw mirror with
 separate runs and checks that every surviving choice on both members is
 unchanged. A distinct healthy mirror run must still acknowledge the flush.
 
+Add `--mirror-receipt-body` to damage only the selected body on the first,
+second, or both members in separate guests. The clean flush must return
+`EIO` and fence later mutations on the original descriptor. Both raw images
+must stay unchanged except for the injected bit faults. Two cold attach
+attempts must refuse at the exact damaged receipt without writing or creating
+a disk. With only the injected bits restored on separate copies, all 8 MiB
+of live and snapshot bytes must match and another synced write must succeed.
+
 ## Interrupted standalone ublk startup
 
 ```sh

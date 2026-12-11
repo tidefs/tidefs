@@ -558,25 +558,16 @@ static void volume_receipt_peer(const char *path, unsigned char choices[3][80], 
     CHECK(close(fd) == 0);
 }
 
-static void volume_receipt_body_lost(const char *volume, const char *member)
+static size_t damage_receipt_body(int raw, unsigned char *image, size_t size,
+                                  const unsigned char choice[80])
 {
-    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
-    int raw = open(member, O_RDWR | O_NOFOLLOW);
-    CHECK(fd >= 0 && raw >= 0);
-    map_page(fd, 0, 'M', 1);
-    map_page(fd, 8 * FRAME, 'N', 1);
-    CHECK(fdatasync(fd) == 0);
-    unsigned char choices[3][80];
-    volume_receipt_peer(member, choices, 0);
-    size_t size = 16 << 20;
     uint64_t capacity;
     CHECK(ioctl(raw, BLKGETSIZE64, &capacity) == 0 && capacity == size);
-    unsigned char *image = malloc(size), *after = malloc(size);
-    CHECK(image && after && pread(raw, image, size, 0) == (ssize_t)size);
+    CHECK(pread(raw, image, size, 0) == (ssize_t)size);
     size_t selected = 0;
     for (size_t i = 294912; i + 173 <= size; i++) {
         if (memcmp(image + i, "VLOSREC1", 8) || memcmp(image + i + 56, "TFSPRCPT", 8) ||
-            memcmp(image + i + 16, choices[0] + 8, 8) || memcmp(image + i + 96, "TFSPRC3\0", 8))
+            memcmp(image + i + 16, choice + 8, 8) || memcmp(image + i + 96, "TFSPRC3\0", 8))
             continue;
         CHECK(!selected);
         selected = i;
@@ -585,20 +576,60 @@ static void volume_receipt_body_lost(const char *volume, const char *member)
     size_t damaged = selected + 96 + 76;
     image[damaged] ^= 0x80;
     CHECK(pwrite(raw, image + damaged, 1, damaged) == 1 && fdatasync(raw) == 0);
-    CHECK(pread(raw, after, size, 0) == (ssize_t)size && !memcmp(image, after, size));
+    return selected;
+}
+
+static void volume_receipt_body_lost(const char *volume, const char *member,
+                                     const char *peer, int damage_peer)
+{
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    map_page(fd, 0, 'M', 1);
+    map_page(fd, 8 * FRAME, 'N', 1);
+    CHECK(fdatasync(fd) == 0);
+    const size_t size = 16 << 20;
+    const char *paths[2] = {member, peer};
+    unsigned char choices[2][3][80];
+    unsigned char *images[2], *after = malloc(size);
+    int raw[2], count = peer ? 2 : 1;
+    size_t offsets[2] = {0, 0};
+    CHECK(after);
+    for (int i = 0; i < count; ++i) {
+        raw[i] = open(paths[i], O_RDWR | O_NOFOLLOW);
+        images[i] = malloc(size);
+        CHECK(raw[i] >= 0 && images[i]);
+        volume_receipt_peer(paths[i], choices[i], 0);
+        if (i == 0 || damage_peer)
+            offsets[i] = damage_receipt_body(raw[i], images[i], size, choices[i][0]);
+        else
+            CHECK(pread(raw[i], images[i], size, 0) == (ssize_t)size);
+        CHECK(pread(raw[i], after, size, 0) == (ssize_t)size && !memcmp(images[i], after, size));
+        volume_receipt_peer(paths[i], choices[i], 1);
+    }
     errno = 0;
     int flush = fdatasync(fd);
     int sync_error = errno;
-    printf("M2:ublk-receipt-clean-body-flush offset=%zu result=%d errno=%d\n", selected, flush, sync_error);
-    CHECK(flush == -1 && sync_error == EIO);
-    _Alignas(FRAME) unsigned char page[FRAME] = {0};
-    CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
-    CHECK(fdatasync(fd) == -1 && errno == EIO);
-    volume_receipt_peer(member, choices, 1);
-    CHECK(pread(raw, after, size, 0) == (ssize_t)size && !memcmp(image, after, size));
+    if (peer)
+        printf("M2:ublk-mirror-clean-body-flush first=%zu second=%zu result=%d errno=%d\n",
+               offsets[0], offsets[1], flush, sync_error);
+    else
+        printf("M2:ublk-receipt-clean-body-flush offset=%zu result=%d errno=%d\n", offsets[0], flush, sync_error);
+    if (flush == -1 && sync_error == EIO) {
+        _Alignas(FRAME) unsigned char page[FRAME] = {0};
+        CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
+        CHECK(fdatasync(fd) == -1 && errno == EIO);
+    } else {
+        CHECK(peer && flush == 0 && sync_error == 0);
+    }
+    for (int i = 0; i < count; ++i) {
+        volume_receipt_peer(paths[i], choices[i], 1);
+        CHECK(pread(raw[i], after, size, 0) == (ssize_t)size && !memcmp(images[i], after, size));
+        free(images[i]);
+        CHECK(close(raw[i]) == 0);
+    }
     free(after);
-    free(image);
-    CHECK(close(raw) == 0 && close(fd) == 0);
+    CHECK(close(fd) == 0);
+    if (peer) puts(flush == 0 ? "M2:mirror-body-acked" : "M2:mirror-body-fenced");
 }
 
 static void volume_receipt_mate(const char *volume, const char *member, const char *peer,
@@ -1122,7 +1153,10 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate(argv[2], argv[3], NULL, 1, 1);
     else if (strcmp(argv[1], "volume-receipt-clean-body-lost") == 0 && argc == 4)
-        volume_receipt_body_lost(argv[2], argv[3]);
+        volume_receipt_body_lost(argv[2], argv[3], NULL, 0);
+    else if ((strcmp(argv[1], "volume-mirror-body-one") == 0 ||
+              strcmp(argv[1], "volume-mirror-body-both") == 0) && argc == 5)
+        volume_receipt_body_lost(argv[2], argv[3], argv[4], strcmp(argv[1], "volume-mirror-body-both") == 0);
     else if ((strcmp(argv[1], "volume-receipt-clean-lost") == 0 ||
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,
