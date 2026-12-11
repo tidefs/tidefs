@@ -2,14 +2,25 @@
 //! Payload of one already framed, authenticated pool-log entry, NOT a client RPC.
 use super::*;
 
+const CACHED_READ: u8 = 14;
+
 impl ReservationCommand {
     pub fn belongs_to(&self, pool: [u8; 16], dataset: [u8; 16]) -> bool {
         (self.pool, self.dataset) == (pool, dataset)
     }
     /// Structural check for a pool log append; not evidence of commitment or authentication.
     pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, b: &[u8]) -> bool {
-        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.requires_block() || canonical_volume))
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.requires_block() || canonical_volume) && !c.requests_peer_cache())
     }
+    /// Structural check for a canonical volume with an explicit RAM budget.
+    pub fn valid_budgeted_payload(pool: [u8; 16], dataset: [u8; 16], b: &[u8]) -> bool {
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset))
+    }
+
+    pub(super) fn requests_peer_cache(&self) -> bool {
+        matches!(&self.action, Action::Try(_, _, _, true))
+    }
+
     /// Identify the operation without granting any authority to apply it.
     pub fn is_maintenance_resume_payload(record: &[u8]) -> bool {
         Self::decode(record).is_some_and(|c| matches!(c.action, Action::ResumeMaintenance(_)))
@@ -20,8 +31,9 @@ impl ReservationCommand {
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
-            Action::Try(_, Access::Read, _) => 7,
-            Action::Try(_, Access::Write, _) => 8,
+            Action::Try(_, Access::Read, _, false) => 7,
+            Action::Try(_, Access::Write, _, false) => 8,
+            Action::Try(_, _, _, true) => CACHED_READ,
             Action::Queue(..) => 9,
             Action::Withdraw(..) => 10,
             Action::Retire(_) => 11,
@@ -44,7 +56,7 @@ impl ReservationCommand {
             b.extend(s.incarnation.get().to_le_bytes());
         };
         match &self.action {
-            Action::Try(c, _, seq) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
+            Action::Try(c, _, seq, _) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
                 owner(&mut b, c.scope);
                 b.extend(seq.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
@@ -127,7 +139,7 @@ impl ReservationCommand {
                     Action::Withdraw(c, seq)
                 }
             }
-            7 | 8 if base == 0 => {
+            7 | 8 | CACHED_READ if base == 0 => {
                 let scope = owner(&mut b)?;
                 let seq = nz(&mut b)?;
                 Action::Try(
@@ -135,12 +147,13 @@ impl ReservationCommand {
                         scope,
                         leaf: leaf(&mut b)?,
                     },
-                    if kind == 7 {
+                    if kind != 8 {
                         Access::Read
                     } else {
                         Access::Write
                     },
                     seq,
+                    kind == CACHED_READ,
                 )
             }
             12 if base == 0 => Action::EnterMaintenance(u64::from_le_bytes(take(&mut b)?)),

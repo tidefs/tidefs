@@ -73,7 +73,10 @@ impl Prefix<'_> {
         self.replay_dataset(DATASET)
     }
     fn replay_dataset(&self, dataset: [u8; 16]) -> Reservations {
-        let mut r = Reservations::from_genesis(POOL, dataset);
+        self.replay_for(dataset, None)
+    }
+    fn replay_for(&self, dataset: [u8; 16], slots: Option<u8>) -> Reservations {
+        let mut r = Reservations::with_peer_cache_slots(POOL, dataset, slots);
         let mut file = File::open(self.path).unwrap();
         for (i, want) in self.expected.iter().enumerate() {
             let mut term = [0; 8];
@@ -163,6 +166,67 @@ fn reader_return_is_bound_to_the_dataset_and_the_exact_grant() {
     assert_eq!(a.release_receipt(&pa), Some(nz(3)));
     assert!(la.replay().blockers().any(|offer| offer == successor));
     assert!(lb.replay_dataset(SIBLING).blockers().any(|offer| offer == gb));
+}
+
+#[test]
+fn one_peer_allowance_survives_replay_and_recall_until_exact_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Prefix { path: &dir.path().join("committed-input"), index: 0, term: 1, expected: Vec::new() };
+    let k = KeyPair::generate().unwrap();
+    let mut cp = CertificateParams::default();
+    cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = cp.self_signed(&k).unwrap();
+    let server = leaf(&ca, &k, ExtendedKeyUsagePurpose::ServerAuth);
+    let certificate = leaf(&ca, &k, ExtendedKeyUsagePurpose::ClientAuth);
+    let a = EnrolledHolder {
+        scope: Scope { pool: POOL, dataset: DATASET, holder: [1; 16], incarnation: Nz::MIN },
+        leaf: certificate.cert.clone(),
+    };
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let holder = Holder::start(dir.path(), a.scope, roots.clone(), vec![certificate.cert], certificate.key).unwrap();
+    let rx = ReturnReceiver::new(roots, vec![server.cert.clone()], server.key).unwrap();
+    let mut t = Reservations::with_peer_cache_slots(POOL, DATASET, Some(1));
+    let req = t.try_acquire_with_cache(a.clone(), Access::Read, Nz::MIN, true).unwrap();
+    let record = req.log_payload();
+    assert_eq!(record[5], 14, "must not collide with retirement or maintenance");
+    assert!(!ReservationCommand::valid_payload(POOL, DATASET, true, &record));
+    assert!(ReservationCommand::valid_budgeted_payload(POOL, DATASET, &record));
+    assert!(!ReservationCommand::valid_budgeted_payload(POOL, [0; 16], &record));
+    let mut unconfigured = Reservations::from_genesis(POOL, DATASET);
+    let pos = LogPosition { index: Nz::MIN, term: Nz::MIN, config: Nz::MIN };
+    assert!(unconfigured.apply_committed_payload(pos, ROOT, &record).is_err());
+    assert_eq!(unconfigured.applied_index(), None);
+    let mut zero = Reservations::with_peer_cache_slots(POOL, DATASET, Some(0));
+    assert!(matches!(zero.apply_committed_payload(pos, ROOT, &record), Ok(Decision::Offered(_))));
+    let Decision::OfferedCached(offer) = log.append(&mut t, req.clone()) else { panic!("first reader not charged") };
+    holder.offer(offer).unwrap();
+    let (cache_pin, _) = holder.begin_read_view(offer.serial).unwrap();
+    assert_eq!(log.append(&mut t, req), Decision::OfferedCached(offer));
+    assert_eq!(t.prior_attempt(&a, Access::Read, Nz::MIN), Some(Decision::Stale));
+    let recall = t.recall(offer).unwrap();
+    assert_eq!(log.append(&mut t, recall), Decision::Recalling);
+    t = log.replay_for(DATASET, Some(1));
+    log.term = 2;
+    let another = |n, table: &Reservations| table.try_acquire_with_cache(EnrolledHolder {
+        scope: Scope { holder: [n; 16], ..a.scope }, leaf: vec![n].into(),
+    }, Access::Read, Nz::MIN, true).unwrap();
+    let b = another(2, &t);
+    let uncached = log.append(&mut t, b.clone());
+    assert!(matches!(uncached, Decision::Offered(_)));
+    let recall = t.recall(offer).unwrap();
+    assert_eq!(log.append(&mut t, recall), Decision::Recalling);
+    let pending = t.pending(a.scope, offer.serial).unwrap();
+    assert!(holder.recall(&pending.recall).unwrap().is_none());
+    cache_pin.complete().unwrap();
+    let evidence = returned(&rx, &server.cert, &pending, holder.recall(&pending.recall).unwrap().unwrap());
+    let release = t.propose_return(&evidence).unwrap();
+    assert_eq!(log.append(&mut t, release), Decision::Released);
+    // Neither a retry nor another term upgrades an already decided reader.
+    assert_eq!(log.append(&mut t, b), uncached);
+    let c = another(3, &t);
+    assert!(matches!(log.append(&mut t, c), Decision::OfferedCached(_)));
+    log.replay_for(DATASET, Some(1));
 }
 
 #[test]
