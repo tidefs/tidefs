@@ -599,9 +599,10 @@ and reattach to verify the new pages.
 
 Use `--ordinary-ublk-startup queue-refused` to reject zero and out-of-range
 queue settings. A standalone refusal must not change the member, label,
-claim or startup record. The mounted owner must accept a valid attach
-and synced write after refusing invalid requests, then detach and export
-cleanly. A new standalone owner must read the synced pages exactly.
+claim or startup record. The mounted owner also refuses eight queues when
+Linux grants only two, and removes that unstarted disk. After both kinds
+of refusal, a valid attach, synced write, detach and export must succeed.
+A new standalone owner must read the synced pages exactly.
 
 ## Standalone named ublk siblings
 

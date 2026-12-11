@@ -751,6 +751,15 @@ startup-queue-refused)
     mount_pool
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
     refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
+    # The fixture has two CPUs. Linux grants two queues for this valid
+    # request of eight, which TideFS must refuse instead of serving.
+    [ "$($bb grep -c '^processor' /proc/cpuinfo)" = 2 ]
+    rc=0
+    $bb timeout 12 tidefsctl volume attach "$volume" --nr-hw-queues 8 --queue-depth 8 >/retry.log 2>&1 || rc=$?
+    [ "$rc" = 1 ]
+    $bb grep -F 'requested 8 queues of depth 8, kernel granted 2 queues of depth 8; refusing to start' /retry.log
+    [ ! -e /dev/ublkb0 ]; [ ! -e /dev/ublkc0 ]
+    echo M2:ublk-mounted-kernel-shape-refused-and-removed
     tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
     tries=0
     until [ -b /dev/ublkb0 ] && tidefsctl pool status "$pool" --json | $bb grep -q '"device"[[:space:]]*:[[:space:]]*"/dev/ublkb0"'; do
