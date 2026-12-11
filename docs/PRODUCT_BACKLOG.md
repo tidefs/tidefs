@@ -1565,6 +1565,13 @@ and after clean export and read-only reopen. Failed seeks at EOF returned
 checks passed, including on the debug build at `f8732bcbd` with immutable
 extent-map retention. This does not qualify FIEMAP or hardware power loss.
 
+**Taken — live-packs delivery agent, read-only auxiliary unlink.**
+Use an actual read-only ext4 auxiliary tier to check the exact queued
+pack before unlink. Restore tier writes without reattaching the ublk
+volume, then check local quota reuse and cold live/snapshot bytes with
+and without optional S3. Do not change directory admission or remote
+retirement authority.
+
 **Mirrored follow resumes after a read-only auxiliary tier.**
 The old ublk worker stopped after its first unnamed pack create failed
 with `EROFS`. The new worker backs off and retries only in follow mode
