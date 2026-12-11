@@ -10296,9 +10296,13 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, bound the first authority check in serial rebake selection.**
-Read the exact live generation marker and selected predecessor without
-searching history. Keep later publication checks and ordinary recovery.
+**Serial rebake bounds its first Pool authority check.** The Pool reads
+the indexed generation marker, then the selected receipt and its adjacent
+payload on a raw singleton. This check issues at most five positioned reads
+and does not search history. On Linux, a displaced payload deferred without
+member reads; ordinary recovery still found the selected predecessor. A
+corrupt marker stopped after one read and fenced writes until reopen. Later
+publication checks are unchanged and are not covered by this bound.
 
 **Serial rebake selection uses an already reserved receipt generation.**
 After writable reopen burns the old reservation, an exact restage can reuse
