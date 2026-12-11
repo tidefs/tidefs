@@ -901,7 +901,7 @@ fn run_ublk_data_queue_io_loop_impl(
                 {
                     add_dev_attempted = should_issue_fresh_device_setup(from_reconnect);
                     // This guard outlives startup, the queue, and device cleanup.
-                    let mut _fresh_slot_guard = None;
+                    let mut fresh_slot_guard = None;
                     let current_add_dev_result = if from_reconnect {
                         // START_USER_RECOVERY retained this exact device and its
                         // existing queue geometry; never create a replacement.
@@ -920,7 +920,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                 format!("open ublk allocation: {}", error.as_str())
                             }).and_then(|allocation| {
                                 allocate_fresh_owned(allocation, add_dev_input).map(|(disk, guard)| {
-                                    _fresh_slot_guard = Some(guard);
+                                    fresh_slot_guard = Some(guard);
                                     disk
                                 }).map_err(|error| {
                                     let cause = match error {
@@ -1953,20 +1953,31 @@ fn run_ublk_data_queue_io_loop_impl(
                                     }
                                     Err(e) => {
                                         eprintln!(
-                                            "ublk-serve: STOP_DEV failed ({}), continuing with DEL_DEV",
+                                            "ublk-serve: STOP_DEV failed ({})",
                                             e.as_str()
                                         );
                                     }
                                 }
                             }
-                            let del_input = UblkControlDelDevInput::from_kernel_dev_id(
-                                add_outcome.dev_info.dev_id,
-                            );
-                            del_dev_attempted = true;
-                            let del_result = issue_del_dev(control_device.as_fd(), del_input);
-                            ublk_device_pair_deleted = del_result.is_ok();
-                            if let Err(error) = del_result {
-                                del_dev_errno = error.errno();
+                            if let Some(slot) = fresh_slot_guard.as_ref().filter(|_| {
+                                start_dev_uring_cmd_completed && io_loop_attempted && !shutdown_graceful
+                            }) {
+                                // The serving queue is gone. Retire only the exact dead
+                                // slot, without joining its last external block reference.
+                                // Do not set the report's synchronous deletion evidence.
+                                if let Err(error) = slot.retire_dead(&control_device) {
+                                    eprintln!("ublk-serve: failed to retire lost serving queue: {error}");
+                                }
+                            } else {
+                                let del_input = UblkControlDelDevInput::from_kernel_dev_id(
+                                    add_outcome.dev_info.dev_id,
+                                );
+                                del_dev_attempted = true;
+                                let del_result = issue_del_dev(control_device.as_fd(), del_input);
+                                ublk_device_pair_deleted = del_result.is_ok();
+                                if let Err(error) = del_result {
+                                    del_dev_errno = error.errno();
+                                }
                             }
                         }
                     } else if let Err(error) = current_add_dev_result {

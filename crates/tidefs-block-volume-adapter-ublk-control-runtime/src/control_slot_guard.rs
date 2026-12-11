@@ -165,6 +165,29 @@ impl FreshSlotAllocationError {
     }
 }
 
+/// A fresh owned slot, locked from allocation through serving and teardown.
+pub struct FreshOwnedSlot {
+    id: u32,
+    _pin: File,
+}
+
+impl FreshOwnedSlot {
+    /// Retire the dead disk without waiting for its old block references.
+    /// Acceptance does not certify destruction or a clean shutdown.
+    ///
+    /// # Errors
+    /// Refuses a slot not proven dead or a failed kernel retirement command.
+    pub fn retire_dead(&self, control: &File) -> io::Result<()> {
+        let info = issue_get_dev_info2(control.as_fd(), self.id)
+            .map_err(|error| io::Error::other(format!("classify fresh ublk slot {}: {error:?}", self.id)))?;
+        if !is_dead_fresh_slot(self.id, &info) {
+            return Err(io::Error::other(format!("fresh ublk slot {} not proven dead", self.id)));
+        }
+        retire_asynchronously(control, self.id)
+            .map_err(|error| io::Error::other(format!("retire fresh ublk slot {}: {error:?}", self.id)))
+    }
+}
+
 /// Reclaim dead fresh-only FUSE and canonical slots, then allocate a new slot.
 /// Keep the returned sysfs directory locked until the carrier finishes cleanup.
 ///
@@ -175,7 +198,7 @@ impl FreshSlotAllocationError {
 pub fn allocate_fresh_owned(
     control: File,
     input: UblkControlAddDevInput,
-) -> Result<(UblkControlAddDevOutcome, File), FreshSlotAllocationError> {
+) -> Result<(UblkControlAddDevOutcome, FreshOwnedSlot), FreshSlotAllocationError> {
     // Cooperating allocators and numeric detach cannot replace a slot between
     // GET_DEV_INFO2 and DEL_DEV_ASYNC. Never take a blocking slot lock here.
     lock(&control, libc::LOCK_EX).map_err(FreshSlotAllocationError::Refused)?;
@@ -183,7 +206,7 @@ pub fn allocate_fresh_owned(
     let result = add_tagged(&control, input, FRESH_OWNED)?;
     let id = result.dev_info.dev_id;
     match lock_slot(&Path::new(SLOT_CLASS).join(format!("ublkc{id}"))) {
-        Ok(guard) => Ok((result, guard)),
+        Ok(pin) => Ok((result, FreshOwnedSlot { id, _pin: pin })),
         Err(error) => {
             let cleanup = issue_del_dev(control.as_fd(), UblkControlDelDevInput { dev_id: id });
             Err(FreshSlotAllocationError::after_add(io::Error::other(format!("pin new ublk slot {id}: {error}")), cleanup))
@@ -212,19 +235,21 @@ fn retire_dead_fresh_owned(control: &File) -> io::Result<()> {
         let Ok(info) = issue_get_dev_info2(control.as_fd(), id) else {
             continue;
         };
-        if info.dev_id != id
-            || info.ublksrv_flags != FRESH_OWNED
-            || UblkDeviceState::from_raw(info.state) != UblkDeviceState::Dead
-        {
+        if !is_dead_fresh_slot(id, &info) {
             continue;
         }
-        // Synchronous DEL waits for the last reference, which can still be
-        // held by a dead disk's opener. Linux owns the eventual number reuse.
+        // The last block reference may outlive the dead disk's serving owner.
         if let Err(error) = retire_asynchronously(control, id) {
             eprintln!("tidefs ublk: cannot retire dead fresh export slot {id}: {error:?}");
         }
     }
     Ok(())
+}
+
+fn is_dead_fresh_slot(id: u32, info: &tidefs_ublk_abi::UblkSrvCtrlDevInfo) -> bool {
+    info.dev_id == id
+        && info.ublksrv_flags == FRESH_OWNED
+        && UblkDeviceState::from_raw(info.state) == UblkDeviceState::Dead
 }
 
 fn slot_id(name: &std::ffi::OsStr) -> Option<u32> {

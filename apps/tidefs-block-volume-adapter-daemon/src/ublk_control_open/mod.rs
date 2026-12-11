@@ -233,6 +233,8 @@ impl UblkDataQueueIoLoopReport {
             UblkDataQueueIoLoopFailureClass::DataQueueOpenFailed =>
                 (self.data_queue_open_error_str.as_deref(), self.data_queue_open_errno),
             UblkDataQueueIoLoopFailureClass::SetParamsFailed => (None, self.set_params_errno),
+            UblkDataQueueIoLoopFailureClass::IoLoopErrno |
+            UblkDataQueueIoLoopFailureClass::CompletionSubmitFailed => (None, self.io_loop_errno),
             _ => (None, None),
         };
         let mut message = format!("I/O loop failed with class {}", class.as_str());
