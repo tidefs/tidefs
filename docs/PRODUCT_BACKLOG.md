@@ -383,6 +383,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — live-packs delivery, inherited bank stage with a mismatched body.**
+Check an inherited stage's exact payload as well as its header before it can
+hide a different vacant slot. Use the same Linux ublk attachment through
+relocation and physical reuse. Do not repair, remove or adopt the obstructing
+inode; keep owned-stage retry, publication guards and barriers unchanged.
+
 **An inherited pack stage no longer hides a free bank slot.**
 After a change of owner, a relocation can pass an incompatible inherited
 stage and use another vacant slot. The search is bounded by the bank size.
