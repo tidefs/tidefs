@@ -19578,6 +19578,24 @@ buffered TideFS still took about 22 times as long as on OpenZFS. The
 OpenZFS spread exceeded 5% for both that total and the warm pass; this is
 not a precise throughput ratio, a latency qualification, or a full-tree pass.
 
+**Buffered read attribution.** On installed `tidefs/tidefs@a2e486ead003`,
+both cache arms matched the oracle on both passes and exported cleanly.
+On the second content pass, each arm sent 4,828 `FUSE_READ` requests.
+The cache retained 953,382 bytes but barely changed member read work:
+
+| Second content pass | Member `pread64` calls | Member bytes | Summed syscall time |
+| --- | ---: | ---: | ---: |
+| Cache bypassed | 107,754 | 103,749,522 | 0.194 s |
+| Cache admitted | 105,636 | 102,459,598 | 0.195 s |
+
+Over 105,000 member reads per arm started with only a `FUSE_READ` in
+flight. The sums are syscall time across both members, not device service
+or uninstrumented wall time. Trace buffers did not drop events. For this
+workload, first identify the repeated in-request work; a larger payload
+cache is not supported by this comparison. Extraction and refill still
+fail acceptance. Trace log SHA-256: `f2a0a8eed0f9384c5f5337294ee2110bcf9557dbc4afcc3a4c7f9658e7367c64`.
+Request attribution log SHA-256: `bd83aeaa189a4da48bf49e33d6302ff9509afa6be914fa79852e93294af24458`.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Strict series log | `7622c774105bad0cea8201b6615d6ebad9a04316aa2054d25d76a2d4fbe4744a` |
