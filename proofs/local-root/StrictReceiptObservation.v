@@ -273,3 +273,28 @@ Section FreshReread.
       [subst; cbn; now rewrite Valid | reflexivity].
   Qed.
 End FreshReread.
+
+(* The cold singleton reader has a held member. The exact decoded receipt,
+   the reservation from that same member, and the candidate Store record
+   are separate observations. A candidate is never used merely because it
+   is the latest framed PUT. The modeled digest denotes exact checked bytes. *)
+Definition bind_cold_root held target_replay validated_record same_len
+    (epoch receipt_epoch generation reserved digest record_digest : nat) :=
+  held && target_replay && validated_record && same_len &&
+  (epoch =? receipt_epoch) && (0 <? generation) && (generation <=? reserved) &&
+  (digest =? record_digest).
+
+Theorem cold_root_admission_requires_exact_authority
+    held target_replay verified same_len epoch receipt_epoch gen reserved digest record_digest :
+  bind_cold_root held target_replay verified same_len epoch receipt_epoch gen reserved
+    digest record_digest = true ->
+  held = true /\ target_replay = true /\ verified = true /\ same_len = true /\
+  epoch = receipt_epoch /\ 0 < gen /\ gen <= reserved /\ digest = record_digest.
+Proof.
+  unfold bind_cold_root. intro H. repeat rewrite andb_true_iff in H.
+  destruct H as [[[[[[[H1 H2] H3] H4] E] G] R] D].
+  apply Nat.eqb_eq in E, D. apply Nat.ltb_lt in G. apply Nat.leb_le in R.
+  now repeat split.
+Qed.
+
+Print Assumptions cold_root_admission_requires_exact_authority.

@@ -686,7 +686,8 @@ const fn mix64(mut value: u64) -> u64 {
 // PlacementDecision, DeviceHealthCapacity, AllocationRequest
 // ===========================================================================
 
-const PLACEMENT_REPLAY_RECEIPT_CONTEXT: &str = "TideFS PlacementReplayReceipt v1";
+use blake3;
+mod replay_seal_wire;
 
 /// Role of a target recorded by a placement replay receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,25 +866,26 @@ impl PlacementReplayReceipt {
     }
 
     fn compute_seal(&self) -> [u8; 32] {
-        let mut hasher = blake3::Hasher::new_derive_key(PLACEMENT_REPLAY_RECEIPT_CONTEXT);
-        hasher.update(&self.object_id.to_le_bytes());
-        hasher.update(&self.placement_key.to_le_bytes());
-        hasher.update(&self.size_hint_bytes.to_le_bytes());
-        hasher.update(&self.per_target_bytes.to_le_bytes());
-        hasher.update(&self.topology_epoch.to_le_bytes());
-        hasher.update(&self.deterministic_seed.to_le_bytes());
-        seal_policy(&mut hasher, self.policy);
-        hasher.update(&[self.failure_domain_level.discriminant()]);
-        hasher.update(&[self.failure_domain_separation as u8]);
-        hasher.update(&(self.targets.len() as u64).to_le_bytes());
+        let mut seal = replay_seal_wire::Seal::new();
+        let tag = self.policy.discriminant();
+        let (policy, len) = match self.policy {
+            DurabilityPolicy::Mirror { copies } => ([tag, copies, 0, 0], 2),
+            DurabilityPolicy::ErasureStyle { data_shards, parity_shards } =>
+                ([tag, data_shards, parity_shards, 0], 3),
+            DurabilityPolicy::Hybrid { mirror_copies, data_shards, parity_shards } =>
+                ([tag, mirror_copies, data_shards, parity_shards], 4),
+        };
+        seal.prefix(
+            [self.object_id, self.placement_key, self.size_hint_bytes, self.per_target_bytes,
+                self.topology_epoch, self.deterministic_seed], &policy[..len],
+            self.failure_domain_level.discriminant(), self.failure_domain_separation,
+            self.targets.len() as u64,
+        );
         for target in &self.targets {
-            hasher.update(&target.target_index.to_le_bytes());
-            hasher.update(&target.shard_index.to_le_bytes());
-            hasher.update(&[target.shard_role.code()]);
-            hasher.update(&target.device_id.to_le_bytes());
-            hasher.update(&target.failure_domain_key.to_le_bytes());
+            seal.target(target.target_index, target.shard_index, target.shard_role.code(),
+                target.device_id, target.failure_domain_key);
         }
-        hasher.finalize().into()
+        seal.finish()
     }
 }
 
@@ -1471,28 +1473,6 @@ fn replay_shard_for_slot(
                 PlacementReplayShardRole::Parity
             };
             (shard_index, role)
-        }
-    }
-}
-
-fn seal_policy(hasher: &mut blake3::Hasher, policy: DurabilityPolicy) {
-    hasher.update(&[policy.discriminant()]);
-    match policy {
-        DurabilityPolicy::Mirror { copies } => {
-            hasher.update(&[copies]);
-        }
-        DurabilityPolicy::ErasureStyle {
-            data_shards,
-            parity_shards,
-        } => {
-            hasher.update(&[data_shards, parity_shards]);
-        }
-        DurabilityPolicy::Hybrid {
-            mirror_copies,
-            data_shards,
-            parity_shards,
-        } => {
-            hasher.update(&[mirror_copies, data_shards, parity_shards]);
         }
     }
 }

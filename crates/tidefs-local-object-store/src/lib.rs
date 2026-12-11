@@ -149,6 +149,7 @@ pub mod constants;
 use blake3;
 mod record_wire;
 mod pool_keys_wire;
+mod placement_receipt_wire;
 pub mod device_layout;
 pub mod fault_catalog;
 pub mod fault_injection;
@@ -186,12 +187,10 @@ impl ObjectKey {
 
 pub(crate) use pool_keys_wire::POOL_PLACEMENT_RECEIPT_KEY_PREFIX;
 pub(crate) const POOL_PLACEMENT_SHARD_KEY_PREFIX: [u8; 8] = *b"TFSPSHRD";
-pub(crate) const POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX: [u8; 8] = *b"TFSPRGHW";
+pub(crate) use pool_keys_wire::POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX;
 
 pub(crate) fn pool_receipt_generation_high_water_key() -> ObjectKey {
-    let mut bytes = *blake3::hash(b"tidefs-pool-receipt-generation-high-water-v1").as_bytes();
-    bytes[..8].copy_from_slice(&POOL_RECEIPT_GENERATION_HIGH_WATER_KEY_PREFIX);
-    ObjectKey::from_bytes32(bytes)
+    ObjectKey::from_bytes32(pool_keys_wire::generation_high_water_key())
 }
 
 pub(crate) fn is_pool_placement_receipt_key(key: ObjectKey) -> bool {

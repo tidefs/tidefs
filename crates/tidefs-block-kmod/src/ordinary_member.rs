@@ -22,6 +22,10 @@ mod raw_receipt_wire;
 
 #[path = "ordinary_receipt.rs"]
 mod ordinary_receipt;
+#[path = "ordinary_root.rs"]
+mod ordinary_root;
+#[path = "../../tidefs-local-object-store/src/placement_receipt_wire.rs"]
+mod placement_receipt_wire;
 #[path = "../../tidefs-local-object-store/src/pool_keys_wire.rs"]
 mod pool_keys_wire;
 #[allow(dead_code)] // Writers and checkpoint admission are outside this reader.
@@ -30,6 +34,8 @@ mod raw_span_wire;
 #[allow(dead_code)] // Headers, footers and digests are also emitted and decoded by Store.
 #[path = "../../tidefs-local-object-store/src/record_wire.rs"]
 mod record_wire;
+#[path = "../../tidefs-placement-planner/src/replay_seal_wire.rs"]
+mod replay_seal_wire;
 use record_wire::RECORD_HEADER_LEN_U64;
 
 use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
@@ -158,5 +164,5 @@ pub(super) fn check(fd: u32) -> Result<()> {
         return Err(dirty());
     }
     drop(scratch);
-    ordinary_receipt::check(&member, data_limit, id)
+    ordinary_receipt::check(&member, data_limit, id, label.topology_generation.max(1))
 }

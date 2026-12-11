@@ -79,7 +79,7 @@ use tidefs_types_reclaim_queue_core::{
     ObjectKey as ReclaimObjectKey,
 };
 
-const RECEIPT_GENERATION_HIGH_WATER_MAGIC: [u8; 8] = *b"TFSPGH1\0";
+use crate::pool_keys_wire::GENERATION_HIGH_WATER_MAGIC as RECEIPT_GENERATION_HIGH_WATER_MAGIC;
 const RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN: usize = 64;
 const RECEIPT_GENERATION_RESERVATION_SIZE: u64 = 4096;
 
@@ -1043,9 +1043,9 @@ enum ErasureReadMode {
     Repair,
 }
 
-const PLACEMENT_RECEIPT_MAGIC_V1: &[u8; 8] = b"TFSPRC1\0";
-const PLACEMENT_RECEIPT_MAGIC_V2: &[u8; 8] = b"TFSPRC2\0";
-const PLACEMENT_RECEIPT_MAGIC_V3: &[u8; 8] = b"TFSPRC3\0";
+use crate::placement_receipt_wire::{ReceiptCursor, MAGIC_V3 as PLACEMENT_RECEIPT_MAGIC_V3};
+#[cfg(test)]
+use crate::placement_receipt_wire::MAGIC_V2 as PLACEMENT_RECEIPT_MAGIC_V2;
 use crate::pool_keys_wire::{self, PLACEMENT_RECEIPT_CONTEXT};
 const PLACEMENT_HASH_RING_VNODES_PER_GB: u64 = 16;
 
@@ -1163,52 +1163,24 @@ impl PlacementReceipt {
 
     fn decode(raw: &[u8]) -> Option<Self> {
         let mut cursor = ReceiptCursor::new(raw);
-        let magic = cursor.take(PLACEMENT_RECEIPT_MAGIC_V3.len())?;
-        let (has_generation, has_replay_receipt) = match magic {
-            m if m == PLACEMENT_RECEIPT_MAGIC_V3 => (true, true),
-            m if m == PLACEMENT_RECEIPT_MAGIC_V2 => (true, false),
-            m if m == PLACEMENT_RECEIPT_MAGIC_V1 => (false, false),
-            _ => return None,
-        };
-        let object_key = ObjectKey::from_bytes32(cursor.array()?);
-        let epoch = u64::from_le_bytes(cursor.array()?);
-        let generation = if has_generation {
-            u64::from_le_bytes(cursor.array()?)
-        } else {
-            0
-        };
-        let failure_domain_level = FailureDomainLevel::from_u8(cursor.u8()?)?;
-        let policy_tag = cursor.u8()?;
-        let first = cursor.u8()?;
-        let second = cursor.u8()?;
-        let policy = match policy_tag {
+        let prefix = cursor.prefix()?;
+        let object_key = ObjectKey::from_bytes32(prefix.key);
+        let failure_domain_level = FailureDomainLevel::from_u8(prefix.domain)?;
+        let [tag, first, second] = prefix.policy;
+        let policy = match tag {
             0 => PoolRedundancyPolicy::Replicated { copies: first },
-            1 => PoolRedundancyPolicy::Erasure {
-                data_shards: first,
-                parity_shards: second,
-            },
+            1 => PoolRedundancyPolicy::Erasure { data_shards: first, parity_shards: second },
             _ => return None,
         };
-        let payload_len = u64::from_le_bytes(cursor.array()?);
-        let shard_len = u32::from_le_bytes(cursor.array()?);
-        let payload_digest = cursor.array()?;
-        let target_count = u16::from_le_bytes(cursor.array()?) as usize;
-        let mut targets = Vec::with_capacity(target_count);
-        for _ in 0..target_count {
-            let device_index = u32::from_le_bytes(cursor.array()?);
-            let device_guid = cursor.array()?;
-            let shard_index = u16::from_le_bytes(cursor.array()?);
-            let role = PlacementTargetRole::from_u8(cursor.u8()?)?;
-            let stored_digest = cursor.array()?;
+        let mut targets = Vec::with_capacity(prefix.width as usize);
+        for _ in 0..prefix.width {
+            let target = cursor.target()?;
             targets.push(PlacementReceiptTarget {
-                device_index,
-                device_guid,
-                shard_index,
-                role,
-                stored_digest,
+                device_index: target.index, device_guid: target.guid, shard_index: target.shard,
+                role: PlacementTargetRole::from_u8(target.role)?, stored_digest: target.digest,
             });
         }
-        let planner_replay_receipt = if has_replay_receipt {
+        let planner_replay_receipt = if prefix.replay {
             Some(decode_planner_replay_receipt(&mut cursor)?)
         } else {
             None
@@ -1217,14 +1189,8 @@ impl PlacementReceipt {
             return None;
         }
         let receipt = Self {
-            object_key,
-            epoch,
-            generation,
-            policy,
-            failure_domain_level,
-            payload_len,
-            shard_len,
-            payload_digest,
+            object_key, epoch: prefix.epoch, generation: prefix.generation, policy, failure_domain_level,
+            payload_len: prefix.payload_len, shard_len: prefix.shard_len, payload_digest: prefix.digest,
             targets,
             planner_replay_receipt,
         };
@@ -1414,29 +1380,17 @@ fn encode_planner_replay_receipt(
 }
 
 fn decode_planner_replay_receipt(cursor: &mut ReceiptCursor<'_>) -> Option<PlacementReplayReceipt> {
-    let object_id = u64::from_le_bytes(cursor.array()?);
-    let placement_key = u64::from_le_bytes(cursor.array()?);
-    let size_hint_bytes = u64::from_le_bytes(cursor.array()?);
-    let per_target_bytes = u64::from_le_bytes(cursor.array()?);
-    let topology_epoch = u64::from_le_bytes(cursor.array()?);
-    let deterministic_seed = u64::from_le_bytes(cursor.array()?);
-    let policy_len = cursor.u8()? as usize;
-    let policy = DurabilityPolicy::decode(cursor.take(policy_len)?).ok()?;
-    let failure_domain_level = FailureDomainLevel::from_u8(cursor.u8()?)?;
-    let failure_domain_separation = match cursor.u8()? {
-        0 => false,
-        1 => true,
-        _ => return None,
-    };
-    let target_count = u16::from_le_bytes(cursor.array()?) as usize;
-    let mut targets = Vec::with_capacity(target_count);
-    for _ in 0..target_count {
+    let replay = cursor.replay()?;
+    let [object_id, placement_key, size_hint_bytes, per_target_bytes, topology_epoch, deterministic_seed] = replay.scalars;
+    let policy = DurabilityPolicy::decode(replay.policy).ok()?;
+    let failure_domain_level = FailureDomainLevel::from_u8(replay.domain)?;
+    let failure_domain_separation = replay.separates;
+    let mut targets = Vec::with_capacity(replay.width as usize);
+    for _ in 0..replay.width {
+        let target = cursor.replay_target()?;
         targets.push(PlacementReplayTarget {
-            target_index: u16::from_le_bytes(cursor.array()?),
-            shard_index: u16::from_le_bytes(cursor.array()?),
-            shard_role: replay_shard_role_from_u8(cursor.u8()?)?,
-            device_id: u64::from_le_bytes(cursor.array()?),
-            failure_domain_key: u64::from_le_bytes(cursor.array()?),
+            target_index: target.slot, shard_index: target.shard,
+            shard_role: replay_shard_role_from_u8(target.role)?, device_id: target.device, failure_domain_key: target.domain,
         });
     }
     let seal = cursor.array()?;
@@ -1747,36 +1701,6 @@ fn map_strict_read_object_io<T>(result: Result<T>, authority_reason: &'static st
         },
         error => error,
     })
-}
-
-struct ReceiptCursor<'a> {
-    raw: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> ReceiptCursor<'a> {
-    const fn new(raw: &'a [u8]) -> Self {
-        Self { raw, offset: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let end = self.offset.checked_add(len)?;
-        let bytes = self.raw.get(self.offset..end)?;
-        self.offset = end;
-        Some(bytes)
-    }
-
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        Some(*self.take(1)?.first()?)
-    }
-
-    fn is_finished(&self) -> bool {
-        self.offset == self.raw.len()
-    }
 }
 
 fn discover_pending_deletions(
@@ -3271,18 +3195,9 @@ fn decode_receipt_generation_high_water(encoded: &[u8]) -> Result<ReceiptGenerat
             reason: "placement receipt generation high-water marker has invalid magic",
         });
     }
-    if encoded[32..] != *blake3::hash(&encoded[..32]).as_bytes() {
-        return Err(StoreError::InvalidOptions {
-            reason: "placement receipt generation high-water marker checksum mismatch",
-        });
-    }
-
-    let mut pool_guid = [0u8; 16];
-    pool_guid.copy_from_slice(&encoded[8..24]);
-    Ok(ReceiptGenerationHighWater {
-        pool_guid,
-        reserved_through: u64::from_le_bytes(encoded[24..32].try_into().unwrap()),
-    })
+    let (pool_guid, reserved_through) = pool_keys_wire::decode_generation_high_water(encoded)
+        .ok_or(StoreError::InvalidOptions { reason: "placement receipt generation high-water marker checksum mismatch" })?;
+    Ok(ReceiptGenerationHighWater { pool_guid, reserved_through })
 }
 
 fn read_receipt_generation_high_water(
@@ -18470,12 +18385,7 @@ fn pick_device(key: ObjectKey, candidates: &[usize]) -> usize {
 }
 
 fn placement_key_pair(key: ObjectKey) -> (u64, u64) {
-    let digest = blake3::hash(&key.as_bytes32());
-    let bytes = digest.as_bytes();
-    (
-        u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-        u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-    )
+    pool_keys_wire::placement_key_pair(key.as_bytes32())
 }
 
 fn object_store_subject_id_from_key(key: ObjectKey) -> u64 {

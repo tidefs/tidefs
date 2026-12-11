@@ -66,7 +66,13 @@ ordinary-receipt-*)
     case "$mode" in
         ordinary-receipt-witness)
             $bb grep -F 'Operation not supported' /refusal
-            expected='ordinary selected receipt verified; named root recovery unavailable';;
+            expected='ordinary Pool root bound to selected receipt; named volume map unavailable';;
+        ordinary-receipt-mismatched-root)
+            $bb grep -F 'Structure needs cleaning' /refusal
+            expected="ordinary member: Pool root $receipt_fault_offset disagrees with selected receipt";;
+        ordinary-receipt-bad-root|ordinary-receipt-bad-reservation)
+            $bb grep -F 'Structure needs cleaning' /refusal
+            expected="ordinary member: payload checksum mismatch at $receipt_fault_offset";;
         ordinary-receipt-bad-digest)
             $bb grep -F 'Structure needs cleaning' /refusal
             expected="ordinary member: record digest mismatch at $receipt_fault_offset";;
@@ -104,6 +110,8 @@ if [ "$mode" = ordinary-native-refusal ]; then
     echo M3B:blank-raw-export-control
     tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
     tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
+    # Capture an actual earlier selected receipt, not a forged checksum.
+    echo "M3B:pre-seed-receipt=$($bb dd if=/dev/vda bs=4096 skip=69 count=1 2>/dev/null | $bb head -c 80 | $bb od -An -v -tx1 | $bb tr -d ' \n')"
     previous=0
     for phase in seed reopen; do
         tidefsctl block attach "$target" --devices /dev/vda --queue-depth 8 \
@@ -163,8 +171,8 @@ if [ "$mode" = ordinary-native-refusal ]; then
     exec 8<&-
     echo M3B:ordinary-held-writer-refused
     ordinary_refused 'Operation not supported'
-    $bb dmesg | $bb grep -F 'ordinary selected receipt verified; named root recovery unavailable'
-    echo M3B:ordinary-clean-held-receipt-verified
+    $bb dmesg | $bb grep -F 'ordinary Pool root bound to selected receipt; named volume map unavailable'
+    echo M3B:ordinary-clean-held-root-verified
     exec 9<&-
     exec 8<>/dev/vda
     exec 8<&-
