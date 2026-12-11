@@ -1046,7 +1046,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             # they cannot split a consumer marker on the shared serial line.
             busybox dmesg -n 3 || fail 'set console log level'
             result=0
-            consumer minority-reader /dev/ublkb0 "$count" </dev/ttyS0 || result=$?
+            consumer minority-reader /dev/ublkb0 "$count" ${mixed_block:+"$mixed_block"} </dev/ttyS0 || result=$?
             busybox dmesg -n 4 || fail 'restore console log level'
             busybox dmesg | grep -F 'I/O error, dev ublkb0' || :
             [ "$result" = 0 ] || { cat /holder.log; fail 'minority refusal or exact recovery'; }
@@ -1054,8 +1054,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
             busybox dmesg -n 3 || fail 'set console log level'
             result=0
-            if [ -n "${mixed_zero_tail:-}" ]; then
-                consumer source-returned /dev/ublkb0 "$zero_blocks" mixed </dev/ttyS0 || result=$?
+            if [ -n "${mixed_block:-}" ]; then
+                consumer source-returned /dev/ublkb0 "$zero_blocks" "$mixed_block" </dev/ttyS0 || result=$?
             elif [ -n "${zero_blocks:-}" ]; then
                 consumer source-returned /dev/ublkb0 "$zero_blocks" </dev/ttyS0 || result=$?
             else
@@ -1096,8 +1096,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         consumer writer-leader-cut /dev/ublkb0 </dev/ttyS0 || { cat /holder.log; fail 'direct I/O across writer leader cut'; }
     elif [ "$mode" = write ] || [ "$mode" = write-return-crash ] || [ "$mode" = write-retire ] || [ "$mode" = write-maintenance ] || [ "$mode" = write-learner ]; then
         consumer write "$socket" "$count" || { cat /holder.log; fail 'managed ublk write or flush'; }
-        if [ "$mode" = write ] && [ -n "${mixed_zero_tail:-}" ]; then
-            consumer write-mixed-tail /dev/ublkb0 || { cat /holder.log; fail 'mixed-tail write'; }
+        if [ "$mode" = write ] && [ -n "${mixed_block:-}" ]; then
+            consumer write-mixed /dev/ublkb0 "$mixed_block" || { cat /holder.log; fail 'mixed-block write'; }
+            echo 'CUT-MIXED-BLOCK-WRITTEN'
         fi
     fi
     consumer read "$socket" "$count" || { cat /holder.log; fail 'managed ublk readback'; }

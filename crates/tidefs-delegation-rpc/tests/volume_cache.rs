@@ -356,6 +356,27 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     assert_eq!(mixed_cache.prepare_witnessed_block(&h, o, mixed, never_fetch)
         .unwrap().publish_owned().unwrap(), mixed_reply);
 
+    // A zero head needs no peer or retained copy even when the tail is
+    // populated. The single available slot must retain the fetched tail.
+    let tail_only = [zero[0], refs[1]];
+    let tail_cache = VolumeCache::default();
+    tail_cache.set_frame_limit(1).unwrap();
+    let bad_tail = tail_cache.prepare_witnessed_block(&h, o, tail_only, |r, dst| {
+        assert_eq!(r, refs[1]);
+        fill(r, dst)?;
+        dst[0] ^= 1;
+        Ok::<(), CacheReadError>(())
+    });
+    assert!(matches!(bad_tail, Err(CacheReadError::InvalidFrame)));
+    let reply = tail_cache.prepare_witnessed_block(&h, o, tail_only, |r, dst| {
+        assert_eq!(r, refs[1]);
+        fill(r, dst)
+    }).unwrap().publish_owned().unwrap();
+    assert_eq!(reply[..MAX_PAYLOAD], [0; MAX_PAYLOAD]);
+    assert_eq!(reply[MAX_PAYLOAD..], block[MAX_PAYLOAD..]);
+    assert_eq!(tail_cache.prepare_witnessed_block(&h, o, tail_only, never_fetch)
+        .unwrap().publish_owned().unwrap(), reply);
+
     // At two slots the full block is resident. Shrink to one so only the
     // tail remains, then remove it while the head is fetched. The head's
     // miss must release the cache guard and the tail must be checked anew.

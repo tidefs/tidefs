@@ -12997,9 +12997,13 @@ without publishing bytes, recovered on the same device, and drained before
 handoff. These short software RoCE runs isolate peer work; they do not
 establish general clustered latency or parity.
 
-**Taken — Pool cache delivery:** omit the peer fetch for an exactly witnessed
-zero head with a nonzero tail. Keep both publication gates and the existing
-pair and receive checks for the nonzero fragment.
+**Clustered ublk can synthesize a verified zero head in a mixed block.**
+The sink compares the full head reference with the canonical zero encoding.
+It still verifies the populated tail and checks the live grant before
+delivery. The [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-a-mixed-block-with-a-zero-head)
+used one peer connection instead of two. It also checked source return,
+minority refusal without publishing bytes, and exact recovery and writer
+handoff after quorum returned. The existing all-zero path is unchanged.
 
 **Clustered ublk can synthesize a verified zero tail in a mixed block.**
 The sink compares the full reference of the 64-byte zero encoding with the

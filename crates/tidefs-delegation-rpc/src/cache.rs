@@ -221,18 +221,19 @@ impl VolumeCache {
             // Only consecutive hits share a guard. A peer fetch may wait or
             // change residency; the next fragment takes a fresh snapshot.
             drop(state);
-            // Check the short fragment first on a head miss, as for an
-            // all-zero block. Keep its exact verdict across the head fetch.
+            // Precheck the short fragment so that a fully zero block still
+            // takes the no-fill fast path without another cache snapshot.
             let tail_matches = *zero_tail.get_or_insert_with(|| witnessed_zero(refs[1], &mut frame));
             if part == 1 && tail_matches {
-                // This slice is already zero. It needs no fetch or fill.
                 continue;
             }
-            if part == 0 && tail_matches && witnessed_zero(frame_ref, &mut frame) {
-                // The result is already all zero. Neither a peer receive
-                // nor a cache insertion is needed; publication still uses
-                // the held read pin and rechecks the exact view.
-                return Ok(staged);
+            if part == 0 && witnessed_zero(frame_ref, &mut frame) {
+                if tail_matches {
+                    return Ok(staged);
+                }
+                // Only this fragment matched. The tail still needs a
+                // verified resident copy or peer receive before publication.
+                continue;
             }
             fetch(frame_ref, dst)?;
             if tidefs_canonical_frame::encode_into(frame_ref.key, dst, &mut frame) != Ok(frame_ref) {

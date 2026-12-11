@@ -267,11 +267,11 @@ def stage(opts, report, tmp):
                                       f'host_ram={opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
-        if opts.zero_blocks:
-            with (role / 'role.env').open('a') as role_env:
+        with (role / 'role.env').open('a') as role_env:
+            if opts.zero_blocks:
                 role_env.write(f'zero_blocks={opts.zero_blocks}\n')
-                if opts.mixed_zero_tail:
-                    role_env.write(f'mixed_zero_tail={opts.mixed_zero_tail}\n')
+            if opts.mixed_zero_head or opts.mixed_zero_tail:
+                role_env.write(f'mixed_block={"head" if opts.mixed_zero_head else "tail"}\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -1427,6 +1427,8 @@ def run(opts, tmp):
             require(lab.has(4, f'CUT-EXACT write {opts.blocks} '), 'no usable initial write evidence')
         require(lab.has(4, f'CUT-EXACT read {opts.blocks} ') and lab.has(4, f'CUT-HOLDER-DONE {writer_mode}'),
                 'no exact writer readback and committed return')
+        if opts.mixed_zero_head or opts.mixed_zero_tail:
+            require(lab.has(4, 'CUT-MIXED-BLOCK-WRITTEN'), 'mixed block not written and verified')
         if opts.write_route_cut:
             require(set(lab.interrupted_write_routes) == set(votes) and
                     len(lab.write_calls) == 2 and len(lab.write_flows) == 2,
@@ -1574,19 +1576,21 @@ def run(opts, tmp):
                     require(forward > 0 and reverse > 0 and opened >= 16, 'control did not fetch both zero fragments')
                 require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes), 'no voter response to zero batch')
                 print(f'ZERO-BATCH {opts.zero_blocks}: RXE {forward}/{reverse}, opens {opened}, ns {samples}', flush=True)
-            if opts.mixed_zero_tail:
-                lab.wait('cold mixed-tail read armed', lambda: lab.has(6, 'CUT-MIXED-TAIL-ARM'), 30)
+            mixed = opts.mixed_zero_head or opts.mixed_zero_tail
+            if mixed:
+                lab.wait('cold mixed block read armed', lambda: lab.has(6, 'CUT-MIXED-BLOCK-ARM'), 30)
                 before, controls, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
-                lab.vm[6].stdin.write(b'READ-MIXED-TAIL\n')
+                lab.vm[6].stdin.write(b'READ-MIXED-BLOCK\n')
                 lab.vm[6].stdin.flush()
-                lab.wait('exact cold mixed-tail bytes', lambda: lab.has(6, 'CUT-MIXED-TAIL-EXACT'), 30)
+                lab.wait('exact cold mixed block bytes', lambda: lab.has(6, 'CUT-MIXED-BLOCK-EXACT'), 30)
                 forward = lab.roce[source, 6] - before[source, 6]
                 reverse = lab.roce[6, source] - before[6, source]
                 opened = lab.frame_connects - connects
-                require(forward > 0 and reverse > 0 and opened == (1 if opts.mixed_zero_tail == 'local' else 2),
-                        f'unexpected mixed-tail receives: RXE {forward}/{reverse}, opens {opened}')
-                require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes), 'no voter response to mixed-tail read')
-                print(f'MIXED-TAIL {opts.mixed_zero_tail}: RXE {forward}/{reverse}, opens {opened}', flush=True)
+                require(forward > 0 and reverse > 0 and opened == (1 if mixed == 'local' else 2),
+                        f'unexpected mixed block receives: RXE {forward}/{reverse}, opens {opened}')
+                require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes), 'no voter response to mixed block read')
+                layout = 'HEAD' if opts.mixed_zero_head else 'TAIL'
+                print(f'MIXED-{layout} {mixed}: RXE {forward}/{reverse}, opens {opened}', flush=True)
             lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-SOURCE-RETURN-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'the warm guard did not use cross-kernel RXE')
@@ -2224,6 +2228,8 @@ def main():
                         help='with --source-return, compare exact cold zero blocks and a fresh zero read after source return')
     parser.add_argument('--mixed-zero-tail', choices=('local', 'peer'),
                         help='with --zero-blocks local, expect one or two peer receives for a cold mixed block')
+    parser.add_argument('--mixed-zero-head', choices=('local', 'peer'),
+                        help='check a zero head and populated tail with source return or minority refusal')
     parser.add_argument('--source-connect-cut', action='store_true',
                         help='refuse two cold connects, then restore the peer on the same direct Linux descriptor')
     parser.add_argument('--source-reply-cut', action='store_true',
@@ -2259,6 +2265,10 @@ def main():
             '--peer-ram-process-loss requires --same-dataset-peer-ram without timing')
     require(not opts.zero_blocks or opts.source_return, '--zero-blocks requires --source-return')
     require(not opts.mixed_zero_tail or opts.zero_blocks == 'local', '--mixed-zero-tail requires --zero-blocks local')
+    require(not opts.mixed_zero_head or (opts.blocks == 2 and not opts.mixed_zero_tail and
+            ((opts.source_return and opts.zero_blocks == 'local' and not opts.minority_read) or
+             (opts.mixed_zero_head == 'local' and opts.minority_read and not opts.source_return))),
+            '--mixed-zero-head needs two blocks with --source-return --zero-blocks local or --minority-read')
     require(not opts.peer_ram_timing or opts.same_dataset_peer_ram,
             '--peer-ram-timing requires --same-dataset-peer-ram')
     require(not opts.rebuild_promoted_member or opts.block_replace,

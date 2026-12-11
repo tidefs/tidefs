@@ -206,23 +206,24 @@ static int source_connect_refused(const char *disk) {
     puts("CUT-CONNECT-EXACT");
     return 0;
 }
-static void mixed_tail_pattern(void) {
+static void mixed_pattern(int zero_head) {
     pattern(FIRST + 2);
     // The canonical first frame carries 4032 bytes of the Linux block.
-    memset(expected + BLOCK - 64, 0, 64);
+    if (zero_head) memset(expected, 0, BLOCK - 64);
+    else memset(expected + BLOCK - 64, 0, 64);
 }
-static int write_mixed_tail(const char *disk) {
+static int write_mixed(const char *disk, int zero_head) {
     uint64_t block = FIRST + 2;
     int fd = open(disk, O_RDWR | O_DIRECT | O_CLOEXEC);
-    if (fd < 0) fail("open mixed-tail writer", block);
-    mixed_tail_pattern();
+    if (fd < 0) fail("open mixed-block writer", block);
+    mixed_pattern(zero_head);
     direct_block(fd, block, 1, expected);
-    if (fdatasync(fd)) fail("sync mixed-tail write", block);
+    if (fdatasync(fd)) fail("sync mixed-block write", block);
     direct_block(fd, block, 0, expected);
-    if (close(fd)) fail("close mixed-tail writer", block);
+    if (close(fd)) fail("close mixed-block writer", block);
     return 0;
 }
-static int source_returned(const char *disk, const char *zero, int mixed_tail) {
+static int source_returned(const char *disk, const char *zero, const char *mixed) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
     const unsigned char hole[BLOCK] = {0};
@@ -244,13 +245,13 @@ static int source_returned(const char *disk, const char *zero, int mixed_tail) {
         for (unsigned i = 0; i < 8; ++i) printf(" %llu", (unsigned long long)ns[i]);
         puts("");
     }
-    if (mixed_tail) {
-        puts("CUT-MIXED-TAIL-ARM");
+    if (mixed) {
+        puts("CUT-MIXED-BLOCK-ARM");
         if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
-            strcmp(command, "READ-MIXED-TAIL\n")) return 2;
-        mixed_tail_pattern();
+            strcmp(command, "READ-MIXED-BLOCK\n")) return 2;
+        mixed_pattern(!strcmp(mixed, "head"));
         direct_block(fd, FIRST + 2, 0, expected);
-        puts("CUT-MIXED-TAIL-EXACT");
+        puts("CUT-MIXED-BLOCK-EXACT");
     }
     puts("CUT-SOURCE-RETURN-ARM");
     if (fflush(stdout)) fail("publish source return marker", FIRST);
@@ -265,8 +266,8 @@ static int source_returned(const char *disk, const char *zero, int mixed_tail) {
         if (!strcmp(zero, "local")) direct_block(fd, CAPACITY - 32, 0, hole);
         else refuse_direct_read(fd, CAPACITY - 32);
     }
-    if (mixed_tail) {
-        mixed_tail_pattern();
+    if (mixed) {
+        mixed_pattern(!strcmp(mixed, "head"));
         direct_block(fd, FIRST + 2, 0, expected);
     }
     if (close(fd)) fail("close direct Linux reader", FIRST);
@@ -301,7 +302,7 @@ static int reader_leader_cut(const char *disk, unsigned long count) {
     puts("CUT-LEADER-HOLE-EXACT");
     return 0;
 }
-static int minority_reader(const char *disk, unsigned long count) {
+static int minority_reader(const char *disk, unsigned long count, int mixed_head) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
     const unsigned char hole[BLOCK] = {0};
@@ -309,6 +310,10 @@ static int minority_reader(const char *disk, unsigned long count) {
     pattern(FIRST);
     direct_block(fd, FIRST, 0, expected);
     direct_block(fd, CAPACITY - 1, 0, hole);
+    if (mixed_head) {
+        mixed_pattern(1);
+        direct_block(fd, FIRST + 2, 0, expected);
+    }
     puts("CUT-MINORITY-ARM");
     if (fflush(stdout)) fail("publish minority marker", FIRST);
     char command[24];
@@ -318,12 +323,18 @@ static int minority_reader(const char *disk, unsigned long count) {
     refuse_direct_read(fd, FIRST);
     refuse_direct_read(fd, cold);
     refuse_direct_read(fd, CAPACITY - 1);
+    if (mixed_head) refuse_direct_read(fd, FIRST + 2);
     puts("CUT-MINORITY-DIRECT-REFUSED");
     if (fflush(stdout)) fail("publish minority refusal", cold);
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-MAJORITY\n"))
         return 2;
+    pattern(FIRST);
     direct_block(fd, FIRST, 0, expected);
     direct_block(fd, CAPACITY - 1, 0, hole);
+    if (mixed_head) {
+        mixed_pattern(1);
+        direct_block(fd, FIRST + 2, 0, expected);
+    }
     puts("CUT-MINORITY-WARM-EXACT");
     if (fflush(stdout)) fail("publish restored warm read", FIRST);
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-COLD-AGAIN\n"))
@@ -449,9 +460,14 @@ int main(int argc, char **argv) {
         if (close(fd)) fail("close direct Linux writer", FIRST);
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "write-mixed-tail")) return write_mixed_tail(argv[2]);
+    if (argc == 4 && !strcmp(argv[1], "write-mixed") &&
+        (!strcmp(argv[3], "head") || !strcmp(argv[3], "tail")))
+        return write_mixed(argv[2], !strcmp(argv[3], "head"));
+    if (argc == 5 && !strcmp(argv[1], "minority-reader") &&
+        !strcmp(argv[3], "2") && !strcmp(argv[4], "head"))
+        return minority_reader(argv[2], 2, 1);
     if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "source-returned"))
-        return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5);
+        return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5 ? argv[4] : NULL);
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
         char *end;
         unsigned long blocks = strtoul(argv[3], &end, 10);
@@ -480,7 +496,7 @@ int main(int argc, char **argv) {
     unsigned long count = strtoul(argv[3], &end, 10);
     if (!count || count > 1024 || *end) return 2;
     if (successor_probe) return successor_read_probe(path, count);
-    if (minority_read) return count < 2 ? 2 : minority_reader(path, count);
+    if (minority_read) return count < 2 ? 2 : minority_reader(path, count, 0);
     if (reader_leader) return count < 2 ? 2 : reader_leader_cut(path, count);
     if (direct_refuse) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);

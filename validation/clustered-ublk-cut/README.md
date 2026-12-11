@@ -710,6 +710,25 @@ must succeed on the candidate and return `EIO` on the control. Both
 builds must refuse cold nonzero data. The separate `--minority-read`
 scenario checks that the reader refuses zero data without quorum.
 
+### Check a mixed block with a zero head
+
+Run with `--blocks 2 --source-return --zero-blocks local --mixed-zero-head
+local`. The writer flushes a 4 KiB block with a 4,032-byte zero head and a
+64-byte patterned tail. The reader checks every byte cold, then checks the
+same block on the original descriptor after the source returns its grant.
+An unrelated cold nonzero block must still fail. Use `--mixed-zero-head
+peer` with the pre-change control, which fetches both fragments.
+
+On Linux `7.0.0-44-generic`, the control used two peer connections and
+32/2 RoCEv2 packets (source to reader / reader to source). The narrowed
+build used one connection and 16/1 packets. With `--blocks 2
+--minority-read --mixed-zero-head local`, it refused the warmed mixed
+block with `EIO` without changing the caller's buffer, recovered the
+exact bytes on the same descriptor, and drained before writer handoff.
+An earlier build that changed the all-zero path failed the hole read
+after voter restart in two trials and was not integrated. These tests
+do not establish a general latency or throughput improvement.
+
 ### Check a mixed block with a zero tail
 
 With `--source-return --zero-blocks local`, add `--mixed-zero-tail local`
