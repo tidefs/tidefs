@@ -1275,9 +1275,11 @@ fn native_replayable_write_handoff() {
     let rotate = point == "native-replay-rotate";
     let prefix = point == "native-replay-prefix";
     let intent_read = point.strip_prefix("native-replay-read-");
-    assert!(rotate || prefix || intent_read.is_some() || point == "native-replay-intent");
+    let intent_flush = point.strip_prefix("native-replay-flush-");
+    let check_prefix = intent_read.or(intent_flush);
+    assert!(rotate || prefix || check_prefix.is_some() || point == "native-replay-intent");
     let sealed_writes = if rotate { intent_wire::LIMIT } else { 0 };
-    let ops = sealed_writes + 1 + usize::from(intent_read.is_some());
+    let ops = sealed_writes + 1 + usize::from(check_prefix.is_some());
     let member = Path::new("/member/native-replayable");
     let write = |n: usize| {
         let at = if n % 2 == 0 { 31 * BLOCK } else { BLOCK };
@@ -1435,7 +1437,7 @@ fn native_replayable_write_handoff() {
             assert_eq!(exact(base, &mut header, &mut body), initial);
         }
     }
-    if let Some(side) = intent_read {
+    if let Some(side) = check_prefix {
         use std::os::unix::fs::MetadataExt;
 
         let rdev = io.metadata().unwrap().rdev();
@@ -1461,7 +1463,7 @@ fn native_replayable_write_handoff() {
             "primary" => Some(first),
             "backup" => Some(first + backup),
             "healthy" => None,
-            _ => panic!("unknown native intent read fixture: {side}"),
+            _ => panic!("unknown native intent copy: {side}"),
         };
         if let Some(at) = damage {
             // Leave both selectors and the requested later intent intact.
@@ -1473,12 +1475,31 @@ fn native_replayable_write_handoff() {
         }
         io.read_exact_at(&mut page.0, SEEDED).unwrap();
         assert_eq!(page.0, [0; 4096]);
+        if intent_flush.is_some() {
+            let result = io.sync_all();
+            println!("\nLIVE-NATIVE-INTENT-FLUSH {side} result={result:?}");
+            if damage.is_some() {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+                assert_eq!(io.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+                assert_eq!(
+                    io.read_exact_at(&mut page.0, SEEDED)
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(libc::EIO),
+                    "flush must fence even reads not using the damaged prefix"
+                );
+            } else {
+                result.unwrap();
+            }
+        }
         let (at, byte) = write(1);
         let result = io.read_exact_at(&mut page.0, at);
-        println!(
-            "\nLIVE-NATIVE-INTENT-READ {side} result={result:?} pending={}",
-            page.0 == [byte; 4096]
-        );
+        if intent_read.is_some() {
+            println!(
+                "\nLIVE-NATIVE-INTENT-READ {side} result={result:?} pending={}",
+                page.0 == [byte; 4096]
+            );
+        }
         if damage.is_some() {
             assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
             assert_eq!(page.0, [0; 4096]);
