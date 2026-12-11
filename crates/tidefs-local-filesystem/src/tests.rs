@@ -763,6 +763,24 @@ fn detached_aligned_growth_shares_one_predecessor_across_three_patches() {
     check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &extents);
 }
 
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_growth_needs_no_seed_for_a_full_replacement() {
+    let g = content_chunk_size() as usize;
+    let eof = 3 * g;
+    let later = 16 * g;
+    let new = (later, g / 2);
+    let measure = |extents: [(usize, usize); 3]| aligned_growth_with_old_patch(
+        g as u32, eof as u64, (later + g / 2) as u64,
+        extents.into_iter().map(|(start, len)| (start as u64, len)));
+    for (extents, seed) in [([(0, g), (g + g / 4, g / 4), new], 1),
+                            ([(g / 4, g / 4), (g, g), new], 0)] {
+        assert_eq!(measure(extents), Some((seed, (2 * g + g / 2) as u64)));
+        check_detached_overwrite_is_rejected_after_an_overlapping_write(eof, &extents);
+    }
+    assert_eq!(measure([(g / 4, g / 4), (g + g / 4, g / 4), new]), None);
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");

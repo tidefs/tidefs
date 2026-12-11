@@ -152,6 +152,10 @@ one old chunk and one sparse extension. Use `serial` on the baseline and
 `overlap` on the candidate. `extend-mixed-three-split` moves the first patch
 to a different old chunk and must still wait. Both check exact bytes and
 hole placement on reopen.
+`extend-mixed-full-before-partial` and `extend-mixed-partial-before-full`
+replace one old chunk in full and patch another before a sparse extension.
+Use `serial` on the baseline and `overlap` on the candidate with the same
+manifest hold. `extend-mixed-two-partial` still takes the guarded path.
 `extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
 extents in one or two new chunks. Use `serial` on the baseline and `overlap`
 on the candidate with the same gate. `extend-mixed-new-wide` touches three
