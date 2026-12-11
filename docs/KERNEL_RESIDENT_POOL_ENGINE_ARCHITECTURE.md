@@ -204,8 +204,13 @@ pass placement replay seal verification, and fall within the generation
 reservation from that member. The latest framed Pool root must pass Store
 integrity checks and match the receipt's length and digest. The driver
 refuses sealed spans and checkpoints rather than inferring an inventory.
-It still stops before registration: catalog and named volume map lookup,
-Pool import ownership, and lifetime through queue teardown remain open.
+With `ordinary_target=<pool>/<volume>`, the driver verifies the Pool
+name separately, checks the committed catalog and typed root table, and
+resolves the exact active volume path by stable dataset identity. It checks
+the current placement receipt and exact immutable VolumeRoot on the same
+held member, including geometry and semantic generation. It still stops
+before registration: named volume map and data verification, Pool import
+ownership, and custody through queue teardown remain open.
 
 ## POSIX VFS Front-End
 

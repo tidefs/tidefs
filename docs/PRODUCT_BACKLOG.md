@@ -30418,5 +30418,22 @@ and 1,369 Store tests (71 label tests; same three Store failures filtered).
 That run includes the concurrent singleton witness publisher change.
 Guest evidence manifest SHA-256:
 `023fe76e7eec137a1a0fe244f48b4c0eac1a33d27bc8d85dbcda63409af26ef7`.
-Next: share the catalog-bearing root decoder and resolve the exact named
-volume and its referenced root on the same held member.
+**Landed — verify the named ordinary VolumeRoot on the held member.**
+Userspace and the native module decode the same Pool root, catalog and
+volume-root wire formats. The module checks the Pool name against the label,
+joins the exact relative catalog path to its typed root by stable identity,
+and verifies the referenced current volume object, its singleton placement
+receipt, and its semantic generation. It does not expose a disk yet.
+
+Offline-installed `54ef825eb063e787c9a2657b2793318ecd885802`, Linux 7.0 KVM:
+all nine `ordinary-native-refusal` boots passed. Exact names resolved the
+8 MiB seed at generation 21 and the 16 MiB control at generation 1.
+A missing name, foreign Pool and filesystem target each refused before
+registration. The damaged selected volume root refused at byte 483875;
+the witness-only boot resolved the seeded root. No boot changed its test
+member; ublk reopen still verified all 2,048 blocks of the seed.
+`NamedDatasetIdentity` passed Coq checking (four closed properties); all
+127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
+SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
+Next: verify the referenced radix map, sparse leaves and data placements, then
+serve actual reads and preserve member custody until the queue drains.

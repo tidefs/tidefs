@@ -143,13 +143,15 @@ a disposable raw virtio disk and verifies the seeded volume across a clean
 ublk detach and reopen. With `bdev_allow_write_mounted=0`, the module
 must reject a member with a writable FD. Once that FD closes, it must
 verify the labels, Store identity, selected receipt and exact Pool root
-through the claimed member, then stop before registration and release the
-claim. With `bdev_allow_write_mounted=1`, the driver must refuse even if
-the kernel grants a holder. Additional cold boots check a surviving
+through the claimed member. The exact names of two volumes must resolve to
+their distinct committed capacities; a missing name, a foreign Pool, or a
+filesystem target must fail. The driver stops before registration and
+releases the claim. With `bdev_allow_write_mounted=1`, it must refuse even
+if the kernel grants a holder. Additional cold boots check a surviving
 receipt witness; loss of all selectors; damage to the selected record
-digest, root, or generation reservation; and a genuine pre-write receipt
-paired with the intact newer root. Only the witness arm verifies the
-root. The mismatched pair refuses without falling back to the older root.
+digest, Pool root, VolumeRoot or generation reservation; and a genuine
+pre-write receipt paired with the intact newer root. Only the witness arm
+verifies the named root. The mismatched pair refuses without falling back.
 Every boot checks that the member stays unchanged. The profile also
 checks that the raw adapter cannot export the member or a surviving
 individual label. This is not a native handoff pass.
