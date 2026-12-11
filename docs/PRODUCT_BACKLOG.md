@@ -25915,6 +25915,13 @@ model change landed; the whole retained scan remains the main cost.
 Comparison log SHA-256:
 `e2e8b7d0b602c9f510552ce193dc63dd63e65fc4ec428401e833276e2fc1c4d6`.
 
+**Taken — live-packs delivery, replayable ublk request overlap.**
+Measure concurrent requests and transfer sizes at the real ublk device
+while unmodified ext4 `generic/263` runs. Determine how much fresh
+retained-sector verification request batching could avoid before changing
+the authority path. Scope excludes ordinary named Pool flush, native
+block, raw FUSE replay and on-disk changes.
+
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
 ublk writer each ran during the unmodified `generic/263` workload. Probes
