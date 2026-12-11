@@ -2891,6 +2891,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — trailing holes in empty-base FUSE writeback (snajpagent):**
+prepare a bounded buffered write followed by a sparse `ftruncate` extension
+in the same empty-base epoch, without reading or encoding the trailing hole.
+Check exact data and EOF after reopen.
+
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
 manifest receipt read for sparse regrowth across an 8 MiB range. The matched
