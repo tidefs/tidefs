@@ -12993,12 +12993,16 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
-**Taken — session two, preallocated file under sibling file pressure:**
-exercise a synced unwritten file while another file grows through ordinary
-FUSE. Keep the promised range writable and recover both acknowledged files
-on reopen. This is separate from unconditional fill, reclaim and statfs work. The next trial replaces a logical range rather
-than rewriting a whole content chunk and serializing the inode allocator. See
-[the file-range design and comparison gates](design/foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator).
+**Competing file reservations on one member.** Two files in the same
+filesystem can each spend an 8 MiB reservation after a 64 MiB sibling is
+durable. The [mounted regression](../validation/fuse-reservation-spend/README.md)
+alternates 4 and 8 KiB writes per file, syncs each write, then kills the
+owner with both writers still open. Read-only import verified all three
+files and zero outstanding reservation. A sibling file or a separately
+mounted child also stopped growing before it could consume a 4 or 16 MiB
+file grant. These checks cover owner loss on a single file-backed member,
+not power loss, redundant placement or concurrent grants across datasets.
+See [record sizing and funding](design/foreground-storage-redesign.md#spend-competing-grants-with-native-file-records).
 
 **One file can now spend its grant in individually synced pages.** On
 `2668fc955`, a 96 MiB single-member Pool with a synced 64 MiB sibling
@@ -13014,14 +13018,13 @@ needs no copies and never counts a planned move as free space: the ordinary
 write must pass admission again after the successor is selected. This covers
 mount-owner loss, not hardware power loss, mirror placement, or throughput.
 
-**Two reserved files still stop early.** On the same public revision, keep the
+**Earlier two-file failure.** On `2668fc955`, keep the
 64 MiB sibling, reserve 8 MiB each for two other files and alternate direct
 writes with a sync after each. At 1 MiB per write both files finished. At
 4 KiB per write each synced 212,992 bytes before the first file got `ENOSPC`.
 Read-only import after owner loss verified both prefixes, both zero tails, the
-sibling, and the 16,351,232 bytes still reserved. The next change must fund a
-conversion without borrowing the other file's grant. A clean reopen or an
-aggregate free-space count is not evidence that the next write is payable.
+sibling, and the 16,351,232 bytes still reserved. Recovery of the ledger
+was correct, but the next granted write could not be funded.
 
 **Full and incremental receive of a partially spent grant.** `7ac5122a4`
 keeps sparse records at the sender's offsets, retains the outstanding grant,

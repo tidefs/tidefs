@@ -1454,6 +1454,30 @@ publication and retirement. Exercise the size change before the native span
 has folded, along with truncation, snapshots and receive; a run consisting
 only of page-sized writes misses this regression.
 
+#### Spend competing grants with native file records
+
+Changing write sizes doesn't require mixing two frame formats. A sparse
+file with no stored rows reads as zero at every offset. On its first
+write that spends a reservation, choose a native record width of at most
+16 KiB. Admission and publication use the same width; once the map has
+rows, their positions keep their stored meaning. Finite content capacity
+charges one native slot per occupied row, including a partial final row.
+Charging eight 16 KiB rows as eight 128 KiB rows made a 128 KiB granted
+write fail to sync under a 512 KiB limit.
+
+When a granted write cannot fit the active member window, price a new
+window for both the writer and the other files' outstanding reservations.
+Moving retained data does not pay for the write: retry ordinary admission
+after the move. The [model](../../proofs/local-root/NativeGrant.v) checks
+empty-map reads, byte coordinates, record charges and the peer capacity
+inequality. It does not prove that the allocator can find a window.
+
+On identical copies of an existing two-grant member, the previous writer
+synced 630,784 bytes in total with alternating 4 and 8 KiB writes. The
+native-record writer synced all 16 MiB. Read-only import after owner loss
+verified both 8 MiB files, the 64 MiB sibling and no unspent grant. This
+is not a throughput or power-loss result.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
