@@ -31,6 +31,7 @@ pub struct PackProgress {
     pub remote_retry_pending: usize,
     pub remote_last_error: Option<String>,
     pub retired_packs: u64,
+    /// Logical size of unlinked packs, not freed quota (an open inode can still be charged).
     pub retired_bytes: u64,
     pub refused_retirements: u64,
     pub retirement_sync_failures: u64,
@@ -76,7 +77,7 @@ impl PackWorker {
                 // Visit only candidates already queued after joining and
                 // dropping the map. Stop on uncertain unlink or directory sync.
                 for _ in 0..store.pending_retirements()? {
-                    report.record_retirement(store.retire_one()?);
+                    report.record_retirement(store.retire_one()?)?;
                 }
                 Ok(())
             };
@@ -109,15 +110,20 @@ impl PackWorker {
     }
 }
 impl PackProgress {
-    fn record_retirement(&mut self, retired: crate::PackRetirement) {
+    fn record_retirement(&mut self, retired: crate::PackRetirement) -> Result<(), Error> {
         match retired {
             crate::PackRetirement::Unlinked { bytes } => {
                 self.retired_packs += 1;
                 self.retired_bytes += bytes;
             }
-            crate::PackRetirement::Refused => self.refused_retirements += 1,
-            _ => (),
+            crate::PackRetirement::Refused => {
+                self.refused_retirements += 1;
+                return Err(Error::UnconfirmedPackRetirement);
+            }
+            crate::PackRetirement::Missing => return Err(Error::UnconfirmedPackRetirement),
+            crate::PackRetirement::Idle => (),
         }
+        Ok(())
     }
 }
 impl Drop for PackWorker {
@@ -262,17 +268,10 @@ impl CopyService {
             };
             self.retirement_retry = None;
             if retired != crate::PackRetirement::Idle {
-                let unconfirmed = matches!(
-                    retired,
-                    crate::PackRetirement::Missing | crate::PackRetirement::Refused
-                );
                 self.progress
                     .lock()
                     .map_err(|_| Error::WriterFenced)?
-                    .record_retirement(retired);
-                if unconfirmed {
-                    return Err(Error::UnconfirmedPackRetirement);
-                }
+                    .record_retirement(retired)?;
                 r.items_consumed = 1;
                 r.bytes_consumed = BLOCK;
                 r.has_more = true;

@@ -83,6 +83,22 @@ Theorem only_owned_follow_pack_on_clean_detach_can_be_queued follow clean own n 
   follow = true /\ clean = true /\ own = true /\ n = 0.
 Proof. destruct follow, clean, own, n; simpl; intuition discriminate. Qed.
 
+(* Pending work does not grant permission to continue after losing custody.
+   A directory refusal is auxiliary: it does not change the drained root. *)
+Inductive observation := RetireIdle | RetireConfirmed | RetireMissing | RetireRefused.
+Definition continue_retirement result :=
+  match result with RetireIdle | RetireConfirmed => true | RetireMissing | RetireRefused => false end.
+Fixpoint retirement_prefix observations : list observation :=
+  match observations with
+  | [] => []
+  | result :: rest => result ::
+      (if continue_retirement result then retirement_prefix rest else [])
+  end.
+Theorem detach_stops_at_unconfirmed result rest :
+  result = RetireMissing \/ result = RetireRefused -> retirement_prefix (result :: rest) = [result].
+Proof. intros [-> | ->]; reflexivity. Qed.
+Print Assumptions detach_stops_at_unconfirmed.
+
 (* Successful create/link establishes cleanup custody before directory sync
    and readback. A failed prepare cannot issue a read receipt. *)
 Definition prepare_end (owned synced checked : bool) : option life :=
