@@ -13966,10 +13966,15 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
-**Taken — Pool cache delivery, verified auxiliary pack reuse:** measure
-positioned reads when the live Linux ublk copy worker reuses an unchanged
-pack. Try bounded frame batches without changing inode, header, frame,
-or cut checks. No restart adoption or foreground routing changes.
+**Not shipped — batch body reads during complete auxiliary pack reuse.**
+On Linux ublk with ext4 project quotas, the candidate reduced the unchanged
+two-frame pack check from three positioned reads to two. Both builds
+rejected a corrupt second frame and rebuilt the pack. With an injected
+batch `EIO`, the candidate reread both sectors individually and kept the
+healthy inode. The sibling volume and cold reopens returned exact bytes.
+Keep the candidate at `tidefs/tidefs@8d6c6cfc1` on
+`experiment/auxiliary-pack-reuse-read`. This counts I/O calls; it does not
+show lower latency under load or qualify richer cache behavior.
 
 The [auxiliary NVMe rehearsal](../validation/pack-power/#rehearse-loss-of-an-auxiliary-nvme-tier)
 verified a canonical ublk pack hit on a separate emulated namespace. After
