@@ -25591,6 +25591,16 @@ it does not fund control records at the third refill. Local handoff:
 (base `d96f6853a`, SHA-256
 `9b7f7f6aa06022389c82ffd4b280183223e7b5ae05e5dd1057006a77830ab784`).
 
+**Taken — session three, keep raw inventory staging after replacement.**
+On a complete raw singleton, test whether an append window can leave an
+aligned landing range for the following inventory, using bytes released by
+superseding the old inventory only after both selector writes verify. Do
+not reduce the recovery reserve or spend the staged range as append credit.
+Keep the current wire format and exact predecessor reads. This is Store
+placement only; session five retains mounted demand, admission and retry.
+Compare the ordinary 256 MiB Strict and Writeback six-copy path and check
+cold recovery. A one-write improvement will not qualify sustained reuse.
+
 **Taken — session three, paired placement for mounted refill:** build a
 bounded raw allocator search for two complete framed demands. The second
 checkpoint must stage its descriptor and whole copies outside the first
