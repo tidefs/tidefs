@@ -12704,6 +12704,12 @@ filter omitted the nonempty per-case console files. The named filesystem
 refusal is not a successful handback. The ordinary mounted path still
 needs its matched performance gate and named virtiofs remains open.
 
+**Taken — release integration (b851), clustered ublk live-holder machine cut.**
+Cut a disposable Linux writer VM with its real ublk device and grant still
+held. Require an authenticated replacement to receive a committed refusal
+both before and after all voters reopen. No changes to cluster authority,
+RDMA, product code or external fencing.
+
 ### M2: hand off the two-cut test to a physical NVMe bench
 
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
