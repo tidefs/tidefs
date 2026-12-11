@@ -34031,13 +34031,37 @@ Diagnostic manifest: `ab1895f2d9eca3559406d62200a7b777e94cac1eb2f64f6744a8441e1d
 The offline package at `tidefs/tidefs@894a46988` passed all ten native
 checks (`c926fe536a196855c448b4db34851173144ed8b951970616ea66a10d360ac461`).
 
-**Taken — session b851, M3 ordinary native block receipt reservation reuse.**
-Use an already-durable placement-generation reservation during uninterrupted
-exclusive native custody, as the ordinary userspace writer does. Keep both
-publication barriers, checked readback, and the same raw-member format.
-On reopen, burn every unused generation through the durable high-water mark.
-Check refill failure, span rollover, and native-to-ublk handback on live
-carriers, then compare the same sustained workload against OpenZFS.
+**M3 ordinary native block receipt reservation reuse.**
+The native writer now consumes pre-reserved receipt generations while
+it holds the member exclusively. It verifies a new durable high-water
+mark before first use and skips all previously reserved generations on
+reopen. Both publication barriers and checked readback remain. The
+member format is unchanged.
+
+The 12,288-write trace recorded 24,609 lower flushes, down from 36,885.
+The offline candidate at `c11102ef2` passed all ten native checks. An
+injected lower write error during the first refill fenced native read,
+write and flush with zero acknowledgements. After QEMU SIGKILL the
+member was byte-identical to the seed and cold ublk read all 2,048
+predecessor blocks exactly. This does not qualify physical power loss.
+
+| Arm | Elapsed per trial (s) | p95 per trial (ms) | Median MiB/s | Median p95 (ms) |
+| --- | --- | --- | ---: | ---: |
+| Native | 10.611, 10.700, 10.573 | 0.811, 0.860, 0.798 | 4.523 | 0.811 |
+| OpenZFS | 4.305, 4.220, 4.376 | 0.410, 0.405, 0.398 | 11.151 | 0.405 |
+
+Relative to the previous native run, throughput rose 29% and p95 fell
+23%. Native throughput and p95 spread were 1.19% and 7.71%; OpenZFS
+spread was 3.63% and 2.87%. All six runs read every block exactly on the
+same cold-boot checks; the performance gate remains unmet.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Custody model (seven closed properties) | `577059618a1f89dfe8aac0e2fc959d56be830856afeba19e48c54f3955048c7a` |
+| Offline install and ten native checks | `8bf6097fcc634a2cac722a54314d5e0ae3dd8f1238f3a746c87dce5180612be7` |
+| First refill write failure | `2473341f95e19f34c4823f58f820707d72638838ed786e62673898f96f613890` |
+| Instrumented lower I/O | `40162f77559b19a342e02c2fe4844eca5e001121fd9c0a8a28ebab90847859e8` |
+| Repeated OpenZFS comparison | `56d6ac1def06abda672823b354e628482c5f08297a1cfcbdf8242844e7ea0626` |
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

@@ -121,7 +121,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -443,6 +443,27 @@ def ordinary_write_prefix_arms(opts, dst, committed):
         boot(opts, dst, arm, f'ordinary-write-prefix-{suffix}')
 
 
+def ordinary_reservation_error(opts, dst, disk):
+    boot(opts, dst, disk, 'ordinary-native-write-error-seed')
+    before = disk.read_bytes()
+    if struct.unpack_from('<Q', before, 274432 + 8)[0] != 1:
+        raise SystemExit('reservation fault requires a genesis span')
+    at = 294912  # Genesis append starts after the receipt witness area.
+    while at + 96 < len(before) and before[at:at + 8] == b'VLOSREC1':
+        size, = struct.unpack_from('<Q', before, at + 24)
+        at += 96 + size + 16 + 112
+    if before[at:at + 96] != bytes(96) or at // 4096 != (at + 383) // 4096:
+        raise SystemExit('expected the first reservation refill to dirty one lower page')
+    sector = (at // 4096) * 8
+    rules = dst / 'ordinary-reservation-write-error.conf'
+    rules.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                     f'sector = "{sector}"\n')
+    boot(opts, dst, disk, 'ordinary-native-reservation-error-cut', blkdebug=rules, failed_sector=sector)
+    if disk.read_bytes() != before:
+        raise SystemExit('failed reservation refill changed the exported member')
+    boot(opts, dst, disk, 'ordinary-native-write-error-reopen')
+
+
 def ordinary_witness_error(opts, dst, disk):
     boot(opts, dst, disk, 'ordinary-native-write-error-seed')
     before = disk.read_bytes()
@@ -515,6 +536,8 @@ def exercise(opts, dst, profile):
                text=True, input='label: gpt\nunit: sectors\n\nstart=2048, size=262144\n')
     if profile == 'ordinary-native-write-error':
         return ordinary_witness_error(opts, dst, disk)
+    if profile == 'ordinary-native-reservation-error':
+        return ordinary_reservation_error(opts, dst, disk)
     if profile in ('ordinary-native-rollover-fault', 'ordinary-native-retained-fault'):
         return ordinary_rollover_fault(opts, dst, disk, profile == 'ordinary-native-retained-fault')
     if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
@@ -546,9 +569,10 @@ def exercise(opts, dst, profile):
         print(f'M3B-host: ordinary-rollover generation={generation}, exact matching selectors')
         if profile in ('ordinary-native-reuse-cut', 'ordinary-native-retained-cut'):
             # This level-zero four-object overwrite publishes a block and
-            # eleven distinct v3 frames (96-byte header, 16-byte footer and
-            # 112-byte trailer each). Even omitting the metadata payloads,
-            # the observed unique births cannot fit without address reuse.
+            # ten distinct v3 frames (96-byte header, 16-byte footer and
+            # 112-byte trailer each), not counting reservation refills.
+            # Even without metadata payloads the unique births exceed the
+            # size of the ordinary 64 MiB reuse fixture.
             with disk.open('rb') as image:
                 image.seek(int.from_bytes(first[16:24], 'little'))
                 descriptor = image.read(80)
@@ -568,7 +592,7 @@ def exercise(opts, dst, profile):
                         raise SystemExit('reuse cut append has an invalid birth frontier')
                     last_birth = birth
                     image.seek(size + 16 + 112, os.SEEK_CUR)
-            born = writes * 11
+            born = writes * 10
             minimum = writes * 4096 + born * (96 + 16 + 112)
             if last_birth is None or last_birth <= born or (not opts.compare_ordinary_zvol and minimum <= disk.stat().st_size):
                 raise SystemExit('reuse workload did not exceed the member with unique v3 births')
@@ -660,6 +684,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             'ordinary-native-retained-cut': b'M3B:ordinary-reuse-live-exact',
             'ordinary-native-rollover-fault-cut': b'M3B:ordinary-rollover-selector-error-fenced',
             'ordinary-native-write-error-cut': b'M3B:ordinary-native-witness-error-fenced',
+            'ordinary-native-reservation-error-cut': b'M3B:ordinary-native-reservation-error-fenced',
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
             'steady-zvol-cut': b'M3B:steady-zvol-live-exact',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
@@ -672,7 +697,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             **dict.fromkeys(PENDING_HEIGHT_CUTS, b'M3B:native-height-first-flush-acked'),
         }.get(profile, b'M3B:native-write-flush-acked')
         event = b'M3B-host: SIGKILL QEMU after ext4 file and directory fsync' if profile in EXT4_CUTS else None
-        if profile in ('ordinary-native-write-error-cut', 'ordinary-native-rollover-fault-cut'):
+        if profile in ('ordinary-native-write-error-cut', 'ordinary-native-reservation-error-cut', 'ordinary-native-rollover-fault-cut'):
             event = b'M3B-host: SIGKILL QEMU after failed native write'
         if recut:
             ack = f'M3B:height-recut-{opts.height_recut} generation={seed_generation + 1}'.encode()
@@ -732,7 +757,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
+    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-reservation-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):
@@ -741,13 +766,15 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
         if profile == 'ordinary-native-retained-seed':
             markers.append('M3B:ordinary-snapshot-and-clone-created')
-    if profile == 'ordinary-native-write-error-cut':
-        markers = ['M3B:ordinary-exact blocks=2048', 'M3B:ordinary-native-witness-error-fenced',
+    if profile in ('ordinary-native-write-error-cut', 'ordinary-native-reservation-error-cut'):
+        kind = 'witness' if profile == 'ordinary-native-write-error-cut' else 'reservation'
+        markers = ['M3B:ordinary-exact blocks=2048', f'M3B:ordinary-native-{kind}-error-fenced',
                    'M3B-host: SIGKILL QEMU after failed native write']
         if any(line.startswith('M3B:exit=') or line == 'M3B:ordinary-native-write-flush-acked' for line in lines):
             raise SystemExit(f'native writer acknowledged or exited before error cut; see {console}')
-        if not any('I/O error, dev vda, sector 568' in line and '(WRITE)' in line for line in lines):
-            raise SystemExit(f'missing lower witness-sector write error; see {console}')
+        sector = 568 if failed_sector is None else failed_sector
+        if not any(f'I/O error, dev vda, sector {sector} ' in line and '(WRITE)' in line for line in lines):
+            raise SystemExit(f'missing lower injected write error at sector {sector}; see {console}')
     if profile == 'ordinary-native-write-error-reopen':
         markers = ['M3B:ordinary-ublk-reopened-predecessor', 'M3B:ordinary-exact blocks=2048', 'M3B:exit=0']
     if profile == 'native-checkpoint-error-cut':

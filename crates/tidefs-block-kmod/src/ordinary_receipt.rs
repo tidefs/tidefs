@@ -133,6 +133,9 @@ pub(super) struct WriteBase {
     pub(super) pool_root: KVVec<u8>,
     pub(super) index: Index,
     pub(super) reserved: u64,
+    // Volatile within exclusive custody. On admission, skip every value
+    // covered by the last authenticated on-media high-water mark.
+    pub(super) last_used_generation: u64,
 }
 
 struct Admitted {
@@ -204,6 +207,7 @@ pub(super) fn check(
         pool_root: w.root,
         index: admitted.index,
         reserved: admitted.reserved,
+        last_used_generation: admitted.reserved,
     });
     Ok((
         Verified {

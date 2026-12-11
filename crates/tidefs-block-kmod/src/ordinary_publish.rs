@@ -257,9 +257,24 @@ pub(super) fn advance(
     )?;
     let objects = &edit.objects;
     let n = objects.len();
-    // High-water marker, the dependencies and one placement receipt for
-    // each, followed by canonical root and the independently selected receipt.
-    let appended = 1 + 2 * n + 2;
+    let generation = base
+        .last_used_generation
+        .checked_add(1)
+        .ok_or(code::EOVERFLOW)?;
+    let last = generation
+        .checked_add(n as u64)
+        .filter(|g| *g < u64::MAX)
+        .ok_or(code::EOVERFLOW)?;
+    let refill = last > base.reserved;
+    let held_through = if refill {
+        pool_keys_wire::generation_reservation_end(last)
+    } else {
+        base.reserved
+    };
+    // A verified high-water marker is needed only when consuming more
+    // than the durable reservation. The dependency and root frames still
+    // use exactly the same two publication barriers.
+    let appended = usize::from(refill) + 2 * n + 2;
     if base
         .records
         .checked_add(appended)
@@ -272,24 +287,22 @@ pub(super) fn advance(
         .checked_add(appended as u64)
         .filter(|s| *s < u64::MAX)
         .ok_or(code::ENOSPC)?;
-    let generation = base.reserved.checked_add(1).ok_or(code::EOVERFLOW)?;
-    let held_through = pool_keys_wire::generation_reservation_end(
-        generation
-            .checked_add(n as u64)
-            .filter(|g| *g < u64::MAX)
-            .ok_or(code::EOVERFLOW)?,
-    );
     let marker_key = pool_keys_wire::generation_high_water_key();
-    let marker = pool_keys_wire::encode_generation_high_water(base.id.pool_guid, held_through);
-    let marker = Frame::put(
-        base.stop,
-        base.next,
-        base.window_epoch,
-        marker_key,
-        None,
-        &marker,
-    )?;
-    let (frame_start, first) = (marker.range.end_offset, base.next + 1);
+    let marker_body = pool_keys_wire::encode_generation_high_water(base.id.pool_guid, held_through);
+    let marker = if refill {
+        Some(Frame::put(
+            base.stop,
+            base.next,
+            base.window_epoch,
+            marker_key,
+            None,
+            &marker_body,
+        )?)
+    } else {
+        None
+    };
+    let frame_start = marker.as_ref().map_or(base.stop, |m| m.range.end_offset);
+    let first = base.next + u64::from(refill);
     let canonical_birth = end_birth - 2;
     let (pool_root, reference) =
         next_pool_root(base, objects.last().ok_or(code::EINVAL)?, canonical_birth)?;
@@ -407,7 +420,9 @@ pub(super) fn advance(
         )?;
     }
     let mut staged = KVVec::new();
-    staged.push(Index::stage(marker.header, marker.at)?, GFP_KERNEL)?;
+    if let Some(marker) = &marker {
+        staged.push(Index::stage(marker.header, marker.at)?, GFP_KERNEL)?;
+    }
     for frame in framed.iter() {
         staged.push(Index::stage(frame.header, frame.at)?, GFP_KERNEL)?;
     }
@@ -419,8 +434,10 @@ pub(super) fn advance(
         GFP_KERNEL,
     )?;
     let mut reserve = [0; 64 + wire::RECORD_OVERHEAD_BYTES as usize + wire::RECORD_HEADER_LEN];
-    let marker_len = (marker.range.end_offset - marker.at) as usize;
-    marker.copy(&mut reserve[..marker_len])?;
+    if let Some(marker) = &marker {
+        let marker_len = (marker.range.end_offset - marker.at) as usize;
+        marker.copy(&mut reserve[..marker_len])?;
+    }
     // Predecessor belongs to this custody and was already verified in
     // admission; confirm the exact witness and unchanged stop again.
     for slot in 0..raw_receipt_wire::OFFSETS.len() {
@@ -428,11 +445,13 @@ pub(super) fn advance(
     }
     zero_tail(member, base.stop)?;
     *started = true;
-    member.write_exact(base.stop, &reserve)?;
-    member.sync()?;
-    marker.verify(member, receipt_key)?;
-    zero_tail(member, frame_start)?;
-    // Burned generation now exists independently of any candidate payload.
+    if let Some(marker) = &marker {
+        member.write_exact(base.stop, &reserve)?;
+        member.sync()?;
+        marker.verify(member, receipt_key)?;
+        zero_tail(member, frame_start)?;
+    }
+    // All receipt generations are durably burned before writing payload.
     member.write_exact(frame_start, append.as_slice())?;
     write_copy(member, WITNESS, base.id, successor)?;
     member.sync()?;
@@ -460,6 +479,7 @@ pub(super) fn advance(
     base.records += appended;
     base.choice = successor;
     base.reserved = held_through;
+    base.last_used_generation = last;
     base.reference = reference;
     base.pool_root = pool_root;
     graph.volume = edit.volume;
