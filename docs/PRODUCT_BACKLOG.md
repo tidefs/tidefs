@@ -12462,6 +12462,12 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), physical M2 handoff.**
+Stage the installed canonical FUSE/ublk M2 histories as an external-boot
+fixture guarded by a scratch ext4 UUID. Rehearse that identical boot path
+with the two existing VM cut markers before handing it to a physical
+bench. No physical test or power-control action is authorized by this claim.
+
 ### M7: authenticate the offline package before importing it
 
 On `tidefs/tidefs@8471ed4c9`, an empty-store receiver verified a detached
