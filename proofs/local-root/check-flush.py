@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as work:
               'PublishCopies.ack_exact', 'PublishCopies.backup_cut', 'PublishCopies.primary_cut',
               'RetainedChain.selected_exact', 'RetainedChain.broken_before_floor', 'RetainedChain.below_floor_exact',
               'RootLink.tree_exact', 'RootLink.link_exact', 'RootLink.unchanged_tree',
-              'RootSector.compact_exact', 'RootSector.checked_body_exact', 'RootSector.mirror_bytes',
+              'RootSector.shared_topology_exact', 'RootSector.compact_exact', 'RootSector.checked_body_exact', 'RootSector.mirror_bytes',
               'PairEvidence.unwitnessed_exact', 'PairEvidence.mirror_exact', 'PairEvidence.rotation_exact',
               'PairEvidence.accepted_pair_refines', 'PairEvidence.first_pair_cut', 'PairEvidence.second_pair_cut',
               'SharedFrame.no_lost_authentication', 'SharedFrame.conflicting_binding_refused',

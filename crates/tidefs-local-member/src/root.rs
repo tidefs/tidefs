@@ -294,9 +294,13 @@ fn encode(id: MemberIdentity, generation: NonZeroU64, parent: [u8; 32], roots: R
     sector
 }
 
-fn decode(s: &Sector, id: MemberIdentity, layout: Layout, parity: u64) -> Result<Slot, Error> {
+fn root_slot(
+    decoded: Result<Decoded, root_wire::InvalidDescriptor>,
+    id: MemberIdentity,
+    layout: Layout,
+) -> Result<Slot, Error> {
     let (descriptor, digest) =
-        match root_wire::decode(s, id, parity, descriptor_hash).map_err(|_| Error::InvalidRoot)? {
+        match decoded.map_err(|_| Error::InvalidRoot)? {
             Decoded::Blank => return Ok(Slot::Blank),
             Decoded::BadChecksum => return Ok(Slot::Damaged),
             Decoded::Present { descriptor, digest } => (descriptor, digest),
@@ -483,7 +487,11 @@ impl MemberReader {
         let mut exact = [false; 2];
         for (i, &offset) in offsets.iter().enumerate() {
             self.file.read_exact_at(&mut copies[i], offset)?;
-            let slot = decode(&copies[i], self.identity, self.layout, parity)?;
+            let slot = root_slot(
+                root_wire::decode(&copies[i], self.identity, parity, descriptor_hash),
+                self.identity,
+                self.layout,
+            )?;
             if observation(slot) != expected[i] {
                 return Err(Error::AmbiguousRoots);
             }
@@ -538,6 +546,7 @@ impl MemberReader {
         if self.layout.format == super::MemberFormat::Replayable {
             return redo::scan(self, minimum);
         }
+        let decoder = root_wire::RootDecoder::new(self.identity, descriptor_hash);
         // The two parity slots on each side are adjacent. Take the fast
         // path only if both complete reads succeed. A short read or I/O
         // error must still go through the original exact, pair-ordered path.
@@ -560,7 +569,9 @@ impl MemberReader {
         for (index, pair) in pairs.iter_mut().enumerate() {
             let parity = index as u64;
             let rel = slot_offset(parity);
-            let decode_sector = |bytes: &Sector| decode(bytes, self.identity, self.layout, parity);
+            let decode_sector = |bytes: &Sector| {
+                root_slot(decoder.decode(bytes, parity), self.identity, self.layout)
+            };
             let load = |offset| {
                 let mut s = [0; FRAME_BYTES];
                 self.file.read_exact_at(&mut s, offset)?;

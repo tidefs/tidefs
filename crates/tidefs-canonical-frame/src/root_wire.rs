@@ -103,7 +103,7 @@ fn configuration(id: MemberIdentity, hash: &impl Fn(&[u8]) -> [u8; 32]) -> [u8; 
 fn encode_fields(
     id: MemberIdentity,
     d: Descriptor,
-    hash: &impl Fn(&[u8]) -> [u8; 32],
+    topology: [u8; 32],
 ) -> [u8; FIELDS] {
     let mut s = [0; FIELDS];
     s[..8].copy_from_slice(b"TIDEROOT");
@@ -114,7 +114,7 @@ fn encode_fields(
     s[56..64].copy_from_slice(&d.generation.get().to_le_bytes());
     s[64..72].copy_from_slice(&(d.generation.get() - 1).to_le_bytes());
     s[72..104].copy_from_slice(&d.parent);
-    s[104..136].copy_from_slice(&configuration(id, hash));
+    s[104..136].copy_from_slice(&topology);
     for (i, p) in d.refs.iter().enumerate() {
         let o = REF_START + i * REF_BYTES;
         s[o..o + 8].copy_from_slice(&p.offset.to_le_bytes());
@@ -133,7 +133,7 @@ pub fn encode_into(
     s: &mut Sector,
     hash: impl Fn(&[u8]) -> [u8; 32],
 ) {
-    s[..FIELDS].copy_from_slice(&encode_fields(id, d, &hash));
+    s[..FIELDS].copy_from_slice(&encode_fields(id, d, configuration(id, &hash)));
     s[FIELDS..CHECKSUM].fill(0);
     let digest = hash(&s[..CHECKSUM]);
     s[CHECKSUM..].copy_from_slice(&digest);
@@ -146,6 +146,39 @@ pub fn decode(
     id: MemberIdentity,
     parity: u64,
     hash: impl Fn(&[u8]) -> [u8; 32],
+) -> Result<Decoded, InvalidDescriptor> {
+    decode_checked(s, id, parity, &hash, || configuration(id, &hash))
+}
+
+/// Decode several fresh sectors for one held member identity. Only its
+/// topology digest is shared; each sector still uses an independent checksum.
+/// The hash provider must implement deterministic BLAKE3.
+pub struct RootDecoder<H> {
+    id: MemberIdentity,
+    topology: [u8; 32],
+    hash: H,
+}
+
+impl<H: Fn(&[u8]) -> [u8; 32]> RootDecoder<H> {
+    pub fn new(id: MemberIdentity, hash: H) -> Self {
+        Self {
+            id,
+            topology: configuration(id, &hash),
+            hash,
+        }
+    }
+
+    pub fn decode(&self, s: &Sector, parity: u64) -> Result<Decoded, InvalidDescriptor> {
+        decode_checked(s, self.id, parity, &self.hash, || self.topology)
+    }
+}
+
+fn decode_checked(
+    s: &Sector,
+    id: MemberIdentity,
+    parity: u64,
+    hash: &impl Fn(&[u8]) -> [u8; 32],
+    topology: impl FnOnce() -> [u8; 32],
 ) -> Result<Decoded, InvalidDescriptor> {
     if s.iter().all(|&b| b == 0) {
         return Ok(Decoded::Blank);
@@ -176,7 +209,7 @@ pub fn decode(
         parent,
         refs: [reference(0)?, reference(1)?, reference(2)?],
     };
-    let fields = encode_fields(id, descriptor, &hash);
+    let fields = encode_fields(id, descriptor, topology());
     if !include!("root_body_matches.inc") {
         return Err(InvalidDescriptor);
     }
@@ -210,7 +243,9 @@ mod tests {
             refs: [r, r, r],
         };
         let mut s = [0; FRAME_BYTES];
+        let decoder = RootDecoder::new(id, hash);
         assert_eq!(decode(&s, id, 1, hash), Ok(Decoded::Blank));
+        assert_eq!(decoder.decode(&s, 1), Ok(Decoded::Blank));
         encode_into(id, d, &mut s, hash);
         assert_eq!(
             decode(&s, id, 1, hash),
@@ -219,7 +254,11 @@ mod tests {
                 digest: hash(&s[..CHECKSUM])
             })
         );
+        assert_eq!(decoder.decode(&s, 1), decode(&s, id, 1, hash));
         assert_eq!(decode(&s, id, 0, hash), Err(InvalidDescriptor));
+        assert_eq!(decoder.decode(&s, 0), Err(InvalidDescriptor));
+        let other_id = MemberIdentity { member: [4; 16], ..id };
+        assert_eq!(RootDecoder::new(other_id, hash).decode(&s, 1), Err(InvalidDescriptor));
         for i in [
             9,
             15,
@@ -236,9 +275,11 @@ mod tests {
             let mut other = s;
             other[i] ^= 0x80;
             assert_eq!(decode(&other, id, 1, hash), Ok(Decoded::BadChecksum));
+            assert_eq!(decoder.decode(&other, 1), Ok(Decoded::BadChecksum));
             let digest = hash(&other[..CHECKSUM]);
             other[CHECKSUM..].copy_from_slice(&digest);
             assert_eq!(decode(&other, id, 1, hash), Err(InvalidDescriptor));
+            assert_eq!(decoder.decode(&other, 1), Err(InvalidDescriptor));
         }
     }
 }

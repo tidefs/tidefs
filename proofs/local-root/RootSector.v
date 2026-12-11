@@ -50,6 +50,23 @@ Proof.
   split;[intros [-> ->];reflexivity|intros [= E P];auto].
 Qed.
 End Compact.
+
+(* The configuration input is determined by the held identity, not the
+   sector under inspection. Sharing that computation does not share the
+   sector checksum or replace the canonical body comparison. *)
+Section Configuration.
+Context {Identity Config Record Body Digest : Type}.
+Variable topology : Identity -> Config.
+Variable fields : Identity -> Config -> Record -> Body.
+Variable checksum : Body -> Digest.
+
+Theorem shared_topology_exact held cached sector record :
+  cached = topology held -> checksum_ok checksum sector ->
+  body_matches (fields held cached) sector record <->
+  sector = encode (fields held (topology held)) checksum record.
+Proof. intros -> H. now apply checked_body_exact. Qed.
+End Configuration.
+
 Local Open Scope string_scope.
 Definition code := compact_body_with (fun s=>s++"[..FIELDS]")
  (fun a b=>a++" == "++b) (fun s=>s++"[FIELDS..CHECKSUM].iter().all(|&b| b == 0)")
