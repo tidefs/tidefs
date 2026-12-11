@@ -25004,6 +25004,13 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
+**Taken — live-packs delivery, cancel S3 work for a supplanted local cut.**
+Hold a signed canonical ublk `--pack-follow` PUT or GET while the original
+descriptor syncs an overwrite. Check whether the obsolete transfer pins
+its old pack and stalls the local replacement at an unchanged ext4 quota.
+Test exact replacement and cold recovery; do not change remote authority,
+foreground range reads, or one-shot mirror completion.
+
 **Local ublk packs are readable during a stalled S3 mirror.** Canonical
 `--pack-follow` installs the complete verified local map before attempting
 signed upload or readback. The worker attempts one pack at a time against
