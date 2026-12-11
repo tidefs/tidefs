@@ -3851,10 +3851,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
-**Taken — aligned FUSE growth with paired old chunks and an unwritten new prefix (snajpagent):**
-prepare the final chunk from zeros and pinned writes. Check mounted
-overlap during a held manifest read, exact sparse reopen, and the same
-three-chunk limit.
+**Aligned FUSE growth with paired old chunks and an unwritten new prefix:**
+the new final chunk starts from zeros and uses the pinned writes. On Linux,
+root fsync finished during the held manifest read. The `3004517ea` baseline
+and four-chunk control waited. Reopen verified exact contents, including
+the zero prefix and the sparse gap. The three-chunk limit is unchanged.
 
 **Aligned FUSE growth into a fully supplied short new chunk:** the paired
 lease reads the two partial old chunks, and preparation charges only the
