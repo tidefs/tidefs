@@ -1939,6 +1939,14 @@ impl ReceiptPublicationDurability {
     }
 }
 
+/// Result of comparing the selected root and publishing its replacement.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CanonicalRootReplacement {
+    StalePredecessor,
+    Selected { pool_barrier_complete: bool },
+}
+
 /// An exact mixed-roster publication checked at cold open. The Runtime
 /// validates the selected composition before the Pool converges lagging choices.
 pub struct PendingCanonicalRootSelection {
@@ -10203,7 +10211,11 @@ impl Pool {
         let first_birth = self.put_canonical_root_after_dependencies(
             entries, len, protected_data, None, root_write_started, encode,
         )?;
-        // A successful ordinary publish strictly verifies the selected
+        self.canonical_root_barrier_complete(first_birth)
+    }
+
+    fn canonical_root_barrier_complete(&self, first_birth: Option<u64>) -> Result<bool> {
+        // A successful publish strictly verifies the selected
         // receipt. An older choice cannot cover this operation's barrier.
         if first_birth.is_some_and(|birth| {
             self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), &[0])
@@ -10285,9 +10297,10 @@ impl Pool {
     }
 
     /// Publish a replacement on a healthy raw singleton only if the exact
-    /// captured canonical receipt is still selected. `Ok(false)` is a stale
-    /// attempt: no encoder, append, or barrier ran. Errors keep the ordinary
-    /// publisher's `root_write_started` contract.
+    /// captured canonical receipt is still selected. A stale result runs no
+    /// encoder, append, or barrier. On selection, the caller must finish
+    /// the Pool barrier unless the fresh selector already covered it.
+    /// Errors keep the ordinary publisher's `root_write_started` contract.
     ///
     /// The caller verifies the source and staged dependencies under the Pool
     /// owner, and supplies the bytes reserved for other Data writers. This
@@ -10299,14 +10312,16 @@ impl Pool {
         protected_data: u64,
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
-    ) -> Result<bool> {
+    ) -> Result<CanonicalRootReplacement> {
         let Some(predecessor) = self.verify_serial_replacement_root(expected)? else {
-            return Ok(false);
+            return Ok(CanonicalRootReplacement::StalePredecessor);
         };
-        self.put_canonical_root_after_dependencies(
+        let first_birth = self.put_canonical_root_after_dependencies(
             &[], len, Some(protected_data), Some(predecessor), root_write_started, encode,
         )?;
-        Ok(true)
+        Ok(CanonicalRootReplacement::Selected {
+            pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,
+        })
     }
 
     fn verify_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<Option<PlacementReceipt>> {
