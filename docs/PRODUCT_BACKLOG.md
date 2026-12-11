@@ -26605,3 +26605,13 @@ was merged.
 | #2783 | Remove retired Forgejo command aliases from xtask | `8fff79425cc3a0ef516548526f2047058840c486` |
 | #2784 | Remove the detached DataCleaner reclaim prototype | `1c681dc5460a2089553941148454091f66ac108d` |
 | #2785 | Remove detached Rust modules and stale reclaim source checks | `f84e32a05bd66c19adfd39133427514166d6203a` |
+
+### M2: fail closed on damaged recovered ublk data
+
+**Taken — release integration agent:** Extend the canonical M2 two-cut fixture
+and its physical bench procedure to check a damaged copy of the recovered
+volume, as it already does for the filesystem. Require `EIO` on a real direct
+read after a successful read on the same ublk descriptor, then require fresh
+admission to refuse the same damaged member. Scope is the M2 fixture and
+installed-package VM rehearsal, not ordinary Pool, auxiliary pack, or mirror
+repair. The physical cut still needs the approved bench.
