@@ -12301,6 +12301,13 @@ VM cut; a boot without either built-in ublk or the module correctly fails
 before exercising the volume. A positive run on the pinned kernel remains
 outstanding.
 
+**Taken — release integration (b851), native VFS lower-member reservation comparison.**
+Compare unwritten ext4 space reserved with `fallocate` against sparse and
+initialized-prefix controls, and OpenZFS, through the final durability
+drain. Preserve member bytes and all three TideFS ordering barriers.
+This covers only bounded canonical file members, not POSIX reservations,
+native block or ordinary Pool shaping.
+
 ### M3/M7: use the exact zero-chunk shortcut in native VFS edits
 
 The existing native VFS file edit now substitutes a chaining value only
