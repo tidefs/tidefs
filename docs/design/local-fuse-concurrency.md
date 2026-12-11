@@ -298,6 +298,14 @@ checks this distinction for an abstract send. It assumes the transport can
 tell a zero-byte attempt from a partial send; it does not prove that the
 kernel, provider or owner honor the fence.
 
+Apply the same distinction to each member of a read group. If a later
+submission definitely sent nothing, stop submitting the group and do not
+return its bytes. Drain the members already posted, then discard the
+group before reusing its slot. If a transfer is uncertain, it still
+owns custody. A request generation can reject a stale notification;
+it cannot stop a late write into a reused result buffer. Keep checking
+completions without acquiring more ingress credit.
+
 [HostExecutorCompletion.v](../../proofs/local-root/HostExecutorCompletion.v)
 checks the per-slot state machine. It treats terminal provider release and
 the ordered observation of owner stop as inputs. It does not prove a provider

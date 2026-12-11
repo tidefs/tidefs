@@ -121,6 +121,45 @@ Theorem one_pending_member_retains_group before after :
 Proof. unfold all_readback_terminal. rewrite forallb_app. simpl. now rewrite andb_false_r. Qed.
 Print Assumptions one_pending_member_retains_group.
 
+(* A definitely unposted member owns no I/O. An uncertain transfer and a
+   known post both retain custody until exact terminal evidence arrives. *)
+Inductive read_post := NotSent | Posted | Unknown | Done (valid : bool).
+
+Definition read_drained post :=
+  match post with NotSent | Done _ => true | Posted | Unknown => false end.
+
+Definition read_valid post :=
+  match post with Done true => true | _ => false end.
+
+Definition read_group_reusable (posts : list read_post) (discarded : bool) :=
+  forallb read_drained posts && discarded.
+
+Definition strict_read_group_may_reply (posts : list read_post) (live : bool) :=
+  live && (length posts =? 3) && forallb read_valid posts.
+
+Theorem partial_read_post_retains_group before middle after post discarded :
+  read_drained post = false ->
+  read_group_reusable (before ++ post :: middle ++ NotSent :: after) discarded = false.
+Proof.
+  intros Pending. unfold read_group_reusable. rewrite forallb_app. cbn.
+  now rewrite Pending, andb_false_r.
+Qed.
+
+Theorem partial_read_post_never_replies before after live :
+  strict_read_group_may_reply (before ++ NotSent :: after) live = false.
+Proof.
+  unfold strict_read_group_may_reply. rewrite forallb_app. cbn.
+  now rewrite !andb_false_r.
+Qed.
+
+Theorem drained_partial_group_reuses_only_after_discard valid discarded :
+  read_group_reusable [Done valid; NotSent; NotSent] discarded = discarded.
+Proof. reflexivity. Qed.
+
+Print Assumptions partial_read_post_retains_group.
+Print Assumptions partial_read_post_never_replies.
+Print Assumptions drained_partial_group_reuses_only_after_discard.
+
 (* The caller can carry data and dependent-parent obligations across the
    wait, but only the live authority can consume them. This is not root
    selection, even if the whole group validates. *)

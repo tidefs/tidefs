@@ -83,5 +83,39 @@ qualify a performance gain.
 | Run log | `8501fbf96e8e99194f49ed8e95402e47bd75608d239857a2e9123b0d53442dbf` |
 | Provider and owner logs | `806dc8b207541b75612ca4bdb1d9fa3f498d3d505ebdcaf657cd93b89385efab` |
 
+## Drain a partly posted read group
+
+In two Linux comparisons, an old provider read overwrote newer bytes
+when the client reused its result buffer too early. When the client
+waited for the old read's terminal status and discarded the failed
+group before reuse, the next request returned exact bytes.
+
+The scratch client reserved one slot with three result buffers and
+posted the first 64 KiB read through the same provider as the import
+custody trial above. The provider held that request before its member
+`pread64`. The second submission failed at `connect` with `ENOENT`, so
+it had sent no descriptor or request; the client did not try the third.
+The guarded client kept the slot charged while an independent Pool
+returned exact bytes through the other worker. Even after terminal
+status, admission remained closed until the client discarded the failed
+group. The next use rejected the old generation and verified all three
+reused result buffers byte for byte.
+
+The control deliberately bypassed the slot guard. The other worker
+filled the same result buffer with new bytes before release; the held
+read then replaced them with old bytes. The buffer was an anonymous
+file in disposable QA, not member storage or a FUSE reply.
+
+Rocq checked the partial-post rules in
+`MemberBatchPlacement.v`. The Linux trial checks the provider's actual
+buffer writes and a scratch client's admission rule. It does not
+qualify a production slot allocator, a partially sent descriptor
+frame, or mounted EC dispatch.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Paired run log, Linux `7.0.0-44-generic` | `d9cd56dd7003e1a6197335130aede0e124bf03e49248b7741a299b127c26cf4a` |
+| Scratch client | `3be869d1d042b93faa66e0ff648dd4534e2533ba4c6a23be245b0517b3d13e0c` |
+
 The [mounted follow-up](CURRENT-FUSE-BODY-INGRESS.md) checks one pending
 body and proves that a fresh same-mount request gets through.
