@@ -205,22 +205,40 @@ static int source_connect_refused(const char *disk) {
     puts("CUT-CONNECT-EXACT");
     return 0;
 }
-static int source_returned(const char *disk) {
+static int source_returned(const char *disk, const char *zero) {
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
     if (fd < 0) fail("open direct Linux reader", FIRST);
     const unsigned char hole[BLOCK] = {0};
     pattern(FIRST);
     direct_block(fd, FIRST, 0, expected);
     direct_block(fd, CAPACITY - 1, 0, hole);
+    char command[24];
+    if (zero) {
+        puts("CUT-ZERO-ARM");
+        if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
+            strcmp(command, "READ-ZERO\n")) return 2;
+        uint64_t ns[8];
+        for (unsigned i = 0; i < 8; ++i) {
+            uint64_t start = monotonic_ns();
+            direct_block(fd, CAPACITY - 2 - i, 0, hole);
+            ns[i] = monotonic_ns() - start;
+        }
+        fputs("CUT-ZERO-NS", stdout);
+        for (unsigned i = 0; i < 8; ++i) printf(" %llu", (unsigned long long)ns[i]);
+        puts("");
+    }
     puts("CUT-SOURCE-RETURN-ARM");
     if (fflush(stdout)) fail("publish source return marker", FIRST);
-    char command[24];
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-RETURN\n"))
         return 2;
     refuse_direct_read(fd, FIRST + 1);
     refuse_direct_read(fd, FIRST + 1);
     direct_block(fd, FIRST, 0, expected);
     direct_block(fd, CAPACITY - 1, 0, hole);
+    if (zero) {
+        if (!strcmp(zero, "local")) direct_block(fd, CAPACITY - 32, 0, hole);
+        else refuse_direct_read(fd, CAPACITY - 32);
+    }
     if (close(fd)) fail("close direct Linux reader", FIRST);
     puts("CUT-SOURCE-RETURN-EXACT");
     return 0;
@@ -269,6 +287,7 @@ static int minority_reader(const char *disk, unsigned long count) {
     refuse_direct_read(fd, cold);
     refuse_direct_read(fd, FIRST);
     refuse_direct_read(fd, cold);
+    refuse_direct_read(fd, CAPACITY - 1);
     puts("CUT-MINORITY-DIRECT-REFUSED");
     if (fflush(stdout)) fail("publish minority refusal", cold);
     if (!fgets(command, sizeof(command), stdin) || strcmp(command, "READ-AFTER-MAJORITY\n"))
@@ -373,8 +392,8 @@ int main(int argc, char **argv) {
         if (close(fd)) fail("close direct Linux writer", FIRST);
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "source-returned"))
-        return source_returned(argv[2]);
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "source-returned"))
+        return source_returned(argv[2], argc == 4 ? argv[3] : NULL);
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
         char *end;
         unsigned long blocks = strtoul(argv[3], &end, 10);
