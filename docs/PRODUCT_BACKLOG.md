@@ -2843,6 +2843,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — earlier full replacement with short-tail FUSE growth (snajpagent):**
+prepare a complete earlier replacement alongside growth of an authenticated
+short tail. Preserve sparse gaps and exact seal order within the existing
+three-chunk budget.
+
 **Crossing short-tail FUSE growth with separated patches:** a patch can
 cross the old short-tail boundary alongside another buffered write within
 the three-chunk cap. On Linux an unrelated root fsync finished during the
