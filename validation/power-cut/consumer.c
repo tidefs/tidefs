@@ -278,16 +278,21 @@ static void verify_idle_checkpoint_retry(int raw, int omission)
         CHECK(!memcmp(descriptor, "TFRAWDES", 8));
         memcpy(&length, descriptor + 72, sizeof length);
         length = le64toh(length);
-        CHECK(length >= 16 && length < (16 << 20));
+        enum { INVENTORY_HEADER = 17, KEY_BYTES = 32, BIRTH_BYTES = 8, CHECKSUM_BYTES = 8 };
+        CHECK(length >= INVENTORY_HEADER && length < (16 << 20));
         unsigned char *inventory = malloc(length);
         CHECK(inventory && pread(raw, inventory, length, tip + FRAME) == (ssize_t)length);
         uint64_t witnesses;
         memcpy(&witnesses, inventory + 8, sizeof witnesses);
-        witnesses = le64toh(witnesses);
-        CHECK(witnesses == 0 && (length - 16) % 65 == 0); // singleton has no mirror omissions
-        for (uint64_t at = 16; at < length; at += 65) {
+        CHECK(le64toh(witnesses) == 0); // singleton has no mirror omissions
+        unsigned int address_bytes = inventory[16];
+        CHECK(address_bytes >= 1 && address_bytes <= 8);
+        unsigned int birth_offset = KEY_BYTES + 2 * address_bytes;
+        unsigned int row_bytes = birth_offset + BIRTH_BYTES + CHECKSUM_BYTES + 1;
+        CHECK((length - INVENTORY_HEADER) % row_bytes == 0);
+        for (uint64_t at = INVENTORY_HEADER; at < length; at += row_bytes) {
             uint64_t sequence;
-            memcpy(&sequence, inventory + at + 48, sizeof sequence);
+            memcpy(&sequence, inventory + at + birth_offset, sizeof sequence);
             CHECK(le64toh(sequence) != omitted);
         }
         free(inventory);
