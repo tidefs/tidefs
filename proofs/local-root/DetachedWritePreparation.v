@@ -1236,3 +1236,20 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
   unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
 Qed.
+
+(* A fully replaced earlier row does not supply bytes for the growing
+   short tail. Retain the tail's exact old bytes and zero-extend it even
+   when the dirty extents skip it. *)
+Theorem earlier_full_row_leaves_short_tail_base
+    i eof tail_start full len captured old replacement :
+  full + len <= tail_start -> tail_start <= i ->
+  (i < eof -> captured i = old i) ->
+  partial_chunk_byte (mixed_growth_base eof captured) replacement full len i =
+  mixed_growth_base eof old i.
+Proof.
+  intros Full Tail Exact.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  unfold mixed_growth_base.
+  destruct (i <? eof) eqn:Before; [| reflexivity].
+  now apply Exact, Nat.ltb_lt.
+Qed.
