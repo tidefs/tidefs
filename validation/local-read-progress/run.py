@@ -32,7 +32,11 @@ APPEND_ADMISSION = {
     "append-unaligned": MANIFEST_PATCH,
     "append-unaligned-small": MANIFEST_PATCH[:2048],
     "append-enospc": MANIFEST_PATCH,
+    "append-buffered": MANIFEST_PATCH,
+    "append-buffered-small": MANIFEST_PATCH[:2048],
 }
+BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
+FIRST_APPEND = PREFIX[:4096]
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -91,6 +95,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
     else:
         with open(path, "ab" if kind == "append" or kind in APPEND_ADMISSION else "r+b", buffering=0) as f:
             print("open", flush=True)
+            if kind in BUFFERED_APPEND:
+                assert sys.stdin.buffer.read(1) == b"g"
+                assert f.write(FIRST_APPEND) == len(FIRST_APPEND)
+                print("staged", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             if kind == "append":
                 f.seek(0)
@@ -368,6 +376,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
+        if overwrite_admission in BUFFERED_APPEND:
+            reader.stdin.write(b"g")
+            reader.stdin.flush()
+            assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
         first, second = (reader, writer) if read_first else (writer, reader)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -629,6 +641,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if verify_reader:
                 expected_read = readable[:offset] + UPDATE if replace_child else readable
                 if overwrite_admission in APPEND_ADMISSION and not pressure:
+                    if overwrite_admission in BUFFERED_APPEND:
+                        expected_read += FIRST_APPEND
                     expected_read += APPEND_ADMISSION[overwrite_admission]
                 elif overwrite_admission in OVERWRITE_ADMISSION:
                     patch = OVERWRITE_ADMISSION[overwrite_admission]
@@ -731,6 +745,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.overwrite_admission in BUFFERED_APPEND and args.primary_reader:
+            parser.error("buffered append admission requires an attached file")
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission and (
