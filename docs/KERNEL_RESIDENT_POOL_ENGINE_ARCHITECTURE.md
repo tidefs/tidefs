@@ -208,9 +208,15 @@ With `ordinary_target=<pool>/<volume>`, the driver verifies the Pool
 name separately, checks the committed catalog and typed root table, and
 resolves the exact active volume path by stable dataset identity. It checks
 the current placement receipt and exact immutable VolumeRoot on the same
-held member, including geometry and semantic generation. It still stops
-before registration: named volume map and data verification, Pool import
-ownership, and custody through queue teardown remain open.
+held member, including geometry and semantic generation. Before disk
+registration, it traverses the authenticated radix map and sparse leaves,
+verifies each referenced allocation and checks for a live deletion journal.
+It serves registered reads on an ordered worker, rechecking each whole
+payload before returning the requested block. A mapped block that fails
+verification returns an I/O error, not zeros. The driver excludes local
+write opens until unregister and queue drain. This is a bounded,
+read-only export, not mounted Pool ownership, native write publication,
+or checkpoint recovery.
 
 ## POSIX VFS Front-End
 

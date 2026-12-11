@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only verification of the selected receipt in a clean genesis span.
-//! No repair, selector rewrite, append-history fallback or device registration.
+//! No repair, selector rewrite or append-history fallback.
 
 use super::{
-    blake3, dirty, ordinary_catalog, ordinary_root, pool_keys_wire,
+    blake3, dirty, ordinary_catalog, ordinary_root,
+    ordinary_volume::{Index, Verified},
+    pool_keys_wire,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
     raw_span_wire::{self, Selector},
     record_wire::{
@@ -21,26 +23,37 @@ pub(super) fn corrupt(at: u64, reason: &str) -> Error {
     dirty()
 }
 
-// Keep hash state and kernel's nested compression frames off the scanner's
-// own frame. Store uses the same prefix/suffix routine and forks its prefix.
+// Keep one BLAKE3 state at a time on the kernel stack. Unlike userspace Store,
+// ordinary admission cannot afford a nested prefix clone in its deepest scan
+// frame. These sequential passes produce the same wire digest.
 #[inline(never)]
-fn production_digests(
-    record: Header,
-    header: &[u8; RECORD_HEADER_LEN],
-    payload: &[u8],
-    footer: &[u8; RECORD_FOOTER_LEN],
-) -> ([u8; 32], [u8; 32]) {
-    fn payload_digest(prefix: &blake3::Hasher, bytes: &[u8]) -> [u8; 32] {
-        let mut hash = prefix.clone();
-        hash.update(bytes);
-        *hash.finalize().as_bytes()
-    }
+fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
     let context = match record.kind {
         RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
         RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
     };
     let mut hasher = blake3::Hasher::new_derive_key(context);
-    record_wire::integrity_digests(&mut hasher, payload_digest, record, header, payload, footer)
+    record_wire::integrity_prefix(&mut hasher, record);
+    hasher.update(payload);
+    *hasher.finalize().as_bytes()
+}
+
+#[inline(never)]
+fn production_record_digest(
+    record: Header,
+    payload_digest: [u8; 32],
+    header: &[u8; RECORD_HEADER_LEN],
+    payload: &[u8],
+    footer: &[u8; RECORD_FOOTER_LEN],
+) -> [u8; 32] {
+    let context = match record.kind {
+        RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
+        RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
+    };
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    record_wire::integrity_prefix(&mut hasher, record);
+    record_wire::integrity_record_suffix(&mut hasher, &payload_digest, header, payload, footer);
+    *hasher.finalize().as_bytes()
 }
 
 // The caller reads these bytes from the checked offsets on the held member.
@@ -68,12 +81,17 @@ fn verify_record(
     )
     .map_err(|reason| corrupt(at, reason))?;
     if bytes[80..] != [0; INTEGRITY_TRAILER_V2_LEN - 80] {
+        pr_info!(
+            "ordinary member: unsupported record trailer flags at {}\n",
+            at
+        );
         return Err(unsupported());
     }
-    let (body, full) = production_digests(record, header, payload, footer);
+    let body = production_payload_digest(record, payload);
     if body != trailer.payload_digest {
         return Err(corrupt(at + 16, "payload digest mismatch"));
     }
+    let full = production_record_digest(record, body, header, payload, footer);
     if full != trailer.record_digest {
         return Err(corrupt(at + 48, "record digest mismatch"));
     }
@@ -94,9 +112,16 @@ fn read_receipt_choice(member: &Member, id: BlockStoreIdentity) -> Result<Receip
         .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))
 }
 
-// For now scan only the bounded initial append span, ending at an exact
-// all-zero terminator. Checkpoint/serial span recovery is not inferred by
-// scanning stale bytes beyond this window or using an unselected descriptor.
+// Keep the exhaustive raw scan and proof separate from the graph walk:
+// kernel stacks must not hold both passes' scratch at once.
+struct Admitted {
+    volume: super::volume_root_wire::Volume,
+    index: Index,
+    end: u64,
+    canonical_receipt_key: [u8; 32],
+    reserved: u64,
+}
+
 #[inline(never)]
 pub(super) fn check(
     member: &Member,
@@ -104,7 +129,30 @@ pub(super) fn check(
     id: BlockStoreIdentity,
     epoch: u64,
     name: &str,
-) -> Result<()> {
+) -> Result<Verified> {
+    let admitted = admit(member, limit, id, epoch, name)?;
+    let authority = super::ordinary_volume::Objects {
+        index: &admitted.index,
+        member,
+        end: admitted.end,
+        canonical_receipt_key: admitted.canonical_receipt_key,
+        device: id.device_guid,
+        epoch,
+        reserved: admitted.reserved,
+    };
+    let volume = admitted.volume;
+    let extents = super::ordinary_volume::inspect(&authority, &volume)?;
+    pr_info!(
+        "ordinary named volume map verified: generation={} bytes={} extents={}\n",
+        volume.generation,
+        volume.capacity,
+        extents.len()
+    );
+    Ok(Verified { volume, extents })
+}
+
+#[inline(never)]
+fn require_genesis(member: &Member, id: BlockStoreIdentity) -> Result<()> {
     let mut copies = [None; 2];
     let mut raw = [0; raw_span_wire::SELECTOR_LEN];
     for (i, copy) in copies.iter_mut().enumerate() {
@@ -121,6 +169,20 @@ pub(super) fn check(
         pr_info!("ordinary member: selected raw span needs checkpoint or serial recovery\n");
         return Err(unsupported());
     }
+    Ok(())
+}
+
+// Scan the bounded initial append span, ending at an all-zero terminator.
+// Do not infer checkpoint recovery by scanning stale bytes beyond it.
+#[inline(never)]
+fn admit(
+    member: &Member,
+    limit: u64,
+    id: BlockStoreIdentity,
+    epoch: u64,
+    name: &str,
+) -> Result<Admitted> {
+    require_genesis(member, id)?;
     let birth = read_receipt_choice(member, id)?;
     let root_key = pool_keys_wire::canonical_root_key();
     let key = pool_keys_wire::placement_receipt_key(root_key);
@@ -133,6 +195,7 @@ pub(super) fn check(
     let mut header = [0; RECORD_HEADER_LEN];
     let mut footer = [0; RECORD_FOOTER_LEN];
     let scan_limit = limit.min(at + 2 * raw_span_wire::TARGET);
+    let mut index = Index::new();
     loop {
         if at
             .checked_add(RECORD_HEADER_LEN_U64)
@@ -202,11 +265,6 @@ pub(super) fn check(
             }
             verify_record(member, record, &header, range, &footer, &[])?;
         }
-        // A pending deletion can hide an otherwise valid receipt. This
-        // minimal scanner does not replay the deletion journal.
-        if record.key.starts_with(b"TFSPDEL1") {
-            return Err(unsupported());
-        }
         if let Some(slot) = if record.key == root_key {
             Some(&mut root)
         } else if record.key == reservation_key {
@@ -216,8 +274,16 @@ pub(super) fn check(
         } {
             *slot = (record.kind == RecordKind::Put).then_some((record, range));
         }
+        index.push(record, at)?;
         at = range.end_offset;
         sequence += 1;
+    }
+    index.seal();
+    // Refuse a live deletion journal. A fully checked removal of the
+    // handoff record clears it, as in the ordinary raw Store index.
+    if index.has_pending_deletions() {
+        pr_info!("ordinary member: live Pool deletion journal needs recovery\n");
+        return Err(unsupported());
     }
     let (receipt, receipt_at) =
         found.ok_or_else(|| corrupt(at, "selected receipt birth absent from framed inventory"))?;
@@ -260,17 +326,21 @@ pub(super) fn check(
         ));
     }
     let reference = ordinary_catalog::resolve(bytes.as_slice(), name, id.device_guid, sequence)?;
-    let payload = read_named_root(
+    let authority = super::ordinary_volume::Objects {
+        index: &index,
         member,
-        at,
-        key,
-        reference.key,
-        reference.digest,
-        id.device_guid,
+        end: at,
+        canonical_receipt_key: key,
+        device: id.device_guid,
         epoch,
         reserved,
-    )?;
-    // Use the ordinary volume decoder before interpreting this raw object.
+    };
+    let named = super::volume_map_wire::Reference {
+        key: reference.key,
+        digest: reference.digest,
+    };
+    let object = authority.locate(named, true)?;
+    let payload = object.read(member, super::volume_root_wire::LEN)?;
     let volume = super::volume_root_wire::Volume::decode(payload.as_slice()).map_err(|why| {
         pr_err!("ordinary member: {}\n", why);
         dirty()
@@ -278,85 +348,17 @@ pub(super) fn check(
     if volume.generation != reference.generation {
         return Err(dirty());
     }
-    pr_info!(
-        "ordinary named volume root verified: generation={} bytes={}; map unavailable\n",
-        volume.generation,
-        volume.capacity
-    );
-    Ok(())
-}
-
-// The first pass has already checked framing, contiguity and tombstones
-// on this held append window. Resolve exactly the referenced current object
-// and its current receipt without allocating a general key index.
-#[inline(never)]
-fn read_named_root(
-    member: &Member,
-    end: u64,
-    canonical_receipt_key: [u8; 32],
-    key: [u8; 32],
-    digest: [u8; 32],
-    device: [u8; 16],
-    epoch: u64,
-    reserved: u64,
-) -> Result<KVVec<u8>> {
-    let receipt_key = pool_keys_wire::placement_receipt_key(key);
-    if receipt_key == canonical_receipt_key || key == receipt_key {
-        return Err(dirty());
-    }
-    let mut at = raw_receipt_wire::DATA_START;
-    let mut header = [0; RECORD_HEADER_LEN];
-    let mut hit = None;
-    let mut receipt = None;
-    while at < end {
-        member.read_exact(at, &mut header)?;
-        let record = record_wire::decode_header(&header, || Some(canonical_receipt_key))
-            .map_err(|_| corrupt(at, "invalid header in verified raw prefix"))?;
-        let range =
-            record_wire::checked_record_range(record.format_version, record.payload_len, at)
-                .filter(|range| range.end_offset <= end)
-                .ok_or(dirty())?;
-        if let Some(slot) = if record.key == key {
-            Some(&mut hit)
-        } else if record.key == receipt_key {
-            Some(&mut receipt)
-        } else {
-            None
-        } {
-            *slot = (record.kind == RecordKind::Put).then_some((record, range));
-        }
-        at = range.end_offset;
-    }
-    let (record, range) = receipt
-        .ok_or_else(|| corrupt(end, "missing placement receipt for referenced volume root"))?;
-    let wire = read_plain(member, record, range, MAX_RECEIPT_BYTES)?;
-    let authority = ordinary_root::decode(wire.as_slice(), key, device, epoch, reserved)
-        .filter(|authority| authority.digest == digest)
-        .ok_or_else(|| {
-            corrupt(
-                range.payload_offset,
-                "volume placement receipt does not match the typed root reference",
-            )
-        })?;
-    let (record, range) = hit.ok_or_else(|| corrupt(end, "missing referenced volume root"))?;
-    if record.payload_len != authority.len {
-        return Err(corrupt(
-            range.payload_offset,
-            "referenced volume root length mismatch",
-        ));
-    }
-    let bytes = read_plain(member, record, range, super::volume_root_wire::LEN)?;
-    if *blake3::hash(bytes.as_slice()).as_bytes() != digest {
-        return Err(corrupt(
-            range.payload_offset,
-            "referenced volume root digest mismatch",
-        ));
-    }
-    Ok(bytes)
+    Ok(Admitted {
+        volume,
+        index,
+        end: at,
+        canonical_receipt_key: key,
+        reserved,
+    })
 }
 
 #[inline(never)]
-fn read_plain(
+pub(super) fn read_plain(
     member: &Member,
     record: Header,
     range: CheckedRecordRange,
@@ -365,8 +367,19 @@ fn read_plain(
     let len = usize::try_from(record.payload_len)
         .ok()
         .filter(|len| *len <= max)
-        .ok_or_else(unsupported)?;
+        .ok_or_else(|| {
+            pr_info!(
+                "ordinary member: referenced record at {} exceeds read bound {}\n",
+                range.payload_offset,
+                max
+            );
+            unsupported()
+        })?;
     if record.compression_algorithm != 0 {
+        pr_info!(
+            "ordinary member: compressed referenced record at {} is unsupported\n",
+            range.payload_offset
+        );
         return Err(unsupported());
     }
     let mut header = [0; RECORD_HEADER_LEN];

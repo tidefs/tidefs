@@ -137,24 +137,23 @@ cold ublk replay of the final acknowledged zero write. Use
 `--expect-native-zero-refusal` only on the pre-fix module; that control
 requires `EOPNOTSUPP` and does not count as recovery.
 
-To reproduce the missing native attach path for an ordinary named Pool,
-run `--profile ordinary-native-refusal`. This profile creates the Pool on
-a disposable raw virtio disk and verifies the seeded volume across a clean
-ublk detach and reopen. With `bdev_allow_write_mounted=0`, the module
-must reject a member with a writable FD. Once that FD closes, it must
-verify the labels, Store identity, selected receipt and exact Pool root
-through the claimed member. The exact names of two volumes must resolve to
-their distinct committed capacities; a missing name, a foreign Pool, or a
-filesystem target must fail. The driver stops before registration and
-releases the claim. With `bdev_allow_write_mounted=1`, it must refuse even
-if the kernel grants a holder. Additional cold boots check a surviving
-receipt witness; loss of all selectors; damage to the selected record
-digest, Pool root, VolumeRoot or generation reservation; and a genuine
-pre-write receipt paired with the intact newer root. Only the witness arm
-verifies the named root. The mismatched pair refuses without falling back.
-Every boot checks that the member stays unchanged. The profile also
-checks that the raw adapter cannot export the member or a surviving
-individual label. This is not a native handoff pass.
+Run `--profile ordinary-native-refusal` to check a clean ordinary Pool's
+read-only handoff. The profile seeds three radix leaves through ublk, then
+checks every 4 KiB block across ublk reopen and native attach. It checks
+the retained bytes of an overwritten span, holes, and a distinct empty
+16 MiB volume. The driver must refuse a writable member FD, an unknown
+name, a foreign Pool, or a filesystem target. After attach, the kernel
+must hold the member with the caller FD closed, refuse upper writes, and
+release the lower write exclusion after unload. The profile repeats the
+ordinary attach, full read and unload 16 more times before the raw probes.
+
+A cold boot with one surviving receipt witness must read the same data.
+Other boots must refuse without modifying media: unfenced Linux write
+opens, loss of all selectors, placement digest or generation reservation
+damage, Pool root/VolumeRoot/radix map/sparse leaf/data damage, or an older
+receipt paired with the intact newer root. The raw adapter must still
+refuse to export the Pool member or either individual surviving label.
+The profile does not cover ordinary native writes or checkpoint recovery.
 
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts

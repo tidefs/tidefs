@@ -173,6 +173,43 @@ static int promotion(const char *mode, const char *path)
     return 0;
 }
 
+/* Put patterns in several ordinary 1 MiB leaves, not only in the first.
+ * A multi-block allocation is overwritten in the middle; its retained
+ * suffix must read at the original nonzero payload offset. */
+static int ordinary(const char *mode, const char *path)
+{
+    const int seed = !strcmp(mode, "ordinary-seed");
+    const int empty = !strcmp(mode, "ordinary-empty");
+    uint64_t bytes;
+    int fd = open(path, (seed ? O_RDWR | O_DSYNC : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+    if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != (empty ? 2 * CAPACITY : CAPACITY))
+        fail("ordinary open/size");
+    if (seed) {
+        unsigned char run[4 * BLOCK] __attribute__((aligned(BLOCK)));
+        for (unsigned i = 0; i < 20; i++) put(fd, i * 4, i + 1);
+        for (unsigned i = 0; i < 4; i++) memset(run + i * BLOCK, 0x41 + i, BLOCK);
+        if (pwrite(fd, run, sizeof(run), 768 * BLOCK) != sizeof(run)) fail("ordinary span");
+        put(fd, 769, 0x60);
+        put(fd, 2047, 0x73);
+        if (fdatasync(fd)) fail("ordinary fdatasync");
+    } else {
+        for (unsigned b = 0; b < bytes / BLOCK; b++) {
+            unsigned value = 0;
+            if (!empty) {
+                if (b % 4 == 0 && b / 4 < 20) value = b / 4 + 1;
+                else if (b >= 768 && b <= 771) value = b == 769 ? 0x60 : 0x41 + b - 768;
+                else if (b == 2047) value = 0x73;
+            }
+            memset(expected, value, BLOCK);
+            if (pread(fd, actual, BLOCK, (off_t)b * BLOCK) != BLOCK ||
+                memcmp(expected, actual, BLOCK)) fail("ordinary exact readback");
+        }
+        printf("M3B:ordinary-exact blocks=%llu\n", (unsigned long long)(bytes / BLOCK));
+    }
+    if (close(fd)) fail("ordinary close");
+    return 0;
+}
+
 /* 1,024 * 4,032 bytes is exactly 1,008 block sectors. */
 #define HEIGHT_BOUNDARY 1008
 #define HEIGHT_SEEDS 80
@@ -276,6 +313,9 @@ static int zero_shape(const char *mode, const char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-seed") ||
+                      !strcmp(argv[1], "ordinary-verify") ||
+                      !strcmp(argv[1], "ordinary-empty"))) return ordinary(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "height-", 7)) return height(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "zero-", 5)) return zero_shape(argv[1], argv[2]);
     if (argc == 3 && !strncmp(argv[1], "promotion-", 10)) return promotion(argv[1], argv[2]);

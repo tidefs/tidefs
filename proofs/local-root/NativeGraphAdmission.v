@@ -176,6 +176,17 @@ Proof.
   - split; [discriminate|intros (C & J & _); now rewrite C,J in E].
 Qed.
 
+(* Ordinary admission retains the member on the caller, lending it to the
+   worker for verification only. Registration sees a result only after the join. *)
+Theorem ordinary_worker_returns_only_checked {A} custody joined (checked : option A) owner :
+  joined_native_open custody joined checked = Some owner <->
+    custody = true /\ joined = true /\ checked = Some owner.
+Proof.
+  unfold joined_native_open. destruct (custody && joined) eqn:E.
+  - apply andb_true_iff in E. tauto.
+  - split; [discriminate|intros (C & J & _); now rewrite C,J in E].
+Qed.
+
 (* Root-only replayable block admission, not replay or repair. [headers]
    includes every authentic header from both mirrors of all three slots;
    a malformed authentic header or a conflicting pair fails before this

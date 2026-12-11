@@ -189,3 +189,44 @@ Proof.
 Qed.
 End CheckedPoint.
 Print Assumptions checked_point_preserves_full_leaf.
+
+(* The export uses the final completely traversed map. Only an absent
+   extent is a hole; a failed check of a named whole object fails admission. *)
+Section SparseExport.
+Variable verified : nat -> nat -> option nat.
+Definition export_read (m : image) (i : nat) : option nat :=
+  match m i with
+  | None => Some 0
+  | Some l => verified (object l) (block l)
+  end.
+
+Theorem native_absent_extent_is_zero m i :
+  m i = None -> export_read m i = Some 0.
+Proof. unfold export_read; now intros ->. Qed.
+
+Theorem native_unverified_extent_is_not_a_hole m i l :
+  m i = Some l -> verified (object l) (block l) = None ->
+  export_read m i = None.
+Proof. unfold export_read; now intros ->. Qed.
+End SparseExport.
+
+Print Assumptions native_absent_extent_is_zero.
+Print Assumptions native_unverified_extent_is_not_a_hole.
+
+(* The raw append inventory applies only a fully verified removal. An
+   older PUT is not visible after its checked tombstone, and an unverified
+   tombstone does not erase the live handoff. *)
+Definition deletion_handoff_live (latest_first : list (option bool)) :=
+  hd true (fold_right (fun v rows => match v with
+    | Some live => live :: rows | None => rows end) [] latest_first).
+
+Theorem native_checked_removal_clears_handoff prior :
+  deletion_handoff_live (Some false :: prior) = false.
+Proof. reflexivity. Qed.
+
+Theorem native_unchecked_removal_keeps_handoff prior :
+  deletion_handoff_live (None :: Some true :: prior) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions native_checked_removal_clears_handoff.
+Print Assumptions native_unchecked_removal_keeps_handoff.

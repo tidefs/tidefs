@@ -6,13 +6,10 @@
 //! fallback to another leaf generation and no carrier-specific recovery.
 
 use super::{
-    CHECKSUM_LEN, DEFAULT_VOLUME_BLOCK_SIZE, ImmutableObjectRef, ObjectKey, PoolRuntimeError,
-    Result, take_array, take_u16,
+    volume_map_wire::{self, Leaf, LEAF_MAGIC as MAGIC},
+    ImmutableObjectRef, PoolRuntimeError, Result, DEFAULT_VOLUME_BLOCK_SIZE,
 };
 
-const MAGIC: &[u8; 8] = b"TFSVSP01";
-const HEADER: usize = MAGIC.len() + 2;
-const ENTRY: usize = 2 * 4 + 32 + 32;
 pub(super) const BLOCK: usize = DEFAULT_VOLUME_BLOCK_SIZE as usize;
 pub(super) const BLOCKS: u16 = super::volume_root_wire::LEAF_BLOCKS;
 pub(super) const PAYLOAD_BLOCKS: usize = 64 * 1024 / BLOCK;
@@ -55,20 +52,6 @@ impl Span {
             offset: self.offset + (start - self.start),
             ..self
         }
-    }
-
-    fn valid(self, after: u16) -> bool {
-        self.start >= after
-            && self.count != 0
-            && self.object_blocks <= BLOCKS
-            && self
-                .start
-                .checked_add(self.count)
-                .is_some_and(|end| end <= BLOCKS)
-            && self
-                .offset
-                .checked_add(self.count)
-                .is_some_and(|end| end <= self.object_blocks)
     }
 }
 
@@ -128,7 +111,7 @@ pub(super) fn replace(entries: &mut Vec<Span>, start: u16, end: u16, replacement
 }
 
 pub(super) fn encoded_len(entries: u64) -> u64 {
-    (HEADER + CHECKSUM_LEN) as u64 + ENTRY as u64 * entries
+    volume_map_wire::leaf_len(entries)
 }
 
 pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
@@ -150,69 +133,38 @@ pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Span>> {
-    decode_rows(bytes, Vec::with_capacity, Vec::push)
+    let leaf = Leaf::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    Ok(leaf.spans().map(span_from_wire).collect())
 }
 
 /// Keep only the span containing this block, but reject an invalid leaf
 /// even if the invalid row follows the selected span.
 pub(super) fn select(bytes: &[u8], block: u16) -> Result<Option<Span>> {
-    decode_rows(bytes, |_| None, |selected, span| {
-        if span.start <= block && block < span.end() {
-            *selected = Some(span);
-        }
-    })
+    let leaf = Leaf::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    let selected = leaf
+        .spans()
+        .map(span_from_wire)
+        .find(|span| span.start <= block && block < span.end());
+    Ok(selected)
 }
 
-fn decode_rows<T>(
-    bytes: &[u8],
-    start: impl FnOnce(usize) -> T,
-    mut add: impl FnMut(&mut T, Span),
-) -> Result<T> {
-    if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..MAGIC.len()] != MAGIC {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "bad sparse volume leaf header",
-        ));
+fn span_from_wire(span: volume_map_wire::Span) -> Span {
+    Span {
+        start: span.start,
+        count: span.count,
+        offset: span.offset,
+        object_blocks: span.object_blocks,
+        reference: super::volume_map_child_ref(span.reference),
     }
-    let mut at = MAGIC.len();
-    let count = take_u16(bytes, &mut at)?;
-    if count == 0 || count > BLOCKS || bytes.len() as u64 != encoded_len(u64::from(count)) {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "bad sparse volume leaf length",
-        ));
-    }
-    let payload_len = bytes.len() - CHECKSUM_LEN;
-    if blake3::hash(&bytes[..payload_len]).as_bytes() != &bytes[payload_len..] {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "sparse volume leaf checksum mismatch",
-        ));
-    }
-    let mut spans = start(usize::from(count));
-    let mut after = 0;
-    for _ in 0..count {
-        let span = Span {
-            start: take_u16(bytes, &mut at)?,
-            count: take_u16(bytes, &mut at)?,
-            offset: take_u16(bytes, &mut at)?,
-            object_blocks: take_u16(bytes, &mut at)?,
-            reference: ImmutableObjectRef {
-                object_key: ObjectKey::from_bytes32(take_array(bytes, &mut at)?),
-                digest: take_array(bytes, &mut at)?,
-            },
-        };
-        if !span.valid(after) {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "sparse volume leaf has an invalid span",
-            ));
-        }
-        after = span.end();
-        add(&mut spans, span);
-    }
-    Ok(spans)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        volume_map_wire::{LEAF_ENTRY as ENTRY, LEAF_HEADER as HEADER},
+        ObjectKey,
+    };
 
     fn reference(name: u8) -> ImmutableObjectRef {
         ImmutableObjectRef {
@@ -284,7 +236,9 @@ mod tests {
         let bytes = encode(&rows);
         let decoded = decode(&bytes).unwrap();
         for block in 0..BLOCKS {
-            let expected = decoded.iter().copied()
+            let expected = decoded
+                .iter()
+                .copied()
                 .find(|span| span.start <= block && block < span.end());
             assert_eq!(select(&bytes, block).unwrap(), expected);
         }

@@ -62,15 +62,19 @@ case "$mode" in
 ordinary-receipt-*)
     before=$($bb sha256sum /dev/vda)
     exec 9</dev/vda
-    if $bb insmod /block.ko ordinary_member_fd=9 ordinary_target=ordinary/volume > /refusal 2>&1; then exit 45; fi
-    case "$mode" in
-        ordinary-receipt-witness)
-            $bb grep -F 'Operation not supported' /refusal
-            expected='ordinary named volume root verified:';;
+    if [ "$mode" = ordinary-receipt-witness ]; then
+        if ! $bb insmod /block.ko ordinary_member_fd=9 ordinary_target=ordinary/volume; then $bb dmesg | $bb tail -30; exit 45; fi
+        exec 9<&-
+        indexed-cost ordinary-verify /dev/tidefs
+        $bb rmmod tidefs_block_kmod
+        expected='ordinary named volume map verified:'
+    else
+        if $bb insmod /block.ko ordinary_member_fd=9 ordinary_target=ordinary/volume > /refusal 2>&1; then exit 45; fi
+        case "$mode" in
         ordinary-receipt-mismatched-root)
             $bb grep -F 'Structure needs cleaning' /refusal
             expected="ordinary member: Pool root $receipt_fault_offset disagrees with selected receipt";;
-        ordinary-receipt-bad-root|ordinary-receipt-bad-reservation|ordinary-receipt-bad-volume)
+        ordinary-receipt-bad-root|ordinary-receipt-bad-reservation|ordinary-receipt-bad-volume|ordinary-receipt-bad-map|ordinary-receipt-bad-leaf|ordinary-receipt-bad-data)
             $bb grep -F 'Structure needs cleaning' /refusal
             expected="ordinary member: payload checksum mismatch at $receipt_fault_offset";;
         ordinary-receipt-bad-digest)
@@ -80,7 +84,8 @@ ordinary-receipt-*)
             $bb grep -F 'Structure needs cleaning' /refusal
             expected='ordinary member: no consistent receipt choice at 282624';;
         *) exit 47;;
-    esac
+        esac
+    fi
     $bb dmesg | $bb grep -F "$expected"
     [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
     exec 9<&-
@@ -127,8 +132,8 @@ if [ "$mode" = ordinary-native-refusal ]; then
         done
         seq=$($bb cat /sys/class/block/ublkb0/diskseq)
         [ "$seq" -gt "$previous" ]; previous=$seq
-        if [ "$phase" = seed ]; then indexed-cost promotion-seed /dev/ublkb0; fi
-        indexed-cost promotion-verify-seed /dev/ublkb0
+        if [ "$phase" = seed ]; then indexed-cost ordinary-seed /dev/ublkb0; fi
+        indexed-cost ordinary-verify /dev/ublkb0
         kill -TERM "$owner"
         wait "$owner"
         [ ! -e /sys/class/block/ublkb0 ]
@@ -188,15 +193,42 @@ if [ "$mode" = ordinary-native-refusal ]; then
     named_refused ordinary/fs 'Operation not supported'
     $bb dmesg | $bb grep -F 'selected catalog entry is not an active volume'
     echo M3B:ordinary-invalid-names-refused
-    named_refused ordinary/other 'Operation not supported'
-    $bb dmesg | $bb grep -E 'ordinary named volume root verified: generation=[0-9]+ bytes=16777216; map unavailable'
-    named_refused "$target" 'Operation not supported'
-    $bb dmesg | $bb grep -E 'ordinary named volume root verified: generation=[0-9]+ bytes=8388608; map unavailable'
-    echo M3B:ordinary-clean-held-named-root-verified
-    exec 9<&-
+    attach() {
+        if ! $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$1"; then
+            $bb dmesg | $bb tail -40
+            return 1
+        fi
+        # No userspace fd or name is needed once the kernel has custody.
+        exec 9<&-
+        [ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
+        if (exec 8<>/dev/vda) 2>/writer-refusal; then exit 48; fi
+        $bb grep -F 'Device or resource busy' /writer-refusal
+        denywrite
+    }
+    attach ordinary/other
+    indexed-cost ordinary-empty /dev/tidefs
+    $bb rmmod tidefs_block_kmod
+    exec 9</dev/vda
+    attach "$target"
+    indexed-cost ordinary-verify /dev/tidefs
+    exec 7</dev/tidefs
+    if $bb rmmod tidefs_block_kmod > /refusal 2>&1; then exit 49; fi
+    [ -b /dev/tidefs ]
+    exec 7<&-
+    $bb rmmod tidefs_block_kmod
+    [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    echo M3B:ordinary-native-exact-read-only
+    for pass in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16; do
+        exec 9</dev/vda
+        attach "$target"
+        indexed-cost ordinary-verify /dev/tidefs
+        $bb rmmod tidefs_block_kmod
+        [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    done
+    echo M3B:ordinary-native-reload-cycles=16
     exec 8<>/dev/vda
     exec 8<&-
-    echo M3B:ordinary-custody-released-after-refusal
+    echo M3B:ordinary-custody-released-after-drain
     # Preserve both on-disk labels. Put a single sector from one copy on
     # an otherwise blank fixture file to isolate each probe.
     $bb ln -s /dev/vda "$probe"
@@ -219,7 +251,7 @@ if [ "$mode" = ordinary-native-refusal ]; then
     echo M3B:ordinary-raw-member-unchanged
     tidefsctl pool status ordinary --devices /dev/vda --json >/final-status
     $bb cmp /status /final-status
-    echo M3B:ordinary-native-not-registered-member-still-exported
+    echo M3B:ordinary-member-still-exported-after-detach
     exit 0
 fi
 lower=/dev/vda

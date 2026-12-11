@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Whole-device custody and checked label/Store identity for ordinary media.
-//! This admission does not yet select a committed root or register a disk.
+//! Ordinary block reads retain this exact lower claim until queue teardown.
 
 use crate::blake3;
 use core::{ffi::c_void, ptr::NonNull};
@@ -29,6 +29,8 @@ mod ordinary_catalog;
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
 mod ordinary_root;
+#[path = "ordinary_volume.rs"]
+mod ordinary_volume;
 #[path = "../../tidefs-local-object-store/src/placement_receipt_wire.rs"]
 mod placement_receipt_wire;
 #[path = "../../tidefs-local-object-store/src/pool_keys_wire.rs"]
@@ -44,9 +46,12 @@ mod raw_span_wire;
 mod record_wire;
 #[path = "../../tidefs-placement-planner/src/replay_seal_wire.rs"]
 mod replay_seal_wire;
+#[path = "../../tidefs-pool-runtime/src/volume_map_wire.rs"]
+mod volume_map_wire;
 #[allow(dead_code)]
 #[path = "../../tidefs-pool-runtime/src/volume_root_wire.rs"]
 mod volume_root_wire;
+pub(super) use ordinary_volume::Disk;
 use record_wire::RECORD_HEADER_LEN_U64;
 
 use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
@@ -148,14 +153,14 @@ pub(super) fn target() -> &'static kernel::str::CStr {
     unsafe { kernel::str::CStr::from_char_ptr(tidefs_block_ordinary_target().cast()) }
 }
 
-pub(super) fn check(fd: u32) -> Result<()> {
+#[inline(never)]
+fn open(member: &Member) -> Result<ordinary_volume::Verified> {
     let target = core::str::from_utf8(target().to_bytes()).map_err(|_| code::EINVAL)?;
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
     if pool.is_empty() || pool.len() > 63 || name.contains('@') {
         return Err(code::EINVAL);
     }
     catalog_wire::validate_path(name).map_err(|_| code::EINVAL)?;
-    let member = Member::claim(fd)?;
     let data_limit = member
         .bytes
         .checked_sub(POOL_LABEL_SIZE as u64)
@@ -193,7 +198,7 @@ pub(super) fn check(fd: u32) -> Result<()> {
     }
     drop(scratch);
     ordinary_receipt::check(
-        &member,
+        member,
         data_limit,
         id,
         label.topology_generation.max(1),

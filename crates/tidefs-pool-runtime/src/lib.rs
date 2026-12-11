@@ -46,16 +46,14 @@ use blake3;
 mod pool_root_wire;
 use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
 mod volume_root_wire;
+mod volume_map_wire;
 use volume_root_wire::{MAGIC as VOLUME_ROOT_MAGIC, PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN, VERSION as VOLUME_ROOT_VERSION};
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
 const SNAPSHOT_ROOT_VERSION: u16 = 2;
-const VOLUME_MAP_MAGIC: &[u8; 8] = b"TFSVMAP1";
-const VOLUME_MAP_VERSION: u16 = 1;
+use volume_map_wire::{MAP_MAGIC as VOLUME_MAP_MAGIC, MAP_VERSION as VOLUME_MAP_VERSION};
 const CHECKSUM_LEN: usize = 32;
 const DEFAULT_VOLUME_BLOCK_SIZE: u32 = volume_root_wire::BLOCK;
 const VOLUME_CHUNK_SIZE: usize = volume_root_wire::CHUNK;
-// u64 byte capacity addresses at most 2^44 chunks; six radix bytes suffice.
-const VOLUME_MAP_MAX_LEVEL: u8 = 5;
 const VOLUME_RECLAIM_PLAN_MAGIC: &[u8; 8] = b"TFSVRCL1";
 const VOLUME_RECLAIM_PLAN_VERSION: u16 = 1;
 const VOLUME_RECLAIM_HANDOFF_LIMIT: usize = 1024;
@@ -6140,7 +6138,7 @@ fn decode_snapshot_root(bytes: &[u8]) -> Result<SnapshotRoot> {
 
 
 fn volume_map_encoded_len(children: u64) -> u64 {
-    8 + 2 + 1 + 2 + children * (1 + 32 + 32) + CHECKSUM_LEN as u64
+    volume_map_wire::map_len(children)
 }
 
 fn encode_volume_map_node(node: &VolumeMapNode) -> Vec<u8> {
@@ -6160,11 +6158,15 @@ fn encode_volume_map_node(node: &VolumeMapNode) -> Vec<u8> {
 }
 
 fn decode_volume_map_node(bytes: &[u8]) -> Result<VolumeMapNode> {
-    let mut children = BTreeMap::new();
-    let level = visit_volume_map_children(bytes, |index, row| {
-        children.insert(index, volume_map_child_ref(row));
-    })?;
-    Ok(VolumeMapNode { level, children })
+    let node = volume_map_wire::Node::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    let children = node
+        .children()
+        .map(|(index, row)| (index, volume_map_child_ref(row)))
+        .collect();
+    Ok(VolumeMapNode {
+        level: node.level,
+        children,
+    })
 }
 
 fn select_volume_map_child(
@@ -6172,76 +6174,24 @@ fn select_volume_map_child(
     expected_level: u8,
     digit: u8,
 ) -> Result<Option<ImmutableObjectRef>> {
-    let mut child = None;
-    let level = visit_volume_map_children(bytes, |index, row| {
-        if index == digit {
-            child = Some(volume_map_child_ref(row));
-        }
-    })?;
-    if level != expected_level {
+    let node = volume_map_wire::Node::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    if node.level != expected_level {
         return Err(PoolRuntimeError::InvalidVolume(
             "volume map level differs from its parent",
         ));
     }
-    Ok(child)
+    let selected = node
+        .children()
+        .find(|(index, _)| *index == digit)
+        .map(|(_, row)| volume_map_child_ref(row));
+    Ok(selected)
 }
 
-fn volume_map_child_ref(row: &[u8]) -> ImmutableObjectRef {
+fn volume_map_child_ref(row: volume_map_wire::Reference) -> ImmutableObjectRef {
     ImmutableObjectRef {
-        object_key: ObjectKey::from_bytes32(row[1..33].try_into().unwrap()),
-        digest: row[33..].try_into().unwrap(),
+        object_key: ObjectKey::from_bytes32(row.key),
+        digest: row.digest,
     }
-}
-
-// Every caller must validate all rows before using the result. Row order is
-// not part of the read contract, but each byte-sized digit must be unique.
-fn visit_volume_map_children(bytes: &[u8], mut visit: impl FnMut(u8, &[u8])) -> Result<u8> {
-    const HEADER: usize = 8 + 2 + 1 + 2;
-    const ENTRY: usize = 1 + 32 + 32;
-    if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != VOLUME_MAP_MAGIC {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "bad volume-map node header",
-        ));
-    }
-    let payload_len = bytes.len() - CHECKSUM_LEN;
-    if blake3::hash(&bytes[..payload_len]).as_bytes() != &bytes[payload_len..] {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume-map node checksum mismatch",
-        ));
-    }
-    let mut offset = 8;
-    let version = take_u16(bytes, &mut offset)?;
-    if version != VOLUME_MAP_VERSION {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "unsupported volume-map node version",
-        ));
-    }
-    let level = take_u8(bytes, &mut offset)?;
-    if level > VOLUME_MAP_MAX_LEVEL {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume-map node level is invalid",
-        ));
-    }
-    let count = usize::from(take_u16(bytes, &mut offset)?);
-    if count == 0 || count > 256 || offset.checked_add(count * ENTRY) != Some(payload_len) {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume-map node length is invalid",
-        ));
-    }
-    let mut seen = [0_u64; 4];
-    for row in bytes[offset..payload_len].chunks_exact(ENTRY) {
-        let index = row[0];
-        let word = &mut seen[usize::from(index) / 64];
-        let bit = 1 << (index % 64);
-        if *word & bit != 0 {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "volume-map node contains a duplicate child",
-            ));
-        }
-        *word |= bit;
-        visit(index, row);
-    }
-    Ok(level)
 }
 
 fn take_u8(bytes: &[u8], offset: &mut usize) -> Result<u8> {
@@ -7934,7 +7884,7 @@ mod tests {
         assert_eq!(VolumeGeometry::new(boundary + 4096).unwrap().map_level(), 1);
         assert_eq!(
             VolumeGeometry::new(u64::MAX - 4095).unwrap().map_level(),
-            VOLUME_MAP_MAX_LEVEL
+            volume_map_wire::MAX_LEVEL
         );
 
         let mut volume = owner.open_volume("vol").unwrap();

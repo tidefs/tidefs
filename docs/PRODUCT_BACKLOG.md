@@ -31319,14 +31319,6 @@ passed, and Coq checked `RawCheckpointWindow` and `RawCheckpointActivation`.
 Evidence manifest SHA-256:
 `3670edd25f2d0c8a8f3dd8abcf8086a95b14c80add492c2956becb2297c0254e`.
 
-**Taken — session b851, M3 ordinary native block read authority:** bind the
-existing Pool root, catalog and named volume map to verified records on a
-clean, held singleton member. The native module must read the actual ublk
-patterns and holes, refuse unsupported recovery and membership before
-registration, and retain exact custody until teardown. Do not accept a
-userspace-generated map as authority or add another disk format. Mounted
-ownership and native write publication remain outside this read-only slice.
-
 **Landed — shared record framing for the existing Store.** Header, footer,
 checked ranges, exact PUT identity and production-integrity inputs use one
 allocation-free wire module. The live Store still uses its existing on-disk
@@ -31432,5 +31424,27 @@ member; ublk reopen still verified all 2,048 blocks of the seed.
 `NamedDatasetIdentity` passed Coq checking (four closed properties); all
 127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
 SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
-Next: verify the referenced radix map, sparse leaves and data placements, then
-serve actual reads and preserve member custody until the queue drains.
+
+**Landed — read-only native block export of a clean ordinary named volume.**
+The module follows the selected Pool root and shared sparse radix format on
+one held member. It verifies reachable data before registering the disk,
+returns zeros only for holes, and holds the lower claim until queue drain.
+It refuses checkpointed spans, mounted owners and native writes; it does not
+establish M3 performance or cross-host fencing.
+
+The offline install from `e414edcdc35a437fc4d01050871e26db00de83a8` passed
+12 `ordinary-native-refusal` boots and a separate `native-rw` handback on
+Linux 7.0 KVM. Ordinary ublk seeded and reopened the 8 MiB volume. Native
+block compared all 2,048 blocks, then all 4,096 blocks of a second, empty
+volume. It refused write opens and corrupted reachable objects. Twenty-two
+additional fresh boots each passed 16 exact read and reload cycles. On six
+boots, direct and buffered reads of the raw prefix matched the backing image
+at export and before and after each reload.
+
+Earlier inline-admission builds hit intermittent kernel faults or reported
+a checksum mismatch on a previously verified member. These failures did not
+recur with verification on the joined worker. The tests do not establish
+where the earlier mismatch originated.
+Coq checked eight properties in `VolumeRanges` and `NativeGraphAdmission`.
+The focused run passed 127 catalog and 105 Pool runtime tests. Guest evidence
+manifest SHA-256: `b61ab3c7b14150c0827e4a4b082d1aa5e00fcdaa4a5b1a39df138bcb6c6cd278`.

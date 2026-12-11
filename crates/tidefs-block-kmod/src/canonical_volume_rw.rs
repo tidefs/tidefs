@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn tidefs_rw_requested() -> bool;
     fn tidefs_rw_open(fd: u32) -> *mut c_void;
     fn tidefs_rw_release(file: *mut c_void);
-    fn tidefs_rw_admit(
+    fn tidefs_member_admit(
         file: *mut c_void,
         state: *mut c_void,
         run: unsafe extern "C" fn(*mut c_void),
@@ -218,7 +218,7 @@ impl Disk {
         };
         // SAFETY: the owned file is held through the synchronous job; the
         // worker alone borrows job and its scratch until C joins it.
-        unsafe { tidefs_rw_admit(file, (&mut job as *mut Admission<'_>).cast(), admit) };
+        unsafe { tidefs_member_admit(file, (&mut job as *mut Admission<'_>).cast(), admit) };
         let writer = job.result.take().ok_or(code::EIO)?.map_err(map_open)?;
         let bytes = writer.capacity();
         let replay = if writer.replayable() {

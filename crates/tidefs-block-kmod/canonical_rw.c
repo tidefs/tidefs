@@ -29,6 +29,7 @@ struct tidefs_rw_disk {
 	struct gendisk *disk;
 	struct workqueue_struct *workqueue;
 	void *state;
+	bool read_only;
 	u8 buffer[TIDEFS_SECTOR];
 };
 
@@ -43,14 +44,16 @@ struct tidefs_rw_admission {
 	void *state;
 };
 
-void tidefs_rw_admit(struct file *file, void *state, void (*run)(void *));
+void tidefs_member_admit(struct file *file, void *state, void (*run)(void *));
 bool tidefs_rw_requested(void);
 struct file *tidefs_rw_open(unsigned int fd);
 void tidefs_rw_release(struct file *file);
 int tidefs_rw_sync(struct file *file);
 int tidefs_rw_transfer(struct file *file, u64 offset, u8 *bytes, size_t count, bool write);
 struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity);
+struct tidefs_rw_disk *tidefs_ro_disk_add(void *state, u64 capacity, u32 physical);
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw);
+int tidefs_ordinary_read(const void *state, u64 offset, u8 *bytes);
 int tidefs_rw_operate(void *state, unsigned int op, u64 offset, u8 *bytes);
 
 bool tidefs_rw_requested(void)
@@ -126,7 +129,7 @@ drop_probe:
 	return file;
 }
 
-static void tidefs_rw_admit_work(struct work_struct *work)
+static void tidefs_member_admit_work(struct work_struct *work)
 {
 	struct tidefs_rw_admission *job = container_of(work, struct tidefs_rw_admission, work);
 	const struct cred *old = override_creds(job->cred);
@@ -135,12 +138,12 @@ static void tidefs_rw_admit_work(struct work_struct *work)
 	revert_creds(old);
 }
 
-/* The caller checks privilege and opens/locks the file before any work is
- * queued. The worker starts with a fresh task stack for the graph walks and
- * ext4 barriers. Keep the final reference on the calling task on failure,
- * so its normal fput task work can release the flock before a syscall retry.
+/* The caller checks privilege and claims the lower file before any work
+ * is queued. Use a fresh task stack for graph walks and lower I/O. Join
+ * before returning the caller's state and dropping this extra reference on
+ * the calling task, where a last fput can release a failed canonical claim.
  */
-void tidefs_rw_admit(struct file *file, void *state, void (*run)(void *))
+void tidefs_member_admit(struct file *file, void *state, void (*run)(void *))
 {
 	struct tidefs_rw_admission job = {
 		.cred = get_current_cred(),
@@ -149,7 +152,7 @@ void tidefs_rw_admit(struct file *file, void *state, void (*run)(void *))
 	};
 
 	get_file(file);
-	INIT_WORK_ONSTACK(&job.work, tidefs_rw_admit_work);
+	INIT_WORK_ONSTACK(&job.work, tidefs_member_admit_work);
 	schedule_work(&job.work);
 	flush_work(&job.work);
 	destroy_work_on_stack(&job.work);
@@ -220,7 +223,20 @@ static void tidefs_rw_run(struct work_struct *work)
 	/* Ordered worker: lower FS I/O never runs in the submitter's bio chain.
 	 * This is the only context that borrows the Rust state and sector buffer.
 	 */
-	if (req_op(rq) == REQ_OP_FLUSH) {
+	if (rw->read_only) {
+		sector_t sector = blk_rq_pos(rq);
+
+		err = -EROFS;
+		if (req_op(rq) != REQ_OP_READ ||
+		    (rq->cmd_flags & (REQ_PREFLUSH | REQ_FUA)))
+			goto done;
+		err = -EINVAL;
+		if (blk_rq_bytes(rq) != TIDEFS_SECTOR || sector > U64_MAX / 512)
+			goto done;
+		err = tidefs_ordinary_read(rw->state, sector * 512, rw->buffer);
+		if (!err && !tidefs_copy(rq, rw->buffer, false))
+			err = -EIO;
+	} else if (req_op(rq) == REQ_OP_FLUSH) {
 		err = tidefs_rw_operate(rw->state, 2, 0, rw->buffer);
 	} else if (blk_rq_bytes(rq) == TIDEFS_SECTOR &&
 		   (req_op(rq) == REQ_OP_READ || req_op(rq) == REQ_OP_WRITE)) {
@@ -323,18 +339,35 @@ static const struct block_device_operations tidefs_rw_fops = {
 	.compat_ioctl = tidefs_rw_ioctl,
 #endif
 };
+static int tidefs_ro_open(struct gendisk *disk, blk_mode_t mode)
+{
+	return (mode & BLK_OPEN_WRITE) ? -EROFS : 0;
+}
+
+static int tidefs_ro_set(struct block_device *bdev, bool ro)
+{
+	return ro ? 0 : -EROFS;
+}
+
+static const struct block_device_operations tidefs_ro_fops = {
+	.owner = THIS_MODULE,
+	.open = tidefs_ro_open,
+	.set_read_only = tidefs_ro_set,
+};
+
 static const struct blk_mq_ops tidefs_rw_mq_ops = {
 	.queue_rq = tidefs_rw_queue,
 	.init_request = tidefs_rw_init_req,
 };
 
-struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
+static struct tidefs_rw_disk *tidefs_disk_add(void *state, u64 capacity,
+					    u32 physical, bool read_only)
 {
 	struct queue_limits limits = {
 		.logical_block_size = TIDEFS_SECTOR,
-		.physical_block_size = TIDEFS_SECTOR,
+		.physical_block_size = physical,
 		.max_hw_sectors = TIDEFS_SECTOR / 512,
-		.features = BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA,
+		.features = read_only ? 0 : BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA,
 	};
 	struct tidefs_rw_disk *rw;
 	int err;
@@ -343,7 +376,9 @@ struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
 	if (!rw)
 		return ERR_PTR(-ENOMEM);
 	rw->state = state;
-	rw->workqueue = alloc_ordered_workqueue("tidefs-canonical", WQ_MEM_RECLAIM);
+	rw->read_only = read_only;
+	rw->workqueue = alloc_ordered_workqueue(read_only ? "tidefs-ordinary" : "tidefs-canonical",
+					       WQ_MEM_RECLAIM);
 	if (!rw->workqueue) {
 		err = -ENOMEM;
 		goto alloc_failed;
@@ -362,7 +397,9 @@ struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
 		err = PTR_ERR(rw->disk);
 		goto clean_tags;
 	}
-	rw->disk->fops = &tidefs_rw_fops;
+	rw->disk->fops = read_only ? &tidefs_ro_fops : &tidefs_rw_fops;
+	if (read_only)
+		set_bit(GD_READ_ONLY, &rw->disk->state);
 	rw->disk->flags |= GENHD_FL_NO_PART;
 	strscpy(rw->disk->disk_name, "tidefs");
 	set_capacity(rw->disk, capacity / 512);
@@ -377,6 +414,16 @@ clean_worker:
 alloc_failed:
 	kfree(rw);
 	return ERR_PTR(err);
+}
+
+struct tidefs_rw_disk *tidefs_rw_disk_add(void *state, u64 capacity)
+{
+	return tidefs_disk_add(state, capacity, TIDEFS_SECTOR, false);
+}
+
+struct tidefs_rw_disk *tidefs_ro_disk_add(void *state, u64 capacity, u32 physical)
+{
+	return tidefs_disk_add(state, capacity, physical, true);
 }
 
 void tidefs_rw_disk_del(struct tidefs_rw_disk *rw)

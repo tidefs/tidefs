@@ -297,7 +297,8 @@ def ordinary_receipt_arms(opts, dst, disk):
         raise SystemExit('earlier captured selector is not a published predecessor')
     root_key = span[pos + 104:pos + 136]
     root = reservation = old_root_len = None
-    named = None
+    named = map_root = leaf = data = None
+    maps, leaves = {}, {}
     frame = 0
     while span[frame:frame + 8] == b'VLOSREC1':
         length = struct.unpack_from('<Q', span, frame + 24)[0]
@@ -312,6 +313,14 @@ def ordinary_receipt_arms(opts, dst, disk):
             old_root_len = struct.unpack_from('<Q', span, payload + 60)[0]
         if span[payload:payload + 8] == b'TFSVOL02' and struct.unpack_from('<Q', span, payload + 18)[0] == 8388608:
             named = payload
+        # These fixture arms nick one genuine referenced object in each
+        # layer, identified by the final VolumeRoot key and unique pattern.
+        if length == 4096 and span[payload:payload + length] == b'\x73' * length:
+            data = payload
+        if span[payload:payload + 8] == b'TFSVMAP1':
+            maps[key] = payload
+        if span[payload:payload + 8] == b'TFSVSP01':
+            leaves[key] = payload
         if key[:8] == b'TFSPRGHW' and length == 64 and span[payload:payload + 8] == b'TFSPGH1\0':
             reservation = payload
         frame = payload + length + 16 + 112
@@ -319,6 +328,13 @@ def ordinary_receipt_arms(opts, dst, disk):
         raise SystemExit('missing exact root, reservation or clean Store terminator')
     if named is None:
         raise SystemExit('missing named volume root in exported fixture')
+    map_root = maps[span[named + 66:named + 98]]
+    entries = struct.unpack_from('<H', span, map_root + 11)[0]
+    leaf_refs = [span[r + 1:r + 33] for r in range(map_root + 13, map_root + 13 + entries * 65, 65)
+                 if span[r] == 7]
+    if len(leaf_refs) != 1 or data is None:
+        raise SystemExit('missing final leaf or unique last-block pattern in exported fixture')
+    leaf = leaves[leaf_refs[0]]
     named_fault = 294912 + named
     root_fault, reservation_fault = 294912 + root, 294912 + reservation
     for suffix, changes, fault_offset in (
@@ -326,6 +342,8 @@ def ordinary_receipt_arms(opts, dst, disk):
         ('bad-digest', [(digest, bad_byte)], digest),
         ('bad-root', [(root_fault, bytes([span[root] ^ 0x80]))], root_fault),
         ('bad-volume', [(named_fault, bytes([span[named] ^ 0x80]))], named_fault),
+        *((f'bad-{kind}', [(294912 + at, bytes([span[at] ^ 0x80]))], 294912 + at)
+          for kind, at in (('map', map_root), ('leaf', leaf), ('data', data))),
         ('mismatched-root', [(offset, older) for offset in offsets], 'length' if old_root_len != root_len else 'digest'),
         ('bad-reservation', [(reservation_fault, bytes([span[reservation] ^ 0x80]))], reservation_fault),
         ('no-choice', [(offset, bytes(80)) for offset in offsets], None),
@@ -452,14 +470,15 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
-                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-invalid-names-refused', 'M3B:ordinary-clean-held-named-root-verified',
-                   'M3B:ordinary-custody-released-after-refusal',
+                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-invalid-names-refused', 'M3B:ordinary-native-exact-read-only',
+                   'M3B:ordinary-native-reload-cycles=16', 'M3B:ordinary-custody-released-after-drain',
                    'M3B:blank-raw-export-control', 'M3B:ordinary-raw-refused-live',
                    'M3B:ordinary-raw-refused-primary', 'M3B:ordinary-raw-refused-backup',
                    'M3B:ordinary-raw-member-unchanged',
-                   'M3B:ordinary-native-not-registered-member-still-exported', 'M3B:exit=0']
-        if lines.count('M3B:promotion-exact rows=20 blocks=2048') != 2:
-            raise SystemExit(f'ordinary ublk did not verify both generations; see {console}')
+                   'M3B:ordinary-member-still-exported-after-detach', 'M3B:exit=0']
+        if (lines.count('M3B:ordinary-exact blocks=2048') != 19
+                or lines.count('M3B:ordinary-exact blocks=4096') != 1):
+            raise SystemExit(f'ordinary ublk and native did not verify every block; see {console}')
     if profile.startswith('ordinary-receipt-'):
         markers = [f'M3B:{profile}', 'M3B:exit=0']
     if profile == 'ordinary-custody-unfenced':
@@ -597,7 +616,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         markers.append('M3B:dm-flakey=' + ('builtin' if opts.dm_flakey == 'builtin' else 'module'))
     markers.append('M3B:ublk-driver=' + ('module' if opts.ublk is not None else 'builtin'))
     if (any(lines.count(m) != 1 for m in markers) or
-            any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall'))
+            any(any(bad in line for bad in ('WARNING:', 'Kernel panic', 'BUG:', 'BUG at', 'Oops:', 'rcu: stall'))
                 for line in lines)):
         raise SystemExit(f'native handoff did not pass; see {console}')
     if profile in ('native-flush-trace', 'native-replay-trace'):

@@ -2,6 +2,9 @@
 //! Strict projection of the existing placement receipt onto one held member.
 use super::{placement_receipt_wire::ReceiptCursor, pool_keys_wire, replay_seal_wire::Seal};
 
+// Prefix, target, replay scalars, policy, replay target, seal.
+pub(super) const SINGLETON_V3_BYTES: usize = 106 + 55 + 54 + 21 + 32 + 1;
+
 pub(super) const MAX_ROOT_BYTES: usize = 1024 * 1024;
 
 pub(super) struct RootAuthority {

@@ -63,6 +63,26 @@ The narrow read-only pack backend and its module parameters are described in
 `tests/pack_image_fixture.rs` builds its input with the userspace volume packer;
 `tests/pack_image_guest.sh` consumes that input in a disposable Linux VM.
 
+## Read an exported ordinary singleton volume
+
+Flush and detach the writer before loading the module. Use a whole,
+nonremovable block device without partitions. This path requires Linux to
+enforce write-open exclusion (`bdev_allow_write_mounted=0`). Do not change
+the backing device through another host or a privileged control plane.
+
+```sh
+exec 9<"$member_device"
+insmod /path/to/tidefs_block_kmod.ko ordinary_member_fd=9 \
+    "ordinary_target=$pool/$volume_path"
+exec 9<&-
+```
+
+A successful attach exposes `/dev/tidefs` read-only with 4 KiB logical
+sectors. To release the member, close users of `/dev/tidefs` and unload
+`tidefs_block_kmod`. The module only admits clean, exported, uncompressed
+singleton data in the bounded initial Store span. It refuses live deletion
+journals, checkpoint recovery and clustered members without attempting repair.
+
 ## Reopen a closed canonical volume read-only
 
 After the userspace writer flushes and detaches, obtain the expected root
