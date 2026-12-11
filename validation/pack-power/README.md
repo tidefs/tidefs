@@ -70,6 +70,15 @@ the body, writable and read-only attachment must refuse without falling
 back to an older root, even without a minimum generation or exact digest.
 Exercise both an intact and a removed backup header.
 
+Pass `--replayable-redo-flush` to erase one backup sector after an
+acknowledged checkpoint while leaving both headers and the arena intact.
+The serving ublk device still reads the written data. During shutdown,
+damage to the tip or predecessor backup must prevent a clean final flush
+without changing the member. A healthy member and damage only to an
+expired backup must allow clean shutdown. Kill the guest after the
+shutdown result, then use a fresh guest to verify the exact live volume
+and snapshot and complete another synced ublk write.
+
 Pass `--replayable-primary-order` to cut during the checkpoint after a full
 acknowledged intent window. The fixture writes only the intercepted primary
 header through the disposable guest disk at its FIEMAP-verified offset,

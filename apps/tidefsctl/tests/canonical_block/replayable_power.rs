@@ -388,10 +388,13 @@ fn acknowledged_block_write() {
             }
         }
         if let Some(side) = final_flush {
-            let view = MemberReader::open(member, ID).unwrap();
-            let view = view.recover_pool(0).unwrap();
+            let reader = MemberReader::open(member, ID).unwrap();
+            let view = reader.recover_pool(0).unwrap();
             assert_eq!(view.stamp(), base);
-            assert_eq!(view.missing_root_copies(), Some(u8::from(matches!(side, "tip" | "prior"))));
+            assert_eq!(
+                view.missing_root_copies(),
+                Some(u8::from(matches!(side, "tip" | "prior")))
+            );
         }
         let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
         if let Some((raw, at, exact)) = redo_repair {
@@ -659,9 +662,11 @@ fn acknowledged_block_write() {
         "write through"
     );
     let counter = flushes(&sys);
-    let io = direct(&dev);
-    drop(dev);
-    let dev = io;
+    let direct = direct(&dev);
+    if final_flush.is_some() {
+        drop(dev);
+    }
+    let dev = direct;
     if redo.is_some() {
         #[repr(align(4096))]
         struct TwoPages([u8; 8192]);
@@ -700,7 +705,9 @@ fn acknowledged_block_write() {
             raw.read_exact_at(&mut mirror, backup).unwrap();
             assert_eq!(primary, mirror);
             let (arena, digest) = tidefs_canonical_frame::redo_wire::rows(&primary)
-                .unwrap().next().expect("the checkpoint has a sealed body");
+                .unwrap()
+                .next()
+                .expect("the checkpoint has a sealed body");
             raw.read_exact_at(&mut mirror, backup + 4096).unwrap();
             assert_eq!(blake3::hash(&mirror).as_bytes(), digest);
             let mut original = [0; 4096];
@@ -718,10 +725,15 @@ fn acknowledged_block_write() {
             let report = fs::read_to_string(log).unwrap();
             let passed = report.contains("shutdown phase: backend flush complete");
             println!("\nLIVE-REDO-FLUSH {side} passed={passed} exit={exit}");
-            assert!(fs::read(member).unwrap() == damaged, "final flush changed the member");
+            assert!(
+                fs::read(member).unwrap() == damaged,
+                "final flush changed the member"
+            );
             if matches!(side, "tip" | "prior") {
-                assert!(report.contains("shutdown phase: final flush failed"), "{report}");
-                assert!(!passed);
+                assert!(
+                    !exit.success() && !passed && report.contains("shutdown phase: final flush failed"),
+                    "{report}"
+                );
             } else {
                 assert!(exit.success() && passed, "{report}");
             }
