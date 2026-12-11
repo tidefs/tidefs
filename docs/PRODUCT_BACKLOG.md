@@ -2674,10 +2674,11 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — detached mixed short-tail and new-chunk FUSE writes (snajpagent):**
-prepare one bounded patch within the old short tail and another wholly
-in a new chunk. Preserve untouched tail bytes and holes; keep the existing
-credit and publication checks.
+**Detached mixed short-tail and new-chunk FUSE writes:** one bounded patch
+within the old short tail and another wholly in a new chunk can prepare
+without holding the Pool lock. Linux root fsync finished during the held
+second manifest receipt read. The `4ec596078` baseline and earlier-chunk
+control waited. Exact tail bytes and the sparse gap survived reopen.
 
 **Detached FUSE growth into two separate new chunks:** prepare the short
 predecessor tail and two buffered writes, each contained in one new chunk.
