@@ -21583,6 +21583,14 @@ control charges separate and keep the mounted publication with its owner.
 Linux logs and runners: `~/tidefs-session-handoffs/raw-refill-headroom-20261211/linux-refill-headroom.tar.gz`
 (SHA-256 `1cdd8f21dfbb48f2772d7423224b3ffd06bab3bcb1b9775f5f20e5295bd7446b`).
 
+**Taken — session three, detached bodies with protected publication.**
+Bring the exact-release and frontier-bound body allocator forward to the
+current raw singleton Store and Pool. Join it to the existing protected
+Data batch without allowing body placements to spend control or held credit.
+Check release and selection cuts on loop media and compare the ordinary
+mounted copy. Do not select a new format on a component pass alone. Session
+five retains mounted pricing, admission and retry.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
