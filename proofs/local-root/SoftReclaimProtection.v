@@ -50,3 +50,35 @@ Proof. reflexivity. Qed.
 Print Assumptions soft_selected_only_after_full_check.
 Print Assumptions incomplete_soft_leaves_debt.
 Print Assumptions hard_pressure_ignores_soft_limit.
+
+(* A retry counter schedules only bounded foreground work. Skipping and
+   deferring both retain the same selected debt; idle is not gated here.
+   A completed walk only admits the existing strict retirement path. *)
+Definition should_walk (bounded : bool) (wait : nat) :=
+  negb bounded || (wait =? 0).
+
+Definition next_wait (bounded complete : bool) (wait spacing : nat) :=
+  if bounded then
+    match wait with
+    | 0 => if complete then 0 else spacing
+    | S remaining => remaining
+    end
+  else wait.
+
+Theorem retry_skip_keeps_debt wait complete debt :
+  0 < wait -> handoff (should_walk true wait && complete) debt = debt.
+Proof. destruct wait; [lia|reflexivity]. Qed.
+
+Theorem retry_does_not_skip_unbounded wait : should_walk false wait = true.
+Proof. reflexivity. Qed.
+
+Theorem retry_reads_again_after_skips wait spacing complete :
+  Nat.iter wait (fun n => next_wait true complete n spacing) wait = 0.
+Proof.
+  induction wait as [|wait IH]; [reflexivity|].
+  rewrite Nat.iter_succ_r. exact IH.
+Qed.
+
+Print Assumptions retry_skip_keeps_debt.
+Print Assumptions retry_does_not_skip_unbounded.
+Print Assumptions retry_reads_again_after_skips.

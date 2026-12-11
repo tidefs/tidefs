@@ -1144,6 +1144,9 @@ const MOUNTED_RECLAIM_COMMIT_SLICE: usize = 32;
 const SOFT_RECLAIM_STRICT_CHECKS: usize = 16;
 const SOFT_RECLAIM_MANIFEST_ENTRIES: u64 = 4096;
 const SOFT_RECLAIM_CATALOG_ENTRIES: usize = 16;
+// After a deferred walk, let idle slices make progress first. A writer
+// that keeps the mount busy still gets another bounded attempt.
+const SOFT_RECLAIM_RETRY_SKIPS: u8 = 7;
 const DEFAULT_DEVELOPMENT_DEVICE_DIR: &str = ".tidefs-devices";
 const DEFAULT_DEVELOPMENT_DEVICE_IMAGE: &str = "data0.img";
 pub const DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -2243,6 +2246,7 @@ pub struct FilesystemDatasetEngine {
     idle_reclaim_protection: Option<IdleReclaimProtection>,
     idle_reclaim_preparation: Option<IdleReclaimPreparation>,
     idle_reclaim_evidence: recovery::ReclaimEntryEvidence,
+    soft_reclaim_retry_skips: u8,
     publication_chunk_evidence: content::PublicationChunkEvidence,
     idle_reclaim_error: Option<FileSystemError>,
     idle_reclaim_turn_owed: bool,
@@ -6554,6 +6558,7 @@ impl PoolDatasetOwner {
             idle_reclaim_protection: None,
             idle_reclaim_preparation: None,
             idle_reclaim_evidence: recovery::ReclaimEntryEvidence::default(),
+            soft_reclaim_retry_skips: 0,
             publication_chunk_evidence: content::PublicationChunkEvidence::default(),
             idle_reclaim_error: None,
             idle_reclaim_turn_owed: false,
@@ -8801,13 +8806,20 @@ impl PoolDatasetOwner {
         self.process_deferred_rewrite_trims()?;
         let mut protection = None;
         if bounded {
-            protection = match self.collect_canonical_reclaim_with_limit(true) {
-                Ok(protection) => protection,
-                Err(error) => {
-                    eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");
-                    None
+            if self.filesystem.soft_reclaim_retry_skips == 0 {
+                protection = match self.collect_canonical_reclaim_with_limit(true) {
+                    Ok(protection) => protection,
+                    Err(error) => {
+                        eprintln!("background-services: root reclaim protection is uncertain; keeping local entries pending: {error}");
+                        None
+                    }
+                };
+                if protection.is_none() {
+                    self.filesystem.soft_reclaim_retry_skips = SOFT_RECLAIM_RETRY_SKIPS;
                 }
-            };
+            } else {
+                self.filesystem.soft_reclaim_retry_skips -= 1;
+            }
             if protection.is_none() {
                 reclaim_limit = 0;
             }
@@ -21512,6 +21524,16 @@ mod orphan_index_integration_tests {
         fs.persist_local_reclaim_queue(true).unwrap();
         fs.filesystem.idle_reclaim_evidence.clear();
         fs.tick_background_services_with_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE, true).unwrap();
+        assert_eq!(fs.filesystem.soft_reclaim_retry_skips, SOFT_RECLAIM_RETRY_SKIPS);
+
+        for remaining in (0..SOFT_RECLAIM_RETRY_SKIPS).rev() {
+            // An empty evidence cache would exhaust another real attempt.
+            fs.filesystem.idle_reclaim_evidence.clear();
+            fs.tick_background_services_with_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE, true).unwrap();
+            assert_eq!(fs.filesystem.soft_reclaim_retry_skips, remaining);
+        }
+        fs.tick_background_services_with_reclaim(MOUNTED_RECLAIM_COMMIT_SLICE, true).unwrap();
+        assert_eq!(fs.filesystem.soft_reclaim_retry_skips, SOFT_RECLAIM_RETRY_SKIPS);
 
         assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, candidate).unwrap().is_some());
         let debt = reclaim_persistence::load(&fs.store, fs.object_keyspace()).unwrap();
@@ -21527,6 +21549,7 @@ mod orphan_index_integration_tests {
             }
         }
         assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, candidate).unwrap().is_none());
+        assert_eq!(fs.filesystem.soft_reclaim_retry_skips, SOFT_RECLAIM_RETRY_SKIPS);
         assert_eq!(fs.read_file("/keep").unwrap(), original);
     }
 
