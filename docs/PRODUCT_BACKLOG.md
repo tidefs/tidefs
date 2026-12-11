@@ -23428,6 +23428,23 @@ a similarly sized release once fit. Trace and trial patch:
 `linux-mounted-claim-trace.tar.gz` in the December 11 raw-release handoff,
 SHA-256 `8faa084d7b7e8a0780bceff525f51162aba11ed95d3ee17d2b44e83d7fa305dc`.
 
+**Not shipped — one record releases the exact payload and receipt.**
+The private singleton trial replaces six ordered births with one 96-byte
+record for an eligible detached pair. On a 64 MiB Linux loop, a reader
+pin and a rejected reachability check both left the frontier unchanged.
+After release, the test reused the exact payload address eight times and
+reopened with the final body, mapping, canonical predecessor and guard.
+The focused Rocq model checks pair selection and two-turn credit arithmetic,
+not the Rust scanner, barrier or I/O.
+
+The unchanged 256 MiB Strict and Writeback FUSE test still stopped at
+3,145,728 bytes and no complete file on copy two, after 257,687,552 bytes
+and 61 files on copy one. Neither reached cold recovery. Lower retirement
+cost did not create an admissible mounted publication. Keep the new record
+private. `linux-paired-release.tar.gz` in the December 11 raw-release
+handoff contains the patch, model and logs (SHA-256
+`89cf33f13614f887d437162ffdf945a3a2067900cf6d5ff8ee8a8f202ab5a26f`).
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
