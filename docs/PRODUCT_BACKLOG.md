@@ -9272,6 +9272,10 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
+**Taken — snajpagent, exact final serial rebake read.** Bind the required
+fresh typed-root read to the staged singleton frames. Keep the selector,
+final seal, and mounted admission unchanged.
+
 **Serial rebake also checks every record in the sealed typed-root batch.**
 On a Linux raw singleton, a later unselected append shadowed one staged
 metadata record. Strict logical reads still returned the original metadata
