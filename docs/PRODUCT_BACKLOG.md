@@ -6135,6 +6135,26 @@ bytes; the barrier test does not assume the unacknowledged target survives.
 Both cases passed on the installed `bba7e001` package. This covers one failure
 at a time, not grouped error attribution or physical power loss.
 
+**Require reopen after failed readback of a staged batch.** On a 64 MiB
+Linux loop member the original Pool accepted an exact-key retry after an
+injected post-barrier read error. The fix (`e1a6741d0`) fences the owner
+when verification of newly staged records fails. The regression checks that
+retry changes neither the member frontier nor the receipt generation; a
+fresh Pool recovers the predecessor root, the unrelated guard, and the
+intact batch receipts. The 14 prepublication and 38 raw-checkpoint tests
+also passed. `BatchReadbackFence.v` checks the owner-state rule, not Rust
+or media durability.
+
+A separate FUSE run on a 256 MiB loop member refused exactly one positioned
+read of the marked append after a successful sync. `close`, file and
+directory `fsync`, and an independent create all returned `EIO`. After an
+immediate owner kill, two checks on a fresh mount read the exact earlier
+acknowledged guard and confirmed the refused create was absent. The mount
+exported cleanly. The December 11 handoff has the injection and logs in
+`linux-batch-readback-fence.tar.gz` and
+`linux-batch-readback-fence-integration.tar.gz`. This does not test physical
+power loss or establish what an unacknowledged file must contain.
+
 **A matched 32,768-file source window still misses OpenZFS.** The installed
 `6d24f6b9` default mount and two bracketing OpenZFS runs used fresh sparse
 12 GiB file members on the same host filesystem. All checked 34,582 paths,
