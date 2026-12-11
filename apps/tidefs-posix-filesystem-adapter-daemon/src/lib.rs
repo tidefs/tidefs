@@ -2119,10 +2119,7 @@ fn start_mount(
     let background_scheduler = if effective_mode.read_only {
         None
     } else {
-        let scheduler = adapter.background_scheduler_handle();
-        let fuse_demand = Arc::new(AtomicBool::new(false));
-        adapter.set_scheduler_preempt_signal(fuse_demand);
-        Some(scheduler)
+        Some(adapter.background_scheduler_handle())
     };
     if effective_mode.background_scrub_interval_secs > 0 {
         let scrub_options = tidefs_local_object_store::StoreOptions {

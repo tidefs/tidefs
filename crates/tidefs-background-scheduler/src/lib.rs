@@ -1154,6 +1154,13 @@ impl BackgroundScheduler {
             let start_pos = indices.iter().position(|&i| i >= cursor).unwrap_or(0);
 
             for offset in 0..indices.len() {
+                // Demand may arrive during planning, not only during a tick.
+                if self.demand_active() {
+                    report.preempted = true;
+                    report.remaining_budget = remaining_budget;
+                    report.wall_ms = crate_time_now_ms().saturating_sub(cycle_start);
+                    return report;
+                }
                 let pos = (start_pos + offset) % indices.len();
                 let idx = indices[pos];
 
@@ -1218,19 +1225,6 @@ impl BackgroundScheduler {
                 }
 
                 report.budget_exhausted = self.hard_budget_exhausted(remaining_budget);
-                // Demand can preempt only between service ticks.
-                if let Some(ref flag) = self.preempt_flag {
-                    if flag.load(Ordering::Relaxed) {
-                        report.preempted = true;
-
-                        report.remaining_budget = remaining_budget;
-
-                        report.wall_ms = crate_time_now_ms().saturating_sub(cycle_start);
-
-                        return report;
-                    }
-                }
-
                 if report.budget_exhausted {
                     break;
                 }
@@ -1261,11 +1255,8 @@ impl BackgroundScheduler {
     /// without delay.
     #[must_use]
     pub fn tick_if_idle(&mut self) -> Option<CycleReport> {
-        // Skip if preempted before starting.
-        if let Some(ref flag) = self.preempt_flag {
-            if flag.load(Ordering::Relaxed) {
-                return None;
-            }
+        if self.demand_active() {
+            return None;
         }
 
         if self.any_work_pending() {
@@ -1273,6 +1264,10 @@ impl BackgroundScheduler {
         } else {
             None
         }
+    }
+
+    fn demand_active(&self) -> bool {
+        self.preempt_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     // ── Durable dispatch support ──────────────────────────────────────
@@ -2665,6 +2660,32 @@ mod tests {
         let job = MockJob::new(1, JobKind::Scrub, 100);
         scheduler.register(Box::new(IncrementalJobAdapter::new("scrub", job)));
         assert!(scheduler.any_work_pending());
+    }
+
+    #[test]
+    fn scheduler_rechecks_demand_after_planning() {
+        struct DemandDuringPlanning(Arc<AtomicBool>);
+        impl BackgroundService for DemandDuringPlanning {
+            fn name(&self) -> &'static str { "demand-during-planning" }
+            fn priority(&self) -> ServicePriority { ServicePriority::BestEffort }
+            fn has_work(&self) -> bool {
+                self.0.store(true, Ordering::Release);
+                true
+            }
+            fn tick(&mut self, _: &ServiceBudget) -> Result<TickReport, ServiceError> {
+                panic!("a tick must not start once demand is visible");
+            }
+        }
+
+        let demand = Arc::new(AtomicBool::new(false));
+        let mut scheduler = BackgroundScheduler::new(ServiceBudget::SMALL_TICK);
+        scheduler.set_preempt_signal(Arc::clone(&demand));
+        scheduler.register(Box::new(DemandDuringPlanning(demand)));
+        let report = scheduler.tick_if_idle().unwrap();
+        assert_eq!(report.services_ran, 0);
+        assert!(report.preempted);
+        assert_eq!(report.remaining_budget.max_items, ServiceBudget::SMALL_TICK.max_items);
+        assert_eq!(report.remaining_budget.max_bytes, ServiceBudget::SMALL_TICK.max_bytes);
     }
 
     #[test]

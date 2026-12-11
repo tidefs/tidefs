@@ -3337,6 +3337,7 @@ pub struct FuseVfsAdapter {
     writeback_cache: Arc<Mutex<WritebackInodeCache>>,
     /// Background scheduler for deferred maintenance services (writeback, cleaning, compaction).
     background_scheduler: Arc<Mutex<Option<BackgroundScheduler>>>,
+    request_demand: Option<Arc<AtomicBool>>,
 
     /// When true, the kernel writeback cache is active. FUSE_WRITE_CACHE
     /// flagged writes are accepted and routed through the dirty-page tracker.
@@ -3455,6 +3456,7 @@ impl FuseVfsAdapter {
             rename_dispatch: FuseRenameDispatch::new(),
             writeback_cache: Arc::new(Mutex::new(WritebackInodeCache::new(1024))),
             background_scheduler: Arc::new(Mutex::new(None)),
+            request_demand: None,
             read_only: false,
             writeback_cache_enabled: false,
             writeback_cache_timeout: 60,
@@ -3902,7 +3904,10 @@ impl FuseVfsAdapter {
     ///
     /// When `None` (default), background services are not driven.
     #[must_use]
-    pub fn with_background_scheduler(mut self, scheduler: BackgroundScheduler) -> Self {
+    pub fn with_background_scheduler(mut self, mut scheduler: BackgroundScheduler) -> Self {
+        let demand = Arc::new(AtomicBool::new(false));
+        scheduler.set_preempt_signal(Arc::clone(&demand));
+        self.request_demand = Some(demand);
         self.background_scheduler = Arc::new(Mutex::new(Some(scheduler)));
         self
     }
@@ -3927,19 +3932,6 @@ impl FuseVfsAdapter {
         }
     }
 
-    /// Attach a demand-preemption signal to the background scheduler.
-    ///
-    /// When another thread (e.g. FUSE dispatch) sets this flag, the
-    /// scheduler yields after completing the current service tick.
-    /// This prevents background work from starving foreground I/O.
-    pub fn set_scheduler_preempt_signal(
-        &self,
-        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) {
-        if let Some(ref mut sched) = *self.background_scheduler.lock().unwrap() {
-            sched.set_preempt_signal(flag);
-        }
-    }
     /// Attach a [`PageCache`] from tidefs-cache-core for writeback dirty
     /// tracking and flush/fsync dirty-page iteration.
     ///
@@ -9726,6 +9718,10 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 }
 
 impl Filesystem for FuseVfsAdapter {
+    fn request_demand(&self) -> Option<Arc<AtomicBool>> {
+        self.request_demand.clone()
+    }
+
     fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
         // Capability negotiation per docs/FUSE_BINDING_STRATEGY_AND_FEATURE_MATRIX_P1-05.md
         // Use raw u32 values because fuser::consts items are feature-gated.
@@ -40380,6 +40376,52 @@ mod tests {
         let adapter = make_scheduler_test_adapter();
         let handle = adapter.background_scheduler_handle();
         assert!(handle.lock().unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_scheduler_defers_during_a_foreground_request() {
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let adapter = adapter.with_background_scheduler(BackgroundScheduler::new(ServiceBudget::MAINTENANCE_TICK));
+        adapter.register_background_service(Box::new(MockBgService::new(
+            "maintenance", ServicePriority::BestEffort, 1,
+        )));
+        let demand = adapter.request_demand().unwrap();
+        let scheduler = adapter.background_scheduler_handle();
+        let engine = adapter.engine_handle();
+        let mount = tempfile::tempdir().unwrap();
+        let session = fuser::spawn_mount2(adapter, mount.path(), &[]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+
+        // Make a real client enter dispatch but hold its engine call until
+        // the maintenance loop has had a chance to offer a tick.
+        let path = mount.path().join("foreground");
+        let blocked = engine.lock().unwrap();
+        let request = std::thread::spawn(move || std::fs::create_dir(path));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !demand.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let active = demand.load(Ordering::Acquire);
+        let report = scheduler.lock().unwrap().as_mut().unwrap().tick_if_idle();
+        drop(blocked);
+        request.join().unwrap().unwrap();
+        assert!(active, "kernel request must reach the dispatch boundary");
+        assert!(report.is_none(), "maintenance must not run while dispatch is active");
+
+        // A kernel reply can wake the client just before the callback returns.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let resumed = loop {
+            if let Some(report) = scheduler.lock().unwrap().as_mut().unwrap().tick_if_idle() {
+                break report;
+            }
+            assert!(std::time::Instant::now() < deadline, "idle maintenance did not resume");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(resumed.total_processed, 1);
+        assert!(mount.path().join("foreground").is_dir());
+        session.join();
     }
 
     #[test]

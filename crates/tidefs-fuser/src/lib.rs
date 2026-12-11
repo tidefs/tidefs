@@ -398,6 +398,13 @@ impl KernelConfig {
 /// nothing.
 #[allow(clippy::too_many_arguments)]
 pub trait Filesystem {
+    /// Optional demand signal for an owner sharing resources with maintenance.
+    /// The serial session sets it around request dispatch, not while waiting
+    /// for the kernel or after the callback returns.
+    fn request_demand(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object
