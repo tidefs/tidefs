@@ -11771,6 +11771,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, share one read budget across signed rebake preparation.**
+Carry the budget left by source copy into successor validation. Test a
+move that can copy but is one read short at validation. Keep the final
+read reserve separate and mounted dispatch off.
+
 **The signed rebake fixture reuses one preparation worker.**
 The same worker copies the source and validates the staged successor.
 The lane keeps the exact capture and staged attempt, and refuses another
