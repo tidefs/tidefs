@@ -11884,10 +11884,15 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, keep optional rebake staging within current authority.**
-Refuse fresh staging that needs more receipt generations or a new raw
-append span. Keep exact retries and foreground space protection. Check
-both refusals on a Linux member. No mounted dispatch.
+**Optional rebake staging stays within existing receipt and append windows.**
+The Pool counts only new records and defers the whole batch if it needs
+more receipt generations or would seal the current append span. Exact
+retries need no new generations; foreground space claims still apply.
+Both refusals issued six reads, no writes, and no barriers on a Linux
+loop member. Cold reopen preserved the selected root and exact staged
+receipt. Mounted dispatch remains disabled. Tested at
+`tidefs/tidefs@84f65112b`; refusal trace SHA-256:
+`24e4e1d62fa528035b39e58f6f6ab7f69d7c8c0f7faeb3cedec10233819eda1e`.
 
 **The signed rebake fixture shares one read budget across preparation.**
 Successor validation uses the read credit left by source copy, even
