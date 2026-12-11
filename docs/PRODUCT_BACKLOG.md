@@ -28130,12 +28130,36 @@ checks the refusal and the retained-window bound, not physical persistence.
 CLI SHA-256 `2df0605df1663b88f13a7e31458e976163465b3f4a277b1e03f46d936540b7c2`;
 console SHA-256 `6612c252152ebed62f0c469e7fbe2608e5ac20f66cf03a2f125710658a8d38e8`.
 
-**Taken — live-packs delivery agent, replayable redo writeback order.**
-Test whether a cut can preserve the primary header of an unacknowledged
-replayable checkpoint before either exact body reaches stable storage.
-Keep the acknowledged primary loss refusal, the existing wire format,
-and the single Pool owner. Covers the common redo publisher and Linux
-ublk cut; validate native separately if the publisher changes.
+**Replayable checkpoint bodies are stable before the primary is submitted.**
+On Linux `7.0.0-44-generic`, a guest-only writeback fault persisted the
+unacknowledged generation 8 primary directly to the disposable disk without
+flushing the member file. A fresh boot of the control (`a532f61862bc`) found
+neither exact body. ublk refused and left the member unchanged, making the
+24 acknowledged writes inaccessible until repair.
+
+The shared redo publisher now stabilizes the backup package and staged
+arena before submitting the primary, then stabilizes and verifies both
+copies as before. Empty redo packages still take one barrier: their
+referenced frames were already stable. On the fixed Linux build
+`db909c77b813`, the same forced cut retained both bodies. The cold ublk
+owner read the exact unacknowledged but complete successor, wrote and synced
+a new block, then an independent reader checked all 64 KiB of both the
+live volume and snapshot. All seven replay cuts, eleven redo fault cases,
+and three native replay and handback cuts passed. In particular, actual
+body loss after acknowledgment still refuses without rollback or writes.
+
+`RedoSeal.ordered_cut_cannot_lose_body` checks the store order emitted into
+the common publisher. It assumes successful lower stabilization, exact
+reads and exclusive custody. This is a guest crash with one forced
+writeback order, not physical power-loss qualification. No wire format or
+intent-write barrier changed. Nonempty checkpoints pay one extra barrier;
+this fixes recovery and does not close the performance gate.
+
+Console SHA-256: red cold
+`c35f85b6ca019e7ecd88ed2c6ca6f6492a612ae992ff48f0c22bd14f46a77ac8`;
+green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
+Fixed redo fault runner log SHA-256
+`a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
 **Cold replayable ublk recovers past an unreadable expired redo body.**
 `0016232b2` defers a body `EIO` only when both authenticated headers name
