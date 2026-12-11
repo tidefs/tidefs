@@ -286,6 +286,16 @@ reads its unchanged pack. The test kills the first owner after observing
 live reuse, then separately checks exact member data and the saved snapshot.
 It injects the directory-sync error, not the kernel's allocation accounting.
 
+## Mirror the verified bytes despite a local media change
+
+Run `verified-payload-s3` with `TIDEFS_TEST_VERSITYGW`. The fixture pauses
+the worker after the complete pack read and changes one byte on the local
+inode before releasing the upload. The signed gateway must store the
+original bytes while the on-disk bytes still differ. The fixture then
+restores that byte, checks same-attachment local quota reuse and exact
+remote contents, and verifies live and snapshot bytes on separate cold
+attaches with the gateway stopped.
+
 ## Mirror a complete view after capacity returns
 
 Append `mirror-capacity` to the same command. A signed loopback receiver

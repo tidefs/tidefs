@@ -1593,11 +1593,27 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
-**Taken — live-packs delivery agent, exact bytes at auxiliary mirror PUT.**
-Give the signed upload the same bounded bytes that the local mirror worker
-verified, not a second read of the staged inode. Check a media change
-between verification and PUT with Linux ublk and signed VersityGW. Keep
-conditional creation, exact GET readback, and local recovery authority.
+**The signed auxiliary mirror sends the bytes it verified.**
+Previously curl read the local inode again after the worker verified and
+hashed it. The worker now sends its checked, bounded byte buffer to curl.
+Conditional creation and exact GET readback are unchanged. The local
+member still decides durability and recovery.
+
+On Linux `7.0.0-44-generic`, changing the local pack after the worker's
+whole-object read prevented the old build from mirroring it. The fixed
+worker uploaded the exact original bytes to signed VersityGW while the
+inode still differed. The same ublk descriptor then synced a replacement
+write and used its new pack within the unchanged 16 KiB quota. A sibling
+stayed open; separate cold recovery after owner `SIGKILL` and gateway
+shutdown checked live and snapshot bytes. A separate Linux ublk run
+uploaded and verified a full 16 MiB pack through the same pipe.
+
+Optimized source `01f4565feb5b`; CLI SHA-256
+`a2210f10770b491f1a0c988eb21a9c86f51ee87a30c6aab96b0e4013157cefd8`.
+Old, integrated and full-size log SHA-256, respectively:
+`03d7876a4f879ce2aa47ca167bc9b63da9c591a18aa0d717b1e2885fc321099c`,
+`1b7413756ba135c739754030a91f84f723807bcec73c7365ad46837e01195cbb`,
+`d1160baf7f6cbd1a69c5265e28249ed4ee129958b66f2ae25feb2761c1d7da74`.
 
 **Follow keeps a verified prefix when a later pack create returns `EROFS`.**
 The old worker stopped if any pack had already been staged. Follow now
