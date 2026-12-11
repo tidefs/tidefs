@@ -170,6 +170,11 @@ the old short tail. Compare `serial` on the baseline with `overlap` on the
 candidate. Reopen checks the old tail, the unwritten zeros between the
 old EOF and the new patch, and the exact new EOF. Adding another partial
 old chunk (`extend-tail-pair-within-three`) still takes the guarded path.
+`extend-tail-mixed-earlier` patches an earlier chunk and writes across a
+sparse gap without touching the old short tail. Compare `serial` on the
+baseline with `overlap` on the candidate. `extend-tail-mixed-earlier-wide`
+still waits: the old tail counts toward the three-chunk limit even though
+the write does not touch it. Both cases check exact contents and holes.
 With the same gate,
 `extend-mixed-partial` holds the actual predecessor manifest read for one
 partial old chunk plus a sparse extension. Use `serial` on the baseline and

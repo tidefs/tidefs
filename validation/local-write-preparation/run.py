@@ -68,7 +68,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-far", "extend-tail-gap-skip-far-wide",
                      "extend-tail-overlap", "extend-tail-overlap-earlier",
                      "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide",
-                     "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-four", "extend-tail-four-wide",
+                     "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-mixed-earlier-wide",
+                     "extend-tail-four", "extend-tail-four-wide",
                      "extend-tail-crossing-patches", "extend-tail-crossing-wide",
                      "extend-tail-earlier-full", "extend-tail-earlier-partial",
                      "extend-tail-prefix-full", "extend-tail-prefix-partial",
@@ -204,9 +205,10 @@ def extension(shape):
         third = (8464 if shape.endswith("wide") else 8272) << 10
         return [(272 << 10, CHILD[:16 << 10]), (8208 << 10, CHILD[16 << 10:48 << 10]),
                 (third, CHILD[64 << 10:96 << 10]), (8800 << 10, CHILD[96 << 10:128 << 10])]
-    if shape in ("extend-tail-mixed", "extend-tail-mixed-earlier"):
+    if shape in ("extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-mixed-earlier-wide"):
         start = (272 if shape == "extend-tail-mixed" else 224) << 10
-        return [(start, CHILD[:16 << 10]), (8208 << 10, CHILD[96 << 10:128 << 10])]
+        length = (160 if shape.endswith("-wide") else 32) << 10
+        return [(start, CHILD[:16 << 10]), (8208 << 10, CHILD[96 << 10:(96 << 10) + length])]
     if shape.startswith("extend-tail-two-"):
         second = (8288 if shape == "extend-tail-two-in-one" else 8800) << 10
         first_len = (144 if shape == "extend-tail-two-wide" else 32) << 10
