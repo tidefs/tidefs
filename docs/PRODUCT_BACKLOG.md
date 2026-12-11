@@ -23607,11 +23607,19 @@ cut. The next design needs to select the bounded mapping and body
 placements together, with verified predecessor retirement and a funded
 publication path. Keep the trial private; `generic/077` remains open.
 
-**Taken — session three, selected raw append bounds:** make the raw
-checkpoint reader refuse any selected append window that enters the member's
-reserved prefix. Check both read-only and writable recovery on a disposable
-Linux loop member and leave selector repair and healthy placement unchanged.
-This does not change mounted refill pricing, staging, or retirement.
+**Delivered — keep selected append windows out of the reserved prefix.**
+`6b91d2bc6` checks the lower bound in the shared raw span geometry, before
+recovery accepts the checkpoint. Alignment, selector order and the capacity
+reserve are unchanged. On a 64 MiB Linux loop member, the old reader did not
+refuse an authenticated checkpoint whose window covered the last reserved
+sector. With the fix, both read-only and writable open refused at the
+window check without altering the reserved bytes or descriptor. Restoring
+the original selection recovered the exact guard. The regression
+(`4883efdfc`) and all 39 raw checkpoint tests passed. Rocq checked the
+interval bound, not Rust or I/O. This is not a mounted refill or power-loss
+result. Handoff: `linux-selected-raw-window-bounds.tar.gz` in the December 11
+raw-release directory, SHA-256
+`524af69dde5661e68414d8744fcfc12b3540e80d045c8018ad601e1b1b4e129b`.
 
 **The apparent 253,952-byte body gap still holds the selected inventory.**
 On new Strict and Writeback FUSE runs, pause the owner on the first refused
