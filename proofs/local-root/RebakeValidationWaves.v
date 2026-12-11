@@ -97,3 +97,19 @@ Theorem cancellation_neither_releases_the_worker_nor_returns_evidence live :
 Proof. repeat split; reflexivity. Qed.
 
 Print Assumptions cancellation_neither_releases_the_worker_nor_returns_evidence.
+
+(* The supervisor may observe a terminal result without collecting it.
+   Compare the live capture only after collection; a stale result never
+   opens either publication ledger. *)
+Definition accepts_publication v (current : bool) := andb (snd (collect_read v)) current.
+
+Theorem publication_requires_live_collected_validation v current :
+  accepts_publication v current = true -> v = ReadTerminal true /\ current = true.
+Proof. destruct v as [live|live|], current; try destruct live; simpl; intuition discriminate. Qed.
+
+Theorem ready_but_uncollected_validation_holds_its_slot live :
+  needs_worker_slot (ReadTerminal live) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions publication_requires_live_collected_validation.
+Print Assumptions ready_but_uncollected_validation_holds_its_slot.

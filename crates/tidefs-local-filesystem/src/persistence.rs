@@ -2176,21 +2176,44 @@ mod prior_manifest_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn signed_serial_rebake_reopens_only_the_selected_filesystem_root() {
-        signed_serial_rebake_cold_open(false);
+        signed_serial_rebake_cold_open(RebakeCase::Select);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn signed_serial_rebake_cold_open_refuses_late_inherited_damage() {
-        signed_serial_rebake_cold_open(true);
+        signed_serial_rebake_cold_open(RebakeCase::LateDamage);
     }
 
     #[cfg(target_os = "linux")]
-    fn signed_serial_rebake_cold_open(damage_after_validation: bool) {
+    #[test]
+    fn signed_serial_rebake_refuses_after_foreground_fsync() {
+        signed_serial_rebake_cold_open(RebakeCase::ForegroundFsync);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_cancelled_worker_holds_slot_until_collected() {
+        signed_serial_rebake_cold_open(RebakeCase::Cancel);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RebakeCase {
+        Select,
+        LateDamage,
+        ForegroundFsync,
+        Cancel,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signed_serial_rebake_cold_open(case: RebakeCase) {
+        let damage_after_validation = case == RebakeCase::LateDamage;
         use std::os::unix::fs::FileExt;
 
         use crate::content::MountedContentReadAuthority;
-        use crate::recovery::bounded_rebake::{Grant, Validated};
+        use crate::recovery::bounded_rebake::{Grant, Validated, ValidationSlot};
+        use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
         use crate::recovery::{
             load_canonical_committed_state_for_dataset,
@@ -2222,7 +2245,7 @@ mod prior_manifest_tests {
                 &devices,
                 "tidefs",
                 PoolRedundancyPolicy::default(),
-                StoreOptions::default(),
+                StoreOptions { worker_budget: WorkerBudget::new(Some(1)), ..StoreOptions::default() },
                 auth,
                 policy,
             )
@@ -2457,8 +2480,13 @@ mod prior_manifest_tests {
         let child = primary.attach_filesystem("child", false).unwrap();
         let sibling_root = {
             let mut owner = primary.borrow_mut();
-            owner.begin_transaction().unwrap();
-            owner.create_file("/pending", 0o600).unwrap();
+            if case == RebakeCase::ForegroundFsync {
+                owner.create_file("/guard", 0o600).unwrap();
+                owner.sync_all().unwrap();
+            } else {
+                owner.begin_transaction().unwrap();
+                owner.create_file("/pending", 0o600).unwrap();
+            }
             *owner.pool_runtime().dataset_root(ROOT_DATASET_ID).unwrap()
         };
         let current = {
@@ -2495,7 +2523,7 @@ mod prior_manifest_tests {
                 .any(Option::is_some)
         };
         assert!(has_view());
-        let (ready, source, permit, mut remaining, final_read, inherited, mut commit) = child
+        let (ready, source, budget, mut remaining, final_read, inherited, mut commit) = child
             .scoped_file_change(false, |owner| {
                 assert!(!has_view(), "withdraw before publishing the root");
                 assert_eq!(owner.mounted_mutation_quiescence_failure(), None);
@@ -2652,49 +2680,118 @@ mod prior_manifest_tests {
                 member.write_all_at(&byte, location.payload_offset).unwrap();
                 member.sync_data().unwrap();
                 let source = runtime.pool().replacement_read_source()?.expect("bounded raw source");
-                let permit = runtime.pool().worker_budget().try_reserve(1).expect("one shared worker");
+                let budget = runtime.pool().worker_budget().clone();
                 let mut remaining = exact_grant;
                 let final_read = Validated::reserve_final_read(runtime, &current, &ready, &mut remaining)?;
-                Ok((ready, source, permit, remaining, final_read, (inherited, old), funded_commit))
+                Ok((ready, source, budget, remaining, final_read, (inherited, old), funded_commit))
             })
             .unwrap();
         let staged_candidate = &ready;
         let capture = &current;
         let foreground_key = ObjectKey::from_name(b"foreground append during signed-only validation");
-        let mut validated = std::thread::scope(|scope| {
+        let checked = std::thread::scope(|scope| {
+            let mut slot = ValidationSlot::new();
             let (started, active) = std::sync::mpsc::sync_channel(0);
             let (release, proceed) = std::sync::mpsc::channel();
-            let worker = scope.spawn(move || {
+            let busy = budget.try_reserve(1).expect("shared worker budget is idle");
+            assert!(!slot.start(scope, &budget, |_| panic!("no optional fallback")));
+            drop(busy);
+            assert!(slot.start(scope, &budget, move |cancelled| {
                 eprintln!("off-owner-rebake: validation begin");
-                let checked = Validated::read_off_owner(source, capture, staged_candidate, auth, &mut remaining, final_read, move || {
+                let checked = Validated::read_off_owner(source, capture, staged_candidate, auth, &mut remaining, final_read, cancelled, move || {
                     eprintln!("off-owner-rebake: first pair checked");
                     started.send(()).unwrap();
                     proceed.recv().unwrap();
                 });
                 eprintln!("off-owner-rebake: validation end");
-                (checked, remaining)
-            });
+                Ok((checked?, remaining))
+            }));
             active.recv().unwrap();
-            // No borrow of the owner crosses the worker boundary. An
-            // unrelated foreground append and sync can finish between pairs.
-            let mut owner = child.borrow_mut();
-            let runtime = owner.pool_runtime_mut("foreground while validation is posted").unwrap();
-            let before = runtime.pool().raw_member_next_records();
-            eprintln!("off-owner-rebake: foreground begin");
-            runtime.pool_mut().put(DeviceIoClass::Data, foreground_key, b"foreground guard").unwrap();
-            runtime.pool_mut().sync_all().unwrap();
-            eprintln!("off-owner-rebake: foreground end");
-            assert_ne!(runtime.pool().raw_member_next_records(), before);
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-            drop(owner);
-            release.send(()).unwrap();
-            let (checked, left) = worker.join().unwrap();
-            for balance in [left.metadata, left.content, left.control, left.final_read] {
-                assert_eq!(balance, ReplacementReadCredit::default());
+            assert!(budget.try_reserve(1).is_none());
+            assert!(!slot.start(scope, &budget, |_| panic!("cannot replace a live ticket")));
+            if case == RebakeCase::Cancel {
+                eprintln!("supervised-rebake: cancel");
+                slot.cancel();
+                assert!(budget.try_reserve(1).is_none());
+            } else if case == RebakeCase::ForegroundFsync {
+                let mut owner = primary.borrow_mut();
+                let generation = owner.pool_runtime().generation();
+                eprintln!("off-owner-rebake: foreground begin");
+                owner.write_file("/guard", 0, b"foreground guard").unwrap();
+                owner.fsync_file("/guard").unwrap();
+                eprintln!("off-owner-rebake: foreground end");
+                assert!(owner.pool_runtime().generation() > generation);
+                assert_ne!(owner.pool_runtime().dataset_root(ROOT_DATASET_ID), Some(&sibling_root));
+                assert_eq!(owner.pool_runtime().dataset_root(id), Some(&old_reference));
+            } else {
+                let mut owner = child.borrow_mut();
+                let runtime = owner.pool_runtime_mut("foreground while validation is posted").unwrap();
+                let before = runtime.pool().raw_member_next_records();
+                eprintln!("off-owner-rebake: foreground begin");
+                runtime.pool_mut().put(DeviceIoClass::Data, foreground_key, b"foreground guard").unwrap();
+                runtime.pool_mut().sync_all().unwrap();
+                eprintln!("off-owner-rebake: foreground end");
+                assert_ne!(runtime.pool().raw_member_next_records(), before);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
             }
-            checked.unwrap()
+            release.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !slot.is_finished() {
+                assert!(std::time::Instant::now() < deadline, "worker did not reach terminal result");
+                std::thread::yield_now();
+            }
+            eprintln!("supervised-rebake: terminal uncollected");
+            assert!(budget.try_reserve(1).is_none());
+            assert!(!slot.start(scope, &budget, |_| panic!("cannot replace an uncollected result")));
+            let checked = slot.collect();
+            assert!(budget.try_reserve(1).is_some());
+            eprintln!("supervised-rebake: collected");
+            checked
         });
-        drop(permit);
+        if matches!(case, RebakeCase::ForegroundFsync | RebakeCase::Cancel) {
+            let mut owner = child.borrow_mut();
+            let runtime = owner.pool_runtime_mut("refuse completed optional validation").unwrap();
+            let before = runtime.pool().stats();
+            let frontier = runtime.pool().raw_member_next_records();
+            let commit_before = commit;
+            eprintln!("supervised-rebake: refusal begin");
+            if case == RebakeCase::ForegroundFsync {
+                let (mut validated, _) = checked.expect("live worker result").unwrap();
+                let final_before = validated.remaining_final_read();
+                assert_eq!(final_before, final_read);
+                assert_eq!(validated.select(runtime, &mut commit).unwrap(), FilesystemReplacementOutcome::StaleCapture);
+                assert_eq!(validated.remaining_final_read(), final_before);
+            } else {
+                assert!(checked.is_none(), "cancelled worker must not return evidence");
+            }
+            eprintln!("supervised-rebake: refusal end");
+            assert_eq!(commit, commit_before);
+            assert_eq!(runtime.pool().stats().total_read_ops, before.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before.total_write_ops);
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            assert!(!runtime.publication_requires_reopen());
+            drop(owner);
+            drop(old_read);
+            if case == RebakeCase::Cancel {
+                primary.borrow_mut().rollback_transaction().unwrap();
+            }
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            if case == RebakeCase::ForegroundFsync {
+                drop(fs);
+                assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/guard").unwrap(), b"foreground guard");
+            }
+            return;
+        }
+        let (mut validated, left) = checked.expect("live worker result").unwrap();
+        for balance in [left.metadata, left.content, left.control, left.final_read] {
+            assert_eq!(balance, ReplacementReadCredit::default());
+        }
         let (inherited, old) = inherited;
         let late_damage = child
             .scoped_file_change(false, |owner| {

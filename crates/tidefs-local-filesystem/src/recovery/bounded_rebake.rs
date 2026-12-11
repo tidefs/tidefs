@@ -4,6 +4,9 @@ use super::*;
 use crate::content::{
     decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{Scope, ScopedJoinHandle};
+use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
 use tidefs_local_object_store::pool::{RawReceiptIdentity, ReplacementReadSource};
 use tidefs_pool_runtime::{
     FilesystemReplacementOutcome, FilesystemRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
@@ -25,6 +28,73 @@ pub(crate) struct Validated<'a> {
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     final_read: ReplacementReadCredit,
     pub state: FileSystemState,
+}
+
+/// An in-flight walk or a result awaiting collection. Drive and drop outside
+/// the Pool owner; cancelling a request does not detach its worker.
+pub(crate) struct ValidationSlot<'scope, 'a> {
+    pending: Option<PendingValidation<'scope, 'a>>,
+}
+
+type ValidationResult<'a> = Result<(Validated<'a>, Grant)>;
+
+struct PendingValidation<'scope, 'a> {
+    worker: ScopedJoinHandle<'scope, ValidationResult<'a>>,
+    cancelled: Arc<AtomicBool>,
+    permit: WorkerPermit,
+}
+
+impl<'scope, 'a: 'scope> ValidationSlot<'scope, 'a> {
+    pub(crate) fn new() -> Self {
+        Self { pending: None }
+    }
+
+    pub(crate) fn start<'env>(
+        &mut self,
+        scope: &'scope Scope<'scope, 'env>,
+        budget: &WorkerBudget,
+        walk: impl FnOnce(&AtomicBool) -> ValidationResult<'a> + Send + 'scope,
+    ) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(permit) = budget.try_reserve(1) else { return false; };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&cancelled);
+        let worker = scope.spawn(move || walk(&signal));
+        self.pending = Some(PendingValidation { worker, cancelled, permit });
+        true
+    }
+
+    pub(crate) fn cancel(&self) {
+        if let Some(pending) = &self.pending {
+            pending.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.worker.is_finished())
+    }
+
+    pub(crate) fn collect(&mut self) -> Option<ValidationResult<'a>> {
+        let PendingValidation { worker, cancelled, permit } = self.pending.take()?;
+        let result = worker.join();
+        drop(permit);
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(result.unwrap_or_else(|_| Err(refuse("rebake validation worker panicked"))))
+    }
+}
+
+impl Drop for ValidationSlot<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(PendingValidation { worker, cancelled, permit }) = self.pending.take() {
+            cancelled.store(true, Ordering::Release);
+            let _ = worker.join();
+            drop(permit);
+        }
+    }
 }
 
 fn refuse(reason: &'static str) -> FileSystemError {
@@ -71,10 +141,14 @@ impl<'a> Validated<'a> {
         auth: RootAuthenticationKey,
         grant: &mut Grant,
         final_read: ReplacementReadCredit,
+        cancelled: &AtomicBool,
         after_first_pair: impl FnOnce(),
     ) -> Result<Self> {
         let mut after_first_pair = Some(after_first_pair);
         Self::walk(captured, staged, auth, grant, final_read, |key, body, control| {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(None);
+            }
             let pair = source.read_dependency(key, body, control)?;
             if pair.is_some() {
                 if let Some(after_first_pair) = after_first_pair.take() {
@@ -177,6 +251,10 @@ impl<'a> Validated<'a> {
             final_read,
             state,
         })
+    }
+
+    pub(crate) fn remaining_final_read(&self) -> ReplacementReadCredit {
+        self.final_read
     }
 
     pub(crate) fn select(
