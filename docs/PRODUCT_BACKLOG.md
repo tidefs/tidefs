@@ -1244,6 +1244,15 @@ near-full reuse, or performance.
 | Mirrored scrub | `9cafabdad768bf6f13cb171f2ee22803c9a06a0753255599575892c3afdc4afb` |
 | Readmission | `3d643ede6b95abf1041310248a7e475a3d8caf3710e57c8d112571003121c677` |
 
+**Taken — session six, reject invalid named ublk queues before Pool admission.**
+The installed `adabc0c4c` `block attach --queue-depth 0` failed without a
+Linux disk but changed the backing mirror and left both labels `ACTIVE`.
+A valid same-boot retry recovered the exact 64 MiB. Check the existing
+ublk queue rules before writable Pool recovery, startup records or live
+attachment registration. Keep valid retry and exact-disk recovery intact.
+Baseline console SHA-256:
+`0306ca70bfb51ecae8b9f4ee1b71bd190a5763fda616768a5573d62788e4834b`.
+
 ### Read-only standalone ublk preserves both mirror members
 
 The installed `c435bf889` owner presented a read-only Linux disk and
