@@ -39,6 +39,9 @@ pub struct Args {
     /// Public certificate for the distinct block maintenance operator
     #[arg(long)]
     operator: Option<PathBuf>,
+    /// Immutable per-dataset budget in 128 KiB managed-reader allowances (0 disables retention)
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=128))]
+    peer_cache_slots: Option<u8>,
 }
 
 const INCARNATION: NonZeroU64 = NonZeroU64::MIN;
@@ -115,6 +118,7 @@ pub(in crate::commands) fn run(args: Args) -> io::Result<()> {
                 dataset_id: report.dataset_id,
                 root: report.root,
                 volume_bytes: report.volume_bytes,
+                peer_cache_slots: args.peer_cache_slots,
             },
             ca,
             voters: rows.try_into().map_err(|_| bad("expected three voters"))?,

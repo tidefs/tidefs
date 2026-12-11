@@ -2,7 +2,7 @@
 //! The holder never imports Pool media. Its sole consumer endpoint owns a
 //! verified direct ublk descriptor, and a clean device close alone is not a return.
 use super::super::quorum_holder::{
-    acquire, acquire_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
+    acquire, acquire_managed_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
 };
 use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
 use serde::Deserialize;
@@ -181,108 +181,11 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let result = (|| {
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
-        let (first, offer) = rt.block_on(acquire_reader(&client, &holder, &stop))?;
-        // Keep a separate pin until the reader has dropped its cache and
-        // reservation. Releasing local RAM on recall cannot return the grant.
-        let (residency, _) = holder
-            .begin_read_view(offer.serial)
-            .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
-        // Declare the reservation before the cache in this scope so implicit
-        // drop on an error also discards resident frames before unlocking.
-        let mut reservation;
-        let cache = cache;
-        let mut sink = client.canonical_frame_sink(
-            first,
-            &holder,
-            offer,
-            &cache,
-            PeerSource {
-                scope: source,
-                addr: config.source_address,
-                name: &config.source_name,
-                gids,
-                local_identity: &identity,
-            },
-        )?;
-        let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
-            #[cfg(target_os = "linux")]
-            if let Some(disk) = &config.experimental_frame_disk {
-                // Optional storage refusal must not skip the idle grant return.
-                use tidefs_local_member::{PackQuotaCeilings, PackQuotaIdentity};
-                let ids = PackQuotaIdentity { project: disk.project, group: disk.group };
-                let max = PackQuotaCeilings { project: disk.project_max_kib, group: disk.group_max_kib };
-                match sink.enable_frame_disk(&disk.directory, ids, max) {
-                    Ok(()) => eprintln!("cluster frame disk: admitted"),
-                    Err(e) => eprintln!("cluster frame disk: bypassed: {e}"),
-                }
-            }
-            if stop.load(Ordering::Acquire) {
-                Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "reader stopped before device admission",
-                ))
-            } else {
-                Ok(())
-            }
-        });
-        if admission.is_ok() {
-            let host_cell = (config.cache_frames != Some(0))
-                .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
-            if let Some(admission) = &host_cell {
-                if !admission.permits_retention() {
-                    cache.set_frame_limit(0).map_err(|error| {
-                        io::Error::other(format!("cache admission: {error:?}"))
-                    })?;
-                }
-                eprintln!(
-                    "cluster block attach-reader: cache host admission {}",
-                    admission.status()
-                );
-            }
-            reservation = host_cell;
-            match endpoint.run_peer_reader(
-                ReaderDevice {
-                    client: &client,
-                    holder: &holder,
-                    offer,
-                    first,
-                },
-                sink,
-                stop,
-                || {
-                    // The retired grant cannot publish even a prepared read.
-                    // Discard retained bytes before releasing their cell. The
-                    // queue, receive and residency pins still must drain.
-                    if reservation.is_some() && cache.set_frame_limit(0).is_ok() {
-                        drop(reservation.take());
-                    }
-                },
-            ) {
-                Ok(()) => (),
-                Err(ManagedStop::Unused(error)) => {
-                    eprintln!("cluster block attach-reader: refused before ublk allocation");
-                    admission = Err(error);
-                }
-                Err(ManagedStop::Unconfirmed(error)) => return Err(error),
-            }
-        } else {
-            // No device or receive has been admitted. Return the idle
-            // grant even if the source is unavailable or shutdown was requested.
-            reservation = None;
-            drop(sink);
+        let budget = client.peer_cache_slots();
+        let wants_cache = budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0);
+        let (first, offer, charged) = rt.block_on(acquire_managed_reader(&client, &holder, &stop, wants_cache))?;
+        if budget.is_some() {
+            eprintln!("cluster block attach-reader: cache cluster admission {}", if charged { "allowed" } else { "bypassed" });
         }
-        drop(cache);
-        drop(reservation);
-        eprintln!("cluster block attach-reader: cache drained before grant return");
-        residency
-            .complete()
-            .map_err(|error| io::Error::other(format!("reader cache drain: {error:?}")))?;
-        let committed = rt.block_on(return_grant(&client, &holder, offer, first))?;
-        eprintln!(
-            "cluster block attach-reader: reader grant returned at committed index {committed}"
-        );
-        admission
-    })();
-    signal.finish();
-    result
-}
+        // The device pin can retire after kernel and provider drain, but a
+        // return must not let another holder spend this cache allowance yet.
