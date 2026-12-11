@@ -111,6 +111,32 @@ image unchanged, and release the lower device. Use
 `--expect-native-checkpoint-refusal` with the old module to reproduce its
 refusal of the clean image. This is not a native write or power-cut test.
 
+## Mounted ublk: a serving queue fails with a block descriptor open
+
+Use the installed `tidefsctl` on a Linux KVM host. Supply an unused
+`ARTIFACTS` path, static BusyBox, and a guest kernel and matching ublk
+module from the same build. This test needs `DEL_DEV_ASYNC` for the fixed
+path. The verified guest kernel is Linux `7.0.0-44-generic`.
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --ordinary-ublk-queue-loss check
+```
+
+The first boot syncs a FUSE guard and a direct block write on one raw
+member. A healthy export must refuse the open block descriptor. The
+fixture then fails the serving thread's data-queue poll with `EIO` without
+interfering with the ublk control commands. With the original descriptor
+still open, attach and export must report the carrier failure, the Pool
+must stay `ACTIVE`, and the descriptor must not return payload or accept
+writes. Only then does the test close the descriptor and check that the
+slot disappears. The second boot checks the guard and all 8 MiB of the
+volume, then detaches and exports cleanly.
+
+With the old installed build `6649670b`, use `baseline` instead of `check`
+to reproduce the synchronous kernel delete wait and named detach timeout.
+Retain both consoles for the fixed run. This tests a fatal userspace
+queue error and cold reopen, not physical power loss or throughput.
+
 ## FUSE and named ublk: sustained space reuse and cold recovery
 
 ```sh

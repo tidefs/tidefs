@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$$" = 1 ] || exit 2
+bb=/bin/busybox
+trap 'rc=$?; for f in /owner.log /client.log /export.log /busy.log /detach.log; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
+if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+[ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
+pool=queuefault
+wait_for() {
+    i=0
+    until "$@"; do
+        i=$((i+1)); [ "$i" -lt 400 ] || { echo "M2:timed-out $*"; exit 1; }
+        $bb sleep .05
+    done
+}
+mounted() {
+    $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1
+}
+start() {
+    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda >/owner.log 2>&1 & owner=$!
+    wait_for mounted
+    kill -0 "$owner"
+}
+attach() {
+    tidefsctl block attach "$pool/v" >/client.log 2>&1 & client=$!
+    wait_for "$bb" grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log
+    [ -b /dev/ublkb0 ]; kill -0 "$client"
+}
+exited() { ! kill -0 "$1" 2>/dev/null; }
+slot_gone() { [ ! -e /dev/ublkb0 ] && [ ! -e /sys/class/block/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]; }
+synchronous_delete_wait() { $bb grep -shq '^ublk_ctrl_del_dev$' /proc/"$owner"/task/*/wchan; }
+case "$1" in
+baseline|check)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$pool/v" --size 8388608 --devices /dev/vda
+    export LD_PRELOAD=/queue-loss.so
+    start
+    unset LD_PRELOAD
+    $bb dd if=/guard of=/mnt/guard conv=fsync
+    attach
+    $bb dd if=/volume-image of=/dev/ublkb0 bs=4096 count=1 oflag=direct conv=fsync
+    $bb dd if=/dev/ublkb0 of=/page bs=4096 count=1 iflag=direct
+    $bb head -c 4096 /volume-image | $bb cmp - /page
+    exec 9<>/dev/ublkb0
+    # A healthy device with this same opener must refuse export without stopping.
+    rc=0; $bb timeout -s KILL 5 tidefsctl pool export "$pool" >/busy.log 2>&1 || rc=$?
+    [ "$rc" = 1 ]; $bb grep -Fq 'is busy' /busy.log
+    [ -b /dev/ublkb0 ]; kill -0 "$client"
+    : >/arm-queue-poll
+    if [ "$1" = baseline ]; then
+        wait_for synchronous_delete_wait
+        rc=0; $bb timeout -s KILL 2 tidefsctl volume detach "$pool/v" >/detach.log 2>&1 || rc=$?
+        [ "$rc" = 137 ] || [ "$rc" = 124 ]; kill -0 "$owner"; kill -0 "$client"
+        synchronous_delete_wait
+        echo M2:synchronous-delete-with-opener
+        exec 9>&-
+        exit 0
+    fi
+    wait_for exited "$client"
+    rc=0; wait "$client" || rc=$?
+    [ "$rc" = 1 ]; $bb grep -Fq 'Input/output error' /client.log
+    $bb timeout -s KILL 3 /bin/queue-loss-descriptor
+    echo M2:old-descriptor-fenced
+    rc=0; $bb timeout -s KILL 5 tidefsctl pool export "$pool" >/export.log 2>&1 || rc=$?
+    [ "$rc" = 1 ]; $bb grep -Fq 'unclean ublk close' /export.log
+    wait_for exited "$owner"
+    rc=0; wait "$owner" || rc=$?
+    [ "$rc" = 1 ]; $bb grep -Fq 'unclean ublk close' /owner.log
+    tidefsctl pool scan --devices /dev/vda >/scan.log
+    $bb grep -Fx '  pool_state=ACTIVE' /scan.log
+    exec 9>&-
+    wait_for slot_gone
+    echo M2:failed-close-reported-with-opener
+    ;;
+cold)
+    start
+    $bb cmp /mnt/guard /guard
+    attach
+    $bb dd if=/dev/ublkb0 of=/whole bs=65536 iflag=direct
+    $bb cmp /whole /volume-image
+    $bb timeout -s KILL 10 tidefsctl volume detach "$pool/v"
+    wait_for exited "$client"; wait "$client"
+    $bb timeout -s KILL 10 tidefsctl pool export "$pool"
+    wait_for exited "$owner"; wait "$owner"
+    slot_gone
+    tidefsctl pool scan --devices /dev/vda >/scan.log
+    $bb grep -Fx '  pool_state=EXPORTED' /scan.log
+    echo M2:cold-live-file-and-entire-volume-exact
+    ;;
+*) exit 2;;
+esac

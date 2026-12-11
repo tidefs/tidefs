@@ -46,6 +46,7 @@ else
     case "$mode" in
         fuse-*) exec /ordinary-fuse "$mode";;
         rebuild-*) exec /mirror-rebuild "$mode";;
+        queue-loss-*) exec /queue-loss "${mode#queue-loss-}";;
         mixed-*) exec /mixed-mirror "${mode#mixed-}";;
         volume-fence-*) exec /volume-fence "${mode#volume-fence-}";;
     esac

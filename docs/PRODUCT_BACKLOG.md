@@ -1849,11 +1849,41 @@ physical power-loss or OpenZFS-class performance qualification.
 | Standalone ublk handoff and cold reopen | `b99027da4c10545efcd26ef54317a80d4876ff98c8497ae29773e47486b080eb`, `c95a83ad5a80d7867458be578dd74ba06c7488039272c32a5e4035a1206ae806` |
 | Mixed shutdown fault and cold recovery | `c541ffb450151e9375c6a9256b65238898ee8c7acc0d888d274a376c4ca08488`, `e2c3b674f76de9ef7c0a2e128393c9649f3890424175b2eb7a1860d7ea18c4f4` |
 
-**Taken — session six, fatal queue errors after an ordinary mounted ublk attach.**
-Check whether a previously opened block descriptor can hold the named export
-and its Pool shutdown after a fatal data-queue poll. Verify the old descriptor's
-error, clean-close refusal, and recovery of acknowledged bytes. Keep this
-separate from startup refusal, normal busy detach, and mirror receipt custody.
+### A failed serving ublk queue no longer hangs mounted Pool export
+
+The installed `6649670b` control waited in synchronous `DEL_DEV` after
+an ordinary mounted data-queue poll failed with `EIO`. The original block
+descriptor held the kernel wait open, and named detach timed out.
+
+`c6428c86b` uses the existing asynchronous retirement primitive only
+for the exact fresh slot still under TideFS's allocation guard after
+Linux reports it dead. Asynchronous retirement does not satisfy clean
+close. Healthy busy refusal and normal graceful removal are unchanged.
+[`PoolUblkRecovery.v`](../proofs/host-device/PoolUblkRecovery.v) checks
+these decisions in `8d06799e8`, given the kernel observations. It does not
+prove the Rust implementation or Linux retirement behavior.
+
+On the exact default Nix install from `c6428c86bc9a8cecbdd3d590de04e0e92ea36c18`
+in Linux `7.0.0-44-generic` KVM, a healthy export refused the opener. After
+the queue failed, attach and export reported the original `EIO`, the
+foreground owner returned failure, and the Pool label stayed `ACTIVE`,
+all before the original descriptor closed. Its direct read returned EOF
+and its direct write returned `ENOSPC`. The slot disappeared after the
+descriptor closed. A second boot recovered the exact synced FUSE guard
+and all 8 MiB of the named volume, then detached and exported cleanly.
+The [power-cut runner](../validation/power-cut/README.md#mounted-ublk-a-serving-queue-fails-with-a-block-descriptor-open)
+has both the baseline and fixed checks. This is Linux queue-failure and
+cold-reopen evidence, not physical power-cut or performance qualification.
+
+| Evidence | Exact identity |
+| --- | --- |
+| Source archive SHA-256 | `5b5dafd52bea83c82ce55699c289a79ac20607c2d5caf47752ac7a397b4481b2` |
+| Installed CLI SHA-256 | `4ce5a8f7a016ef26c091c8c6aeec60f0eba5532fbb459df245457ed02585f006` |
+| Install NAR hash | `sha256-IBpbEvUidJJ+1tui6ALw5lkKiNaVltn8VpyfpNpXfKQ=` |
+| Baseline console SHA-256 | `89de875bc6d3ba296426db73510d4a8e7068ef842b03ec022257f61c4fc81e79` |
+| Fixed fault console SHA-256 | `ae8271c5d63ff10c723a6e0134cdda7de5a1e723f4321f2c5ee871566e88bb71` |
+| Fixed cold console SHA-256 | `c86165e22f86024f84fa1fd9c3057af03b7e82226b1106e4401af81e63e71423` |
+| Focused control/runtime test log SHA-256 | `c3105c09b267a360821d09446cf73f08f5c9ade3a5ae832136e2b4c0c1afc500` |
 
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 

@@ -67,7 +67,17 @@ def stage(opts, dst):
             files.append((opts.ordinary_native_checkpoint, 'block.ko'))
         if opts.external_boot:
             (out / 'external-boot').touch()
-        if mixed_guest(opts):
+        if opts.ordinary_ublk_queue_loss:
+            files.append((here / 'queue-loss', 'queue-loss'))
+            (out / 'test-key').write_text(os.urandom(32).hex())
+            (out / 'guard').write_bytes(b'tidefs mounted FUSE guard\n')
+            with (out / 'volume-image').open('wb') as volume:
+                volume.write(bytes(i % 251 for i in range(4096)))
+                volume.truncate(8 << 20)
+            injector = 'queue-loss'
+            run('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                here / 'queue-loss-descriptor.c', '-o', out / 'bin/queue-loss-descriptor')
+        elif mixed_guest(opts):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
@@ -159,7 +169,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
-    kvm = opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -1188,6 +1198,8 @@ def main():
                        help='scrub a live and retained volume after damage to one copy')
     modes.add_argument('--import-pid-reuse', choices=('fuse', 'ublk'),
                        help='recover a real local Pool owner after Linux reuses its PID')
+    modes.add_argument('--ordinary-ublk-queue-loss', choices=('check', 'baseline'),
+                       help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
@@ -1811,6 +1823,20 @@ def main():
                 image.write(bytes([original]))
                 image.flush()
                 os.fsync(image.fileno())
+        return
+    if opts.ordinary_ublk_queue_loss:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(64 << 20)
+        if opts.ordinary_ublk_queue_loss == 'baseline':
+            boot(opts, 'queue-loss-baseline', disk,
+                 expect=('M2:queue-poll-fault-armed', 'M2:synchronous-delete-with-opener'))
+        else:
+            boot(opts, 'queue-loss-check', disk,
+                 expect=('M2:queue-poll-fault-armed', 'M2:old-descriptor-fenced',
+                         'M2:failed-close-reported-with-opener'))
+            boot(opts, 'queue-loss-cold', disk,
+                 expect=('M2:cold-live-file-and-entire-volume-exact',))
         return
     if opts.ordinary_ublk_startup:
         disk = dst / 'singleton.raw'
