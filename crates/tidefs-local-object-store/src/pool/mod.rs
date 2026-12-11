@@ -15586,6 +15586,20 @@ impl Pool {
             && store.location_of(placement_receipt_object_key(key)).is_none()
     }
 
+    /// Confirm that an ordinary Data key already observed absent by a strict
+    /// read has no raw slots or pending deletion to hand off. Both checks
+    /// must occur under the same owner borrow. Not a substitute for the read.
+    pub fn absent_data_has_no_raw_retirement(&self, key: ObjectKey) -> bool {
+        self.has_single_raw_checkpoint_inventory()
+            && self.devices[0].status().state == DeviceState::Online
+            && !self.missing_member_rebuild_active
+            && !self.missing_member_rebuild_only
+            && key != Self::canonical_root_key()
+            && !crate::is_pool_placement_scan_internal_key(key)
+            && self.pending_deletion_for_subject(IoClass::Data, key).is_none()
+            && self.raw_retirement_slots_empty(key)
+    }
+
     /// Identify an unchanged payload and receipt from the live slot index.
     /// A caller must first verify the bytes and keep the same imported Pool.
     /// Canonical roots use a separate selector and must not use this identity.

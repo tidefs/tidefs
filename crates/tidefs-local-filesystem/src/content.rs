@@ -739,6 +739,7 @@ pub(crate) struct MountedPatchPredecessor {
     data_version: u64,
     file_size: u64,
     layout: ContentLayout,
+    implicit_empty: bool,
 }
 
 pub(crate) struct RetainedPatchManifest {
@@ -777,6 +778,7 @@ impl PatchManifestRead {
                 data_version: self.record.data_version,
                 file_size: self.record.size,
                 layout,
+                implicit_empty: false,
             },
             birth: self.birth,
         })
@@ -786,6 +788,10 @@ impl PatchManifestRead {
 impl MountedPatchPredecessor {
     pub(crate) fn layout(&self) -> &ContentLayout {
         &self.layout
+    }
+
+    pub(crate) fn is_implicit_empty(&self) -> bool {
+        self.implicit_empty
     }
 }
 
@@ -929,12 +935,20 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode_id: InodeId,
         record: &InodeRecord,
     ) -> Result<MountedPatchPredecessor> {
+        let key = content_object_key_for_version(inode_id, record.data_version);
+        let bytes = self.read_current_object(key)?.map(|(bytes, _)| bytes);
+        // A missing zero-byte body is represented by a synthetic manifest
+        // for data planning. Do not mistake that layout for stored debt.
+        let implicit_empty = bytes.is_none()
+            && record.size == 0
+            && self.pool.absent_data_has_no_raw_retirement(self.keyspace.scope(key));
         Ok(MountedPatchPredecessor {
             keyspace: self.keyspace,
             inode_id,
             data_version: record.data_version,
             file_size: record.size,
-            layout: self.read_layout(inode_id, record)?,
+            layout: decode_content_layout_or_implicit_empty(inode_id, record, bytes)?,
+            implicit_empty,
         })
     }
 
@@ -1553,10 +1567,16 @@ fn read_content_layout_with_get(
     inode_id: InodeId,
     record: &InodeRecord,
 ) -> Result<ContentLayout> {
-    let bytes = match get(content_object_key_for_version(
-        inode_id,
-        record.data_version,
-    ))? {
+    let bytes = get(content_object_key_for_version(inode_id, record.data_version))?;
+    decode_content_layout_or_implicit_empty(inode_id, record, bytes)
+}
+
+fn decode_content_layout_or_implicit_empty(
+    inode_id: InodeId,
+    record: &InodeRecord,
+    bytes: Option<Vec<u8>>,
+) -> Result<ContentLayout> {
+    let bytes = match bytes {
         Some(bytes) => bytes,
         None if record.size == 0 => {
             return Ok(empty_chunked_layout(inode_id, record.data_version));
