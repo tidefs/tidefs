@@ -13224,10 +13224,14 @@ p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
 The reference did not meet the 5% allowance, so no paired TideFS timings
 were taken. This does not qualify new cache policy or change the runtime.
 
-**Taken — Pool cache delivery:** read the exact adjacent payload and
-receipt together under a raw singleton pin. Exercise eligible one-block
-and two-allocation reads on standalone named ublk; keep the established
-fallback and each record's verifier. No mounted or clustered change.
+**Not shipped — coalesced allocation and receipt reads.** The
+[standalone ublk comparison](../validation/standalone-zvol-read/#compare-adjacent-allocation-and-receipt-reads)
+cut packed 128 KiB reads from 10 member calls to six, with the same bytes
+read. The final candidate kept fragmented reads at 101 calls and refused
+damaged allocations and receipts in the tested cases. The matched run
+showed no meaningful latency or throughput gain and missed the OpenZFS
+gate. The runtime trial remains at `tidefs/tidefs@e2136a796` on
+`experiment/named-adjacent-allocation-read`.
 
 The [allocation-size comparison](../validation/standalone-zvol-read/#compare-allocation-sizes)
 used the existing standalone ublk writer to create separate 4 KiB

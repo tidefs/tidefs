@@ -144,6 +144,49 @@ live space accounting, or physical media traffic.
 | Timing summary | `0ada7e08233c2789e03610933794a4f43fd191298e65aa7f399e8b93fd4a55ec` |
 | Integrity and trace summary | `a518ff5583b0b42ca289dc44fcc8ea7899abf6efbc97430134ba3ce201fca05c` |
 
+## Compare adjacent allocation and receipt reads
+
+The standalone experiment at `tidefs/tidefs@e2136a796` reads a published
+allocation and its adjacent receipt in one positioned call. It verifies
+each complete record against its independently selected location and
+checks both the receipt and allocation digest before returning data.
+The final candidate did not repeat the map walk when the allocations
+were too fragmented for the two-allocation path.
+
+Linux `7.0.0-44-generic` traces showed the following member call counts.
+Requested bytes were unchanged for each matched shape.
+
+| Layout and request | Control calls | Candidate calls | Requested bytes |
+| --- | ---: | ---: | ---: |
+| Separate 4 KiB allocations, 4 KiB read | 8 | 6 | 15,615 |
+| Packed 64 KiB allocations, 4 KiB read | 7 | 5 | 68,415 |
+| Separate 4 KiB allocations, 128 KiB read | 101 | 101 | 164,818 |
+| Packed 64 KiB allocations, 128 KiB read | 10 | 6 | 134,668 |
+
+Both builds refused damaged allocations and returned exact bytes after
+restoration and reopen. The candidate also refused damage to a selected
+receipt on the live device, and a damaged map on populated and sparse
+reads. Hole read counts stayed unchanged.
+
+Six rotated orders completed 294,912 exact timed reads. Both TideFS
+builds read the same packed volume. The reference exceeded the 5% noise
+allowance at both sizes. Fewer member calls did not produce a meaningful
+timing gain, and the runtime change did not land.
+
+| Arm | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Unchanged reader | 2,722 / 0.436 ms | 1,471 / 0.714 ms |
+| Combined reads | 2,718 / 0.440 ms | 1,479 / 0.713 ms |
+| OpenZFS zvol | 12,385 / 0.094 ms | 6,492 / 0.141 ms |
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `17cce038fa68fe8857607d44c1eff49649b003d4e77639fc9aa08a73fb294aa5` |
+| Candidate CLI | `93aef44435c072c4dca65eaa837fd706b20d5b3ece0c5a8c80a976c1f72c4c7c` |
+| Matched timing | `e988a8c8cb91fb445b001738ca8081f6df5f873ac2dfa833995d58280919e3a3` |
+| Control trace | `fff554fb2400633a08a65dc6a3f1db67240f3fc71eee31f1c38119257648c9cc` |
+| Candidate trace | `a052df83954068bcc4f290cccdebd53ff339b0ca2cd2d4a38de4fd2964365a41` |
+
 ## Attribute warm read work
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `nm`, and an
