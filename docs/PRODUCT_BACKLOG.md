@@ -9239,9 +9239,13 @@ read-only reopen recovers the exact predecessor. Keep the publication-time
 payload check: staging readback proves what survived the staging barrier,
 not what is readable when the publisher selects it. No runtime change.
 
-**Taken — snajpagent, one signed transaction envelope reader.** Use the
-same authentication and page traversal for Pool recovery and a bounded
-caller-supplied read source. Keep publication and mounted dispatch unchanged.
+**One signed transaction envelope reader.** Pool recovery now uses the
+same internal reader a bounded rebake validator can call. It verifies
+the signed root before reading any dependencies and authenticates the
+assembled manifest before returning its rows. The Linux tests refused
+an invalid root before any read and propagated the read source's refusal
+of the final manifest page without falling back. Pool receipt handling,
+publication, and mounted dispatch are unchanged.
 
 **Signed metadata projection uses only the checked candidate.** The
 filesystem decoder no longer receives a Store as a metadata source when
