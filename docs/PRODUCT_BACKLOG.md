@@ -14659,11 +14659,17 @@ payload. The runner is on `experiment/sustained-read-retest` (`ef0225348`).
 This does not isolate the cause of the earlier EIO, estimate availability,
 qualify the ordered RAM candidate, or establish competitive performance.
 
-**Taken — Pool cache delivery, managed ublk sink miss attribution.** On
-the existing exact repeated/alternating read workload, separate sink
-witness time, sink pair lookup time and elapsed peer receive time. Keep
-the source, voters, authorization and cache policy unchanged. This is
-not a source control investigation under #2719.
+On Linux ublk with software RoCE, the sink spent most of a cache miss
+in the two peer exchanges after TCP connect. Across nine batches of 32
+exact 4 KiB misses, batch median preparation time was 122–171 ms. The two
+post-connect intervals together took 99–146 ms, the pair lookups 13–17 ms,
+and the initial witness 8–10 ms. Local cache and other work outside
+those phases, provider setup and TCP connect was below 0.04 ms in each
+batch median. The post-connect interval includes authentication, remote
+authority checks and receive completion; it does not isolate those costs.
+Warm reads sent no RoCE payload, and losing the majority still refused
+reads. The sink-only trace stays on `experiment/peer-miss-sink-phases`
+at `tidefs/tidefs@6b511d161`. No runtime or cache-budget change landed.
 
 **Not qualified — current managed ublk cache against kernel RBD.** Three
 alternating pairs completed on the same nested Linux host with the same
