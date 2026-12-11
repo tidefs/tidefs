@@ -2605,6 +2605,28 @@ stall on the paced workload but does not scale into a latency guarantee:
 larger graphs can defer all soft retirement, and later queue publication
 and the remaining member barriers still need their own cost bounds.
 
+After the bound, the paced singleton spent about 10 ms per late `fsync`
+on protection and never entered retirement during that workload. The
+grouped close path still issued separate deletion and queue barriers.
+Do not move it into this foreground path to fix a retry cost. First make
+soft protection accumulate useful work between writes. Keep at most one
+bounded attempt per dataset and use the existing idle lane to advance it;
+do not make a new worker or use a new Pool generation alone as proof that
+a strict foreground retry is worthwhile. Reuse an observation only for
+the exact edge and receipt/payload births it verified. An owner that
+retires a candidate still needs a complete view of the current held
+roots; a partial or superseded view can seed work, not permit deletion.
+
+**Is this good enough?** Removing repeated failed work would help small
+devices without increasing worker memory, but it does not close the
+OpenZFS latency gap or qualify against Ceph. At high write concurrency,
+per-dataset cursors alone are insufficient: share the existing Pool-wide
+work budget so many datasets cannot turn background work into a long
+owner hold. Test continuous writes with few idle turns as well as paced
+writes. At pressure, require the existing funded retirement or refuse
+before admission; a faster `fsync` that leaves the next write unfunded
+does not pass.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its

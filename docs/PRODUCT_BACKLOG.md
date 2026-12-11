@@ -11028,9 +11028,21 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, account for mounted singleton reclaim barriers.**
-Trace the existing paced overwrite workload without changing any barrier.
-Separate the retirement and reclaim queue costs from the final file sync.
+**Soft reclaim retries the protection walk without reaching retirement.**
+On the Linux paced singleton fixture, executable stack traces from
+`tidefs/tidefs@2261783e5` matched all 288 file `fsync` calls to successful
+FUSE replies. Each call issued seven member syncs, or nine when it also
+selected a new raw span. None was a reclaim barrier. The grouped deletion
+and queue publication ran during export, outside the measured calls.
+
+A separate three-run build with phase counters deferred all 29 protection
+attempts per run, starting at overwrite 68. No attempt entered the drain
+or its separate queue persistence. Across the three runs, the median
+protection time for overwrites 73–96 was 9.77–9.89 ms, mostly in edge
+checks. Median root publication took 18.56–18.69 ms and the final barrier
+1.40–1.46 ms. All six traces verified 128 MiB of live and snapshot data
+on read-only reopen. Tracing adds overhead; these are attribution runs,
+not an updated latency comparison. No runtime or acknowledgement changed.
 
 **Inline reclaim validates the predecessor without rebuilding its tree.**
 The queue comparison still reads through the current Pool receipt and
