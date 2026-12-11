@@ -2998,6 +2998,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — aligned one-chunk cold reads on attached FUSE (snajpagent):**
+admit one direct-read chunk below the old size floor when the verified
+manifest confirms its geometry. A short crossing request still waits.
+
 **All-hole cold reads on attached FUSE:** a bounded window with no data rows
 returns zeros from an authenticated manifest without taking the Pool owner.
 The Linux read completed during the unrelated member barrier; `8145971db`
