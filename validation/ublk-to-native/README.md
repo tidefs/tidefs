@@ -142,12 +142,16 @@ run `--profile ordinary-native-refusal`. This profile creates the Pool on
 a disposable raw virtio disk and verifies the seeded volume across a clean
 ublk detach and reopen. With `bdev_allow_write_mounted=0`, the module
 must reject a member with a writable FD. Once that FD closes, it must
-verify the clean label and Store identity through the claimed member,
-stop before registration, and release the claim. A second boot with
-`bdev_allow_write_mounted=1` must refuse even though the kernel can grant
-an exclusive holder. Both boots check that the member stays unchanged.
-The profile also checks that the raw adapter cannot export the member
-or a surviving individual label. This is not a native handoff pass.
+verify the clean labels, Store identity, and selected receipt through
+the claimed member, then stop before registration and release the claim.
+A second boot with `bdev_allow_write_mounted=1` must refuse even though
+the kernel can grant an exclusive holder. Three more cold boots test a
+surviving receipt witness, damage to just the selected record digest,
+and loss of all receipt copies. The witness verifies the selected birth;
+the other two cases refuse without falling back to an older receipt.
+Every boot checks that the member stays unchanged. The profile also
+checks that the raw adapter cannot export the member or a surviving
+individual label. This is not a native handoff pass.
 
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts

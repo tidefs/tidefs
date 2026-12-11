@@ -197,10 +197,12 @@ does not fence another host or changes to the device or backing stack
 through a privileged control plane.
 
 This path currently verifies matching clean singleton Pool labels and the
-Store header identity, rejects a destruction witness and stops before
-registration. The exact Pool import ownership, selected root, named
-volume map, and claim lifetime through queue teardown remain to be tested
-on a registered ordinary native export.
+Store header identity and rejects a destruction witness. Within a bounded
+initial append span, it reads the selected receipt and verifies the exact
+Store record and receipt birth. It refuses sealed spans and checkpoints
+rather than inferring an inventory. It still stops before registration:
+the Pool root, named volume map, Pool import ownership, and claim lifetime
+through queue teardown are not yet established for an ordinary native export.
 
 ## POSIX VFS Front-End
 

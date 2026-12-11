@@ -29870,3 +29870,23 @@ Next: carry the held member into raw selector and exact receipt/root
 verification. Named-map admission, retained custody while serving,
 partition or other privileged changes, and cross-host fencing are not
 established by this result.
+
+**Landed — native admission checks the selected raw Store receipt.**
+The module uses the same key derivation, span and receipt selectors, and
+record digests as the Store. The bounded genesis scan locates the selected
+birth by sequence and verifies its exact payload, footer, full trailer
+and birth digest. Sealed spans and checkpoints remain unsupported; an
+invalid or missing selected birth does not fall back to append history.
+
+Offline-installed `672e82989706fdb8d928745b48a3d4f4bd01dd1b`, Linux 7.0 KVM:
+`ordinary-native-refusal` verifies the receipt on a clean held member and
+with only its witness. Damage restricted to byte 478712 of the selected
+record's full digest and loss of all three selectors each cause refusal
+without registration or member changes, even with earlier receipts still
+present. The prior writer-exclusion and ublk exact byte checks still pass.
+The 1,368 Store tests passed with the same three known failures filtered;
+all 71 Pool label tests passed. Coq checked `PreparedReceiptWitness` and
+`RawReceiptScanBatches` (20 closed properties). Guest evidence manifest
+SHA-256: `7109240e970c6efe66171c07747ff6b31442b128b862de96cca5fc4d1538235e`.
+Next: bind the verified receipt's placement, epoch and generation to the
+exact Pool root, then verify the named volume map before registration.
