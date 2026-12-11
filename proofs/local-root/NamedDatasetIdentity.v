@@ -26,3 +26,38 @@ Proof. discriminate. Qed.
 Print Assumptions newer_creation_cannot_reuse_id.
 Print Assumptions selected_create_cannot_reuse_id_on_retry.
 Print Assumptions no_named_id_is_reserved_root.
+
+(* The selected root commits both catalog and typed references. Denote the
+   exact path lookup by [name], and the join by stable identity by [root].
+   [visible] abstracts the active volume predicate in this committed catalog. *)
+Section ExportLookup.
+  Context {path bytes : Type}.
+  Variable name : path -> option nat.
+  Variable visible : nat -> bool.
+  Variable root : nat -> option (nat * bytes).
+
+  Definition resolve (requested : path) : option (nat * bytes) :=
+    match name requested with
+    | Some id =>
+        if visible id then
+          match root id with
+          | Some (2, record) => Some (id, record)
+          | _ => None
+          end
+        else None
+    | None => None
+    end.
+
+  Theorem named_volume_uses_exact_typed_reference requested id record :
+    resolve requested = Some (id, record) ->
+    name requested = Some id /\ visible id = true /\ root id = Some (2, record).
+  Proof.
+    unfold resolve. destruct (name requested) as [n|]; [|discriminate].
+    destruct (visible n) eqn:V; [|discriminate].
+    destruct (root n) as [[tag r]|] eqn:R; [|discriminate].
+    destruct tag as [|[|[|tag]]]; try discriminate.
+    intro H. inversion H; subst. auto.
+  Qed.
+End ExportLookup.
+
+Print Assumptions named_volume_uses_exact_typed_reference.

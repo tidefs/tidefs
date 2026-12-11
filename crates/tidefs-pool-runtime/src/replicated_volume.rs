@@ -12,7 +12,6 @@ pub(super) struct Binding {
     pub head: [u8; 32], // zero denotes no successful write since genesis
 }
 
-pub(super) const BINDING_BYTES: usize = 16 + 32 * 3;
 const MAGIC: &[u8; 8] = b"TFSPAPP1";
 const RECORD_BYTES: usize = 8 + 8 + 8 + 32 * 4;
 const EMPTY: [u8; 32] = [0; 32];

@@ -43,8 +43,8 @@
 
 use blake3::Hasher;
 use core::fmt;
-use tidefs_binary_schema_checksum::blake3_domain_digest;
-use tidefs_binary_schema_core::{DomainTag, SchemaFamilyId, SchemaTypeId, SchemaVersion};
+use blake3;
+mod catalog_wire;
 use tidefs_btree::BPlusTree;
 use tidefs_dataset_properties::PropertySet;
 
@@ -52,15 +52,6 @@ use tidefs_dataset_properties::PropertySet;
 const MAX_LEAF: usize = 64;
 /// Maximum children per B+tree internal node.
 const MAX_INTERNAL: usize = 64;
-
-/// Schema identity for dataset catalog on-disk encoding.
-const CATALOG_SCHEMA_FAMILY: SchemaFamilyId = SchemaFamilyId::BINARY_SCHEMA;
-const CATALOG_SCHEMA_TYPE: SchemaTypeId = SchemaTypeId(400);
-const CATALOG_SCHEMA_VERSION: SchemaVersion = SchemaVersion::new(1, 0);
-const CATALOG_SCHEMA_DOMAIN: DomainTag = DomainTag::ExternalPayload;
-
-/// Size of a BLAKE3-256 checksum in bytes.
-const CHECKSUM_SIZE: usize = 32;
 
 /// Stable dataset identifier (UUID v4, 16 bytes).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -520,10 +511,7 @@ impl fmt::Display for CatalogError {
 // Path helpers
 // ---------------------------------------------------------------------------
 
-/// Maximum path length in bytes.
-const MAX_PATH_LEN: usize = 4096;
-/// Maximum name component length in bytes.
-const MAX_NAME_LEN: usize = 255;
+
 
 /// The catalog keeps a reserved key for the root filesystem. In public
 /// names the root is the pool itself, not a child named `root`.
@@ -547,27 +535,10 @@ pub fn qualified_dataset_name(pool: &str, catalog_path: &str) -> String {
 
 /// Validate a dataset path.
 fn validate_path(path: &str) -> Result<(), CatalogError> {
-    if path.is_empty() || path.len() > MAX_PATH_LEN {
-        return Err(CatalogError::InvalidPath);
-    }
-    if path.contains('\0') {
-        return Err(CatalogError::InvalidPath);
-    }
-    if path.contains("//") {
-        return Err(CatalogError::InvalidPath);
-    }
-    if path.ends_with('/') {
-        return Err(CatalogError::InvalidPath);
-    }
-    if path.starts_with('/') {
-        return Err(CatalogError::InvalidPath);
-    }
-    for component in path.split('/') {
-        if component.is_empty() || component.len() > MAX_NAME_LEN {
-            return Err(CatalogError::InvalidName);
-        }
-    }
-    Ok(())
+    catalog_wire::validate_path(path).map_err(|why| match why {
+        catalog_wire::InvalidPath::Path => CatalogError::InvalidPath,
+        catalog_wire::InvalidPath::Component => CatalogError::InvalidName,
+    })
 }
 
 /// Extract the parent path from a full path.
@@ -1688,13 +1659,7 @@ impl DatasetCatalog {
         }
 
         // Append BLAKE3-256 domain-separated checksum over all preceding bytes
-        let digest = blake3_domain_digest(
-            &buf,
-            CATALOG_SCHEMA_FAMILY,
-            CATALOG_SCHEMA_TYPE,
-            CATALOG_SCHEMA_VERSION,
-            CATALOG_SCHEMA_DOMAIN,
-        );
+        let digest = catalog_wire::digest(&buf);
         buf.extend_from_slice(&digest);
 
         buf
@@ -1709,184 +1674,31 @@ impl DatasetCatalog {
     /// Returns [`CatalogError::CorruptEncoding`] if the buffer is truncated,
     /// contains invalid data, or fails the BLAKE3 checksum verification.
     pub fn decode(data: &[u8]) -> Result<Self, CatalogError> {
-        if data.is_empty() {
-            return Ok(Self::new());
-        }
-
-        // Must have at least 4 bytes (count) + 32 bytes (checksum)
-        if data.len() < 36 {
-            return Err(CatalogError::CorruptEncoding);
-        }
-
-        // Verify BLAKE3 checksum
-        let payload = &data[..data.len() - CHECKSUM_SIZE];
-        let expected_checksum: &[u8; CHECKSUM_SIZE] = data[data.len() - CHECKSUM_SIZE..]
-            .try_into()
-            .map_err(|_| CatalogError::CorruptEncoding)?;
-        let computed = blake3_domain_digest(
-            payload,
-            CATALOG_SCHEMA_FAMILY,
-            CATALOG_SCHEMA_TYPE,
-            CATALOG_SCHEMA_VERSION,
-            CATALOG_SCHEMA_DOMAIN,
-        );
-        if computed != *expected_checksum {
-            return Err(CatalogError::CorruptEncoding);
-        }
-
-        // Parse entry count
-        let count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
-        let mut offset: usize = 4;
+        let mut rows = catalog_wire::Rows::decode(data).ok_or(CatalogError::CorruptEncoding)?;
         let mut cat = Self::new();
-
-        for _ in 0..count {
-            if offset + 2 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-
-            // Path
-            let path_len =
-                u16::from_le_bytes(payload[offset..offset + 2].try_into().unwrap()) as usize;
-            offset += 2;
-
-            if offset + path_len > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let path = String::from_utf8(payload[offset..offset + path_len].to_vec())
-                .map_err(|_| CatalogError::CorruptEncoding)?;
-            offset += path_len;
-
-            // Parent
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let has_parent = payload[offset];
-            offset += 1;
-            let parent = if has_parent != 0 {
-                if offset + 2 > payload.len() {
-                    return Err(CatalogError::CorruptEncoding);
-                }
-                let parent_len =
-                    u16::from_le_bytes(payload[offset..offset + 2].try_into().unwrap()) as usize;
-                offset += 2;
-                if offset + parent_len > payload.len() {
-                    return Err(CatalogError::CorruptEncoding);
-                }
-                let parent_str = String::from_utf8(payload[offset..offset + parent_len].to_vec())
-                    .map_err(|_| CatalogError::CorruptEncoding)?;
-                offset += parent_len;
-                Some(parent_str)
-            } else {
-                None
-            };
-
-            // DatasetId (16 bytes)
-            if offset + 16 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let dataset_id =
-                DatasetId::from_bytes(payload[offset..offset + 16].try_into().unwrap());
-            offset += 16;
-
-            // DatasetType (u8)
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let dataset_type =
-                DatasetType::from_u8(payload[offset]).ok_or(CatalogError::CorruptEncoding)?;
-            offset += 1;
-
-            // creation_txg (u64 LE)
-            if offset + 8 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let creation_txg = u64::from_le_bytes(payload[offset..offset + 8].try_into().unwrap());
-            offset += 8;
-
-            // flags (u16 LE)
-            if offset + 2 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let flags_raw = u16::from_le_bytes(payload[offset..offset + 2].try_into().unwrap());
-            let flags = DatasetFlags::from_bits(flags_raw);
-            offset += 2;
-
-            // sync_guarantee (u8)
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let sync_guarantee =
-                SyncGuarantee::from_u8(payload[offset]).ok_or(CatalogError::CorruptEncoding)?;
-            offset += 1;
-
-            // lifecycle_state (u8)
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let lifecycle_state =
-                LifecycleState::from_u8(payload[offset]).ok_or(CatalogError::CorruptEncoding)?;
-            offset += 1;
-
-            // lineage_parent_id (optional)
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let has_lineage_parent = payload[offset];
-            offset += 1;
-            let lineage_parent_id = if has_lineage_parent != 0 {
-                if offset + 16 > payload.len() {
-                    return Err(CatalogError::CorruptEncoding);
-                }
-                let lpid = DatasetId::from_bytes(payload[offset..offset + 16].try_into().unwrap());
-                offset += 16;
-                Some(lpid)
-            } else {
-                None
-            };
-
-            // published (u8 as bool)
-            if offset >= payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let published = payload[offset] != 0;
-            offset += 1;
-
-            // lineage_summary ([u8; 32])
-            if offset + 32 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let lineage_summary: [u8; 32] = payload[offset..offset + 32].try_into().unwrap();
-            offset += 32;
-
-            // Properties blob
-            if offset + 4 > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let props_len =
-                u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
-            offset += 4;
-            if offset + props_len > payload.len() {
-                return Err(CatalogError::CorruptEncoding);
-            }
-            let properties = payload[offset..offset + props_len].to_vec();
-            offset += props_len;
-
+        while rows.remaining != 0 {
+            let row = rows.row().ok_or(CatalogError::CorruptEncoding)?;
             let entry = CatalogEntry {
-                dataset_id,
-                parent,
-                dataset_type,
-                creation_txg,
-                properties,
-                flags,
-                lifecycle_state,
-                sync_guarantee,
-                lineage_parent_id,
-                published,
-                lineage_summary,
+                dataset_id: DatasetId::from_bytes(row.id),
+                parent: row.parent.map(str::to_owned),
+                dataset_type: DatasetType::from_u8(row.kind)
+                    .ok_or(CatalogError::CorruptEncoding)?,
+                creation_txg: row.txg,
+                properties: row.properties.to_vec(),
+                flags: DatasetFlags::from_bits(row.flags),
+                lifecycle_state: LifecycleState::from_u8(row.lifecycle)
+                    .ok_or(CatalogError::CorruptEncoding)?,
+                sync_guarantee: SyncGuarantee::from_u8(row.sync)
+                    .ok_or(CatalogError::CorruptEncoding)?,
+                lineage_parent_id: row.lineage_parent.map(DatasetId::from_bytes),
+                published: row.published,
+                lineage_summary: row.lineage_summary,
             };
-            cat.tree.insert(path, entry);
+            cat.tree.insert(row.path.to_owned(), entry);
         }
-
+        if !rows.finished() {
+            return Err(CatalogError::CorruptEncoding);
+        }
         Ok(cat)
     }
 }
@@ -5176,4 +4988,21 @@ mod tests {
             "dataset type does not support lineage"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_wire_uses_assigned_schema_domain() {
+    use tidefs_binary_schema_core::{DomainTag, SchemaFamilyId, SchemaTypeId, SchemaVersion};
+    let payload = b"ordinary catalog checksum fixture";
+    assert_eq!(
+        catalog_wire::digest(payload),
+        tidefs_binary_schema_checksum::blake3_domain_digest(
+            payload,
+            SchemaFamilyId::BINARY_SCHEMA,
+            SchemaTypeId(400),
+            SchemaVersion::new(1, 0),
+            DomainTag::ExternalPayload,
+        )
+    );
 }

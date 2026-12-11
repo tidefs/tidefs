@@ -50,6 +50,13 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-placement-planner"
       || rel == "crates/tidefs-placement-planner/src"
       || rel == "crates/tidefs-placement-planner/src/replay_seal_wire.rs"
+      || rel == "crates/tidefs-dataset-catalog"
+      || rel == "crates/tidefs-dataset-catalog/src"
+      || rel == "crates/tidefs-dataset-catalog/src/catalog_wire.rs"
+      || rel == "crates/tidefs-pool-runtime"
+      || rel == "crates/tidefs-pool-runtime/src"
+      || rel == "crates/tidefs-pool-runtime/src/pool_root_wire.rs"
+      || rel == "crates/tidefs-pool-runtime/src/volume_root_wire.rs"
       || rel == "crates/tidefs-block-kmod"
       || lib.hasPrefix "crates/tidefs-block-kmod/" rel;
   };

@@ -114,7 +114,7 @@ module! {
     description: "TideFS block-volume kernel driver (blk-mq)",
     license: "GPL",
     params: {
-        ordinary_member_fd: i32 { default: -1, description: "Read-only FD of a whole ordinary Pool member; refuses until the named root is supported", },
+        ordinary_member_fd: i32 { default: -1, description: "Read-only FD of a whole ordinary Pool member for ordinary_target", },
         canonical_member_fd: i32 { default: -1, description: "Read-only FD of the original canonical member file" , },
         pack_fd: i32 { default: -1, description: "Load a sealed ext4 pack from this caller FD and enable live replica moves", },
         pack_sectors: u64 { default: 0, description: "Exact logical volume capacity for a read-only dense pack", },
@@ -329,7 +329,7 @@ unsafe extern "C" fn tidefs_block_ioctl(
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
         let ordinary_fd = *module_parameters::ordinary_member_fd.value();
-        if ordinary_fd != -1 {
+        if ordinary_fd != -1 || !ordinary_member::target().is_empty() {
             // SAFETY: module configuration is immutable after parameter parsing.
             let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
             if ordinary_fd < 0 || cluster || canonical_volume::writable::requested()
@@ -343,7 +343,6 @@ impl kernel::Module for TidefsBlockModule {
             // Until the named volume map is verified, never fall back to the
             // unnamed raw adapter or register a disk from this path.
             ordinary_member::check(ordinary_fd as u32)?;
-            pr_info!("ordinary Pool root bound to selected receipt; named volume map unavailable\n");
             return Err(ordinary_member::unsupported());
         }
         if canonical_volume::writable::requested() {

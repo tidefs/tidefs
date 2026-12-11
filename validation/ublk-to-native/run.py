@@ -297,6 +297,7 @@ def ordinary_receipt_arms(opts, dst, disk):
         raise SystemExit('earlier captured selector is not a published predecessor')
     root_key = span[pos + 104:pos + 136]
     root = reservation = old_root_len = None
+    named = None
     frame = 0
     while span[frame:frame + 8] == b'VLOSREC1':
         length = struct.unpack_from('<Q', span, frame + 24)[0]
@@ -309,16 +310,22 @@ def ordinary_receipt_arms(opts, dst, disk):
             if key != span[pos + 56:pos + 88] or span[payload:payload + 8] != b'TFSPRC3\0':
                 raise SystemExit('earlier selector did not name an intact receipt frame')
             old_root_len = struct.unpack_from('<Q', span, payload + 60)[0]
+        if span[payload:payload + 8] == b'TFSVOL02' and struct.unpack_from('<Q', span, payload + 18)[0] == 8388608:
+            named = payload
         if key[:8] == b'TFSPRGHW' and length == 64 and span[payload:payload + 8] == b'TFSPGH1\0':
             reservation = payload
         frame = payload + length + 16 + 112
     if root is None or reservation is None or old_root_len is None or span[frame:frame + 96] != bytes(96):
         raise SystemExit('missing exact root, reservation or clean Store terminator')
+    if named is None:
+        raise SystemExit('missing named volume root in exported fixture')
+    named_fault = 294912 + named
     root_fault, reservation_fault = 294912 + root, 294912 + reservation
     for suffix, changes, fault_offset in (
         ('witness', [(offset, bytes(80)) for offset in offsets[:2]], None),
         ('bad-digest', [(digest, bad_byte)], digest),
         ('bad-root', [(root_fault, bytes([span[root] ^ 0x80]))], root_fault),
+        ('bad-volume', [(named_fault, bytes([span[named] ^ 0x80]))], named_fault),
         ('mismatched-root', [(offset, older) for offset in offsets], 'length' if old_root_len != root_len else 'digest'),
         ('bad-reservation', [(reservation_fault, bytes([span[reservation] ^ 0x80]))], reservation_fault),
         ('no-choice', [(offset, bytes(80)) for offset in offsets], None),
@@ -445,7 +452,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'ordinary-native-refusal':
         markers = ['M3B:ordinary-ublk-seed-exported', 'M3B:ordinary-ublk-reopen-exported',
                    'M3B:ordinary-native-cli-unavailable',
-                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-clean-held-root-verified',
+                   'M3B:ordinary-held-writer-refused', 'M3B:ordinary-invalid-names-refused', 'M3B:ordinary-clean-held-named-root-verified',
                    'M3B:ordinary-custody-released-after-refusal',
                    'M3B:blank-raw-export-control', 'M3B:ordinary-raw-refused-live',
                    'M3B:ordinary-raw-refused-primary', 'M3B:ordinary-raw-refused-backup',

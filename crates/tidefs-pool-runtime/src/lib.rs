@@ -42,19 +42,18 @@ mod volume_scrub;
 pub use volume_scrub::{VolumeScrub, VolumeScrubReport};
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
-const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
-const POOL_ROOT_VERSION: u16 = 2;
-const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
-const VOLUME_ROOT_MAGIC: &[u8; 8] = b"TFSVOL02";
-const VOLUME_ROOT_VERSION: u16 = 2;
-const VOLUME_ROOT_PAYLOAD_LEN: usize = 8 + 2 + 8 + 8 + 4 * 5 + 8 + 8 + 1 + 2 + 1 + 64;
+use blake3;
+mod pool_root_wire;
+use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
+mod volume_root_wire;
+use volume_root_wire::{MAGIC as VOLUME_ROOT_MAGIC, PAYLOAD_LEN as VOLUME_ROOT_PAYLOAD_LEN, VERSION as VOLUME_ROOT_VERSION};
 const SNAPSHOT_ROOT_MAGIC: &[u8; 8] = b"TFSSNP02";
 const SNAPSHOT_ROOT_VERSION: u16 = 2;
 const VOLUME_MAP_MAGIC: &[u8; 8] = b"TFSVMAP1";
 const VOLUME_MAP_VERSION: u16 = 1;
 const CHECKSUM_LEN: usize = 32;
-const DEFAULT_VOLUME_BLOCK_SIZE: u32 = 4096;
-const VOLUME_CHUNK_SIZE: usize = 1024 * 1024;
+const DEFAULT_VOLUME_BLOCK_SIZE: u32 = volume_root_wire::BLOCK;
+const VOLUME_CHUNK_SIZE: usize = volume_root_wire::CHUNK;
 // u64 byte capacity addresses at most 2^44 chunks; six radix bytes suffice.
 const VOLUME_MAP_MAX_LEVEL: u8 = 5;
 const VOLUME_RECLAIM_PLAN_MAGIC: &[u8; 8] = b"TFSVRCL1";
@@ -3406,13 +3405,7 @@ impl VolumeGeometry {
     }
 
     fn map_level(self) -> u8 {
-        let mut last = self.chunk_count().saturating_sub(1);
-        let mut level = 0;
-        while last >= 256 {
-            last >>= 8;
-            level += 1;
-        }
-        level
+        volume_root_wire::map_level(self.capacity_bytes)
     }
 
     #[must_use]
@@ -5815,95 +5808,18 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
 }
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
-    const MEMBER_NEXT_RECORD: usize = 16 + 8;
-    const ROOT_RECORD: usize = 16 + 1 + 8 + 32 + 32 + 8;
-    const RECLAIM_CURSOR_RECORD: usize = 32 + 32 + 8 + 8;
-    if bytes.len() < HEADER + CHECKSUM_LEN || &bytes[..8] != POOL_ROOT_MAGIC {
-        return Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"));
-    }
-    let payload_len = bytes.len() - CHECKSUM_LEN;
-    if blake3::hash(&bytes[..payload_len]).as_bytes() != &bytes[payload_len..] {
-        return Err(PoolRuntimeError::CorruptRoot("Pool-root checksum mismatch"));
-    }
-    let mut offset = 8;
-    let version = take_u16(bytes, &mut offset)?;
-    if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM) {
-        return Err(PoolRuntimeError::CorruptRoot(
-            "unsupported Pool-root version",
-        ));
-    }
-    let generation = take_u64(bytes, &mut offset)?;
-    let catalog_len = take_u32(bytes, &mut offset)? as usize;
-    let properties_len = take_u32(bytes, &mut offset)? as usize;
-    let root_count = take_u32(bytes, &mut offset)? as usize;
-    let reclaim_cursor_count = take_u32(bytes, &mut offset)? as usize;
-    let member_count = take_u32(bytes, &mut offset)? as usize;
-    let has_replica = match take_u8(bytes, &mut offset)? {
-        0 => false,
-        1 => true,
-        _ => {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "invalid replicated volume presence",
-            ))
-        }
-    };
-    let reclaim_index_count = if version == POOL_ROOT_VERSION_RECLAIM {
-        take_u32(bytes, &mut offset)? as usize
-    } else {
-        0
-    };
-    let reclaim_indexes_len = reclaim_index_count.checked_mul(48)
-        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
-    let member_frontiers_len = member_count
-        .checked_mul(MEMBER_NEXT_RECORD)
-        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
-    if reclaim_cursor_count > MAX_PENDING_VOLUME_RECLAIM_PLANS {
-        return Err(PoolRuntimeError::CorruptRoot(
-            "too many volume-reclaim cursors",
-        ));
-    }
-    let roots_len = root_count
-        .checked_mul(ROOT_RECORD)
-        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
-    let reclaim_cursors_len = reclaim_cursor_count
-        .checked_mul(RECLAIM_CURSOR_RECORD)
-        .ok_or(PoolRuntimeError::CorruptRoot("Pool-root length overflow"))?;
-    if offset
-        .checked_add(catalog_len)
-        .and_then(|value| value.checked_add(properties_len))
-        .and_then(|value| value.checked_add(roots_len))
-        .and_then(|value| value.checked_add(reclaim_cursors_len))
-        .and_then(|value| value.checked_add(member_frontiers_len))
-        .and_then(|value| value.checked_add(reclaim_indexes_len))
-        .and_then(|value| {
-            value.checked_add(if has_replica {
-                replicated_volume::BINDING_BYTES
-            } else {
-                0
-            })
-        })
-        != Some(payload_len)
-    {
-        return Err(PoolRuntimeError::CorruptRoot(
-            "Pool-root length fields disagree",
-        ));
-    }
-    let catalog_end = offset + catalog_len;
-    let catalog = DatasetCatalog::decode(&bytes[offset..catalog_end])?;
-    offset = catalog_end;
-    let properties_end = offset + properties_len;
-    let pool_properties = PropertySet::from_key_value_blob(&bytes[offset..properties_end]);
-    offset = properties_end;
+    let wire = pool_root_wire::Root::decode(bytes).map_err(PoolRuntimeError::CorruptRoot)?;
+    let catalog = DatasetCatalog::decode(wire.catalog)?;
+    let pool_properties = PropertySet::from_key_value_blob(wire.properties);
     let mut dataset_roots = BTreeMap::new();
     let mut file_reservations = FileReservations::default();
-    for _ in 0..root_count {
-        let id = DatasetId::from_bytes(take_array::<16>(bytes, &mut offset)?);
-        let kind = DatasetRootKind::decode(take_u8(bytes, &mut offset)?)?;
-        let semantic_generation = take_u64(bytes, &mut offset)?;
-        let object_key = ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?);
-        let digest = take_array::<32>(bytes, &mut offset)?;
-        let reserved = take_u64(bytes, &mut offset)?;
+    for row in wire.datasets() {
+        let id = DatasetId::from_bytes(row.id);
+        let kind = DatasetRootKind::decode(row.kind)?;
+        let semantic_generation = row.generation;
+        let object_key = ObjectKey::from_bytes32(row.key);
+        let digest = row.digest;
+        let reserved = row.reserved;
         if reserved != 0 {
             if kind != DatasetRootKind::Filesystem {
                 return Err(PoolRuntimeError::CorruptRoot(
@@ -5930,15 +5846,25 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             ));
         }
     }
+    let reclaim_cursor_count = wire.reclaim_cursors.len() / 80;
+    if reclaim_cursor_count > MAX_PENDING_VOLUME_RECLAIM_PLANS {
+        return Err(PoolRuntimeError::CorruptRoot(
+            "too many volume-reclaim cursors",
+        ));
+    }
     let mut volume_reclaim_cursors = Vec::with_capacity(reclaim_cursor_count);
     let mut reclaim_plan_keys = BTreeSet::new();
+    let mut offset = 0;
     for _ in 0..reclaim_cursor_count {
         let plan = ImmutableObjectRef {
-            object_key: ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?),
-            digest: take_array::<32>(bytes, &mut offset)?,
+            object_key: ObjectKey::from_bytes32(take_array::<32>(
+                wire.reclaim_cursors,
+                &mut offset,
+            )?),
+            digest: take_array::<32>(wire.reclaim_cursors, &mut offset)?,
         };
-        let candidate_count = take_u64(bytes, &mut offset)?;
-        let next_index = take_u64(bytes, &mut offset)?;
+        let candidate_count = take_u64(wire.reclaim_cursors, &mut offset)?;
+        let next_index = take_u64(wire.reclaim_cursors, &mut offset)?;
         if candidate_count == 0
             || candidate_count > MAX_VOLUME_RECLAIM_PLAN_KEYS as u64
             || next_index > candidate_count
@@ -5954,15 +5880,14 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
             next_index,
         });
     }
-    let replicated_volume = if has_replica {
-        Some(replicated_volume::Binding::decode(bytes, &mut offset)?)
-    } else {
-        None
-    };
+    let replicated_volume = wire
+        .replica
+        .map(|bytes| replicated_volume::Binding::decode(bytes, &mut 0))
+        .transpose()?;
     let mut member_next_records = BTreeMap::new();
-    for _ in 0..member_count {
-        let guid = take_array::<16>(bytes, &mut offset)?;
-        let next = take_u64(bytes, &mut offset)?;
+    for member in wire.member_frontiers.chunks_exact(24) {
+        let guid = member[..16].try_into().unwrap();
+        let next = u64::from_le_bytes(member[16..].try_into().unwrap());
         if next == 0 || member_next_records.insert(guid, next).is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "invalid member record frontier",
@@ -5970,16 +5895,18 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         }
     }
     let mut filesystem_reclaim_indexes = BTreeMap::new();
-    for _ in 0..reclaim_index_count {
-        let id = DatasetId::from_bytes(take_array::<16>(bytes, &mut offset)?);
-        let digest = take_array::<32>(bytes, &mut offset)?;
+    for row in wire.reclaim_indexes.chunks_exact(48) {
+        let id = DatasetId::from_bytes(row[..16].try_into().unwrap());
+        let digest = row[16..].try_into().unwrap();
         validate_catalog_dataset_type(&catalog, id, DatasetRootKind::Filesystem)?;
         if filesystem_reclaim_indexes.insert(id, digest).is_some() {
-            return Err(PoolRuntimeError::CorruptRoot("duplicate filesystem reclaim index"));
+            return Err(PoolRuntimeError::CorruptRoot(
+                "duplicate filesystem reclaim index",
+            ));
         }
     }
     let root = CanonicalPoolRoot {
-        generation,
+        generation: wire.generation,
         catalog: Arc::new(catalog),
         pool_properties,
         dataset_roots,
@@ -6022,65 +5949,23 @@ fn encode_volume_root(root: &VolumeRoot) -> Vec<u8> {
 }
 
 fn decode_volume_root(bytes: &[u8]) -> Result<VolumeRoot> {
-    if bytes.len() != VOLUME_ROOT_PAYLOAD_LEN + CHECKSUM_LEN {
-        return Err(PoolRuntimeError::InvalidVolume("bad volume-root header"));
-    }
-    if blake3::hash(&bytes[..VOLUME_ROOT_PAYLOAD_LEN]).as_bytes()
-        != &bytes[VOLUME_ROOT_PAYLOAD_LEN..]
-    {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume-root checksum mismatch",
-        ));
-    }
-    let mut offset = 8;
-    let version = take_u16(bytes, &mut offset)?;
-    if &bytes[..8] != VOLUME_ROOT_MAGIC || version != VOLUME_ROOT_VERSION {
-        return Err(PoolRuntimeError::InvalidVolume("bad volume-root format"));
-    }
-    let generation = take_u64(bytes, &mut offset)?;
-    let geometry = VolumeGeometry {
-        capacity_bytes: take_u64(bytes, &mut offset)?,
-        block_size_bytes: take_u32(bytes, &mut offset)?,
-        logical_sector_size: take_u32(bytes, &mut offset)?,
-        physical_sector_size: take_u32(bytes, &mut offset)?,
-        optimal_io_size: take_u32(bytes, &mut offset)?,
-        discard_granularity_bytes: take_u32(bytes, &mut offset)?,
-    };
-    validate_volume_geometry(geometry)?;
-    let resize_generation = take_u64(bytes, &mut offset)?;
-    let snapshot_generation = take_u64(bytes, &mut offset)?;
-    if take_u8(bytes, &mut offset)? != geometry.map_level() {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume map depth differs from its geometry",
-        ));
-    }
-    if take_u16(bytes, &mut offset)? != volume_ranges::BLOCKS {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "bad volume-map leaf geometry",
-        ));
-    }
-    let has_map = take_u8(bytes, &mut offset)?;
-    let object_key = ObjectKey::from_bytes32(take_array::<32>(bytes, &mut offset)?);
-    let digest = take_array::<32>(bytes, &mut offset)?;
-    let map_root = match has_map {
-        0 if object_key.as_bytes().iter().all(|byte| *byte == 0)
-            && digest.iter().all(|byte| *byte == 0) =>
-        {
-            None
-        }
-        1 => Some(ImmutableObjectRef { object_key, digest }),
-        _ => {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "volume map root presence is invalid",
-            ));
-        }
-    };
+    let wire = volume_root_wire::Volume::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
     Ok(VolumeRoot {
-        geometry,
-        generation,
-        resize_generation,
-        snapshot_generation,
-        map_root,
+        geometry: VolumeGeometry {
+            capacity_bytes: wire.capacity,
+            block_size_bytes: wire.block,
+            logical_sector_size: wire.logical,
+            physical_sector_size: wire.physical,
+            optimal_io_size: wire.optimal,
+            discard_granularity_bytes: wire.discard,
+        },
+        generation: wire.generation,
+        resize_generation: wire.resize_generation,
+        snapshot_generation: wire.snapshot_generation,
+        map_root: wire.map.map(|(key, digest)| ImmutableObjectRef {
+            object_key: ObjectKey::from_bytes32(key),
+            digest,
+        }),
     })
 }
 
@@ -6141,20 +6026,6 @@ fn decode_snapshot_root(bytes: &[u8]) -> Result<SnapshotRoot> {
     )
 }
 
-fn validate_volume_geometry(geometry: VolumeGeometry) -> Result<()> {
-    if geometry.capacity_bytes == 0
-        || geometry.block_size_bytes != DEFAULT_VOLUME_BLOCK_SIZE
-        || geometry.capacity_bytes % u64::from(geometry.block_size_bytes) != 0
-        || geometry.logical_sector_size != geometry.block_size_bytes
-        || geometry.physical_sector_size < geometry.logical_sector_size
-        || geometry.discard_granularity_bytes == 0
-    {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "invalid committed volume geometry",
-        ));
-    }
-    Ok(())
-}
 
 fn volume_map_encoded_len(children: u64) -> u64 {
     8 + 2 + 1 + 2 + children * (1 + 32 + 32) + CHECKSUM_LEN as u64

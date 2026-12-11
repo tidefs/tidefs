@@ -3,6 +3,19 @@
 #include <linux/capability.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/module.h>
+
+/* Pool (63) + slash + dataset path (4096) + NUL. */
+static char ordinary_target[63 + 1 + 4096 + 1];
+module_param_string(ordinary_target, ordinary_target, sizeof(ordinary_target), 0400);
+MODULE_PARM_DESC(ordinary_target, "Exact ordinary Pool catalog volume path");
+
+const char *tidefs_block_ordinary_target(void);
+
+const char *tidefs_block_ordinary_target(void)
+{
+	return ordinary_target;
+}
 
 struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes);
 void tidefs_release_ordinary_member(struct file *member);

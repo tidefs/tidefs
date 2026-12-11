@@ -3,7 +3,7 @@
 //! No repair, selector rewrite, append-history fallback or device registration.
 
 use super::{
-    blake3, dirty, ordinary_root, pool_keys_wire,
+    blake3, dirty, ordinary_catalog, ordinary_root, pool_keys_wire,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
     raw_span_wire::{self, Selector},
     record_wire::{
@@ -98,7 +98,13 @@ fn read_receipt_choice(member: &Member, id: BlockStoreIdentity) -> Result<Receip
 // all-zero terminator. Checkpoint/serial span recovery is not inferred by
 // scanning stale bytes beyond this window or using an unselected descriptor.
 #[inline(never)]
-pub(super) fn check(member: &Member, limit: u64, id: BlockStoreIdentity, epoch: u64) -> Result<()> {
+pub(super) fn check(
+    member: &Member,
+    limit: u64,
+    id: BlockStoreIdentity,
+    epoch: u64,
+    name: &str,
+) -> Result<()> {
     let mut copies = [None; 2];
     let mut raw = [0; raw_span_wire::SELECTOR_LEN];
     for (i, copy) in copies.iter_mut().enumerate() {
@@ -253,7 +259,100 @@ pub(super) fn check(member: &Member, limit: u64, id: BlockStoreIdentity, epoch: 
             "Pool root digest disagrees with selected receipt",
         ));
     }
+    let reference = ordinary_catalog::resolve(bytes.as_slice(), name, id.device_guid, sequence)?;
+    let payload = read_named_root(
+        member,
+        at,
+        key,
+        reference.key,
+        reference.digest,
+        id.device_guid,
+        epoch,
+        reserved,
+    )?;
+    // Use the ordinary volume decoder before interpreting this raw object.
+    let volume = super::volume_root_wire::Volume::decode(payload.as_slice()).map_err(|why| {
+        pr_err!("ordinary member: {}\n", why);
+        dirty()
+    })?;
+    if volume.generation != reference.generation {
+        return Err(dirty());
+    }
+    pr_info!(
+        "ordinary named volume root verified: generation={} bytes={}; map unavailable\n",
+        volume.generation,
+        volume.capacity
+    );
     Ok(())
+}
+
+// The first pass has already checked framing, contiguity and tombstones
+// on this held append window. Resolve exactly the referenced current object
+// and its current receipt without allocating a general key index.
+#[inline(never)]
+fn read_named_root(
+    member: &Member,
+    end: u64,
+    canonical_receipt_key: [u8; 32],
+    key: [u8; 32],
+    digest: [u8; 32],
+    device: [u8; 16],
+    epoch: u64,
+    reserved: u64,
+) -> Result<KVVec<u8>> {
+    let receipt_key = pool_keys_wire::placement_receipt_key(key);
+    if receipt_key == canonical_receipt_key || key == receipt_key {
+        return Err(dirty());
+    }
+    let mut at = raw_receipt_wire::DATA_START;
+    let mut header = [0; RECORD_HEADER_LEN];
+    let mut hit = None;
+    let mut receipt = None;
+    while at < end {
+        member.read_exact(at, &mut header)?;
+        let record = record_wire::decode_header(&header, || Some(canonical_receipt_key))
+            .map_err(|_| corrupt(at, "invalid header in verified raw prefix"))?;
+        let range =
+            record_wire::checked_record_range(record.format_version, record.payload_len, at)
+                .filter(|range| range.end_offset <= end)
+                .ok_or(dirty())?;
+        if let Some(slot) = if record.key == key {
+            Some(&mut hit)
+        } else if record.key == receipt_key {
+            Some(&mut receipt)
+        } else {
+            None
+        } {
+            *slot = (record.kind == RecordKind::Put).then_some((record, range));
+        }
+        at = range.end_offset;
+    }
+    let (record, range) = receipt
+        .ok_or_else(|| corrupt(end, "missing placement receipt for referenced volume root"))?;
+    let wire = read_plain(member, record, range, MAX_RECEIPT_BYTES)?;
+    let authority = ordinary_root::decode(wire.as_slice(), key, device, epoch, reserved)
+        .filter(|authority| authority.digest == digest)
+        .ok_or_else(|| {
+            corrupt(
+                range.payload_offset,
+                "volume placement receipt does not match the typed root reference",
+            )
+        })?;
+    let (record, range) = hit.ok_or_else(|| corrupt(end, "missing referenced volume root"))?;
+    if record.payload_len != authority.len {
+        return Err(corrupt(
+            range.payload_offset,
+            "referenced volume root length mismatch",
+        ));
+    }
+    let bytes = read_plain(member, record, range, super::volume_root_wire::LEN)?;
+    if *blake3::hash(bytes.as_slice()).as_bytes() != digest {
+        return Err(corrupt(
+            range.payload_offset,
+            "referenced volume root digest mismatch",
+        ));
+    }
+    Ok(bytes)
 }
 
 #[inline(never)]

@@ -20,6 +20,11 @@ mod raw_member_wire;
 #[path = "../../tidefs-local-object-store/src/store/raw_receipt_wire.rs"]
 mod raw_receipt_wire;
 
+#[allow(dead_code)]
+#[path = "../../tidefs-dataset-catalog/src/catalog_wire.rs"]
+mod catalog_wire;
+#[path = "ordinary_catalog.rs"]
+mod ordinary_catalog;
 #[path = "ordinary_receipt.rs"]
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
@@ -28,6 +33,9 @@ mod ordinary_root;
 mod placement_receipt_wire;
 #[path = "../../tidefs-local-object-store/src/pool_keys_wire.rs"]
 mod pool_keys_wire;
+#[allow(dead_code)]
+#[path = "../../tidefs-pool-runtime/src/pool_root_wire.rs"]
+mod pool_root_wire;
 #[allow(dead_code)] // Writers and checkpoint admission are outside this reader.
 #[path = "../../tidefs-local-object-store/src/store/raw_span_wire.rs"]
 mod raw_span_wire;
@@ -36,12 +44,16 @@ mod raw_span_wire;
 mod record_wire;
 #[path = "../../tidefs-placement-planner/src/replay_seal_wire.rs"]
 mod replay_seal_wire;
+#[allow(dead_code)]
+#[path = "../../tidefs-pool-runtime/src/volume_root_wire.rs"]
+mod volume_root_wire;
 use record_wire::RECORD_HEADER_LEN_U64;
 
 use label_wire::{features, PoolLabelV1, PoolRedundancyPolicy, PoolState, POOL_LABEL_SIZE};
 use raw_receipt_wire::BlockStoreIdentity;
 
 unsafe extern "C" {
+    fn tidefs_block_ordinary_target() -> *const core::ffi::c_char;
     fn tidefs_claim_ordinary_member(fd: u32, bytes: *mut u64) -> *mut c_void;
     fn tidefs_release_ordinary_member(file: *mut c_void);
     fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
@@ -130,7 +142,19 @@ fn clean_label(bytes: &[u8], capacity: u64) -> Result<PoolLabelV1> {
     Ok(label)
 }
 
+pub(super) fn target() -> &'static kernel::str::CStr {
+    // SAFETY: module parameters are immutable after parsing. C owns the
+    // static NUL-terminated buffer and holds it for the life of the module.
+    unsafe { kernel::str::CStr::from_char_ptr(tidefs_block_ordinary_target().cast()) }
+}
+
 pub(super) fn check(fd: u32) -> Result<()> {
+    let target = core::str::from_utf8(target().to_bytes()).map_err(|_| code::EINVAL)?;
+    let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
+    if pool.is_empty() || pool.len() > 63 || name.contains('@') {
+        return Err(code::EINVAL);
+    }
+    catalog_wire::validate_path(name).map_err(|_| code::EINVAL)?;
     let member = Member::claim(fd)?;
     let data_limit = member
         .bytes
@@ -149,6 +173,10 @@ pub(super) fn check(fd: u32) -> Result<()> {
         return Err(dirty());
     }
     let label = clean_label(a, member.bytes)?;
+    if pool != label.pool_name_str() {
+        pr_info!("ordinary member: requested Pool name does not match the held member\n");
+        return Err(code::ENOENT);
+    }
     let mut header = [0; raw_receipt_wire::FORMAT_HEADER_LEN as usize];
     member.read_exact(raw_receipt_wire::FORMAT_OFFSET, &mut header)?;
     let id = BlockStoreIdentity {
@@ -164,5 +192,11 @@ pub(super) fn check(fd: u32) -> Result<()> {
         return Err(dirty());
     }
     drop(scratch);
-    ordinary_receipt::check(&member, data_limit, id, label.topology_generation.max(1))
+    ordinary_receipt::check(
+        &member,
+        data_limit,
+        id,
+        label.topology_generation.max(1),
+        name,
+    )
 }

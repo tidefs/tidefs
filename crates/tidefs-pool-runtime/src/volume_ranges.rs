@@ -7,14 +7,14 @@
 
 use super::{
     CHECKSUM_LEN, DEFAULT_VOLUME_BLOCK_SIZE, ImmutableObjectRef, ObjectKey, PoolRuntimeError,
-    Result, VOLUME_CHUNK_SIZE, take_array, take_u16,
+    Result, take_array, take_u16,
 };
 
 const MAGIC: &[u8; 8] = b"TFSVSP01";
 const HEADER: usize = MAGIC.len() + 2;
 const ENTRY: usize = 2 * 4 + 32 + 32;
 pub(super) const BLOCK: usize = DEFAULT_VOLUME_BLOCK_SIZE as usize;
-pub(super) const BLOCKS: u16 = (VOLUME_CHUNK_SIZE / BLOCK) as u16;
+pub(super) const BLOCKS: u16 = super::volume_root_wire::LEAF_BLOCKS;
 pub(super) const PAYLOAD_BLOCKS: usize = 64 * 1024 / BLOCK;
 
 pub(super) fn payload_object_blocks(payloads: usize, limit: usize) -> impl Iterator<Item = usize> {
