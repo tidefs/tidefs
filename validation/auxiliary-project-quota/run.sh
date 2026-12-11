@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:shared-project|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|reuse|reuse-short|reuse-boundary|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|shared-project|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -36,7 +36,7 @@ if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ]; then
     "$root/quota" "$dev" 21 20
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in reuse|reuse-boundary|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|selective-pressure|selective-pressure-s3) left_kib=28;; *) left_kib=16;; esac
+    case ${3-} in reuse|reuse-boundary|full|link-space) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|selective-pressure|selective-pressure-s3|readonly-prefix*) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi
@@ -46,7 +46,7 @@ case ${3-} in
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/wait-signal.so" "$here/wait-signal.c";;
     race|shared-project|anonymous-stage)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c";;
-    link-sync|link-sync-s3)
+    link-sync|link-sync-s3|readonly-prefix*)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-link-sync.so" "$here/hold-link-sync.c" -ldl;;
     retire-header|retire-header-refusal|retire-header-s3)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-header.so" "$here/hold-retire-header.c" -ldl;;

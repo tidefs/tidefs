@@ -41,12 +41,15 @@ BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
+PREFIX_STALE = sys.argv[4:] == ['readonly-prefix-stale-s3']
+PREFIX_S3 = sys.argv[4:] == ['readonly-prefix-s3'] or PREFIX_STALE
+PREFIX = sys.argv[4:] == ['readonly-prefix'] or PREFIX_S3
 READONLY_UNLINK_S3 = sys.argv[4:] == ['readonly-unlink-s3']
 READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 assert not sys.argv[4:] or any((RACE, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -96,7 +99,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -132,6 +135,8 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
                        TIDEFS_TEST_LINK_DIR=str(self.directory),
                        TIDEFS_TEST_LINK_GATE=str(link_sync_gate))
+            if keep_link_sync:
+                env['TIDEFS_TEST_KEEP_LINK_SYNC'] = '1'
         if retire_header_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
@@ -377,6 +382,84 @@ def interrupted_wait(left, right):
             exact(a, 0x21)
     print('PASS: interrupted ublk wait preserved the attachment, pack reuse and cold live/snapshot bytes',
           flush=True)
+
+
+def readonly_prefix(left, right):
+    def remount(access):
+        sp.run(['mount', '-o', f'remount,{access}', ROOT / 'tier'], check=True, timeout=15)
+
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'prefix-link-sync'
+    gate.mkdir()
+    marker = gate / 'entered'
+    with right.attached('prefix-sibling') as (b, _):
+        seq_b = right.diskseq
+        with versity_gateway(PREFIX_S3) as (mirror, remote), left.attached(
+            'prefix-follow', follow=True, mirror=mirror, crash=True,
+            link_sync_gate=gate, keep_link_sync=True,
+        ) as (a, log), watch_syscall_error(pack_thread(left.pid), 'openat', errno.EROFS) as refused:
+            seq_a = left.diskseq
+            until(lambda: marker.is_file() and marker.stat().st_size == 1, log.read_text)
+            first, = left.packs()
+            kept = first.read_bytes()
+            inode = first.stat().st_ino
+            assert quota(left.project) == 4 * BLOCK
+            with first.open('rb') as pin:
+                remount('ro')
+                try:
+                    (gate / 'release').touch()
+                    until(lambda: refused() >= 1, log.read_text)
+                    print('kernel refused the second pack create after the first was sealed', flush=True)
+                    exact(a, 0x21)
+                    exact(a, 0x42, 2 * BLOCK)
+                    until(lambda: refused() >= 2,
+                          lambda: f'follow stopped at the staged prefix ({refused()} refusals)')
+                    assert left.packs() == {first} and first.read_bytes() == kept
+                    if remote is not None:
+                        assert not list(remote.glob('*.tpack'))
+                    if PREFIX_STALE:
+                        with watch_syscall_error(pack_thread(left.pid), 'unlinkat', errno.EROFS) as unlinks:
+                            write(a, 0x56)
+                            until(lambda: unlinks() >= 1,
+                                  lambda: 'a newer root did not invalidate the deferred prefix')
+                        assert left.packs() == {first}
+                        assert not list(remote.glob('*.tpack'))
+                    exact(b, 0x32)
+                finally:
+                    remount('rw')
+                if PREFIX_STALE:
+                    until(lambda: not first.exists(), log.read_text)
+                    assert os.fstat(pin.fileno()).st_nlink == 0
+            until(lambda: len(left.packs()) == 2, log.read_text)
+            assert quota(left.project) == 7 * BLOCK
+            if PREFIX_STALE:
+                assert first not in left.packs()
+            else:
+                assert first.stat().st_ino == inode and first.read_bytes() == kept
+            expected = 0x56 if PREFIX_STALE else 0x21
+            head = pack_at(left, expected)
+            tail, = left.packs() - {head}
+            assert_pack_reads(head, a, expected)
+            assert_pack_reads(tail, a, 0x42, 2 * BLOCK)
+            if remote is not None:
+                for pack in left.packs():
+                    mirrored_bytes(remote / pack.name, pack.read_bytes())
+                assert {p.name for p in remote.glob('*.tpack')} == {p.name for p in left.packs()}
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        with left.attached('prefix-cold', readonly=True) as (a, _):
+            exact(a, expected)
+            exact(a, 0x42, 2 * BLOCK)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('prefix-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0x42, 2 * BLOCK)
+        exact(b, 0x32)
+        assert right.diskseq == seq_b
+    if PREFIX_STALE:
+        print('PASS: a newer root retired the deferred prefix and never uploaded it', flush=True)
+    else:
+        print('PASS: the same staged prefix completed on the original ublk; cold bytes exact', flush=True)
 
 
 def readonly_unlink(left, right):
@@ -1229,12 +1312,16 @@ for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         write(disk, value)
         exact(disk, value)
-        if REUSE and v is left:
+        if (REUSE or PREFIX) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if PREFIX:
+    readonly_prefix(left, right)
     sys.exit(0)
 
 if READONLY_UNLINK:
