@@ -5886,6 +5886,13 @@ labels; automatic mount children carry the full label in `argv[0]`. Mounted
 QA checked both paths. The executable, PID, UUID, socket, and admission
 rules are unchanged.
 
+**Taken — session three, singleton FUSE sequential payload cost.**
+Attribute verified payload time on the same file-backed singleton and
+buffered read shape. Test removal of redundant frame work only if the
+existing receipt and whole-frame integrity checks remain intact. This
+claim does not cover the EC reads, hosted execution, writable preparation,
+archive workloads, or the mount-side refill work.
+
 **Ordinary mounted sequential reads miss the OpenZFS target.** On the same
 Linux `7.0.0-44-generic` guest, release `tidefs/tidefs@15c8eeae5` and OpenZFS
 (module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5`) used fresh 512 MiB
