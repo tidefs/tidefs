@@ -27,15 +27,15 @@ def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
-def actor(label, path):
+def actor(label, path, length):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
         print("open", flush=True)
         assert sys.stdin.buffer.read(1) == b"g"
-        with mmap.mmap(-1, BLOCK) as buf:
+        with mmap.mmap(-1, length) as buf:
             print("issuing", flush=True)
-            assert os.preadv(fd, [buf], OFFSET) == BLOCK
-            assert buf[:] == payload(label)[OFFSET:OFFSET + BLOCK]
+            assert os.preadv(fd, [buf], OFFSET) == length
+            assert buf[:] == payload(label)[OFFSET:OFFSET + length]
         print("verified", flush=True)
     finally:
         os.close(fd)
@@ -62,7 +62,7 @@ def direct_check(path, data):
         os.close(fd)
 
 
-def run(cli, scratch, require_overlap):
+def run(cli, scratch, require_overlap, primary_blocks):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -153,9 +153,9 @@ def run(cli, scratch, require_overlap):
         assert not any(path.exists() for path in devices.values())
         owner = sibling = None
 
-    def start_actor(label, path):
+    def start_actor(label, path, blocks):
         process = sp.Popen([
-            sys.executable, __file__, "actor", label, path,
+            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK),
         ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
@@ -186,8 +186,8 @@ def run(cli, scratch, require_overlap):
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
         devices = attach(probed_env, "probe")
-        first = start_actor("primary", devices["primary"])
-        second = start_actor("sibling", devices["sibling"])
+        first = start_actor("primary", devices["primary"], primary_blocks)
+        second = start_actor("sibling", devices["sibling"], 1)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
@@ -244,12 +244,14 @@ def run(cli, scratch, require_overlap):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3])
+    if len(sys.argv) == 5 and sys.argv[1] == "actor":
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
+        parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         args = parser.parse_args()
-        run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.require_overlap)
+        run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
+            args.require_overlap, args.primary_blocks)
