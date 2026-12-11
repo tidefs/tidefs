@@ -9413,6 +9413,10 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
+**Taken — snajpagent, cold recovery after a rebake freshness loss.**
+Damage an inherited body after validation without changing its pair.
+Check serial selection and fresh read-only recovery; do not enable rebake.
+
 **Bounded signed dependency handoff through the serial publisher.** The
 Linux acceptance test uses the same exact member reader for signed
 dependencies and final root verification. It refuses a grant one content
