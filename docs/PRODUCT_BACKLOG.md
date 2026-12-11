@@ -9308,6 +9308,10 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
+**Taken — snajpagent, reserve the serial rebake's final read.** Quote the
+staged root's fresh receipt/body/receipt reads and require count and byte
+credit before issue. Keep the selector and mounted dispatcher unchanged.
+
 **Serial rebake rereads the exact staged typed-root frames.** The raw
 singleton publisher verifies the receipt, reads and verifies the staged
 root, then checks the exact receipt again. This read does not use staged
