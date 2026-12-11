@@ -9608,6 +9608,10 @@ surviving indices. Rack-only checks cannot stand in for an uncovered
 cross-rack loss. Serving authority and restoration remain separate checks.
 No planner, repair, roster, or mounted behavior changed.
 
+**Taken — snajpagent, refuse EC on single-source cluster backfill.**
+Do not open a replica-copy session for an EC loss or an EC receipt. Keep
+replicated backfill unchanged; do not enable a new repair transport.
+
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving
 shard, provided the other goes elsewhere. It rejects placing both there:
