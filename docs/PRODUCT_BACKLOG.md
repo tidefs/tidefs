@@ -26125,12 +26125,23 @@ comparison. The owner drained and removed the ublk device. No runtime or
 durability contract changed. Evidence SHA-256:
 `0a62f28194dd7ce9b1b2ce0fe403f8ad1f4a75e2c697a2da7c3bfd01705c4efc`.
 
-**Taken — live-packs delivery, canonical replayable ublk intent read failure.**
-After an acknowledged write and guest loss, test a localized media read
-error on one exact-current intent copy. Writable recovery may use the
-matching mate only after a stable, exact repair; no evidence or failed
-repair must refuse before replay. Scope excludes ordinary named Pool
-intent arenas, the held writer, native admission and disk layout.
+**Cold canonical ublk recovery repairs one unreadable intent mirror.**
+`376b9bce4` stages the exact current mate and repairs only the failed
+slot under exclusive custody; it requires stable exact readback before
+replay. Read-only and native admission still refuse read errors. The
+prior build `4b200eb44` returned EIO and exported no device despite an
+intact mate after the guest cut. On Linux `7.0.0-44-generic`, the
+integrated `cf5eaecf7224` carrier (same source as `573e2816e` except
+unrelated backlog entries) repaired each side, recovered live and
+snapshot bytes, and then accepted another direct write. Two unreadable
+copies and an unreadable vacant slot refused unchanged; an unreadable
+repair readback refused without publishing anything. All seven existing
+replayable guest cuts also passed. The fixture injects positional read
+errors in the daemon after a KVM guest kill; it is not a physical media
+failure test. Format and foreground receipt rules did not change.
+CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
+cut and cold log archive SHA-256
+`d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
 **Replayable writes and local pack publication passed the same guest cuts.**
 The Linux `7.0.0-44-generic` CLI and test build `12068e62cdc1` (the runtime
