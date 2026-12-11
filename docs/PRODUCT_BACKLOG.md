@@ -26912,6 +26912,17 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
+**Taken — session six, inventory-owned canonical predecessors for mounted named ublk.**
+The complete mounted raw mirror now has a foreground and idle retirement path.
+Check whether a warm, bounded named-volume flush under that owner can use the
+existing direct-mirror inventory handoff instead of appending two per-write
+reclaim records. Retain the full path if the mounted owner cannot retire the
+exact predecessor, and keep both verified prepare/selector pairs and the full
+drain for outstanding Store work. Verify sustained mixed reuse, cut and error
+recovery, and measure the same mirrored durable-write row against its parent
+and OpenZFS. This does not claim FUSE payload preparation, singleton retry
+pacing, range placement, native writes, or distributed storage.
+
 **Landed — inventory-owned canonical predecessor on bounded direct mirrors.**
 Use the existing checked inventory to retire old canonical Pool root and
 receipt births rather than writing one reclaim handoff per member on each
