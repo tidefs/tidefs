@@ -2593,6 +2593,10 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
+**Taken — detached FUSE overwrite through short EOF (snajpagent):**
+prepare one bounded write that starts inside the old final chunk and
+extends the file. Preserve the old prefix and keep earlier starts guarded.
+
 **Detached in-tail FUSE EOF gap:** a bounded write starting after EOF but
 inside the old short final chunk preserves the authenticated prefix and
 zero-fills the gap. On Linux, root fsync finished during the held second
