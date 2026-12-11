@@ -111,3 +111,40 @@ gain, degraded recovery, or a wider read policy. No runtime change landed.
 | Instrumented CLI | `f4f98061713b0523aadc98cb28caa0c23f78ce8dc3704a0d996100b76c793ac7` |
 | Per-phase summary | `61718ddd9f8577c4614a6496f6c5683803276d66ff2eea23813dd8acaaa1c0b1` |
 | Request timing archive | `5d1dfb605506d9b5e93d9727bd764a68c7551e9df5bd0b5f3931cf9c0f5164bb` |
+
+## Hold one shard on the ordinary path
+
+In two Linux trials, holding a shard read stopped an unrelated read on
+the same mount. A read in a separate Pool completed before release in
+both trials. After release, both reads on the first mount and a fresh
+read-only reopen returned the exact file bytes.
+
+The release CLI from `tidefs/tidefs@92e0cf3c8` used the same build command
+as above. Each trial seeded two file-backed `2+1` Pools on Linux
+`7.0.0-44-generic`, synced the files and parent directories, exported,
+and reopened read-only. Each Pool used three fresh sparse 128 MiB ext4-backed
+members. The requests were aligned 128 KiB `O_DIRECT` reads on already
+open handles. An unarmed sibling read returned the exact bytes before
+the hold.
+
+The test located the systematic shard by its frame and exact fixture
+bytes. A one-shot `pread64` wrapper matched the member inode and the
+unique payload marker. It held the caller after the 65,686-byte read
+returned, but before handing those bytes back to the verifier. It did
+not alter the reply or any member bytes. With the gate held, the peer
+finished and the same-mount reader was still pending after the 750 ms
+observation window. This establishes same-mount interference in this
+fixture; it does not separate dispatch queueing from service under the
+Pool owner or measure media latency.
+
+Use this as the ordinary-path control when carrying the private hosted
+read work forward. The same-mount read must complete while the exact
+shard is still held; exact receipt and payload checks must also refuse
+damaged evidence. The hold alone does not qualify a throughput gain,
+mounted degraded recovery, or a new runtime policy.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `8194b8b96efe21644697d7e6b0531ed67eef15766aa4df657f4fc33a811509dd` |
+| Run log | `de245ea1f1d655920be498bf2f226f5a50c6c8928c7ae14838ede8b9cae49cc6` |
+| Hold logs | `312159acd15a7fbaf6e7e310dc8d58fbd05b25e0b9602c02d7b535901491c795` |
