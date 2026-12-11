@@ -69,13 +69,15 @@ fn acknowledged_block_write() {
             | "replayable-checkpoint"
             | "replayable-wide-checkpoint"
             | "replayable-checkpoint-error"
+            | "replayable-primary-order"
     ));
     let store_error = point == "replayable-store-error";
     let prefix = point == "replayable-prefix";
     let native = point == "replayable-native";
     let wide = point == "replayable-wide-checkpoint";
     let seal_error = point == "replayable-checkpoint-error";
-    let checkpoint = wide || seal_error || point == "replayable-checkpoint";
+    let primary_order = point == "replayable-primary-order";
+    let checkpoint = wide || seal_error || primary_order || point == "replayable-checkpoint";
     let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
     let member = Path::new("/member/replayable");
     const MEMBER_BYTES: u64 = 8388608;
@@ -90,6 +92,69 @@ fn acknowledged_block_write() {
         new
     };
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        if primary_order {
+            let raw = File::open(member).unwrap();
+            let end = MEMBER_BYTES - LABEL_AREA_BYTES;
+            let hash = |bytes: &[u8]| *blake3::hash(bytes).as_bytes();
+            let mut observed = None;
+            for slot in 0..tidefs_canonical_frame::redo_layout::SLOTS {
+                let at = tidefs_canonical_frame::redo_layout::slot_start(slot);
+                let mut primary = [0; 4096];
+                let mut backup = [0; 4096];
+                raw.read_exact_at(&mut primary, at).unwrap();
+                let Some((desc, exact)) = tidefs_canonical_frame::redo_wire::decode(
+                    &primary, &mut backup, ID, end, at, hash,
+                ).unwrap() else {
+                    continue;
+                };
+                if blake3::Hash::from_bytes(desc.parent).to_hex().as_str() != digest {
+                    continue;
+                }
+                raw.read_exact_at(&mut backup, end + at).unwrap();
+                let mut arena_complete = true;
+                let mut backup_complete = primary == backup;
+                for (i, (frame, expected)) in tidefs_canonical_frame::redo_wire::rows(&primary).unwrap().enumerate() {
+                    let mut row = [0; 4096];
+                    raw.read_exact_at(&mut row, frame).unwrap();
+                    arena_complete &= hash(&row).as_slice() == expected;
+                    raw.read_exact_at(&mut row, end + at + (i as u64 + 1) * 4096).unwrap();
+                    backup_complete &= hash(&row).as_slice() == expected;
+                }
+                assert!(observed.replace((desc.generation, exact)).is_none());
+                println!("\nCOLD-PRIMARY-ORDER generation={} arena={arena_complete} backup={backup_complete}", desc.generation);
+            }
+            let (generation, exact) = observed.expect("the submitted primary survived the cut");
+            if matches!(MemberReader::open(member, ID).unwrap().recover_root(0), Err(Error::InvalidRoot)) {
+                let before = fs::read(member).unwrap();
+                expect_refused(export_command(member, VOL, 0, None), "InvalidRoot");
+                assert!(fs::read(member).unwrap() == before);
+                panic!("the unacknowledged primary blocked the acknowledged prefix");
+            }
+            let mut export = export_command(member, VOL, 0, None);
+            export.args(["--expected-root-digest", &blake3::Hash::from_bytes(exact).to_hex()]);
+            let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
+            let io = direct(&dev);
+            let mut page = Page([0; 4096]);
+            for at in (0..65536).step_by(4096) {
+                io.read_exact_at(&mut page.0, at).unwrap();
+                assert_eq!(page.0, if at == 0 { [0xef; 4096] } else { [0; 4096] });
+            }
+            io.write_all_at(&Page(new).0, 4096).unwrap();
+            io.sync_all().unwrap();
+            drop(io);
+            drop(dev);
+            stop_export(server);
+            let reader = MemberReader::open(member, ID).unwrap();
+            let view = reader.recover_pool(0).unwrap();
+            let mut full = vec![0; 65536];
+            full[..4096].copy_from_slice(&old);
+            assert_eq!(view.read_volume_snapshot(VOL, snapshot, 0, full.len()).unwrap(), full);
+            full[..4096].fill(0xef);
+            full[4096..8192].copy_from_slice(&new);
+            assert_eq!(view.read_volume(VOL, 0, full.len()).unwrap(), full);
+            println!("\nCOLD-CHECKED {point} generation={generation} live-and-snapshot=65536");
+            return;
+        }
         if native {
             let before = blake3::hash(&fs::read(member).unwrap());
             assert_native_refusal(&File::open(member).unwrap(), &digest, false, libc::EUCLEAN);
@@ -449,6 +514,16 @@ fn acknowledged_block_write() {
     };
     let generation = before.generation.get() + 1; // write must not advance the exact base
     let rel = |g| (3 + 51 * (g % 3)) * 4096;
+    if primary_order {
+        // Materialize the exact reserved primary sector for the guest-only
+        // FIEMAP write. Do not change any TideFS bytes or allocation metadata.
+        let at = rel(generation + 1);
+        let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+        let mut bytes = [0; 4096];
+        raw.read_exact_at(&mut bytes, at).unwrap();
+        raw.write_all_at(&bytes, at).unwrap();
+        raw.sync_all().unwrap();
+    }
     let raw = File::open(member).unwrap();
     let exact = |generation, mirror| {
         let mut sector = [0; 4096];
@@ -476,7 +551,7 @@ fn acknowledged_block_write() {
                     } else {
                         (156 + 48 * (generation % 2)) * 4096
                     };
-                    let copy = if store_error || seal_error {
+                    let copy = if store_error || seal_error || primary_order {
                         0
                     } else {
                         MEMBER_BYTES - LABEL_AREA_BYTES

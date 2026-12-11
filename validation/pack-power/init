@@ -23,7 +23,7 @@ for word in $(cat /proc/cmdline); do case "$word" in
 esac; done
 : "${TIDEFS_TEST_PACK_POWER:?}"
 case "$TIDEFS_TEST_PACK_POWER" in
-    replayable-media-*|replayable-redo-*|replayable|replayable-native|replayable-before|replayable-partial|replayable-store-error|replayable-prefix|replayable-checkpoint|replayable-wide-checkpoint|replayable-checkpoint-error) test=replayable_power::acknowledged_block_write;;
+    replayable-media-*|replayable-redo-*|replayable|replayable-native|replayable-before|replayable-partial|replayable-store-error|replayable-prefix|replayable-checkpoint|replayable-wide-checkpoint|replayable-checkpoint-error|replayable-primary-order) test=replayable_power::acknowledged_block_write;;
     native-replay-intent|native-replay-rotate|native-replay-prefix) test=replayable_power::native_replayable_write_handoff;;
     native-budget) test=replayable_power::native_indexed_checkpoint_budget;;
     replayable-full-tail|replayable-full-tail-repair) test=replayable_power::replayable_takeover_after_unsealed_tail;;

@@ -7,10 +7,14 @@
 #undef _FORTIFY_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fiemap.h>
+#include <linux/fs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int replayable_member(int fd)
@@ -70,11 +74,40 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     return read_at(fd, buf, count, offset);
 }
 
+/* Model writeback that persists only the submitted primary ahead of the
+ * other dirty file pages. Never sync the file or wait for its writeback. */
+static void persist_primary(int fd, const void *buf, off64_t offset)
+{
+    union {
+        struct fiemap map;
+        char storage[sizeof(struct fiemap) + sizeof(struct fiemap_extent)];
+    } request = { .map = { .fm_start = offset, .fm_length = 4096, .fm_extent_count = 1 } };
+    struct stat member, backing;
+    int disk = open("/dev/vda", O_WRONLY | O_CLOEXEC | O_DIRECT | O_DSYNC);
+    if (disk < 0 || fstat(fd, &member) || fstat(disk, &backing) ||
+        !S_ISBLK(backing.st_mode) || member.st_dev != backing.st_rdev ||
+        ioctl(fd, FS_IOC_FIEMAP, &request.map) || request.map.fm_mapped_extents != 1)
+        _exit(88);
+    const struct fiemap_extent *extent = request.map.fm_extents;
+    if ((extent->fe_flags & ~FIEMAP_EXTENT_LAST) || extent->fe_logical > (unsigned long long)offset)
+        _exit(88);
+    unsigned long long delta = offset - extent->fe_logical;
+    unsigned long long physical = extent->fe_physical + delta;
+    if (delta + 4096 > extent->fe_length || physical % 4096)
+        _exit(88);
+    _Alignas(4096) char sector[4096];
+    memcpy(sector, buf, sizeof(sector));
+    if (syscall(SYS_pwrite64, disk, sector, sizeof(sector), physical) != sizeof(sector) || close(disk))
+        _exit(88);
+    dprintf(STDERR_FILENO, "PRIMARY-BYPASS file=%lld disk=%llu\n", (long long)offset, physical);
+}
+
 static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
     const char *point = getenv("TIDEFS_TEST_CUT_POINT");
-    size_t minimum = point && !strcmp(point, "replayable-checkpoint-error") ? 4096 : 4097;
+    int reorder = point && !strcmp(point, "replayable-primary-order");
+    size_t minimum = reorder || (point && !strcmp(point, "replayable-checkpoint-error")) ? 4096 : 4097;
     if (target && count >= minimum && offset == strtoll(target, NULL, 10)) {
         char proc[64], path[128];
         snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
@@ -108,7 +141,11 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
                     errno = EIO;
                     return -1;
                 }
-                if (strcmp(point, "replayable-partial") == 0 ||
+                if (reorder) {
+                    if (count != 4096)
+                        _exit(88);
+                    persist_primary(fd, buf, offset);
+                } else if (strcmp(point, "replayable-partial") == 0 ||
                     strcmp(point, "replayable-checkpoint") == 0 ||
                     strcmp(point, "replayable-wide-checkpoint") == 0) {
                     if (syscall(SYS_pwrite64, fd, buf, 4096, offset) != 4096 ||
