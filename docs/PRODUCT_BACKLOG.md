@@ -12251,9 +12251,14 @@ charge through the burst, released it on unmount, and read and charged
 the same bytes on a read-only remount. The shared host slot stayed held
 until Pool export. This checks payload weights, not process RSS or latency.
 
-**Taken — Pool cache delivery:** honor strict FUSE's zero negative TTL
-in the daemon name cache. Verify repeated misses, inode charges and
-exact lookup after rename on a live mount. Leave non-strict TTLs unchanged.
+**Strict FUSE does not retain missing-name replies in the daemon.**
+On Linux, two lookups each of 24 absent names raised the old strict
+mount's inode charge from 494 to 6,038 bytes. The fixed mount stayed at
+494 bytes. Writeback still retained misses, increasing its charge from
+750 to 6,294 bytes. Rename over a previously absent name and a read-only
+reopen returned exact bytes. The existing name accounting and expiry
+checks passed. Kernel TTLs, non-strict daemon expiry, and RAM limits
+are unchanged.
 
 **A denied negative FUSE name replacement keeps the cached miss.**
 At capacity, the daemon funds growth before evicting the oldest name.
