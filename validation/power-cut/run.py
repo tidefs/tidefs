@@ -61,6 +61,8 @@ def stage(opts, dst):
             (out / name).mkdir()
         files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
                  (here / 'init', 'init')]
+        if opts.ordinary_native_checkpoint:
+            files.append((opts.ordinary_native_checkpoint, 'block.ko'))
         if opts.external_boot:
             (out / 'external-boot').touch()
         if mixed_guest(opts):
@@ -87,7 +89,7 @@ def stage(opts, dst):
             if opts.mixed_erasure:
                 (out / 'mixed-erasure').write_text(opts.mixed_erasure)
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness:
+        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.ordinary_native_checkpoint:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut' if (opts.reuse_mirror_cut or opts.ordinary_ublk_receipt_witness or
                                               opts.raw_retirement_read_retry or
@@ -147,7 +149,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -169,7 +171,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         poll.register(vm.stdout, selectors.EVENT_READ)
         pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                     opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
+        seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
         if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
             seconds = 220
         if mode.startswith('mixed-release-'):
@@ -463,6 +465,42 @@ def verify_inventory_selectors(disk):
     if selected[0] != selected[1]:
         raise RuntimeError(f'online inventory copies disagree: {selected}')
     return selected[0]
+
+
+def ordinary_native_checkpoint(opts):
+    disk = opts.artifacts / 'singleton.raw'
+    with disk.open('xb') as image:
+        image.truncate(16 << 20)
+    exact = 'M2:checkpoint-volume-2048-exact'
+    boot(opts, 'volume-fence-reuse-clean-checkpoint', disk,
+         expect=(exact, 'M2:standalone-reuse-4096-exact', 'M2:standalone-checkpoint-clean-export'))
+    epoch, tip = verify_inventory_selectors(disk)
+    with disk.open('rb') as image:
+        image.seek(tip)
+        descriptor = image.read(144)
+    size = struct.unpack_from('<Q', descriptor, 72)[0]
+    if descriptor[:8] != b'TFRAWDES' or not size or tip + 4096 + size > disk.stat().st_size:
+        raise RuntimeError(f'not a clean selected checkpoint: {epoch=} {tip=} {size=}')
+    print(f'Selected inventory: {epoch=} {tip=} {size=}', flush=True)
+    control = opts.artifacts / 'ublk-control.raw'
+    shutil.copyfile(disk, control)
+    boot(opts, 'volume-fence-reuse-checkpoint-ublk', control, expect=(exact,))
+    args = {'extra_cmdline': 'bdev_allow_write_mounted=0'}
+    if opts.expect_native_checkpoint_refusal:
+        boot(opts, 'volume-fence-reuse-native-baseline', disk,
+             expect=('M2:standalone-checkpoint-reuse-native-baseline',), **args)
+        return
+    boot(opts, 'volume-fence-reuse-native-clean', disk,
+         expect=(exact, 'M2:standalone-checkpoint-reuse-native-clean'), **args)
+    damaged = opts.artifacts / 'damaged-inventory.raw'
+    shutil.copyfile(disk, damaged)
+    with damaged.open('r+b') as image:
+        image.seek(tip + 4096)
+        prior = image.read(1)[0]
+        image.seek(tip + 4096)
+        image.write(bytes([prior ^ 1]))
+    boot(opts, 'volume-fence-reuse-native-bad-inventory', damaged,
+         expect=('M2:standalone-checkpoint-reuse-native-bad-inventory',), **args)
 
 
 def mixed_release_reuse(opts):
@@ -1037,6 +1075,10 @@ def main():
                        help='prove in-flight operations fail across host owner SIGKILL')
     modes.add_argument('--mixed-mirror', action='store_true',
                        help='cut a two-member ordinary Pool after file and named-volume sync')
+    modes.add_argument('--ordinary-native-checkpoint', type=lambda path: Path(path).resolve(),
+                       metavar='BLOCK_KO', help='hand off a checkpointed ublk volume to native block')
+    p.add_argument('--expect-native-checkpoint-refusal', action='store_true',
+                   help='reproduce the old module refusal instead of testing native reads')
     modes.add_argument('--ordinary-ublk-reuse', action='store_true',
                        help='churn one raw member on a standalone disk and check its cold snapshot')
     p.add_argument('--reuse-mirror', action='store_true',
@@ -1148,6 +1190,8 @@ def main():
     erasure.add_argument('--mixed-erasure-3plus1', dest='mixed_erasure', action='store_const', const='3+1',
                          help='use a four-member 3+1 stripe in the mixed-carrier test')
     opts = p.parse_args()
+    if opts.expect_native_checkpoint_refusal and not opts.ordinary_native_checkpoint:
+        p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
@@ -1317,6 +1361,9 @@ def main():
                      'M2:standalone-reuse-snapshot-cold-exact'))
         if outcome == 'enospc':
             raise RuntimeError(f'unchanged working set exhausted a mirror after {completed} durable overwrites')
+        return
+    if opts.ordinary_native_checkpoint:
+        ordinary_native_checkpoint(opts)
         return
     if opts.ordinary_ublk_reuse:
         disk = dst / 'singleton.raw'

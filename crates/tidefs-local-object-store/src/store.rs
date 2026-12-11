@@ -284,6 +284,7 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
 
 mod raw_framing_window;
 mod raw_inventory;
+mod raw_inventory_wire;
 mod raw_member_wire;
 mod raw_receipt_selection;
 use blake3;

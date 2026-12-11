@@ -94,6 +94,23 @@ next guest checks the acknowledged bytes, guard, and holes through ublk, then
 closes cleanly. The resumed workload must reach 4,096 acknowledged writes and
 advance both inventories before the final cold verification and snapshot rollback.
 
+## Native read-only block: clean handoff after an ordinary checkpoint
+
+On a Linux KVM host, add `--ordinary-native-checkpoint BLOCK_KO` to the
+recovery command above. Use the native block module from the same package
+as the CLI and kernel. The fixture syncs 4,096 overwrites through standalone
+ublk on a 16 MiB member, closes the owner, and checks that both selectors
+point to a Store inventory. On separate boots from copies of that export,
+ublk and native block each compare all 2,048 pages of the live volume,
+including the holes. The native reader holds the lower device after the
+caller closes its FD, releases it at unload, and leaves the image unchanged.
+
+The fixture also changes one byte in the selected inventory on a disposable
+copy. The module must refuse before registering a disk, leave the altered
+image unchanged, and release the lower device. Use
+`--expect-native-checkpoint-refusal` with the old module to reproduce its
+refusal of the clean image. This is not a native write or power-cut test.
+
 ## FUSE and named ublk: sustained space reuse and cold recovery
 
 ```sh

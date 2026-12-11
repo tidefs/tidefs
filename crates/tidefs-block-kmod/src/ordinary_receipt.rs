@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Read-only verification of the selected receipt in a clean genesis span.
+//! Read-only verification of the selected receipt and clean append suffix.
 //! No repair, selector rewrite or append-history fallback.
 
 use super::{
-    blake3, dirty, ordinary_catalog, ordinary_root,
-    ordinary_volume::{Index, Verified},
+    blake3, dirty, ordinary_catalog, ordinary_checkpoint, ordinary_root,
+    ordinary_volume::{Index, Verified, MAX_RECORDS},
     pool_keys_wire,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
-    raw_span_wire::{self, Selector},
+    raw_span_wire,
     record_wire::{
         self, CheckedRecordRange, Header, RecordKind, INTEGRITY_TRAILER_V2_LEN, RECORD_FOOTER_LEN,
         RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RECORD_HEADER_LEN_U64,
@@ -152,28 +152,36 @@ pub(super) fn check(
 }
 
 #[inline(never)]
-fn require_genesis(member: &Member, id: BlockStoreIdentity) -> Result<()> {
-    let mut copies = [None; 2];
-    let mut raw = [0; raw_span_wire::SELECTOR_LEN];
-    for (i, copy) in copies.iter_mut().enumerate() {
-        member.read_exact(
-            raw_receipt_wire::SPAN_SELECTOR + i as u64 * raw_receipt_wire::ALIGN,
-            &mut raw,
-        )?;
-        *copy = Selector::decode(&raw, id);
+fn read_selected_receipt(
+    member: &Member,
+    birth: ReceiptBirth,
+    key: [u8; 32],
+    record: Header,
+    range: CheckedRecordRange,
+) -> Result<(KVVec<u8>, u64)> {
+    let at = range.payload_offset - RECORD_HEADER_LEN_U64;
+    let parent = record
+        .raw_receipt_parent
+        .filter(|_| record.kind == RecordKind::Put && record.key == key)
+        .ok_or_else(|| corrupt(at, "wrong record at selected receipt sequence"))?;
+    let payload = read_plain(member, record, range, MAX_RECEIPT_BYTES)?;
+    if ReceiptBirth::from_record(
+        record.sequence,
+        parent,
+        record.raw_receipt_prepared,
+        payload.as_slice(),
+    ) != birth
+    {
+        return Err(corrupt(
+            range.payload_offset,
+            "selected receipt birth digest mismatch",
+        ));
     }
-    let Some((span, _)) = raw_span_wire::select_pair(copies).map_err(|_| dirty())? else {
-        return Err(dirty());
-    };
-    if span != Selector::GENESIS {
-        pr_info!("ordinary member: selected raw span needs checkpoint or serial recovery\n");
-        return Err(unsupported());
-    }
-    Ok(())
+    Ok((payload, range.payload_offset))
 }
 
-// Scan the bounded initial append span, ending at an all-zero terminator.
-// Do not infer checkpoint recovery by scanning stale bytes beyond it.
+// Read both inventory-backed and post-checkpoint references from the held
+// member. Only the exact selected append range may extend the inventory.
 #[inline(never)]
 fn admit(
     member: &Member,
@@ -182,20 +190,35 @@ fn admit(
     epoch: u64,
     name: &str,
 ) -> Result<Admitted> {
-    require_genesis(member, id)?;
     let birth = read_receipt_choice(member, id)?;
     let root_key = pool_keys_wire::canonical_root_key();
     let key = pool_keys_wire::placement_receipt_key(root_key);
     let reservation_key = pool_keys_wire::generation_high_water_key();
-    let mut at = raw_receipt_wire::DATA_START;
-    let mut sequence = 1;
+    let mut index = Index::new();
+    let scan = ordinary_checkpoint::select(member, limit, id, key, birth.sequence, &mut index)?;
+    let mut records = scan.rows;
+    let mut at = scan.start;
+    let mut sequence = scan.next;
     let mut found = None;
-    let mut root = None;
-    let mut reservation = None;
     let mut header = [0; RECORD_HEADER_LEN];
     let mut footer = [0; RECORD_FOOTER_LEN];
-    let scan_limit = limit.min(at + 2 * raw_span_wire::TARGET);
-    let mut index = Index::new();
+    let scan_limit = scan.end.min(at.saturating_add(2 * raw_span_wire::TARGET));
+    if let Some(row) = scan.receipt {
+        member.read_exact(row.start, &mut header)?;
+        let record = record_wire::decode_header(&header, || Some(key))
+            .ok()
+            .filter(|r| {
+                r.format_version == RECORD_FORMAT_VERSION
+                    && r.sequence == row.sequence
+                    && r.payload_len == row.len
+                    && r.payload_checksum == row.checksum
+            })
+            .ok_or_else(|| corrupt(row.start, "indexed receipt identity changed"))?;
+        let range = record_wire::checked_record_range(record.format_version, row.len, row.start)
+            .filter(|range| range.end_offset == row.end)
+            .ok_or(dirty())?;
+        found = Some(read_selected_receipt(member, birth, key, record, range)?);
+    }
     loop {
         if at
             .checked_add(RECORD_HEADER_LEN_U64)
@@ -207,16 +230,20 @@ fn admit(
         if header == [0; RECORD_HEADER_LEN] {
             break;
         }
+        if records == MAX_RECORDS {
+            return Err(unsupported());
+        }
+        records += 1;
         let record = record_wire::decode_header(&header, || Some(key))
             .map_err(|_| corrupt(at, "invalid header before raw terminator"))?;
         if record.format_version != RECORD_FORMAT_VERSION
-            || record.raw_window_epoch != 0
+            || record.raw_window_epoch != scan.epoch
             || record.sequence != sequence
             || record.sequence == u64::MAX
         {
             return Err(corrupt(
                 at,
-                "raw record does not extend the genesis inventory",
+                "raw record does not extend the selected inventory",
             ));
         }
         let range =
@@ -227,37 +254,7 @@ fn admit(
         record_wire::decode_footer(&footer, record)
             .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
         if sequence == birth.sequence {
-            let parent = record
-                .raw_receipt_parent
-                .filter(|_| {
-                    record.kind == RecordKind::Put
-                        && record.key == key
-                        && record.compression_algorithm == 0
-                })
-                .ok_or_else(|| corrupt(at, "wrong record at selected receipt sequence"))?;
-            let len = usize::try_from(record.payload_len)
-                .ok()
-                .filter(|len| *len <= MAX_RECEIPT_BYTES)
-                .ok_or_else(unsupported)?;
-            let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
-            member.read_exact(range.payload_offset, payload.as_mut_slice())?;
-            verify_record(member, record, &header, range, &footer, payload.as_slice())?;
-            if ReceiptBirth::from_record(
-                sequence,
-                parent,
-                record.raw_receipt_prepared,
-                payload.as_slice(),
-            ) != birth
-            {
-                return Err(corrupt(
-                    range.payload_offset,
-                    "selected receipt birth digest mismatch",
-                ));
-            }
-            // The prepare bit is part of the birth digest. A singleton
-            // also stages before it selects; only the selector promotes
-            // this exact birth. No unselected prepare can authorize a read.
-            found = Some((payload, range.payload_offset));
+            found = Some(read_selected_receipt(member, birth, key, record, range)?);
         } else if record.kind != RecordKind::Put {
             // Tombstones affect the accepted inventory only after full proof.
             if record.key == key || record.payload_len != 0 || record.compression_algorithm != 0 {
@@ -265,16 +262,9 @@ fn admit(
             }
             verify_record(member, record, &header, range, &footer, &[])?;
         }
-        if let Some(slot) = if record.key == root_key {
-            Some(&mut root)
-        } else if record.key == reservation_key {
-            Some(&mut reservation)
-        } else {
-            None
-        } {
-            *slot = (record.kind == RecordKind::Put).then_some((record, range));
+        if record.key != key {
+            index.push(record, at)?;
         }
-        index.push(record, at)?;
         at = range.end_offset;
         sequence += 1;
     }
@@ -287,8 +277,9 @@ fn admit(
     }
     let (receipt, receipt_at) =
         found.ok_or_else(|| corrupt(at, "selected receipt birth absent from framed inventory"))?;
-    let (record, range) =
-        reservation.ok_or_else(|| corrupt(at, "missing placement generation high-water record"))?;
+    let (record, range) = index
+        .current(member, limit, key, reservation_key)?
+        .ok_or_else(|| corrupt(at, "missing placement generation high-water record"))?;
     let marker = read_plain(member, record, range, 64)?;
     let (_, reserved) = pool_keys_wire::decode_generation_high_water(marker.as_slice())
         .filter(|(guid, reserved)| *guid == id.pool_guid && *reserved != 0)
@@ -311,7 +302,9 @@ fn admit(
             "selected receipt does not authorize the held Pool root",
         )
     })?;
-    let (record, range) = root.ok_or_else(|| corrupt(at, "missing current Pool root record"))?;
+    let (record, range) = index
+        .current(member, limit, key, root_key)?
+        .ok_or_else(|| corrupt(at, "missing current Pool root record"))?;
     if record.payload_len != authority.len {
         return Err(corrupt(
             range.payload_offset,
@@ -329,7 +322,7 @@ fn admit(
     let authority = super::ordinary_volume::Objects {
         index: &index,
         member,
-        end: at,
+        end: limit,
         canonical_receipt_key: key,
         device: id.device_guid,
         epoch,
@@ -351,7 +344,7 @@ fn admit(
     Ok(Admitted {
         volume,
         index,
-        end: at,
+        end: limit,
         canonical_receipt_key: key,
         reserved,
     })

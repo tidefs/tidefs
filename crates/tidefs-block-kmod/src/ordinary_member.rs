@@ -25,6 +25,8 @@ mod raw_receipt_wire;
 mod catalog_wire;
 #[path = "ordinary_catalog.rs"]
 mod ordinary_catalog;
+#[path = "ordinary_checkpoint.rs"]
+mod ordinary_checkpoint;
 #[path = "ordinary_receipt.rs"]
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
@@ -38,7 +40,10 @@ mod pool_keys_wire;
 #[allow(dead_code)]
 #[path = "../../tidefs-pool-runtime/src/pool_root_wire.rs"]
 mod pool_root_wire;
-#[allow(dead_code)] // Writers and checkpoint admission are outside this reader.
+#[allow(dead_code)] // Inventory writing remains in Store.
+#[path = "../../tidefs-local-object-store/src/store/raw_inventory_wire.rs"]
+mod raw_inventory_wire;
+#[allow(dead_code)] // Writes and serial chains are outside this reader.
 #[path = "../../tidefs-local-object-store/src/store/raw_span_wire.rs"]
 mod raw_span_wire;
 #[allow(dead_code)] // Headers, footers and digests are also emitted and decoded by Store.

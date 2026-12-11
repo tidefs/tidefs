@@ -426,6 +426,59 @@ reuse-mirror-churn|reuse-mirror-cut|reuse-mirror-resume|reuse-mirror-close|reuse
     [ "$($bb grep -c 'pool_state=EXPORTED' /status-exports.out)" = 2 ]
     exit 0
     ;;
+reuse-clean-checkpoint)
+    [ "$($bb cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-reuse-seed /dev/ublkb0
+    close_disk
+    tidefsctl snapshot create "$volume@before" --devices /dev/vda
+    attach
+    m2-consumer volume-reuse-checkpoint /dev/ublkb0
+    close_disk
+    tidefsctl pool scan --devices /dev/vda > /status-exports.out
+    $bb grep -F 'pool_state=EXPORTED' /status-exports.out
+    echo M2:standalone-checkpoint-clean-export
+    exit 0
+    ;;
+reuse-checkpoint-ublk)
+    attach
+    m2-consumer volume-reuse-checkpoint-verify /dev/ublkb0
+    close_disk
+    exit 0
+    ;;
+reuse-native-baseline|reuse-native-clean|reuse-native-bad-inventory)
+    before=$($bb sha256sum /dev/vda)
+    exec 9</dev/vda
+    if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$volume" >/refusal 2>&1; then
+        [ "$phase" = reuse-native-clean ]
+        exec 9<&-
+        [ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
+        if (exec 8<>/dev/vda) 2>/writer-refusal; then exit 1; fi
+        $bb grep -F 'Device or resource busy' /writer-refusal
+        m2-consumer volume-reuse-checkpoint-verify /dev/tidefs
+        $bb rmmod tidefs_block_kmod
+    else
+        $bb cat /refusal
+        case "$phase" in
+            reuse-native-baseline)
+                $bb grep -F 'Operation not supported' /refusal
+                $bb dmesg | $bb grep -F 'ordinary member: selected raw span needs checkpoint or serial recovery';;
+            reuse-native-bad-inventory)
+                $bb grep -F 'Structure needs cleaning' /refusal
+                $bb dmesg | $bb grep -F 'ordinary member: selected raw checkpoint digest differs';;
+            *) $bb dmesg | $bb tail -40; exit 1;;
+        esac
+        exec 9<&-
+    fi
+    [ ! -e /sys/class/block/tidefs ] && [ ! -e /sys/module/tidefs_block_kmod ]
+    exec 8<>/dev/vda
+    exec 8<&-
+    [ "$($bb sha256sum /dev/vda)" = "$before" ]
+    echo "M2:standalone-checkpoint-$phase"
+    exit 0
+    ;;
 reuse-churn|reuse-retry|reuse-retry-predecessor|reuse-retry-omission)
     [ "$("$bb" cat /sys/block/vda/size)" = 32768 ] && [ ! -e /dev/vdb ]
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda

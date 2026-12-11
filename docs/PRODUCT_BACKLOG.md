@@ -31593,12 +31593,25 @@ member; ublk reopen still verified all 2,048 blocks of the seed.
 127 catalog and 104 Pool runtime unit tests passed. Guest evidence manifest
 SHA-256: `052dc71eada6599f698e77982662dbd832a9397483fdcae329882a78d9c7656b`.
 
-**Taken — session b851, M3 native read after an ordinary checkpoint:**
-exercise a clean handoff from named ublk after Store inventory selection.
-The native reader must use the existing checkpoint and append authority,
-read the exact selected volume, and refuse damaged selected inventory
-without registering a disk. This slice does not change checkpoint
-publication, space allocation, ublk recovery, or native writes.
+**Landed — native read-only block after a clean ordinary checkpoint.**
+The native module and Store share the inventory decoder. The native reader
+checks the selected descriptor and inventory before applying the bounded
+append suffix, and never substitutes an older inventory on failure. The
+module still refuses serial chains, unresolved deletion journals, and tails
+without a clean zero terminator. This does not add native writes or repairs.
+
+The `25385e6a5` baseline rejected a clean export after 4,096 synced ublk
+overwrites, though ublk reopened it. The offline install of `3e43efe135`
+passed [the same checkpoint handoff](../validation/power-cut/README.md#native-read-only-block-clean-handoff-after-an-ordinary-checkpoint)
+on Linux 7.0 KVM. Both readers matched all 2,048 pages. Native attach and
+unload left the member unchanged and a separate boot refused a changed
+inventory byte without registering a disk. Twelve genesis/refusal boots,
+the separate canonical native-write handback, and 39 Store checkpoint tests
+also passed. Coq checked six properties in `NativeCheckpointRead`; its
+model assumes that the decoder supplies exact images and row evidence.
+Guest manifests (SHA-256): baseline
+`f5acc7f7e319a5a8d9cc20535c35fe7e978c004f3db3e067d6190a865e4ac633`,
+candidate `c4b87f5bbf1a9a32a2a4a99fcad128c988ace3fc616e46a3fd87a200a3f6e771`.
 
 **Landed — read-only native block export of a clean ordinary named volume.**
 The module follows the selected Pool root and shared sparse radix format on

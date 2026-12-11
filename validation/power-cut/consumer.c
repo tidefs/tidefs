@@ -337,18 +337,20 @@ static void volume_reuse(const char *phase, const char *path, const char *member
 {
     enum { PAGES = 32, RUN = 4096, NEW_AT = 3072 };
     const off_t base = 1 << 20, fresh = 2 << 20, guard = 4 << 20;
+    int clean = !strcmp(phase, "volume-reuse-checkpoint");
+    int full = !strcmp(phase, "volume-reuse-checkpoint-verify");
     int seed = !strcmp(phase, "volume-reuse-seed");
     int cut = !strcmp(phase, "volume-reuse-mirror-cut");
     int resume = !strcmp(phase, "volume-reuse-mirror-resume");
     int mirror_churn = cut || resume || !strcmp(phase, "volume-reuse-mirror-churn");
     int partial = !strcmp(phase, "volume-reuse-mirror-verify");
-    int churn = mirror_churn || !strcmp(phase, "volume-reuse-churn");
+    int churn = clean || mirror_churn || !strcmp(phase, "volume-reuse-churn");
     int predecessor_retry = !strcmp(phase, "volume-reuse-retry-predecessor");
     int omission_retry = !strcmp(phase, "volume-reuse-retry-omission");
     int retry = omission_retry || predecessor_retry || !strcmp(phase, "volume-reuse-retry");
     int snapshot = !strcmp(phase, "volume-reuse-snapshot");
     churn |= retry;
-    CHECK(seed || churn || snapshot || partial || !strcmp(phase, "volume-reuse-verify"));
+    CHECK(seed || churn || snapshot || partial || full || !strcmp(phase, "volume-reuse-verify"));
     unsigned completed = RUN, first = 1;
     if (partial || resume) {
         char *end;
@@ -456,13 +458,23 @@ static void volume_reuse(const char *phase, const char *path, const char *member
     }
     map_page(fd, guard, 119, 0);
     map_page(fd, fresh, snapshot || completed < NEW_AT ? 0 : 193, 0);
+    if (clean || full) {
+        // The pattern loop above checked all overwritten pages. Check
+        // both standalone guards and every other page in the 8 MiB disk.
+        for (off_t pos = 0; pos < (8 << 20); pos += FRAME) {
+            if ((pos >= base && pos < base + PAGES * FRAME) || pos == guard || pos == fresh)
+                continue;
+            map_page(fd, pos, 0, 0);
+        }
+        puts("M2:checkpoint-volume-2048-exact");
+    }
     CHECK(!retry || injected);
     if (raw >= 0) CHECK(close(raw) == 0);
     if (churn) {
         puts("M2:standalone-reuse-4096-exact");
         if (mirror_churn) printf("M2:mirror-reuse-result %u exact\n", RUN);
         CHECK(fflush(stdout) == 0);
-        for (;;) pause();
+        if (!clean) for (;;) pause();
     }
     CHECK(close(fd) == 0);
 }

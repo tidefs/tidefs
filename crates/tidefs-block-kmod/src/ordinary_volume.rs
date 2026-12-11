@@ -4,6 +4,7 @@ use super::{
     blake3, dirty, open,
     ordinary_receipt::{corrupt, read_plain},
     ordinary_root, pool_keys_wire,
+    raw_inventory_wire::Row,
     record_wire::{self, CheckedRecordRange, Header, RecordKind, RECORD_HEADER_LEN},
     unsupported,
     volume_map_wire::{self, Leaf, Node, Reference},
@@ -18,7 +19,7 @@ use kernel::{
 
 // Limits apply even to correctly authenticated graphs. A small raw prefix
 // can otherwise encode a much larger traversal by sharing objects.
-const MAX_RECORDS: usize = 65536;
+pub(super) const MAX_RECORDS: usize = 65536;
 const MAX_GRAPH_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXTENTS: usize = 16384;
 const MAX_VISITS: usize = 4096;
@@ -26,7 +27,7 @@ const MAX_VISITS: usize = 4096;
 // Use constant stack scratch instead of generic small-sort arrays whose
 // stack size scales with the element type.
 #[inline(never)]
-fn sort<T>(items: &mut [T], less: impl Fn(&T, &T) -> bool) {
+pub(super) fn sort<T>(items: &mut [T], less: impl Fn(&T, &T) -> bool) {
     let sift = |items: &mut [T], mut pos: usize, end: usize| {
         while pos < end / 2 {
             let mut child = pos * 2 + 1;
@@ -53,6 +54,8 @@ struct Entry {
     key: [u8; 32],
     sequence: u64,
     at: u64,
+    len: u64,
+    checksum: u64,
     live: bool,
 }
 
@@ -71,7 +74,26 @@ impl Index {
                 key: record.key,
                 sequence: record.sequence,
                 at,
+                len: record.payload_len,
+                checksum: record.payload_checksum,
                 live: record.kind == RecordKind::Put,
+            },
+            GFP_KERNEL,
+        )?)
+    }
+
+    pub(super) fn push_current(&mut self, row: &Row) -> Result<()> {
+        if self.0.len() == MAX_RECORDS {
+            return Err(unsupported());
+        }
+        Ok(self.0.push(
+            Entry {
+                key: row.key,
+                sequence: row.sequence,
+                at: row.start,
+                len: row.len,
+                checksum: row.checksum,
+                live: true,
             },
             GFP_KERNEL,
         )?)
@@ -102,6 +124,36 @@ impl Index {
         let n = self.0.partition_point(|entry| entry.key <= key);
         let hit = self.0.get(n.checked_sub(1)?)?;
         (hit.key == key && hit.live).then_some(hit)
+    }
+
+    pub(super) fn current(
+        &self,
+        member: &Member,
+        end: u64,
+        receipt: [u8; 32],
+        key: [u8; 32],
+    ) -> Result<Option<(Header, CheckedRecordRange)>> {
+        let Some(entry) = self.last(key) else {
+            return Ok(None);
+        };
+        let mut bytes = [0; RECORD_HEADER_LEN];
+        member.read_exact(entry.at, &mut bytes)?;
+        let record = record_wire::decode_header(&bytes, || Some(receipt))
+            .ok()
+            .filter(|r| {
+                r.kind == RecordKind::Put
+                    && r.key == key
+                    && r.sequence == entry.sequence
+                    && r.format_version == record_wire::RECORD_FORMAT_VERSION
+                    && r.payload_len == entry.len
+                    && r.payload_checksum == entry.checksum
+            })
+            .ok_or_else(|| corrupt(entry.at, "indexed record identity changed"))?;
+        let range =
+            record_wire::checked_record_range(record.format_version, record.payload_len, entry.at)
+                .filter(|range| range.end_offset <= end)
+                .ok_or_else(dirty)?;
+        Ok(Some((record, range)))
     }
 }
 
@@ -136,23 +188,6 @@ impl Object {
 }
 
 impl Objects<'_> {
-    fn current(&self, key: [u8; 32]) -> Result<Option<(Header, CheckedRecordRange)>> {
-        let Some(entry) = self.index.last(key) else {
-            return Ok(None);
-        };
-        let mut bytes = [0; RECORD_HEADER_LEN];
-        self.member.read_exact(entry.at, &mut bytes)?;
-        let record = record_wire::decode_header(&bytes, || Some(self.canonical_receipt_key))
-            .ok()
-            .filter(|r| r.kind == RecordKind::Put && r.key == key && r.sequence == entry.sequence)
-            .ok_or_else(|| corrupt(entry.at, "indexed record identity changed"))?;
-        let range =
-            record_wire::checked_record_range(record.format_version, record.payload_len, entry.at)
-                .filter(|range| range.end_offset <= self.end)
-                .ok_or_else(dirty)?;
-        Ok(Some((record, range)))
-    }
-
     #[inline(never)]
     pub(super) fn locate(&self, reference: Reference, require_receipt: bool) -> Result<Object> {
         let key = reference.key;
@@ -164,9 +199,15 @@ impl Objects<'_> {
             return Err(dirty());
         }
         let (record, range) = self
-            .current(key)?
+            .index
+            .current(self.member, self.end, self.canonical_receipt_key, key)?
             .ok_or_else(|| corrupt(self.end, "missing referenced immutable object"))?;
-        if let Some((receipt, placement)) = self.current(receipt_key)? {
+        if let Some((receipt, placement)) = self.index.current(
+            self.member,
+            self.end,
+            self.canonical_receipt_key,
+            receipt_key,
+        )? {
             // V3 singleton receipt is fixed-size. The world around this
             // export cannot choose a replica or repair a missing payload.
             let wire = read_plain(

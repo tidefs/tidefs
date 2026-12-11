@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Select the Store's exact inventory and its bounded append window.
+use super::{
+    blake3, dirty,
+    ordinary_receipt::corrupt,
+    ordinary_volume::{sort, Index, MAX_RECORDS},
+    raw_inventory_wire::{Inventory, Kind, Row},
+    raw_receipt_wire::{self, BlockStoreIdentity},
+    raw_span_wire::{self, Chain, Selector, Step},
+    record_wire::{record_overhead_for_format, RECORD_FORMAT_VERSION},
+    unsupported, Member,
+};
+use kernel::prelude::*;
+
+// A valid inventory with MAX_RECORDS rows and no omissions fits. Reject
+// larger allocations even when the descriptor has a matching digest.
+const MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
+
+pub(super) struct Scan {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) epoch: u64,
+    pub(super) next: u64,
+    pub(super) rows: usize,
+    pub(super) receipt: Option<Row>,
+}
+
+#[inline(never)]
+pub(super) fn select(
+    member: &Member,
+    limit: u64,
+    id: BlockStoreIdentity,
+    receipt_key: [u8; 32],
+    selected_birth: u64,
+    index: &mut Index,
+) -> Result<Scan> {
+    let at = raw_receipt_wire::SPAN_SELECTOR;
+    let mut copies = [None; 2];
+    let mut raw = [0; raw_span_wire::SELECTOR_LEN];
+    for (i, copy) in copies.iter_mut().enumerate() {
+        member.read_exact(at + i as u64 * raw_receipt_wire::ALIGN, &mut raw)?;
+        *copy = Selector::decode(&raw, id);
+    }
+    let (span, predecessor) = raw_span_wire::select_pair(copies)
+        .map_err(|why| corrupt(at, why))?
+        .ok_or_else(|| corrupt(at, "no valid raw span selector"))?;
+    if span == Selector::GENESIS {
+        return Ok(Scan {
+            start: raw_receipt_wire::DATA_START,
+            end: limit,
+            epoch: 0,
+            next: 1,
+            rows: 0,
+            receipt: None,
+        });
+    }
+    let mut chain = Chain::new(id, span, predecessor, limit);
+    let offset = chain
+        .descriptor_offset()
+        .map_err(|why| corrupt(at, why))?
+        .ok_or(dirty())?;
+    let mut bytes = [0; raw_span_wire::DESCRIPTOR_LEN];
+    member.read_exact(offset, &mut bytes)?;
+    let Step::Inventory {
+        start,
+        end,
+        metadata_end,
+        len,
+        digest,
+    } = chain.step(&bytes).map_err(|why| corrupt(offset, why))?
+    else {
+        pr_info!("ordinary member: selected raw span needs serial recovery\n");
+        return Err(unsupported());
+    };
+    if len > MAX_INVENTORY_BYTES {
+        return Err(unsupported());
+    }
+    let at = offset + raw_receipt_wire::ALIGN;
+    let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
+    member.read_exact(at, payload.as_mut_slice())?;
+    if blake3::hash(payload.as_slice()).as_bytes() != &digest {
+        return Err(corrupt(at, "selected raw checkpoint digest differs"));
+    }
+    let inventory = Inventory::decode(payload.as_slice()).map_err(|why| corrupt(at, why))?;
+    if !inventory.omissions.is_empty() || inventory.len() > MAX_RECORDS {
+        return Err(unsupported());
+    }
+    let mut receipt = None;
+    let mut seen = KVVec::new();
+    for row in inventory.rows(
+        limit,
+        offset..metadata_end,
+        start..end,
+        receipt_key,
+        record_overhead_for_format(RECORD_FORMAT_VERSION),
+    ) {
+        let row = row.map_err(|why| corrupt(at, why))?;
+        seen.push((row.start, row.end, row.sequence), GFP_KERNEL)?;
+        if row.kind == Kind::Current {
+            index.push_current(&row)?;
+        }
+        if row.sequence == selected_birth {
+            if row.key != receipt_key || row.kind == Kind::Retired {
+                return Err(corrupt(row.start, "selected receipt birth is not retained"));
+            }
+            receipt = Some(row);
+        }
+    }
+    let seen = seen.as_mut_slice();
+    sort(seen, |a, b| a.2 < b.2);
+    if seen.windows(2).any(|p| p[0].2 == p[1].2) {
+        return Err(corrupt(at, "duplicate raw checkpoint birth"));
+    }
+    sort(seen, |a, b| a.0 < b.0);
+    if seen.windows(2).any(|p| p[0].1 > p[1].0) {
+        return Err(corrupt(at, "overlapping raw checkpoint record ranges"));
+    }
+    Ok(Scan {
+        start,
+        end,
+        epoch: span.generation,
+        next: inventory.next,
+        rows: inventory.len(),
+        receipt,
+    })
+}
