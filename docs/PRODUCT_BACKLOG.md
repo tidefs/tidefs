@@ -18582,6 +18582,11 @@ most matched trials, but tails varied sharply and the zvol reference
 exceeded the 5% noise allowance. This does not qualify a default queue
 depth change or a new cache tier. Runtime behavior is unchanged.
 
+**Taken — Pool cache delivery:** trial the authenticated ublk read reply
+without the intermediate userspace copy. Preserve kernel slot byte-count
+checks, request ordering and drain. Compare the same-device packed and
+member read arms before considering a runtime change.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
