@@ -6704,10 +6704,13 @@ selected the same checkpoint geometry; both cold reopens were exact.
 See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-PIN-CHECKPOINT.md).
 No runtime or allocation-policy change.
 
-**Taken — snajpagent, held provider read versus same-file overwrite:**
-exercise the private append-read completion on a disposable Linux
-FUSE mount while an overwrite of the same inode is synced.
-No allocation, format, or product activation change.
+**Mounted append read versus same-inode overwrite, private:** on a
+strict FUSE mount, an overwrite and `fsync` completed while the prior
+provider read was held. Completion refused the stale bytes with `EAGAIN`;
+a fresh read and cold reopen returned the new bytes. Removing the live
+version/receipt check returned the old bytes. A buffered mount serialized
+the write in the kernel instead. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-APPEND-STALE-READ.md).
+No runtime or cache-policy change.
 
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
