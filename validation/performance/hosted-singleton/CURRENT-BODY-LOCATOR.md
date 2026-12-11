@@ -30,7 +30,9 @@ worker. Those paths must either share the exact interpretation or refuse
 before the layout is usable by an ordinary mounted Pool. Do not copy the
 trial's synchronous verification into the foreground owner critical
 section. Next, connect a real filesystem content dependency and prove
-both mounted read paths and terminal range custody.
+both mounted read paths and terminal range custody. The
+[mounted detached-chunk trial](MOUNTED-DETACHED-CHUNK.md) verifies the
+ordinary mounted path, not independent read leases or worker custody.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
