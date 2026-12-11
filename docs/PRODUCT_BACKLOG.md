@@ -383,11 +383,22 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — live-packs delivery, canonical ublk job-socket restart.**
-After loss of an owner, recover the same configured private job endpoint
-without replacing a live endpoint or another application's socket. Verify
-stale instance refusal after exact cold recovery on Linux ublk. Scope is
-only canonical job-socket custody, not replay or ordinary Pool flush.
+**Canonical ublk can restart at the same job-socket path.**
+`999c82c96` keeps a per-name lock and a second link to the socket inode in
+an operator-owned private directory. It replaces only a socket matching
+that witness under the exclusive lock. Keep the hidden directory across
+restarts. An unwitnessed socket from an earlier build still requires
+operator cleanup after confirming its owner is gone.
+
+On Linux `7.0.0-44-generic`, the test recovered the exact live data and
+both snapshots after `SIGKILL`, restarted with the same socket, and refused
+the prior instance's pause command. A competing live attachment and an
+unrelated stale socket were left alone. All 13 focused local ublk pack
+cases passed. `JobInstance` checks the replacement rule assuming Linux
+lock and inode semantics. This is process-loss evidence; the format and
+write barriers are unchanged. Tested source `12068e62cdc1` differs from
+`1c09cd1829d1` only in this backlog. CLI SHA-256:
+`872ffee8fa0b76a9d5829dad9a51c5279f217f0103ec86e4b2233e09a7177c4d`.
 
 **Canonical ublk node jobs wait for the serving disk.**
 `9fe89d2f7` reserves resources early but binds the job control only after
