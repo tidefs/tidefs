@@ -5,6 +5,7 @@ import argparse
 import errno
 import fcntl
 import hashlib
+import json
 import mmap
 import os
 from pathlib import Path
@@ -410,6 +411,7 @@ def scenario(cli, work, mode):
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
+    fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
     clean_flush = mode.startswith('cold-clean-')
@@ -637,6 +639,59 @@ def scenario(cli, work, mode):
                     assert f.write(COLD_PREFIX + COLD_DATA) == len(COLD_PREFIX) + len(COLD_DATA)
                     os.fsync(f.fileno())
                 export()
+            if fuse_abort:
+                child = mode == 'fuse-abort-child'
+                mount('live')
+                if child:
+                    ok('dataset', 'create', 'filesystem', pool + '/child')
+                target = mnt / 'child' if child else mnt
+                assert os.path.ismount(target)
+                seed = bytes(range(256)) * 64
+                with (target / 'acknowledged').open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                disk = disks['volume']
+                control = Path('/sys/class/ublk-char') / disk.name.replace('ublkb', 'ublkc')
+                with os.fdopen(os.open(disk, os.O_RDWR | os.O_DIRECT), 'wb', buffering=0) as handle:
+                    block_io(handle.fileno(), BLOCK, PREFIX, write=True)
+                    os.fsync(handle.fileno())
+                dev, fs_type = sp.check_output(['findmnt', '-nr', '-o', 'MAJ:MIN,FSTYPE',
+                                                '--mountpoint', target], text=True, timeout=10).split()
+                major, minor = dev.split(':')
+                assert fs_type.startswith('fuse') and major == '0' and minor.isdecimal()
+                connections = Path('/sys/fs/fuse/connections')
+                (connections / minor / 'abort').write_text('1')
+                if child:
+                    wait_until(lambda: 'Software caused connection abort' in (row / 'live.owner.log').read_text(),
+                               [owner])
+                    for client in clients.values():
+                        client.terminate()
+                        assert client.wait(timeout=15) in (0, -15)
+                    wait_until(lambda: not disk.exists() and not control.exists(), [owner])
+                    result = ctl('pool', 'export', pool)
+                    assert result.returncode == 1 and 'FUSE carrier:' in result.stderr, result
+                assert owner.wait(timeout=15) == 1
+                for client in clients.values():
+                    client.wait(timeout=15)
+                log = (row / 'live.owner.log').read_text()
+                assert 'FUSE carrier:' in log and 'Pool label export withheld' in log, log
+                assert 'tidefsctl: pool exported:' not in log, log
+                assert not os.path.ismount(mnt) and not (connections / minor).exists()
+                assert not disk.exists() and not control.exists()
+                status = ctl('pool', 'status', pool, '--devices', member, '--json')
+                report = json.loads(status.stdout or status.stderr)
+                assert status.returncode != 0 and report['state'] == 'ACTIVE' and report['owner_required'], status
+                print(f'{mode}: connection failure reported; carriers retired; Pool still ACTIVE', flush=True)
+                mount('recovered')
+                assert (target / 'acknowledged').read_bytes() == seed
+                fd = os.open(disks['volume'], os.O_RDONLY | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, bytes(BLOCK) + PREFIX + bytes(BLOCK))
+                finally:
+                    os.close(fd)
+                export()
+                print(f'{mode}: acknowledged file and block bytes exact after reopen; clean export', flush=True)
+                return
             mount('live', instrument=gated)
             if not cold or mixed_read:
                 with writer_path.open('xb', buffering=0) as f:
@@ -972,10 +1027,18 @@ def scenario(cli, work, mode):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
-            if cold and os.path.ismount(file.parent):
-                sp.run(['umount', file.parent], check=True, timeout=10)
-            if os.path.ismount(mnt):
-                sp.run(['umount', mnt], check=True, timeout=10)
+            if fuse_abort:
+                for target in (mnt / 'child', mnt):
+                    # lstat/is_mount can fail on an aborted mount. Only these
+                    # exact paths belong to this disposable mount namespace.
+                    visible = sp.run(['findmnt', '-nr', '--mountpoint', target], capture_output=True, timeout=10)
+                    if visible.returncode == 0:
+                        sp.run(['umount', target], check=True, timeout=10)
+            else:
+                if cold and os.path.ismount(file.parent):
+                    sp.run(['umount', file.parent], check=True, timeout=10)
+                if os.path.ismount(mnt):
+                    sp.run(['umount', mnt], check=True, timeout=10)
             sp.run(['losetup', '-d', member], check=True, timeout=10)
 
 
@@ -986,7 +1049,8 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
+        parser.add_argument('mode', choices=('fuse-abort-root', 'fuse-abort-child',
+                                             'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',
                                              'flush-map-two-serial', 'flush-map-two-overlap',
