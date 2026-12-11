@@ -382,3 +382,80 @@ Qed.
 
 Print Assumptions mirror_coverage_requires_two_exact_quiet_members.
 Print Assumptions quiet_mirror_coverage_uses_both_verified_selector_pairs.
+
+(* Reuse the post-barrier prefix for the bounded direct mirror while the
+   owner still holds both members. A location binds member, window, key,
+   framing and exact birth. The configured root read check still applies;
+   the receipt must be the exact prepared successor of the live choice.
+   Observation excludes concurrent replacement or old-sector resurrection.
+   It says nothing about errors after observation, so selector transitions
+   and the final independent on-media receipt check are not reused. *)
+Section MirrorPrefixReadback.
+Context {Location Bytes : Type}.
+Variable location_eq : Location -> Location -> bool.
+Variable bytes_eq : Bytes -> Bytes -> bool.
+Hypothesis locations_equal : forall a b, location_eq a b = true <-> a = b.
+Hypothesis bytes_equal : forall a b, bytes_eq a b = true <-> a = b.
+
+Record observed_frame := {
+  frame_at : Location;
+  frame_bytes : Bytes;
+  frame_parent : option nat;
+  frame_is_prepare : bool;
+}.
+
+Definition frame_matches loc bytes obs :=
+  location_eq loc (frame_at obs) && bytes_eq bytes (frame_bytes obs).
+
+Definition prefix_member sealed authenticated read_checks witness
+    root_at root_bytes receipt_at receipt_bytes parent root receipt :=
+  {| sealed := sealed;
+     root_exact := authenticated && read_checks && frame_matches root_at root_bytes root;
+     prepare_exact := authenticated && witness && frame_is_prepare receipt &&
+       (match frame_parent receipt with Some n => Nat.eqb n parent | None => false end) &&
+       frame_matches receipt_at receipt_bytes receipt |}.
+
+Lemma matched_frame_is_exact loc bytes obs (read : Location -> Bytes) :
+  read (frame_at obs) = frame_bytes obs ->
+  frame_matches loc bytes obs = true -> read loc = bytes.
+Proof.
+  unfold frame_matches. intros R H.
+  apply andb_true_iff in H as [L B].
+  apply locations_equal in L. apply bytes_equal in B. now rewrite L, B.
+Qed.
+
+Lemma prefix_member_reuses_exact_member_preparation sealed auth check witness
+    root_at root_bytes receipt_at receipt_bytes parent root receipt read :
+  read (frame_at root) = frame_bytes root -> read (frame_at receipt) = frame_bytes receipt ->
+  verified (prefix_member sealed auth check witness
+    root_at root_bytes receipt_at receipt_bytes parent root receipt) = true ->
+  sealed = true /\ auth = true /\ check = true /\ witness = true /\
+  read root_at = root_bytes /\ read receipt_at = receipt_bytes /\
+  frame_is_prepare receipt = true /\ frame_parent receipt = Some parent.
+Proof.
+  intros R C H. unfold verified, prefix_member in H; simpl in H.
+  repeat rewrite andb_true_iff in H.
+  destruct H as [[S [[A K] Root]] [[[[A' W] P] Parent] Receipt]].
+  apply (matched_frame_is_exact _ _ _ _ R) in Root.
+  apply (matched_frame_is_exact _ _ _ _ C) in Receipt.
+  destruct (frame_parent receipt) as [n|]; try discriminate.
+  apply Nat.eqb_eq in Parent. subst. tauto.
+Qed.
+
+Theorem mirror_reuses_only_two_exact_prefixes a b :
+  verified a = false \/ verified b = false ->
+  may_select a b = false /\ reopen NoSelection a b = Previous.
+Proof. unfold may_select, reopen. intros [A | B]; split; try reflexivity.
+  - now rewrite A.
+  - now rewrite B, andb_false_r.
+Qed.
+
+Theorem cached_prepare_cannot_substitute_for_fresh_roster_acceptance
+    a b p q deps worker joined lres rres left right final :
+  mirror_selection_ack a b p q deps worker joined lres rres left right false final = false.
+Proof. unfold mirror_selection_ack. now rewrite !andb_false_r. Qed.
+End MirrorPrefixReadback.
+
+Print Assumptions prefix_member_reuses_exact_member_preparation.
+Print Assumptions mirror_reuses_only_two_exact_prefixes.
+Print Assumptions cached_prepare_cannot_substitute_for_fresh_roster_acceptance.
