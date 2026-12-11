@@ -63,3 +63,20 @@ Theorem uncertainty_cannot_grant_new_mutations o request :
   cold_candidates o request UncertainSelection = [stable o; visible o ++ request].
 Proof. repeat split; reflexivity. Qed.
 End MountedPrefix.
+
+Section ForegroundPreparation.
+Context {operation : Type}.
+
+(* Before the new write enters the mutation group, only the previously
+   acknowledged prefix may be forced. Reclamation changes placement only.
+   The write is still selected or refused at its ordinary admission boundary. *)
+Theorem refused_first_write_after_prefix_force (o : @Owner operation) request :
+  let settled := finish o [] VerifiedSelection in
+  visible (finish settled request RefusedBeforeSelection) = visible o /\
+  cold_candidates settled request RefusedBeforeSelection = [visible o].
+Proof.
+  simpl. unfold visible. simpl.
+  now repeat rewrite app_nil_r.
+Qed.
+End ForegroundPreparation.
+Print Assumptions refused_first_write_after_prefix_force.

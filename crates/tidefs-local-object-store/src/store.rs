@@ -9965,6 +9965,15 @@ impl LocalObjectStore {
         })
     }
 
+    /// The serial predecessor cannot fund ordinary data after withholding
+    /// the replay stop and the same reserve as write admission.
+    pub(crate) fn initial_raw_append_exhausted(&self) -> bool {
+        self.raw_span.is_some_and(|active| active.epoch() == 0)
+            && self.pool_member_append_capacity().is_some_and(|(capacity, remaining)| {
+                data_append_credit(capacity, remaining) == 0
+            })
+    }
+
     /// Attempt early enough that the old layout can still carry new writes
     /// when its largest disjoint gap cannot fit a useful successor.
     pub(crate) fn raw_online_checkpoint_due(&self) -> bool {
@@ -10245,8 +10254,20 @@ impl LocalObjectStore {
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
             }).collect();
+            let pressure_floor = if !omitted_keys.is_empty() && self.initial_raw_append_exhausted() {
+                let capacity = limit.saturating_sub(Self::block_device_data_start());
+                let credit = |width: u64| {
+                    data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
+                };
+                let overhead = limit - credit(limit);
+                (credit(direct) == 0).then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
+            } else {
+                None
+            };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
-                raw_span::plan_relocation(limit, &staging, retained, bytes, minimum, direct, empty)
+                raw_span::plan_relocation(
+                    limit, &staging, retained, bytes, minimum, direct, empty, pressure_floor,
+                )
             });
             if let Some(pack) = pack {
                 let mut start = pack.copies_start;

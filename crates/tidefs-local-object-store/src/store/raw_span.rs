@@ -15,6 +15,9 @@ pub(super) const ALIGN: u64 = 4096;
 // next span one sector after it. Use this bound before a separate barrier.
 pub(super) const MAX_SEAL_GAP: u64 = RECORD_HEADER_LEN_U64 + 2 * ALIGN - 1;
 pub(super) const TARGET: u64 = 8 * 1024 * 1024;
+// Do not pay for a pressure copy unless it reopens a useful data window.
+// This is a placement floor, not a quote or promise for the next write.
+pub(super) const ACTIVATION_DATA_FLOOR: u64 = 1024 * 1024;
 pub(super) const SELECTOR: u64 =
     (super::BLOCK_DEVICE_DATA_REGION_OFFSET + super::BLOCK_DATA_FORMAT_HEADER_SIZE).div_ceil(ALIGN)
         * ALIGN;
@@ -695,6 +698,7 @@ pub(super) struct RelocationPlan {
 
 /// Try at most four predecessor-free gaps and two packing directions per
 /// budget. The plan copies a whole target's occupants or copies nothing.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_relocation(
     limit: u64,
     staging: &[Range<u64>],
@@ -703,6 +707,7 @@ pub(super) fn plan_relocation(
     previous: u64,
     direct: u64,
     empty: bool,
+    pressure_floor: Option<u64>,
 ) -> Option<RelocationPlan> {
     let movable = retained
         .iter()
@@ -735,6 +740,7 @@ pub(super) fn plan_relocation(
     staging.sort_unstable_by_key(|range| std::cmp::Reverse(range.end - range.start));
     let mut best = None;
     let mut score = direct.max(previous);
+    let mut pressure = None;
     for stage in staging.iter().take(4) {
         let Some(copy_ceiling) = (stage.end - stage.start).checked_sub(metadata) else {
             continue;
@@ -759,13 +765,20 @@ pub(super) fn plan_relocation(
                 } else {
                     window.saturating_sub(2 * bytes)
                 };
+                let plan = || RelocationPlan {
+                    window: target.clone(),
+                    copies_start: start,
+                    descriptor: start + budget,
+                };
                 if net > score {
                     score = net;
-                    best = Some(RelocationPlan {
-                        window: target,
-                        copies_start: start,
-                        descriptor: start + budget,
-                    });
+                    best = Some(plan());
+                }
+                if pressure_floor.is_some_and(|floor| window >= floor) {
+                    let rank = (bytes, std::cmp::Reverse(window));
+                    if pressure.as_ref().is_none_or(|(current, _)| rank < *current) {
+                        pressure = Some((rank, plan()));
+                    }
                 }
             }
             // Try the exact remaining capacity once rather than stopping at
@@ -773,6 +786,15 @@ pub(super) fn plan_relocation(
             if budget == copy_ceiling {
                 break;
             }
+        }
+    }
+    // Keep an ordinary relocation if it already restores the same floor.
+    // Otherwise activation may pay the existing bounded copy budget once.
+    if let Some((_, plan)) = pressure {
+        if best.as_ref().is_none_or(|best| {
+            pressure_floor.is_some_and(|floor| best.window.end - best.window.start < floor)
+        }) {
+            return Some(plan);
         }
     }
     best

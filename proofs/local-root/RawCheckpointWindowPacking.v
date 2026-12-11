@@ -52,3 +52,20 @@ Theorem chosen_relocation_improves_credit old new copied floor ratio :
   justified old new copied floor ratio ->
   floor <= new /\ old < new /\ ratio * copied < new - old.
 Proof. unfold justified; lia. Qed.
+
+(* Under exhaustion the old layout and a cheaper direct transition offer
+   no ordinary Data credit. A bounded pressure copy can restore a minimum
+   slice without spending reserve or counting the stop as credit. This is
+   a scheduling decision; pack safety and selector durability are unchanged. *)
+Definition data_credit reserve stop window := window - (reserve + stop).
+Definition pressure_repack old direct new copied reserve stop minimum copy_max :=
+  old <= reserve + stop /\ direct <= reserve + stop /\
+  0 < minimum /\ minimum <= data_credit reserve stop new /\ copied <= copy_max.
+
+Theorem pressure_repack_restores_credit old direct new copied reserve stop minimum copy_max :
+  pressure_repack old direct new copied reserve stop minimum copy_max ->
+  data_credit reserve stop old = 0 /\ data_credit reserve stop direct = 0 /\
+  reserve + stop + minimum <= new /\ old < new /\ copied <= copy_max.
+Proof. unfold pressure_repack, data_credit. lia. Qed.
+
+Print Assumptions pressure_repack_restores_credit.
