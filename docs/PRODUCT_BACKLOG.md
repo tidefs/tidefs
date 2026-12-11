@@ -6503,6 +6503,11 @@ owner still refused until the provider stopped. See the [paired Linux
 trials](../validation/performance/hosted-singleton/MOUNTED-SHARED-WRITE-WIDTH.md).
 Mounted reads used the native path; this did not qualify shared read routing.
 
+**Taken — snajpagent, one mounted detached-frame read:** route one
+already-selected singleton chunk through the existing private provider
+and verify exact bytes and import custody on disposable Linux FUSE.
+This does not change ordinary append or the EC read-group allocator.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
