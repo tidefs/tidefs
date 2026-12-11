@@ -7724,7 +7724,7 @@ impl Pool {
             let (object, birth) = self.append_raw_checkpoint(0, payload, receipt, &encoded)?;
             let store = self.devices[0].store_mut();
             if seal_witness_with_prepare {
-                store.sync_raw_checkpoint_with_receipt_witness(birth, &encoded)?;
+                store.sync_raw_checkpoint_with_receipt_witness(birth, &encoded, false)?;
             } else {
                 store.sync_raw_checkpoint_prepare()?;
             }
@@ -9800,7 +9800,7 @@ impl Pool {
             let inventory_owns = shared.inventory_owns_mirror_predecessor;
             let seal = |device: &mut Device, birth, first, end| {
                 if inventory_owns {
-                    device.store_mut().sync_raw_checkpoint_with_receipt_witness(birth, &encoded)?;
+                    device.store_mut().sync_raw_checkpoint_with_receipt_witness(birth, &encoded, true)?;
                     device.store_mut().verify_raw_checkpoint_prefix(first, end)
                 } else {
                     device.store_mut().sync_raw_checkpoint_with_reclaim_and_receipt_witness(birth, &encoded)?;
@@ -10682,7 +10682,7 @@ impl Pool {
             {
                 return Err(StoreError::InvalidOptions { reason: "staged checkpoint moved beyond its grant" });
             }
-            store.sync_raw_checkpoint_with_receipt_witness(receipt.sequence, &encoded)?;
+            store.sync_raw_checkpoint_with_receipt_witness(receipt.sequence, &encoded, false)?;
             if accounting.observe(store.read_raw_plain_frame_once(root))?.as_deref() != Some(payload.as_slice()) {
                 return Err(StoreError::InvalidOptions { reason: "funded checkpoint did not persist its root" });
             }

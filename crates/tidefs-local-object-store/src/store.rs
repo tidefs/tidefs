@@ -1163,6 +1163,7 @@ pub struct LocalObjectStore {
     raw_span: Option<raw_span::Active>,
     raw_receipt_selection: Option<raw_receipt_selection::Selection>,
     prepared_receipt_activation: Option<raw_receipt_selection::PreparedActivation>,
+    direct_choice_writes: Option<raw_receipt_selection::DirectChoiceWrites>,
     funded_prefix_end: Option<u64>,
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
@@ -3122,6 +3123,11 @@ impl LocalObjectStore {
         }
         let receipt_selection =
             raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
+        let direct_choice_writes = if mode.is_writable() && expected_identity.is_some() {
+            raw_receipt_selection::DirectChoiceWrites::open(&file)
+        } else {
+            None
+        };
         let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
             Self::scan_block_device_for_index(
                 &file,
@@ -3250,6 +3256,7 @@ impl LocalObjectStore {
             raw_span: expected_identity.map(|_| active),
             raw_receipt_selection: Some(receipt_selection),
             prepared_receipt_activation: None,
+            direct_choice_writes,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -3621,6 +3628,7 @@ impl LocalObjectStore {
             raw_span: None,
             raw_receipt_selection: None,
             prepared_receipt_activation: None,
+            direct_choice_writes: None,
             funded_prefix_end: None,
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
@@ -8457,13 +8465,13 @@ impl LocalObjectStore {
     /// bounded prepare barrier. The new sector cannot select over either
     /// live copy. A matching token survives only successful prepare I/O.
     pub(crate) fn sync_raw_checkpoint_with_receipt_witness(
-        &mut self, birth: u64, payload: &[u8],
+        &mut self, birth: u64, payload: &[u8], allow_direct_choices: bool,
     ) -> Result<()> {
         let result = (|| {
             self.ensure_writable("prepare raw canonical receipt witness")?;
             self.ensure_pool_raw_mutation_allowed()?;
             let tail = self.prepared_witness_tail(birth, payload.len())?;
-            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload, allow_direct_choices)?;
             let once = RawPositionedIo::SingleAttempt;
             // The checked prefix already includes the terminator. Do not
             // enter the ordinary seal, which can repair or rotate a span.
@@ -8495,7 +8503,7 @@ impl LocalObjectStore {
             self.ensure_writable("prepare raw canonical receipt witness")?;
             self.ensure_pool_raw_mutation_allowed()?;
             self.prepared_witness_tail(birth, payload.len())?;
-            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload, false)?;
             // No selector repair can overwrite the staged witness: the
             // receipt choice was settled under this same Store owner.
             self.sync_strict_pool_authority()?;
@@ -8510,7 +8518,7 @@ impl LocalObjectStore {
     }
 
     fn stage_raw_checkpoint_receipt_witness(
-        &self, birth: u64, payload: &[u8],
+        &self, birth: u64, payload: &[u8], allow_direct_choices: bool,
     ) -> Result<raw_receipt_selection::PreparedActivation> {
         let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
             .filter(|_| self.prepared_receipt_activation.is_none())
@@ -8521,6 +8529,7 @@ impl LocalObjectStore {
         let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
         raw_receipt_selection::PreparedActivation::write_witness(
             selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
+            self.direct_choice_writes.as_ref().filter(|_| allow_direct_choices),
         )
     }
 
@@ -9073,7 +9082,9 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
         let result = match self.prepared_receipt_activation.take() {
-            Some(activation) => selection.activate_prepared(&self.current_file, &self.root, birth, activation),
+            Some(activation) => selection.activate_prepared(
+                &self.current_file, &self.root, birth, activation, self.direct_choice_writes.as_ref(),
+            ),
             None => selection.activate(&self.current_file, &self.root, birth),
         };
         if let Err(error) = result {
