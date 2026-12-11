@@ -667,7 +667,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             prior.manifest.manifest(),
             &successor_manifest,
         ));
-        if crate::checkpoint_retirement_enabled(runtime.pool()) {
+        if crate::queue_predecessors_with_selected_root(runtime.pool()) {
             let prior = runtime.dataset_root(source_dataset_id).ok_or(
                 FileSystemError::CorruptState { reason: "mounted filesystem lacks its typed root" },
             )?;
@@ -726,7 +726,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         enqueue(&mut queue);
         // The predecessor can still be selected if publication fails. Its
         // authenticated manifest protects these queued candidates until then.
-        if protect_snapshot_append {
+        if protect_snapshot_append || crate::queue_predecessors_with_selected_root(runtime.pool()) {
             crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &queue)?
         } else {
             crate::reclaim_persistence::pending(runtime, keyspace, &queue)?

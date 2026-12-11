@@ -139,7 +139,7 @@ pub(super) fn checkpoint(
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }
-    let named_mirror = standalone && runtime.pool.has_complete_raw_protection_mirror();
+    let named_mirror = runtime.pool.has_complete_raw_protection_mirror();
     if !runtime.pool.has_single_raw_checkpoint_inventory() && !named_mirror {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);
     }
@@ -150,7 +150,7 @@ pub(super) fn checkpoint(
         return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
     }
     let mut permits_file_payload = permits_file_payload;
-    match select(runtime, !standalone, latest, files, &mut permits_file_payload) {
+    match select(runtime, !standalone && !named_mirror, latest, files, &mut permits_file_payload) {
         Ok(Some(report)) => Ok(report),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) if named_mirror => Ok((0, Vec::new())),
         Ok(None) | Err(VolumeRetirementScanError::Deferred) => {
@@ -259,7 +259,8 @@ fn select(
     )?;
     let Some(selection) = selection else { return Ok(None); };
     historical.keys.retain(|key| !protected.keys.contains(key));
-    Ok(Some(selection.select(&historical.keys, latest, files, permits_file_payload)?))
+    let files: Vec<_> = files.iter().copied().filter(|key| !protected.keys.contains(key)).collect();
+    Ok(Some(selection.select(&historical.keys, latest, &files, permits_file_payload)?))
 }
 
 enum VolumeRetirementScanError {

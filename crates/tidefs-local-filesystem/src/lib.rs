@@ -528,6 +528,12 @@ fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
     pool.has_single_raw_checkpoint_inventory() && !has_raw_reclaim_fallback_roots(pool)
 }
 
+// Nominations travel with the successor on both raw carriers. The
+// singleton-only append and queue shortcuts remain independently gated.
+fn queue_predecessors_with_selected_root(pool: &Pool) -> bool {
+    canonical_reclaim_evidence_enabled(pool)
+}
+
 fn canonical_reclaim_evidence_enabled(pool: &Pool) -> bool {
     (pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror())
         && !has_raw_reclaim_fallback_roots(pool)
@@ -2509,6 +2515,29 @@ impl SharedPoolOwnerGuard<'_> {
             max_items, max_checks, max_checks, max_check_time,
             || { open_reads.lock().unwrap().fill(None); },
         )
+    }
+
+    /// Sustained mixed traffic may not leave time for the idle worker.
+    /// A due checkpoint runs before a new claim and uses the same mounted
+    /// reclaim walk and read withdrawal as an idle turn.
+    pub fn checkpoint_before_mounted_volume_write(&mut self) -> Result<()> {
+        let owner = &mut self.owner;
+        let pool = owner.store.pool();
+        if !pool.has_complete_raw_protection_mirror()
+            || !pool.has_raw_online_checkpoint_work()
+            || owner.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Ok(());
+        }
+        let open_reads = self.open_reads;
+        for _ in 0..8 {
+            let turn = owner.idle_reclaim_slice_with_barrier(
+                16, 256, 4096, Duration::MAX,
+                || { open_reads.lock().unwrap().fill(None); },
+            )?;
+            if !turn.preparing { break; }
+        }
+        Ok(())
     }
 
     fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
@@ -7479,6 +7508,7 @@ impl PoolDatasetOwner {
         let singleton = pool.has_single_raw_checkpoint_inventory();
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
+        let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
         let checkpoint_due = pool.has_raw_online_checkpoint_work()
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
         let authority = self
@@ -7489,13 +7519,13 @@ impl PoolDatasetOwner {
             .map(|plan| Arc::clone(&plan.keys));
         if !(queue_pending && self.filesystem.idle_reclaim_turn_owed)
             && checkpoint_due
-            && (authority.is_some() || !singleton || !queue_pending)
+            && (authority.is_some() || !file_retirement || !queue_pending)
         {
             let keyspace = self.object_keyspace();
             let queue_key = keyspace.scope(filesystem_reclaim_queue_object_key());
             let mut candidates = Vec::new();
             let mut extent_candidates = BTreeSet::new();
-            if singleton {
+            if file_retirement {
                 if let Some(protected) = &authority {
                     let mut entries = self.filesystem.reclaim_queue.lock().unwrap().dequeue_batch(
                         self.filesystem.checkpoint_reclaim_cursor.as_ref(),
@@ -7538,7 +7568,7 @@ impl PoolDatasetOwner {
                     },
                 )
             {
-                Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 => {
+                Ok((checkpoint_bytes, retired)) if checkpoint_bytes != 0 || !retired.is_empty() => {
                     let drained = retired.len();
                     if drained != 0 {
                         // Selector is durable; the old queue is harmless on retry.
@@ -7699,7 +7729,7 @@ impl PoolDatasetOwner {
             let retained = self.canonical_reclaim_roots()?;
             // PoolRuntime owns these references, including snapshot sources;
             // the filesystem walks their signed manifest descendants below.
-            let keys = if checkpoint_retirement_enabled(self.store.pool()) {
+            let keys = if queue_predecessors_with_selected_root(self.store.pool()) {
                 self.store.filesystem_semantic_root_keys(self.object_keyspace().dataset_id())?
                     .into_iter().collect()
             } else {
@@ -16165,7 +16195,7 @@ impl PoolDatasetOwner {
         record: InodeRecord,
         trim: RewriteTrimPlan,
     ) -> Result<InodeRecord> {
-        if checkpoint_retirement_enabled(self.store.pool()) {
+        if queue_predecessors_with_selected_root(self.store.pool()) {
             // Persist the nominations with the successor. The mutation delta
             // rolls them back on refusal; selected manifests still protect
             // any old chunks if the auxiliary queue reaches media first.
@@ -17502,8 +17532,9 @@ impl PoolDatasetOwner {
         }
         if must_persist {
             self.sync_extent_allocator_to_state()?;
+            let queue_with_root = queue_predecessors_with_selected_root(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
-            if !checkpoint_retirement && !protect_snapshot_append {
+            if !queue_with_root && !protect_snapshot_append {
                 // Keep the existing order on paths that cannot couple preflight.
                 self.persist_local_reclaim_queue(false)?;
             }
@@ -17542,7 +17573,7 @@ impl PoolDatasetOwner {
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 self.filesystem.root_authentication_key,
                 &self.filesystem.pending_snapshot_root_rewrites,
-                (checkpoint_retirement || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
+                (queue_with_root || protect_snapshot_append).then_some(&self.filesystem.reclaim_queue),
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
