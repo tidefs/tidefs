@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Negative format probe, not a member parser or an ownership grant. An
 //! unrecognized raw device still needs exclusive custody by its operator.
+#[path = "../../tidefs-types-pool-label-core/src/pool_label_signature.rs"]
+mod pool_label_signature;
+use pool_label_signature::{POOL_LABEL_MAGIC, POOL_LABEL_SIZE};
+
 const SECTOR: usize = 512;
 const FRAME: u64 = 4096;
 const LABEL_AREA: u64 = 1 << 20;
@@ -18,7 +22,7 @@ pub enum RawOpenError {
 }
 
 type Sector = [u8; SECTOR];
-/// Inspect at most seven sectors on the already opened backing. Do not copy
+/// Inspect at most eight sectors on the already opened backing. Do not copy
 /// frame bodies onto the kernel stack. Damaged checksums do not remove a
 /// recognized signature's veto. A short read is an error, never a zero sector.
 pub(super) fn check_raw(
@@ -28,12 +32,14 @@ pub(super) fn check_raw(
     if capacity < SECTOR as u64 || capacity % SECTOR as u64 != 0 {
         return Err(RawOpenError::Unreadable);
     }
+    let pool_backup = capacity.checked_sub(POOL_LABEL_SIZE as u64);
     let mut buf = [0; SECTOR];
     let mut inspect = |offset: u64| -> Result<(), RawOpenError> {
         if read(offset, &mut buf)? != SECTOR as u32 {
             return Err(RawOpenError::Unreadable);
         }
         let prefix: &[u8] = &buf[..8];
+        let pool_label_position = offset == 0 || Some(offset) == pool_backup;
         if include!("raw_veto.in") {
             return Err(RawOpenError::ReservedFormat);
         }
@@ -50,6 +56,9 @@ pub(super) fn check_raw(
         for offset in [LABEL_AREA, backup, backup + FRAME, backup + 2 * FRAME] {
             inspect(offset)?;
         }
+    }
+    if let Some(backup) = pool_backup.filter(|&offset| offset != 0) {
+        inspect(backup)?;
     }
     Ok(())
 }

@@ -33,6 +33,10 @@ kernel.stdenv.mkDerivation rec {
       || rel == "crates/tidefs-linux-fsverity"
       || rel == "crates/tidefs-linux-fsverity/src"
       || rel == "crates/tidefs-linux-fsverity/src/pack_move_wire.rs"
+      # The raw adapter vetoes both copies of the shared ordinary Pool label.
+      || rel == "crates/tidefs-types-pool-label-core"
+      || rel == "crates/tidefs-types-pool-label-core/src"
+      || rel == "crates/tidefs-types-pool-label-core/src/pool_label_signature.rs"
       || rel == "crates/tidefs-block-kmod"
       || lib.hasPrefix "crates/tidefs-block-kmod/" rel;
   };

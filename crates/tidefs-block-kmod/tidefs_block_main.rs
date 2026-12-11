@@ -550,7 +550,7 @@ impl TidefsBlockModule {
                 (dev, Some(pool_core))
             }
             Err(crate::raw_block_file::RawOpenError::ReservedFormat) => {
-                pr_err!("refusing raw export of canonical member or pack; no native canonical volume map is installed\n");
+                pr_err!("refusing raw export of a TideFS Pool member or pack\n");
                 return Err(code::EINVAL);
             }
             Err(crate::raw_block_file::RawOpenError::Unreadable) => {
