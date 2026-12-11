@@ -10676,6 +10676,12 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
+**Taken — session six, ordinary EC read with an unreadable shard.** On an
+ordinary named ublk volume on a local `2+1` Pool, a member I/O failure
+while fetching a receipted shard body must allow reconstruction from the
+remaining verified shards. Test exact and insufficient survivors, then
+clean reopen; keep receipt selection, strict reads, and repair unchanged.
+
 **Ordinary EC reads recover around an unwritten integrity trailer.**
 On Linux, ordinary reads recovered the exact payload from the other two
 shards when the indexed raw shard had a valid header and footer but an
