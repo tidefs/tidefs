@@ -36,7 +36,7 @@ def sync(path):
         os.close(fd)
 
 
-def test(cli, scratch, profile, passes, loop_member, first_write):
+def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -162,8 +162,15 @@ def test(cli, scratch, profile, passes, loop_member, first_write):
         first = copy_tree(sources[0], 1)
         assert any(size == FILE_BYTES for size, _ in first.values())
         if first_write:
-            replaced = first_replacement(first)
             current = first.copy()
+            if truncate_donor:
+                # Choose a different full file, retain its inode and check
+                # its empty image across both imports with the replacement.
+                donor = sorted(name for name, (size, _) in first.items() if size == FILE_BYTES)[1]
+                os.truncate(dest / donor, 0)
+                current[donor] = 0, first[donor][1]
+                print('additional truncate:', donor, flush=True)
+            replaced = first_replacement(first)
             current[replaced] = FIRST_WRITE_BYTES, first[replaced][1]
         else:
             # No sync, sleep, remount or maintenance request between copies.
@@ -253,11 +260,16 @@ mode.add_argument('--passes', type=int, default=2)
 mode.add_argument('--first-write', action='store_true',
                   help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
+parser.add_argument('--truncate-donor', action='store_true',
+                    help='truncate a second full file before the first-write check')
 args = parser.parse_args()
+if args.truncate_donor and not args.first_write:
+    parser.error('--truncate-donor requires --first-write')
 if args.passes < 2:
     parser.error('--passes must be at least 2')
 cli = args.cli.resolve(strict=True)
 scratch = args.scratch.resolve(strict=True)
 if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
     parser.error('expected an executable tidefsctl and an existing private scratch directory')
-test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write)
+test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
+     args.truncate_donor)

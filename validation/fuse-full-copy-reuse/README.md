@@ -39,3 +39,8 @@ sleep, sync, second truncate or maintenance action before the write. A
 successful run checks the exact new prefix, the metadata and the untouched
 files through the same recovery procedure. Its separate success marker,
 `FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS`, is not a full-copy result.
+
+Add `--truncate-donor` to `--first-write` to truncate a different full file
+before the target. The runner checks that the donor remains empty with its
+metadata unchanged through both imports, and still checks the exact target
+prefix and untouched files. This is a separate first-activation regression.
