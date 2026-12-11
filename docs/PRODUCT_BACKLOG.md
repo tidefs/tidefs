@@ -4376,11 +4376,13 @@ Guarded reopen log SHA-256:
 Sparse recovery log SHA-256:
 `12ebeafd67fd76f8f89e34c2f5316ea5a2f10f10dad7b284dd52ca03e7bbcfb9`.
 
-**Taken — share the raw pin for the first FUSE predecessor manifest read (snajpagent):**
-let an already-open cold child reader finish while the primary writer's
-speculative predecessor manifest read is held. Check the existing two-pin
-cap, exact reopen and unchanged guarded fallback. No executor, ublk map or
-publication change.
+**Shared pin for the first FUSE predecessor manifest read:** the speculative
+read uses one of the two existing raw pins. In the [Linux FUSE regression](../validation/local-read-progress/README.md),
+the cold child returned exact nonzero-offset bytes while both a primary
+predecessor read and a sibling member sync were held. The exclusive-pin
+baseline `33738c468` waited. Holding the second predecessor read still
+made the child wait. All three files matched after reopen. Live-birth
+checks, the two-pin limit, reuse fencing and publication order are unchanged.
 
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
