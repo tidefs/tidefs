@@ -575,7 +575,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
                 READ-OWNER-COLD|READ-OWNER-WARM|READ-SUCCESSOR-COLD|READ-SUCCESSOR-WARM)
-                    consumer direct-one /dev/ublkb0 "$count" || fail "exact $action"
+                    case "$action" in
+                        READ-SUCCESSOR-*) device=$successor_device;;
+                        *) device=ublkb0;;
+                    esac
+                    consumer direct-one "/dev/$device" "$count" || fail "exact $action"
                     echo "CUT-DATASET-RAM-EXACT $action";;
                 READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
                     consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
@@ -634,10 +638,29 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     mkdir -m 700 /state/reader6
                     reader "$reader_6_holder" 6 /state/reader6 "$successor_source" >/successor.log 2>&1 &
                     successor=$!
-                    wait_reader "$successor" /successor.log reserved ublkb0
+                    i=0
+                    until grep -Fq 'managed block endpoint serving' /successor.log; do
+                        if ! kill -0 "$successor" || [ "$i" = 500 ]; then cat /successor.log; fail 'successor not ready'; fi
+                        i=$((i+1))
+                        sleep 0.1
+                    done
+                    # The managed endpoint does not expose the generic
+                    # carrier log. The sole other live disk is the contender.
+                    successor_device=
+                    for entry in /sys/class/block/ublkb*; do
+                        [ -e "$entry" ] || continue
+                        [ "${entry##*/}" != ublkb1 ] || continue
+                        [ -z "$successor_device" ] || fail 'multiple successor disks'
+                        successor_device=${entry##*/}
+                    done
+                    [ -n "$successor_device" ] || { cat /successor.log; fail 'missing successor disk'; }
+                    wait_reader "$successor" /successor.log reserved "$successor_device"
+                    [ -b "/dev/$successor_device" ] && [ "$(cat "/sys/class/block/$successor_device/size")" = 131072 ] ||
+                        { cat /successor.log; fail 'wrong successor Linux disk size'; }
+                    echo "CUT-DATASET-RAM-SUCCESSOR-DISK $successor_device"
                     echo 'CUT-DATASET-RAM-REUSED';;
                 RETURN-BOTH)
-                    stop_reader "$successor" /successor.log "$successor_socket" ublkb0
+                    stop_reader "$successor" /successor.log "$successor_socket" "$successor_device"
                     stop_reader "$contender" /contender.log "$second_socket" ublkb1
                     echo 'CUT-DATASET-RAM-DONE'
                     poweroff -f;;
