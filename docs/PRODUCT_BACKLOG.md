@@ -23301,6 +23301,30 @@ checks the geometry and receipt arithmetic, not the allocator or replay.
 One placement must fund bodies, ordered publication, and a later checkpoint
 without counting any range twice. No runtime change landed.
 
+**Not shipped: a protected mounted append survives owner loss.** The
+private `a0c537a0` trial protects the signed root and reclaim update while
+sealing one aligned EOF append on a quiescent mount. It verifies the exact
+body and parent receipts before selecting that root and acknowledging the
+write. Its extra ordered hold does not guarantee room to place the next
+checkpoint inventory.
+
+On a 256 MiB Strict loop mount, one protected append used a detached body:
+the ordered range advanced 111,703 bytes for the entire publication, less
+than the 131,116-byte body payload alone. Killing the owner immediately
+after `pwrite` returned, before `fsync` or close, preserved the exact
+1,835,008-byte file prefix, the other files, inode identities, modes,
+owners, ACLs and xattrs on cold writable and read-only mounts. Both profiles
+passed that cut with inline bodies; the Writeback trial looking for a
+detached cut hit `ENOSPC` in `fsync` first. These are owner-loss tests, not
+power-loss tests.
+
+The full-copy test still failed in both profiles. Strict selected 17
+appends through the trial path but left 19 files short; Writeback selected
+none and still refused later truncates while draining prior writes. The
+quiescent path does not fund an already dirty group. Before that group
+accepts more bytes, its actual body placements, ordered receipts and
+publication work must be funded together. Keep the candidate private.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
