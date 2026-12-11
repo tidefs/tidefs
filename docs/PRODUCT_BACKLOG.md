@@ -5061,14 +5061,14 @@ it waited. A dirty read still held the owner and returned its pending
 overwrite and the adjacent committed bytes. The file and volume reopened
 byte-for-byte. Standalone and clustered exports are unchanged.
 
-**Taken — session six, exact-input verification on a clean raw volume read.**
-The mounted read profile points to repeated whole-allocation verification
-for a warm 4 KiB request, not the seven positioned member reads alone.
-Try a bounded memo of a full verified raw frame on the published singleton
-allocation path. Require a fresh complete read, including header and tail,
-and compare all bytes at the exact indexed location. The current Pool,
-map, receipt, and full allocation digest checks remain in force. No change
-to the durable format, delegated reads, write drain, or recovery.
+**Not shipped — retain a verified raw frame for interior volume reads.**
+The [installed comparison](../validation/mounted-volume-preparation/README.md#retained-raw-frame-trial)
+found a win when reads stayed inside one allocation, but the established
+32 KiB workload lost about 10% throughput and raised p95 by 27%. The trial
+passed the warm media-damage checks and exact reopen. Its patch is preserved
+on `session6/mounted-ublk-exact-frame` at `a6c4f2b04`, not on `master`.
+Fresh full-allocation verification is a measured cost; a one-entry memo did
+not solve the wider workload. The ordinary read performance gate stays open.
 
 **A clean mounted ublk read no longer holds the Pool while it reads its allocation receipt.**
 After the verified level-zero map and leaf are confirmed current, a clean

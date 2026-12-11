@@ -122,6 +122,56 @@ The landed arm still reached only 23–24% of OpenZFS throughput with
 | Exact parent package NAR | `sha256-89dq8hjMhBRKParJAVNOzzrkfXTCsMKUDmnRCOt2Cc0=` |
 | Three-round timing log | `386a45a88ad0be6651700a36e8e5f171bd70b5e2d5969728dc4b1cb004f2714d` |
 
+### Retained raw frame trial
+
+The installed `7a499b901` trace covered 192 exact 4 KiB reads through an
+ordinary mounted volume. Every read issued seven member `pread64` calls
+and checked six frames. Verification of the 36 KiB allocation took a
+median 81 µs within the traced read; the small frames took 4–5 µs each.
+The trace added overhead (median client read 378 µs versus 279–298 µs
+without tracing). These are attribution measurements, not parity timing.
+
+The trial `a6c4f2b04` kept one verified frame per raw member. It still
+reread the whole frame and checked the current receipt and full payload
+digest. It skipped repeated wire verification only if the fresh header and
+tail matched the saved bytes at the same indexed location. The exact
+installed parent `a9de69000` and trial both rejected warm body, header and
+trailer damage with the receipt intact, left the caller buffer unchanged,
+and returned exact data after restoration and reopen.
+
+Three rotating rounds per workload used the same mounted direct-read
+fixture and OpenZFS reference as above. All 18 runs checked the full 64 MiB
+on reopen; the TideFS runs also checked the FUSE guard. The established
+workload permutes offsets over the seeded 512 KiB. The same-allocation
+workload changes only the timed offset to `((i * 13) % (SPAN / n - 1) + 1) * n`,
+so every timed request lies inside the first allocation and skips its first
+slice. `SPAN` is 64 KiB and `n` is the request size.
+
+| Workload | Arm | Median 4 KiB IOPS / p95 | Median 32 KiB IOPS / p95 |
+| --- | --- | ---: | ---: |
+| Established | Parent | 1,917.640 / 0.650 ms | 1,840.276 / 0.701 ms |
+| Established | Trial | 1,965.759 / 0.634 ms | 1,665.074 / 0.891 ms |
+| Established | OpenZFS | 8,026.560 / 0.194 ms | 6,932.079 / 0.224 ms |
+| Same allocation | Parent | 1,864.480 / 0.698 ms | 1,888.034 / 0.635 ms |
+| Same allocation | Trial | 2,581.181 / 0.508 ms | 2,609.739 / 0.541 ms |
+| Same allocation | OpenZFS | 7,553.527 / 0.209 ms | 6,945.124 / 0.225 ms |
+
+Variation exceeded 5%. The established 32 KiB result disqualifies this
+trial; the narrower workload is not a substitute. The runtime patch stays
+on `session6/mounted-ublk-exact-frame`. No read contract changed on `master`.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Installed `7a499b901` trace | `a2d084e2be52c2c6b32d3f6b2f1ab6ab529c80c01db55bbd4451c5893452fb24` |
+| Exact parent source archive | `cd770da89304f7edd2a627ed7e6cf59146fde89ecca46c71ad7a982bf96e2be1` |
+| Exact parent installed CLI | `afbffbaa0a76def51574031bf310be627c6129bc08bdebe871587702d019d57c` |
+| Exact trial source archive | `b104d1d93bdf992ae8f89dea544a1ef7d7f684c49f332849db740c7a9f5884b1` |
+| Exact trial installed CLI | `414006594f04f4a85c5146c35e57d31e605cbba02b2bfea14f89c543c20affb3` |
+| Exact trial package NAR | `sha256-Xvnijp9Ol/417aM90t4qgUlbKVpGhm3HGQaIZDaj5PA=` |
+| Damage and reopen log, both arms | `cde1baba210d06be89f450948ce794bbd55daf5730367b0598af82a2cb4f8a83` |
+| Established timing log | `2eb83d8b4669f63fa47375c2dfa19fde7fe11f5bc376e3cea503ddd620593712` |
+| Same-allocation timing log | `b6784708d8c92b1e9471296bb955746ef72d4e1fc759c538ad8f52c3f19f941f` |
+
 ### Matched mounted map and leaf reads
 
 On Linux `7.0.0-44-generic`, the installed `1ecea5f9b` control waited
