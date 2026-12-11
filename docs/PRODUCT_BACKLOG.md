@@ -6189,6 +6189,11 @@ frame could not return body bytes. The [Linux fixture](../validation/performance
 uses the test-only Pool path; FUSE, independent read leases, and
 allocator custody are not wired.
 
+**Taken — snajpagent, one mounted detached chunk:** bind one actual
+filesystem dependency to the verified raw locator on a private singleton
+build. Test ordinary FUSE reads, cold replay and retained protection.
+No product route, allocator policy, or reclaim changes.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
