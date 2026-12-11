@@ -20851,6 +20851,22 @@ retry, the selected-queue fence, required finish pricing or pinned
 `generic/077`. Sessions five and eight retain those publication and queue
 boundaries. Session three retains repeatable raw placement and credit.
 
+A Strict syscall trace on `01578dbd7` showed that copy two does not
+refuse its first write: `O_TRUNC` succeeded, clone and `copy_file_range`
+returned `EXDEV`, and GNU `cp` acknowledged 24 aligned 128 KiB writes to
+`blob-000` (3,145,728 bytes) before the next write returned `ENOSPC`.
+Subsequent truncates freed logical bytes without restoring Data append
+credit. In a separate diagnostic loop run, a successful `fsync` after
+that prefix exposed epoch 32, a remaining raw width of 8,353,869 bytes,
+and zero Data credit. The named no-copy plan left 8,097,792 bytes and
+still refused the 133,602-byte retry. The largest considered relocation
+could leave 8,536,064 bytes but would copy 8,052,081 retained bytes, for
+only 164,640 raw Data bytes above reserve and stop before descriptor or
+publication charges. Do not waive copy payback for this selected cut.
+The trace and diagnostic owner log SHA-256 are
+`f31ad1d8cb2ea16e596593123a2777f50e49efe49bf24b71bd9f61f4067d1ebc` and
+`507ef5b052bda212319af5e24ac71a67ebc8d82b9c2d910ac26d23a18a279f9e`.
+
 **Mounted `generic/077`: two distinct post-selection space refusals.**
 The shipped 256 MiB loop run produced 16 second-copy `EIO` errors in each
 profile. The same counts reproduce before compact inventory (`d2d4341e`).
