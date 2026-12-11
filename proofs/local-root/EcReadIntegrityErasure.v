@@ -38,6 +38,66 @@ Proof.
   now apply Nat.leb_le in Count.
 Qed.
 
+(* The nat identifies the entire receipt, not just its generation. Lists
+   are target observations from two separate reads. The abstraction assumes
+   that roster, target indices, and record identities were verified. *)
+Definition complete_receipts receipt (copies : list (option nat)) :=
+  match copies with
+  | [Some a; Some b; Some c] =>
+      (a =? receipt) && (b =? receipt) && (c =? receipt)
+  | _ => false
+  end.
+
+Definition mounted_body_read eligible receipt before after stripe digest_matches frame_matches :=
+  eligible && complete_receipts receipt before && complete_receipts receipt after
+  && (length stripe =? 3)
+  && forallb (fun obs => match obs with Unavailable => false | _ => true end) stripe
+  && permits_read true 2 stripe digest_matches && frame_matches.
+
+Theorem complete_receipts_exact receipt copies :
+  complete_receipts receipt copies = true -> copies = repeat (Some receipt) 3.
+Proof.
+  destruct copies as [|[a|] [|[b|] [|[c|] [|x xs]]]]; simpl; try discriminate.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[-> ->] ->]. reflexivity.
+Qed.
+
+Theorem mounted_body_read_requires_authority_and_exact_payload
+    eligible receipt before after stripe digest_matches frame_matches :
+  mounted_body_read eligible receipt before after stripe digest_matches frame_matches = true ->
+  eligible = true /\ before = repeat (Some receipt) 3 /\ after = before /\
+  2 <= length (filter usable stripe) /\ digest_matches = true /\ frame_matches = true.
+Proof.
+  unfold mounted_body_read. rewrite !andb_true_iff.
+  intros [[[[[[Eligible Before] After] _] _] Read] Frame].
+  apply complete_receipts_exact in Before, After.
+  apply accepted_read_requires_verified_inputs in Read as [Count Digest].
+  subst. now repeat split.
+Qed.
+
+Theorem mounted_body_read_recovers_without_satisfying_strict_read receipt :
+  let copies := repeat (Some receipt) 3 in
+  mounted_body_read true receipt copies copies [BodyChecksumError; Verified; Verified] true true = true
+  /\ permits_read false 2 [BodyChecksumError; Verified; Verified] true = false.
+Proof. cbn. unfold mounted_body_read, complete_receipts. now rewrite Nat.eqb_refl. Qed.
+
+Theorem mounted_body_read_refuses_two_errors_or_fatal receipt :
+  let copies := repeat (Some receipt) 3 in
+  mounted_body_read true receipt copies copies [BodyChecksumError; Verified; BodyChecksumError] true true = false
+  /\ mounted_body_read true receipt copies copies [Fatal; Verified; Verified] true true = false.
+Proof. cbn. unfold mounted_body_read, complete_receipts. now rewrite Nat.eqb_refl. Qed.
+
+Theorem mounted_body_read_refuses_absent_authority_or_body receipt :
+  let copies := repeat (Some receipt) 3 in
+  mounted_body_read true receipt copies [Some receipt; None; Some receipt]
+    [BodyChecksumError; Verified; Verified] true true = false
+  /\ mounted_body_read true receipt copies copies [Unavailable; Verified; Verified] true true = false.
+Proof. cbn. unfold mounted_body_read, complete_receipts. now rewrite Nat.eqb_refl. Qed.
+
 Print Assumptions ordinary_ignores_only_unusable_body_checksum.
 Print Assumptions strict_or_repair_does_not_skip_checksum_error.
 Print Assumptions accepted_read_requires_verified_inputs.
+Print Assumptions complete_receipts_exact.
+Print Assumptions mounted_body_read_requires_authority_and_exact_payload.
+Print Assumptions mounted_body_read_recovers_without_satisfying_strict_read.
+Print Assumptions mounted_body_read_refuses_two_errors_or_fatal.
+Print Assumptions mounted_body_read_refuses_absent_authority_or_body.
