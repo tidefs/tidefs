@@ -9699,7 +9699,7 @@ impl Pool {
                     device.store_mut().sync_raw_checkpoint_with_receipt_witness(birth, &encoded)?;
                     device.store_mut().verify_raw_checkpoint_prefix(first, end)
                 } else {
-                    device.sync_strict_pool_authority()?;
+                    device.store_mut().sync_raw_checkpoint_with_reclaim_and_receipt_witness(birth, &encoded)?;
                     device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
                 }
             };

@@ -8441,16 +8441,7 @@ impl LocalObjectStore {
             self.ensure_writable("prepare raw canonical receipt witness")?;
             self.ensure_pool_raw_mutation_allowed()?;
             let tail = self.prepared_witness_tail(birth, payload.len())?;
-            let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
-                .filter(|_| self.prepared_receipt_activation.is_none())
-                .ok_or(StoreError::InvalidOptions {
-                    reason: "receipt witness requires a settled predecessor",
-                })?;
-            let parent = selection.receipt().map_or(0, |previous| previous.sequence);
-            let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
-            let activation = raw_receipt_selection::PreparedActivation::write_witness(
-                selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
-            )?;
+            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
             let once = RawPositionedIo::SingleAttempt;
             // The checked prefix already includes the terminator. Do not
             // enter the ordinary seal, which can repair or rotate a span.
@@ -8470,6 +8461,45 @@ impl LocalObjectStore {
             self.fence_raw_checkpoint_predecessor();
         }
         result
+    }
+
+    /// The mounted mirror must still publish and verify its reclaim row.
+    /// Keep the strict barrier and withhold the activation token until it
+    /// finishes and the exact witness is read back.
+    pub(crate) fn sync_raw_checkpoint_with_reclaim_and_receipt_witness(
+        &mut self, birth: u64, payload: &[u8],
+    ) -> Result<()> {
+        let result = (|| {
+            self.ensure_writable("prepare raw canonical receipt witness")?;
+            self.ensure_pool_raw_mutation_allowed()?;
+            self.prepared_witness_tail(birth, payload.len())?;
+            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+            // No selector repair can overwrite the staged witness: the
+            // receipt choice was settled under this same Store owner.
+            self.sync_strict_pool_authority()?;
+            activation.verify_witness(&self.current_file, &self.root)?;
+            self.prepared_receipt_activation = Some(activation);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        result
+    }
+
+    fn stage_raw_checkpoint_receipt_witness(
+        &self, birth: u64, payload: &[u8],
+    ) -> Result<raw_receipt_selection::PreparedActivation> {
+        let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
+            .filter(|_| self.prepared_receipt_activation.is_none())
+            .ok_or(StoreError::InvalidOptions {
+                reason: "receipt witness requires a settled predecessor",
+            })?;
+        let parent = selection.receipt().map_or(0, |previous| previous.sequence);
+        let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
+        raw_receipt_selection::PreparedActivation::write_witness(
+            selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
+        )
     }
 
     fn prepared_witness_tail(&self, birth: u64, receipt_len: usize) -> Result<u64> {
