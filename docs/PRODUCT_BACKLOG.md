@@ -25486,12 +25486,21 @@ The tested release `b64960ca266f` has the same non-backlog sources as
 `dc47d39eec12`. CLI SHA-256:
 `b24d9fbd9fad008d965e61e42c6078dc306ef8916a14f331a3acbd070d43041a`.
 
-**Taken — session six, replayable ublk retained read windows.** Reduce
-member reads and per-frame work in the existing `Retained::verify_frames`
-path without substituting a cached read, trusting gaps, or changing the
-required frames, owner fence, intent barriers or recovery. Verify through
-the existing real Linux replayable device. Native admission, pack startup,
-ordinary named Pool placement, and ext4 semantics are separate.
+**Do not widen replayable ublk retained read windows by density.** Compared
+installed `7b8ecb2cd` with candidate `e62143ab2` on Linux `7.0.0-44-generic`.
+Fresh 64 MiB replayable members ran 1,024 ext4 file overwrites and syncs per
+trial. All six trials reclaimed space, drained, passed `e2fsck -fn`, and
+reopened with exact bytes. The candidate kept per-placement checks and
+barriers but let a read cover up to 256 sectors at up to 4:1 amplification.
+Median elapsed time rose from 21.80 to 24.08 s and median p95 from 27.68 to
+28.85 ms. The candidate was slower than all three control runs; latency
+spread exceeded the noise cap. This was not an OpenZFS or xfstests parity
+run. The development build also recovered exact roots, live bytes and
+snapshot bytes in the seven replayable ublk VM cut and injected-error arms.
+No runtime or model change landed. Keep fresh checks and the smaller windows;
+look for ways to avoid repeated reads without reading more unneeded sectors
+or changing corruption refusal. Comparison log SHA-256:
+`9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
