@@ -9360,9 +9360,14 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
-**Taken — snajpagent, reserve the serial rebake's final read.** Quote the
-staged root's fresh receipt/body/receipt reads and require count and byte
-credit before issue. Keep the selector and mounted dispatcher unchanged.
+**Serial rebake reserves the final typed-root read.** The publisher
+requires enough positioned reads and framed bytes for both receipts and
+the root body. On Linux, one request short or one byte short refused
+before member I/O and left the reserve intact. Sufficient credit was
+charged even when the body was damaged and the last receipt read did not
+run. The signed fixture also consumed its exact reserve and reopened the
+successor. This reserve does not fund dependency validation or the
+canonical selector. Mounted admission is unchanged.
 
 **Serial rebake rereads the exact staged typed-root frames.** The raw
 singleton publisher verifies the receipt, reads and verifies the staged
