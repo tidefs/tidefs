@@ -13747,6 +13747,12 @@ After the guest acknowledges both file prefixes and the volume fill, remove
 one member. Rebuild from the read-only survivor onto a blank device, then
 reimport the pair and finish both reservations. Check the acknowledged volume
 and both files again after guest loss. No writable degraded service is implied.
+The reproducer (`--mirror-grant-cut --mirror-grant-rebuild --jq /usr/bin/jq`)
+reaches a read-only survivor on two 96 MiB members after a 63 MiB volume fill
+and 4 MiB synced in each reserved file. The same-size replacement is refused:
+replicated payload write failed and rollback was incomplete. No successor
+topology was acknowledged. The healthy-pair control passed both guest cuts.
+Recovery on the replacement pair is not qualified.
 
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file

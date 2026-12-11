@@ -123,8 +123,9 @@ def stage(opts, dst):
             injector = 'checkpoint-cut'
         else:
             injector = None if opts.owner_loss else 'torn'
-        if opts.mirror_rebuild:
+        if opts.mirror_rebuild or opts.mirror_grant_rebuild:
             files.extend(((here / 'mirror-rebuild', 'mirror-rebuild'), (opts.jq, 'bin/jq')))
+        if opts.mirror_rebuild:
             (out / 'rebuild-cut-mode').write_text(opts.mirror_rebuild)
             (out / 'test-key').write_text(os.urandom(32).hex())
             for name in ('old', 'new', 'later'):
@@ -155,7 +156,7 @@ def stage(opts, dst):
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
-        if opts.mirror_rebuild:
+        if opts.mirror_rebuild or opts.mirror_grant_rebuild:
             runtime.update(elf_runtime_paths(opts.jq))
         for source in sorted(runtime):
             lib = out / source.relative_to('/')
@@ -199,7 +200,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
             seconds = 220
         if mode.startswith('mixed-release-'):
             seconds = 90
-        if mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
+        if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
             seconds = 1200
         deadline = time.monotonic() + seconds
         pending = b''
@@ -1186,6 +1187,8 @@ def main():
                        help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
+    p.add_argument('--mirror-grant-rebuild', action='store_true',
+                   help='with --mirror-grant-cut, replace the missing peer before spending the balance')
     modes.add_argument('--mirror-grant-cut', action='store_true',
                        help='recover and spend partly written mirrored file grants after guest loss')
     modes.add_argument('--mixed-mirror', action='store_true',
@@ -1390,8 +1393,10 @@ def main():
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
                            opts.ordinary_fuse_snapshots or bool(opts.ordinary_fuse_pressure))
-    if opts.mirror_rebuild and opts.jq is None:
-        p.error('--mirror-rebuild requires --jq')
+    if opts.mirror_grant_rebuild and not opts.mirror_grant_cut:
+        p.error('--mirror-grant-rebuild requires --mirror-grant-cut')
+    if (opts.mirror_rebuild or opts.mirror_grant_rebuild) and opts.jq is None:
+        p.error('supply --jq for mirror rebuild')
     if not opts.ordinary_fuse and not opts.mirror_rebuild and opts.ublk is None:
         p.error("supply a matching ublk module or 'builtin' for block tests")
     dst = opts.artifacts
@@ -1417,6 +1422,13 @@ def main():
         blocks = int(next(line.split()[-1] for line in seen if line.startswith('M2:grant-volume-synced ')))
         if not 0 < blocks < 112:
             raise RuntimeError(f'invalid acknowledged volume prefix: {blocks}')
+        if opts.mirror_grant_rebuild:
+            # Never present the original peer again, including on the final boot.
+            b = dst / 'replacement.raw'
+            with b.open('xb') as image:
+                image.truncate(a.stat().st_size)
+            boot(opts, 'rebuild-grants', a, members=(b,),
+                 expect=('M2:grant-rebuild-survivor-readonly', 'M2:grant-rebuilt-pair'))
         for mode, spent in [('resume', 4194304), ('final', 8388608)]:
             boot(opts, f'mixed-grant-{mode}:file-first', a, members=(b,),
                  extra_cmdline=f'tidefs_grant_blocks={blocks}',

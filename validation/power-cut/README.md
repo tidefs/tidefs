@@ -872,6 +872,12 @@ the first refused block. It spends the remaining grants before the host cuts
 the VM again. The final boot checks the completed files and zero balances and
 exports the pool. Neither cut models a torn device write or a physical outage.
 
+Add `--mirror-grant-rebuild --jq "$JQ"` to remove the original peer after the
+first cut. Recovery boots with only the survivor and a fresh same-size member.
+The survivor must refuse ordinary writes, accept the scoped rebuild, and allow
+a normal import with the replacement. The remaining grant spend and cold
+readback run on that pair; the original peer is never reattached.
+
 ### Refused filesystem destroy with a held sibling write
 
 Run `--mixed-hold-pressure destroy` on one raw member, then add

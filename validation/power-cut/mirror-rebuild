@@ -48,6 +48,29 @@ rebuild_only() {
     [ -n "$missing" ]
 }
 case "$1" in
+rebuild-grants)
+    [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+    pool=mirrorcut
+    mount_pool --read-only --rebuild-only --devices /dev/vda
+    status
+    jq -e '.access == "ReadOnly" and .health == "Degraded" and .members_present == 1 and
+           .members_missing == 1 and .replacement == null' /status
+    missing=$(missing_guid)
+    if $bb touch /mnt/forbidden 2>/error; then exit 5; fi
+    $bb grep -Fq 'Read-only file system' /error
+    echo M2:grant-rebuild-survivor-readonly
+    tidefsctl device rebuild "$pool" "$missing" /dev/vdb --json >/result || { $bb cat /result; exit 1; }
+    $bb cat /result
+    jq -e '.status == "completed" and .topology_committed and .namespace_read_only and
+           .objects_failed == 0 and .objects_total > 0 and .verified_receipt_count == .objects_total' /result
+    export_pool
+    mount_pool --devices /dev/vda /dev/vdb
+    status
+    jq -e --arg old "$missing" '.access == "ReadWrite" and .health == "Online" and .members_present == 2 and
+        .members_missing == 0 and .replacement.complete and (.replacement.new_device_guid as $guid |
+        $guid != $old and any(.members[]; .device_guid == $guid and .runtime_locator == "/dev/vdb"))' /status
+    export_pool
+    echo M2:grant-rebuilt-pair;;
 rebuild-seed)
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
     tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda /dev/vdb
