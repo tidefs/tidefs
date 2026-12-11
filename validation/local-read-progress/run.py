@@ -102,7 +102,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle):
+             short_read, second_handle, primary_reader):
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -167,7 +167,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          str(CHUNK if short_read else len(PAYLOAD)), second_handle or ""], env=clean_env,
                         stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0 if placement else -1)
 
-    read_dir = mnt if mode == "same" else mnt / "child"
+    read_dir = mnt if mode == "same" or primary_reader else mnt / "child"
     write_dir = mnt / "sibling" if sibling_writer else mnt
     other_dir = mnt / "other" if second_child else mnt
     writer_path = write_dir / "writer"
@@ -178,7 +178,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
         owner = mount("initial", env)
         wait_ready(owner)
-        if mode == "child":
+        if mode == "child" and not primary_reader:
             ok("dataset", "create", "filesystem", name + "/child")
             assert os.path.ismount(read_dir)
         if sibling_writer:
@@ -462,7 +462,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         observer = "write" if read_first else "read"
         if not placement:
-            print(f"{mode}: {observer} {'completed during stall' if completed else 'blocked until release'}")
+            print(f"{'primary' if primary_reader else mode}: {observer} "
+                  f"{'completed during stall' if completed else 'blocked until release'}")
         if other_reader:
             print(f"second child: read {'completed during stall' if other_completed else 'blocked until release'}")
             if require_overlap:
@@ -476,12 +477,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if expect_wait:
             assert not completed, "baseline cold read did not wait for the barrier"
         if replace_child and (not offset or sparse or short_read or sibling_writer or other_reader or second_handle):
-            assert not completed, "a rewritten child must not use its withdrawn view"
+            assert not completed, "a rewritten reader must not use its withdrawn view"
         if directory_sync == "dirty":
             assert not completed, "a dirty directory commit must withdraw the view"
         if punch_mode == "reader":
             assert not completed, "a punched child must not use its withdrawn view"
-        verify_reader = directory_sync or file_sync or replace_child or catalog_mode or punch_mode or second_file or sparse or short_read or second_handle
+        verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
+                         or second_file or sparse or short_read or second_handle or primary_reader)
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
@@ -579,13 +581,15 @@ if __name__ == "__main__":
                             help="read one chunk's worth at a nonzero offset")
         parser.add_argument("--second-handle", choices=("keep-first", "close-first"),
                             help="read through a second direct handle on the same inode")
+        parser.add_argument("--primary-reader", action="store_true",
+                            help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
                                   args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
                                   args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
                                   args.second_child, args.second_file, args.append_writer, args.directory_sync,
                                   args.file_sync, args.punch, args.expect_wait, args.sparse, args.short_read,
-                                  args.second_handle)):
+                                  args.second_handle, args.primary_reader)):
             parser.error("--placement takes no other scenario options")
         if args.active_worker_limit is not None and (args.mode != "child" or not args.read_first):
             parser.error("--active-worker-limit requires child --read-first")
@@ -630,8 +634,11 @@ if __name__ == "__main__":
         if args.second_handle and (args.mode != "child" or not args.nonzero_offset or args.second_child
                                    or args.read_first or args.file_sync or args.punch):
             parser.error("--second-handle requires a writer-first child --nonzero-offset without other readers")
+        if args.primary_reader and (args.mode != "child" or not args.sibling_writer or not args.nonzero_offset
+                                    or args.read_first or args.second_child or args.catalog_during_barrier):
+            parser.error("--primary-reader requires child --sibling-writer --nonzero-offset with one reader, writer first")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
-                                     or args.second_handle)
+                                     or args.second_handle or args.primary_reader)
                                  or args.require_overlap):
             parser.error("--expect-wait needs a refusal control and cannot be combined with --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
@@ -644,4 +651,4 @@ if __name__ == "__main__":
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
-                 args.short_read, args.second_handle)
+                 args.short_read, args.second_handle, args.primary_reader)

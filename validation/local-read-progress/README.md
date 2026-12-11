@@ -78,6 +78,12 @@ barrier. Use `--second-handle close-first` to close the first handle before
 the barrier. With `--replace-child-before-write --expect-wait`, the second
 handle must wait and return only the replacement bytes.
 
+Run `child --nonzero-offset --sibling-writer --primary-reader --require-overlap`
+for the reverse layout: a primary-root read during the attached writer's
+barrier. Use `--expect-wait` instead for the baseline, and add
+`--replace-child-before-write` to that control to rewrite the primary file.
+Each row checks exact bytes after reopen.
+
 Run `child --nonzero-offset --append-writer --require-overlap` for a held
 `O_APPEND` writer. The child read must finish during the barrier, and the
 writer's original prefix and appended bytes must match after reopen. Add
