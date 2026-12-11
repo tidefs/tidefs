@@ -9903,6 +9903,10 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
+**Taken — snajpagent, replay torn raw erasure refill prefixes.** Keep the
+same receipt and survivor births. Compare a short footer, a missing
+integrity trailer, and a complete frame on the same-member refill trial.
+
 **The erasure refill trial refuses a damaged record.** On a raw Linux
 `2+1` Pool, a readable shard with the wrong receipt digest was still
 resident. The trial refused to replace it without appending anything.
