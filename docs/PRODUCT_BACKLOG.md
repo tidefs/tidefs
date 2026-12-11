@@ -4264,6 +4264,40 @@ its materialization and member-barrier errors on that close. The result
 is not permission to move those errors to a later `fsync`. Preserve the
 existing close and recovery checks while pursuing the performance target.
 
+**Shipped — omit retirement of an empty file version that was never stored.**
+`tidefs/tidefs@24fcd625` skips reclaim only after the buffered writer proves
+strict absence on the raw singleton: neither a payload nor a receipt slot
+exists, and no pending deletion can hide the key. A stored empty manifest
+still retires after a receipted replacement. The change leaves the media
+format, errors, and sync order intact. `PatchPredecessor.v` checks the
+abstract omission rule; mounted tests exercise the actual recovery path.
+
+The installed build recovered the first 1,024 Linux 7.0 files after an
+immediate owner kill following acknowledged file and directory `fsync`s.
+Both passes on a fresh mount checked 1,064 paths, their attributes,
+6,195,882 file bytes, and one symlink target. The pre-fix regression
+queued a key with no payload or receipt; the fixed test also confirms
+that the real stored empty version remains in the selected queue.
+
+A separate six-arm comparison used fresh sparse 12 GiB members on the
+same ext4-backed Linux 6.8 guest geometry with QEMU `cache=none`.
+OpenZFS 2.2.2 used `sync=standard`, checksums on, compression and atime off;
+TideFS used the default local mount. Each writer synced 1,024 files before
+close and then 40 directories. The controller killed each VM after the
+last acknowledgement. All six fresh guest mounts verified the same tree
+and file bytes twice. This tests guest loss, not physical power loss.
+
+| Median phase | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract through the last sync | 83.191 s | 8.074 s |
+| First byte pass after the fresh mount | 1.035 s | 0.619 s |
+| Repeat byte pass | 0.942 s | 0.175 s |
+
+The 10.3× write gap keeps the full Linux source archive gate closed.
+These timings qualify only the pinned revisions, not later checksum
+changes. Matched log SHA-256:
+`33f9969983c60bb1e4a61dd689a5aa4218e3655672d9e88bb6ed22f4cfc8f944`.
+
 **Current default-package source diagnostic (session eight).** On installed
 `57296bf2` and OpenZFS 2.2.2, three alternating pairs used the same warm
 4,096-file Linux 7.0 input, stock `tar`, a fresh sparse 12 GiB member per arm
