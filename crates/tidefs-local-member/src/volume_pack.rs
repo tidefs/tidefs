@@ -2,7 +2,10 @@
 //! A data-only auxiliary copy, not a second catalog or a root recovery path.
 use super::*;
 use crate::{FrameRef, PackDirectory, PackTarget, PackedFrame, FRAME_BYTES};
-use std::sync::Arc;
+use std::{
+    ops::Bound::{Excluded, Unbounded},
+    sync::Arc,
+};
 
 #[path = "volume_remote.rs"]
 mod remote;
@@ -127,6 +130,7 @@ pub struct PackedVolume {
     cut: Arc<Cut>,
     rows: BTreeMap<u64, PackedFrame>,
     store: Arc<PackDirectory>,
+    removed_on_refusal: Option<RootStamp>,
 }
 impl PackedVolume {
     pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
@@ -229,7 +233,10 @@ impl AttachedVolume {
         &mut self,
         store: &Arc<PackDirectory>,
     ) -> Result<Option<PackedVolume>, Error> {
-        if self.packed_root() == Some(self.pack_current_root()?) {
+        let current = self.pack_current_root()?;
+        if self.packed.as_ref().is_some_and(|p| {
+            p.cut.root == current || p.removed_on_refusal == Some(current)
+        }) {
             return Ok(None);
         }
         Ok(self.take_pack_copy(store))
@@ -324,18 +331,46 @@ impl VolumePackPlan {
             return Ok(None);
         };
         let start = self.done.len();
-        let Some((ord, changed)) = self.rows[start..start + count]
-            .iter()
-            .find_map(|(q, p)| old.rows.get(q).filter(|r| r.frame != p.frame).map(|r| (*q, r)))
-        else {
+        let failed = &self.rows[start..start + count];
+        let changed = failed.iter().find_map(|(q, p)| {
+            old.rows.get_key_value(q).filter(|(_, row)| row.frame != p.frame)
+        });
+        let (ords, wholly_removed) = match changed {
+            Some((&ord, row)) => (Self::pack_ordinals(old, ord, row), false),
+            None => (self.neighboring_removed_pack(old, failed), true),
+        };
+        let Some(ords) = ords else {
             return Ok(None);
         };
-        let Some((&first_ord, first)) = old.rows.range(..=ord).rev().nth(changed.slot() as usize)
-        else {
-            return Ok(None);
-        };
-        if first.slot() != 0 || !first.adjacent_at(changed, changed.slot()) {
-            return Ok(None);
+        let old = v.packed.as_mut().expect("held pack map");
+        if wholly_removed {
+            // Unlink need not release allocation. A second refusal at this
+            // cut cannot turn the selective removal into blanket eviction.
+            old.removed_on_refusal = Some(current);
+        }
+        Ok(Some(ords.into_iter()
+            .map(|q| old.rows.remove(&q).expect("checked pack row"))
+            .collect()))
+    }
+
+    fn neighboring_removed_pack(&self, old: &PackedVolume, failed: &[(u64, FramePlacement)]) -> Option<Vec<u64>> {
+        // A removed row cannot occur in the new batch. Check at most one
+        // old pack on each side rather than scanning the map under the owner
+        // lock. Only a wholly absent pack qualifies on this path.
+        let first = failed.first()?.0;
+        let last = failed.last()?.0;
+        [old.rows.range(..first).next_back(), old.rows.range((Excluded(last), Unbounded)).next()]
+            .into_iter().flatten().find_map(|(&ord, row)| {
+                Self::pack_ordinals(old, ord, row).filter(|ords| {
+                    ords.iter().all(|q| self.rows.binary_search_by_key(q, |entry| entry.0).is_err())
+                })
+            })
+    }
+
+    fn pack_ordinals(old: &PackedVolume, ord: u64, row: &PackedFrame) -> Option<Vec<u64>> {
+        let (&first_ord, first) = old.rows.range(..=ord).rev().nth(row.slot() as usize)?;
+        if first.slot() != 0 || !first.adjacent_at(row, row.slot()) {
+            return None;
         }
         // A pack's rows are consecutive in this map even across holes.
         // Validate the entire run before removing any of its references.
@@ -347,13 +382,7 @@ impl VolumePackPlan {
             .take_while(|(i, (_, r))| first.adjacent_at(r, *i as u32))
             .map(|(_, (&q, _))| q)
             .collect();
-        if ords.len() != width {
-            return Ok(None);
-        }
-        let old = v.packed.as_mut().expect("held pack map");
-        Ok(Some(ords.into_iter()
-            .map(|q| old.rows.remove(&q).expect("checked pack row"))
-            .collect()))
+        (ords.len() == width).then_some(ords)
     }
 
     // A row match only identifies a candidate, not an accepted receipt.
@@ -508,6 +537,7 @@ impl VolumePackPlan {
                 .zip(self.done)
                 .collect(),
             store: self.destination,
+            removed_on_refusal: None,
         })
     }
 }
