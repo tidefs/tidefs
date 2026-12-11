@@ -1502,6 +1502,15 @@ A valid retry recovered the same disk and all 64 MiB, then exported cleanly.
 | Writable startup recovery | `ef7022497dd178ec241b3ab7fc5e4c3bc60e5554e27bc45d540a73fdf7ebec0b` |
 | Exact-disk mirror retry | `263f79d2c86a7ffd43db69e2f2db6a6cd7400ec542d5f875dc1cf434b8adf4b7` |
 
+**Taken — session six, separate a removed unstarted ublk slot from a failed carrier drain.**
+After Linux allocates a fresh slot, a queue-open error before START still
+poisons a mounted owner's later clean export even if Linux successfully
+removes that slot. Extend the existing queue-shape refusal rule: the caller
+must get the startup error, but a proven unstarted, removed slot is not a
+failed close. Keep START attempts, uncertain removal, retained-disk takeover,
+and actual drain failures fail-closed. Exercise the ordinary named retry,
+clean export and cold reopen on Linux.
+
 ### Refusing a kernel queue mismatch no longer blocks mounted Pool export
 
 On installed `0ed3d42f6` with two Linux CPUs, `volume attach` asked for
