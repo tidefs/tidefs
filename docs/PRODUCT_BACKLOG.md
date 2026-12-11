@@ -970,12 +970,23 @@ refill still failed on the preceding install.
 The [installed local block and FUSE cuts](#installed-local-block-and-fuse-cuts)
 also verified named volume zeroout and space reuse while a scrub held old data.
 
-**Taken — session four, joined root close.** Check whether a failed final
-member flush on `filesystem unmount` of the root leaves an already attached
-local ublk volume able to acknowledge new writes on the same Pool owner.
-Preserve the original refusal and acknowledged file and volume data on cold
-reopen. This does not cover secondary dataset close, clustered writer leases,
-physical power loss, or the mirrored refill work.
+**Verified — full-width joined root close.** With the default package from
+`tidefs/tidefs@c8232d20` on Linux `7.0.0-44-generic`, `filesystem umount`
+returned the original member `EIO` after the root FUSE session ended. The same open
+ublk descriptor then refused a new direct write and a flush, and Pool status
+reported `ReopenRequired`. After a guest cut, a new owner recovered the exact
+previously acknowledged file and volume data and exported. The clean control
+left the descriptor writable and recovered the new acknowledged block after a
+separate guest cut. Detached-secondary close and mixed shutdown controls also
+passed. The previous installed `2b8c8bf4` build accepted the write and flush
+under the same fault.
+
+The `VolumeOwnerFence` model proves the shared admission rule after a failed
+barrier, not which bytes reached media. This check covers a full-width local
+owner on a singleton. It does not cover the separate underwidth drain,
+clustered fencing, or physical power loss. See the
+[joined-root carrier test](../validation/power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier).
+Run log SHA-256: `6f8b3478a4c2c3c9e3c585e7c49185576eb0e6032284aa0b6983feb333950f97`.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
