@@ -11720,6 +11720,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, sign one rebake delta from authenticated worker rows.**
+Replace the acceptance fixture's full predecessor reload before signing.
+Keep the exact transaction choice, snapshot rows and successor validation.
+No change to the ordinary manifest encoder or mounted dispatch.
+
 **Rebake capture uses the installed raw selection.**
 The Runtime retains the exact selector and record identity at import and
 successful publication. Capture no longer reads or encodes the Pool
