@@ -260,7 +260,7 @@ span-live-*)
     echo M2:ublk-span-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
-witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-mirror-*)
+witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lost|witness-clean-mirror-*)
     member=/dev/vda; peer=
     case "$phase" in
         witness-clean-mirror-*)

@@ -558,6 +558,49 @@ static void volume_receipt_peer(const char *path, unsigned char choices[3][80], 
     CHECK(close(fd) == 0);
 }
 
+static void volume_receipt_body_lost(const char *volume, const char *member)
+{
+    int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
+    int raw = open(member, O_RDWR | O_NOFOLLOW);
+    CHECK(fd >= 0 && raw >= 0);
+    map_page(fd, 0, 'M', 1);
+    map_page(fd, 8 * FRAME, 'N', 1);
+    CHECK(fdatasync(fd) == 0);
+    unsigned char choices[3][80];
+    volume_receipt_peer(member, choices, 0);
+    size_t size = 16 << 20;
+    uint64_t capacity;
+    CHECK(ioctl(raw, BLKGETSIZE64, &capacity) == 0 && capacity == size);
+    unsigned char *image = malloc(size), *after = malloc(size);
+    CHECK(image && after && pread(raw, image, size, 0) == (ssize_t)size);
+    size_t selected = 0;
+    for (size_t i = 294912; i + 173 <= size; i++) {
+        if (memcmp(image + i, "VLOSREC1", 8) || memcmp(image + i + 56, "TFSPRCPT", 8) ||
+            memcmp(image + i + 16, choices[0] + 8, 8) || memcmp(image + i + 96, "TFSPRC3\0", 8))
+            continue;
+        CHECK(!selected);
+        selected = i;
+    }
+    CHECK(selected);
+    size_t damaged = selected + 96 + 76;
+    image[damaged] ^= 0x80;
+    CHECK(pwrite(raw, image + damaged, 1, damaged) == 1 && fdatasync(raw) == 0);
+    CHECK(pread(raw, after, size, 0) == (ssize_t)size && !memcmp(image, after, size));
+    errno = 0;
+    int flush = fdatasync(fd);
+    int sync_error = errno;
+    printf("M2:ublk-receipt-clean-body-flush offset=%zu result=%d errno=%d\n", selected, flush, sync_error);
+    CHECK(flush == -1 && sync_error == EIO);
+    _Alignas(FRAME) unsigned char page[FRAME] = {0};
+    CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
+    CHECK(fdatasync(fd) == -1 && errno == EIO);
+    volume_receipt_peer(member, choices, 1);
+    CHECK(pread(raw, after, size, 0) == (ssize_t)size && !memcmp(image, after, size));
+    free(after);
+    free(image);
+    CHECK(close(raw) == 0 && close(fd) == 0);
+}
+
 static void volume_receipt_mate(const char *volume, const char *member, const char *peer,
                                 int dirty, int damage)
 {
@@ -1078,6 +1121,8 @@ int main(int argc, char **argv)
         volume_sparse_batch(argv[2], argv[3], 0);
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate(argv[2], argv[3], NULL, 1, 1);
+    else if (strcmp(argv[1], "volume-receipt-clean-body-lost") == 0 && argc == 4)
+        volume_receipt_body_lost(argv[2], argv[3]);
     else if ((strcmp(argv[1], "volume-receipt-clean-lost") == 0 ||
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,

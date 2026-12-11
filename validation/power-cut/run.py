@@ -327,6 +327,24 @@ def ordinary_ublk_receipt_witness(opts):
             'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
             'M2:ublk-receipt-clean-advanced'))
 
+    live = write_arm('witness-clean-body-lost', before)
+    marker = 'M2:ublk-receipt-clean-body-flush '
+    seen = boot(opts, 'volume-fence-witness-clean-body-lost', live,
+                cut_when=('M2:ublk-receipt-witness-clean-body-lost-checked',), expect=(marker,))
+    result = next(line.removeprefix(marker).split() for line in seen if line.startswith(marker))
+    selected = int(dict(field.split('=') for field in result)['offset'])
+    damaged = live.read_bytes()
+    boot(opts, 'volume-fence-witness-refuse-body', live, console='witness-clean-body-cold-refusal',
+         expect=('M2:ublk-selected-body-damage-refused',), extra_cmdline=f'tidefs_bad_receipt_offset={selected + 96}')
+    if live.read_bytes() != damaged:
+        raise RuntimeError('cold refusal changed the damaged singleton')
+    restored = bytearray(damaged)
+    restored[selected + 96 + 76] ^= 0x80
+    boot(opts, 'volume-fence-witness-cold-after-witness-clean-body-restored',
+         write_arm('witness-clean-body-restored', restored), expect=(
+             'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
+             'M2:ublk-receipt-clean-advanced'))
+
     recover('split', split)
     live_mate = write_arm('live-mate', before)
     boot(opts, 'volume-fence-witness-live-mate', live_mate,
