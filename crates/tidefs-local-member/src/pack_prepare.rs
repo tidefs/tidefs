@@ -54,45 +54,63 @@ pub(super) fn create_stage(
     Ok(custody.expect("the pack preparation order ends in a link"))
 }
 
+fn exact_contents(
+    ro: &File,
+    header: &[u8; FRAME_BYTES],
+    frames: &[(FrameRef, [u8; FRAME_BYTES])],
+) -> Result<bool, Error> {
+    let mut got = [0; FRAME_BYTES];
+    ro.read_exact_at(&mut got, 0)?;
+    if &got != header {
+        return Ok(false);
+    }
+    for (i, (_, bytes)) in frames.iter().enumerate() {
+        ro.read_exact_at(&mut got, (1 + i as u64) * BLOCK)?;
+        if &got != bytes {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn stage_metadata_matches(ro: &File, frames: usize) -> Result<bool, Error> {
+    let m = ro.metadata()?;
+    Ok(m.is_file()
+        && m.nlink() == 1
+        && m.uid() == rustix::process::geteuid().as_raw()
+        && m.mode() & 0o077 == 0
+        && m.len() == (frames as u64 + 1) * BLOCK)
+}
+
+// Read-only nomination, not permission to seal, rename or remove the stage.
+pub(super) fn matches_stage(
+    ro: &File,
+    header: &[u8; FRAME_BYTES],
+    frames: &[(FrameRef, [u8; FRAME_BYTES])],
+) -> Result<bool, Error> {
+    Ok(stage_metadata_matches(ro, frames.len())? && exact_contents(ro, header, frames)?)
+}
+
 pub(super) fn seal_stage(
     dir: &File,
     ro: &File,
     header: &[u8; FRAME_BYTES],
     frames: &[(FrameRef, [u8; FRAME_BYTES])],
 ) -> Result<(), Error> {
-    let m = ro.metadata()?;
-    if !m.is_file()
-        || m.nlink() != 1
-        || m.uid() != rustix::process::geteuid().as_raw()
-        || m.mode() & 0o077 != 0
-        || m.len() != (frames.len() as u64 + 1) * BLOCK
-    {
+    if !stage_metadata_matches(ro, frames.len())? {
         return Err(Error::InvalidPack);
     }
-    let verify_contents = || -> Result<(), Error> {
-        let mut got = [0; FRAME_BYTES];
-        ro.read_exact_at(&mut got, 0)?;
-        if &got != header {
-            return Err(Error::InvalidPack);
-        }
-        for (i, (_, bytes)) in frames.iter().enumerate() {
-            ro.read_exact_at(&mut got, (1 + i as u64) * BLOCK)?;
-            if &got != bytes {
-                return Err(Error::InvalidPack);
-            }
-        }
-        Ok(())
-    };
     if !tidefs_linux_fsverity::enforced(ro)? {
         // A crash after linking can leave a complete but unsealed stage. Never
         // write/truncate it or seal a partial, foreign, or different candidate.
-        verify_contents()?;
+        if !exact_contents(ro, header, frames)? {
+            return Err(Error::InvalidPack);
+        }
         tidefs_linux_fsverity::enable(ro)?;
     }
-    if !tidefs_linux_fsverity::enforced(ro)? {
+    if !tidefs_linux_fsverity::enforced(ro)? || !exact_contents(ro, header, frames)? {
         return Err(Error::InvalidPack);
     }
-    verify_contents()?;
     ro.sync_all()?;
     dir.sync_all()?;
     Ok(())

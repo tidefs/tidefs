@@ -133,28 +133,18 @@ impl AuthorityPack {
         slots: &[Slot],
         count: u8,
         header: &[u8; FRAME_BYTES],
-        bytes: u64,
+        frames: &[(FrameRef, [u8; FRAME_BYTES])],
     ) -> Result<Option<usize>, Error> {
         let mut obstructed = false;
         for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.published.is_none()) {
             let owned = slot.staged.is_some();
             // Owned stages must use their exact-inode retry path, even if an
             // unexpected name would make a different slot look easier.
-            let (absent, exact_header) = if owned {
+            let (absent, exact_stage) = if owned {
                 (false, false)
             } else {
                 match Self::named(&self.dir, &stage_name(count, i as u8)) {
-                    Ok(file) => {
-                        let meta = file.metadata()?;
-                        let mut observed = [0; FRAME_BYTES];
-                        let exact = if meta.is_file() && meta.nlink() == 1 && meta.len() == bytes {
-                            file.read_exact_at(&mut observed, 0)?;
-                            observed == *header
-                        } else {
-                            false
-                        };
-                        (false, exact)
-                    }
+                    Ok(file) => (false, crate::pack_prepare::matches_stage(&file, header, frames)?),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (true, false),
                     Err(e) => return Err(e.into()),
                 }
@@ -265,7 +255,7 @@ impl AuthorityPack {
         }).transpose()?;
         #[cfg(target_os = "linux")]
         let vacant = match header.as_ref() {
-            Some(header) => self.vacant_slot(&slots, count, header, (frames.len() as u64 + 1) * BLOCK)?,
+            Some(header) => self.vacant_slot(&slots, count, header, frames)?,
             None => None,
         };
         #[cfg(not(target_os = "linux"))]
