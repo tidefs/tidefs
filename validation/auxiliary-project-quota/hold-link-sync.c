@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Stop at the first directory sync after link. Either complete it or return EIO.
+// Stop at the first directory sync after link. Optionally fail the next body read.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -10,6 +10,33 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+static _Thread_local int fail_readback;
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*read_at)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!read_at) _exit(80);
+    if (fail_readback && count == 4096 && offset == 4096) {
+        const char *dir = getenv("TIDEFS_TEST_LINK_DIR");
+        const char *gate = getenv("TIDEFS_TEST_LINK_GATE");
+        char proc[64], path[PATH_MAX], fault[PATH_MAX];
+        snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+        ssize_t n = readlink(proc, path, sizeof path);
+        size_t len = strlen(dir);
+        if (n == (ssize_t)(len + 1 + 64 + 6) && !memcmp(path, dir, len) &&
+            path[len] == '/' && !memcmp(path + n - 6, ".tpack", 6)) {
+            if (snprintf(fault, sizeof fault, "%s/readback-eio", gate) >= (int)sizeof fault)
+                _exit(81);
+            int notice = open(fault, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
+            if (notice < 0 || close(notice)) _exit(83);
+            fail_readback = 0;
+            errno = EIO;
+            return -1;
+        }
+    }
+    return read_at(fd, buf, count, offset);
+}
 
 int fsync(int fd)
 {
@@ -30,12 +57,16 @@ int fsync(int fd)
         if (errno == EEXIST) return sync(fd);
         _exit(82);
     }
-    int pause_only = getenv("TIDEFS_TEST_KEEP_LINK_SYNC") != NULL;
+    int readback = getenv("TIDEFS_TEST_FAIL_LINK_READBACK") != NULL;
+    int pause_only = readback || getenv("TIDEFS_TEST_KEEP_LINK_SYNC") != NULL;
     if (pause_only && sync(fd)) _exit(85);
     if (write(event, "1", 1) != 1 || close(event)) _exit(83);
     for (int i = 0; i < 1500; ++i) {
         if (!access(release, F_OK)) {
-            if (pause_only) return 0;
+            if (pause_only) {
+                fail_readback = readback;
+                return 0;
+            }
             errno = EIO;
             return -1;
         }
