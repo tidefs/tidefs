@@ -2998,16 +2998,17 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — all-hole cold reads on attached FUSE (snajpagent):**
-serve bounded zero-only windows from an authenticated manifest, without
-acquiring the Pool owner to rediscover their holes. Verify exact zeros,
-unchanged sparse geometry, and withdrawal after a same-file rewrite.
+**All-hole cold reads on attached FUSE:** a bounded window with no data rows
+returns zeros from an authenticated manifest without taking the Pool owner.
+The Linux read completed during the unrelated member barrier; `8145971db`
+waited. Reopen verified exact contents and the hole boundary. A same-file
+rewrite invalidated the old view.
 
 **One-payload sparse cold reads on attached FUSE:** a bounded sparse read
 with one live chunk uses the leased path without parallel workers. Linux
 overlapped the unrelated member barrier in both stall orders; `962e01ad6`
 waited. A same-file rewrite withdrew the old view. Reopen verified exact
-bytes and hole boundaries. All-hole windows still use the guarded path.
+bytes and hole boundaries.
 
 **Capacity observation preserves cold-read admission:** ordinary FUSE
 `statvfs` and live `pool status` refresh accounting without withdrawing an
