@@ -211,10 +211,43 @@ drops the staged pack and stops copying; both live devices still return
 exact bytes. Closing the unnamed inode releases its charge. After restoring inheritance, a fresh attachment can
 install a pack again.
 
-This option checks IDs and inheritance. It does not configure quotas,
-verify that limits are active, or protect against an administrator changing
-the tier concurrently. Keep the directory under operator custody and make
-quota identity changes with the pack worker stopped.
+This option alone checks IDs and inheritance, not whether limits are active.
+
+## Require enforced hard block limits
+
+To reject a misconfigured auxiliary tier before export, use
+`--pack-quota-max-kib PROJECT_KIB:GROUP_KIB` together with
+`--pack-quota-identity PROJECT:GROUP`. Both ceilings must be positive
+integers in KiB. TideFS checks that the filesystem of the locked pack
+directory enforces both quota types, and that both IDs have nonzero hard
+block limits at or below their respective ceilings. If the kernel cannot
+report the quota state or limits, strict admission fails. An attachment
+without the new option still uses the existing identity checks, if requested.
+
+The check runs at attachment, not on reads or pack writes. The kernel
+enforces limits during allocation. TideFS does not set quotas or protect
+against concurrent administrative changes. Keep the directory under
+operator custody and stop the pack worker before changing quota identities,
+raising limits, or disabling enforcement.
+
+Append `hard-limits` to run the check on Linux with an ext4 scratch tier.
+The test verifies that excessive, unset, and accounting-only limits prevent
+export without changing the member. It then uses strict admission for the
+two-volume pressure test: the first volume hits its 16 KiB project limit
+with group capacity free, and the second hits the 32 KiB group limit with
+project capacity free. Both devices serve exact reads. The unlinked pack
+stays charged until its last descriptor closes, after which the second
+device installs a verified pack without a write or reattachment. Both
+members reopen with exact bytes.
+
+| Artifact on Linux `7.0.0-44-generic` | SHA-256 |
+| --- | --- |
+| CLI | `1f82fe5c170529e20afbc69efe8667bfe570fe055db4431f5fc6e06327a60f51` |
+| Strict admission and quota pressure log | `17a6c997cdf0a462747d3c8475356e62ff6dda012e3e8fb22ef5b2d605ccf558` |
+| Identity-only regression log | `56994e25c1eb940426255f3be9c531e4fc90ed80a5b3142a955d4bdc4be40308` |
+
+This is a local quota and recovery test. It does not qualify physical
+NVMe performance, other backing filesystems, or cluster-wide accounting.
 
 ## Lower a live shared project limit
 

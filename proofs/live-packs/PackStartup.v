@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool Arith.
 
 (* The launcher prepares this worker dormant. Only the serving callback can
    release it; a startup refusal stops and joins the unreleased worker. The
@@ -24,3 +24,40 @@ Proof. destruct c; reflexivity. Qed.
 Theorem admitted_attach_releases_the_worker :
   can_stage (observe Serving Waiting) = true.
 Proof. reflexivity. Qed.
+
+(* An observation comes from the locked directory descriptor. Kernel quota
+   enforcement and operator custody after admission are not modeled here. *)
+Definition quota_admission identity_ok (ceilings observed : option (nat * nat)) :=
+  identity_ok &&
+    match ceilings, observed with
+    | None, _ => true
+    | Some (project_max, group_max), Some (project, group) =>
+        (0 <? project) && (0 <? group) &&
+        (project <=? project_max) && (group <=? group_max)
+    | Some _, None => false
+    end.
+
+Theorem strict_admission_needs_both_observed_hard_limits identity ceilings observed :
+  quota_admission identity (Some ceilings) observed = true ->
+  identity = true /\ exists project group, observed = Some (project, group) /\
+    0 < project <= fst ceilings /\ 0 < group <= snd ceilings.
+Proof.
+  destruct ceilings as [pmax gmax], observed as [[p g]|]; unfold quota_admission.
+  - intros H. apply andb_true_iff in H as [I H].
+    apply andb_true_iff in H as [H Gmax].
+    apply andb_true_iff in H as [H Pmax].
+    apply andb_true_iff in H as [P G].
+    apply Nat.ltb_lt in P, G. apply Nat.leb_le in Pmax, Gmax.
+    split; [exact I | exists p, g; simpl; tauto].
+  - now rewrite andb_false_r.
+Qed.
+
+Theorem rejected_hard_quota_cannot_release_worker identity ceilings observed c :
+  quota_admission identity (Some ceilings) observed = false ->
+  can_stage (observe c (observe
+    (if quota_admission identity (Some ceilings) observed then Starting else Refused)
+    Waiting)) = false.
+Proof. intros ->. apply refused_attach_cannot_stage_or_mirror. Qed.
+
+Print Assumptions strict_admission_needs_both_observed_hard_limits.
+Print Assumptions rejected_hard_quota_cannot_release_worker.

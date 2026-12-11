@@ -3134,6 +3134,7 @@ dependencies = [
 name = "tidefs-linux-fsverity"
 version = "0.421.0"
 dependencies = [
+ "libc",
  "rustix",
 ]
 

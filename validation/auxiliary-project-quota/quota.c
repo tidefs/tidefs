@@ -23,7 +23,7 @@ int main(int argc, char **argv)
     if (argc == 4) {
         errno = 0;
         q.dqb_bhardlimit = strtoul(argv[3], &end, 10);
-        if (errno || *end || !q.dqb_bhardlimit) return 2;
+        if (errno || *end || end == argv[3]) return 2;
         q.dqb_valid = QIF_BLIMITS;
         if (quotactl(QCMD(Q_SETQUOTA, type), argv[1], (int)id, (void *)&q)) {
             perror("Q_SETQUOTA");

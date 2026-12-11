@@ -12,4 +12,5 @@ authors.workspace = true
 description = "Narrow Linux fs-verity file-descriptor operations for immutable TideFS pack files"
 
 [dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["fs"] }

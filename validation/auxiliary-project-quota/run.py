@@ -57,6 +57,7 @@ SHARED = sys.argv[4:] == ['shared-project']
 CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
+HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -70,7 +71,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -130,7 +131,7 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -141,6 +142,8 @@ class Volume:
         args += mirror
         if quota_identity is not None:
             args += ['--pack-quota-identity', quota_identity]
+        if quota_max_kib is not None:
+            args += ['--pack-quota-max-kib', quota_max_kib]
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -469,7 +472,13 @@ def shared_project(left, right):
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
 
 
-def layered_quota(left, right):
+def layered_quota(left, right, *, strict=False):
+    def limits(volume):
+        if not strict:
+            return {}
+        return {'quota_identity': f'{volume.project}:24601',
+                'quota_max_kib': '16:32' if volume is left else '40:32'}
+
     def charges(a, b):
         raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, '24601'], text=True, timeout=10)
         assert tuple(map(int, raw.split())) == (32, (a + b) * BLOCK), raw
@@ -483,7 +492,7 @@ def layered_quota(left, right):
     charges(1, 1)
     with contextlib.ExitStack() as contender, contextlib.ExitStack() as pins:
         try:
-            with left.attached('layered', follow=True, gate=project_gate) as (a, alog):
+            with left.attached('layered', follow=True, gate=project_gate, **limits(left)) as (a, alog):
                 old_a = installed(left, a, 0x21)
                 pin_a = pins.enter_context(old_a.open('rb'))
                 assert os.fstat(pin_a.fileno()).st_gid == 24601
@@ -495,7 +504,8 @@ def layered_quota(left, right):
                 charges(4, 1)
                 exact(a, 0x43)
                 print('project EDQUOT: dataset 16/16 KiB, group 20/32 KiB', flush=True)
-                b, blog = contender.enter_context(right.attached('layered', follow=True, gate=aggregate_gate))
+                b, blog = contender.enter_context(
+                    right.attached('layered', follow=True, gate=aggregate_gate, **limits(right)))
                 seq = right.diskseq
                 old_b = installed(right, b, 0x32)
                 pin_b = pins.enter_context(old_b.open('rb'))
@@ -533,6 +543,54 @@ def layered_quota(left, right):
             exact(disk, value)
     print('PASS: independent project and group refusals; unlinked pack pins held both charges; '
           'release admitted a verified pack on the same ublk device; both members reopened exact', flush=True)
+
+
+def hard_limits(left, right):
+    original = hashlib.sha256(left.image.read_bytes()).digest()
+    slots = Path('/sys/class/ublk-char')
+    before = set(slots.iterdir())
+    group = '24601'
+    left_identity = f'21:{group}'
+    right_identity = f'22:{group}'
+
+    def set_quota(kind, *args):
+        flags = ('--group',) if kind == 'group' else ()
+        sp.run([ROOT / 'quota', *flags, DEVICE, *args], check=True, timeout=10)
+
+    def refuse(ceilings, reason):
+        child = sp.run([CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                        '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
+                        '--pack-quota-identity', left_identity, '--pack-quota-max-kib', ceilings],
+                       stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+        assert child.returncode != 0 and reason in child.stdout, child.stdout
+        assert set(slots.iterdir()) == before and not left.packs()
+        assert hashlib.sha256(left.image.read_bytes()).digest() == original
+        print(child.stdout.strip(), flush=True)
+
+    refuse('15:32', 'hard quotas exceed declared ceilings: project 16/15 KiB, group 32/32 KiB')
+    refuse('16:31', 'hard quotas exceed declared ceilings: project 16/16 KiB, group 32/31 KiB')
+    set_quota('project', '21', '0')
+    refuse('16:32', 'project 21 has no hard block limit')
+    set_quota('project', '21', '16')
+    set_quota('group', group, '0')
+    refuse('16:32', f'group {group} has no hard block limit')
+    set_quota('group', group, '32')
+    tier = ROOT / 'tier'
+    sp.run(['umount', tier], check=True, timeout=15)
+    sp.run(['mount', '-t', 'ext4', '-o', 'prjquota', DEVICE, tier], check=True, timeout=15)
+    try:
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, group], text=True, timeout=10)
+        assert int(raw.split()[0]) == 32, raw
+        refuse('16:32', 'project and group quota enforcement must both be active')
+        with left.attached('identity-only', follow=True, quota_identity=left_identity) as (disk, _):
+            installed(left, disk, 0x21)
+    finally:
+        sp.run(['umount', tier], check=True, timeout=15)
+        sp.run(['mount', '-t', 'ext4', '-o', 'grpquota,prjquota', DEVICE, tier], check=True, timeout=15)
+    print('PASS: strict quota admission refused missing, disabled and excessive limits; '
+          'identity-only stayed compatible', flush=True)
+    layered_quota(left, right, strict=True)
+    assert set(slots.iterdir()) == before
 
 
 def quota_identity(left, right):
@@ -2256,6 +2314,10 @@ if CONTRACT:
 
 if LAYERED:
     layered_quota(left, right)
+    sys.exit(0)
+
+if HARD_LIMITS:
+    hard_limits(left, right)
     sys.exit(0)
 
 if IDENTITY:

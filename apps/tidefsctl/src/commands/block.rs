@@ -59,6 +59,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_copy_dir", value_name = "PROJECT:GROUP", value_parser = pack_quota_identity)]
     pack_quota_identity: Option<tidefs_local_member::PackQuotaIdentity>,
+    /// Require active hard block limits at or below these project and group ceilings in KiB.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_quota_identity", value_name = "PROJECT_KIB:GROUP_KIB", value_parser = pack_quota_max_kib)]
+    pack_quota_max_kib: Option<tidefs_local_member::PackQuotaCeilings>,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -91,6 +95,16 @@ fn pack_quota_identity(value: &str) -> Result<tidefs_local_member::PackQuotaIden
     let error = "expected nonzero decimal project and group IDs as PROJECT:GROUP";
     let (project, group) = value.split_once(':').ok_or(error)?;
     Ok(tidefs_local_member::PackQuotaIdentity {
+        project: project.parse().map_err(|_| error)?,
+        group: group.parse().map_err(|_| error)?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_max_kib(value: &str) -> Result<tidefs_local_member::PackQuotaCeilings, &'static str> {
+    let error = "expected nonzero decimal limits in KiB as PROJECT_KIB:GROUP_KIB";
+    let (project, group) = value.split_once(':').ok_or(error)?;
+    Ok(tidefs_local_member::PackQuotaCeilings {
         project: project.parse().map_err(|_| error)?,
         group: group.parse().map_err(|_| error)?,
     })
@@ -501,7 +515,9 @@ fn attach_canonical(
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
             #[cfg(target_os = "linux")]
             let directory = match canonical.pack_quota_identity {
-                Some(expected) => tidefs_local_member::PackDirectory::open_with_quota_identity(path, expected),
+                Some(expected) => tidefs_local_member::PackDirectory::open_with_quota_identity(
+                    path, expected, canonical.pack_quota_max_kib,
+                ),
                 None => tidefs_local_member::PackDirectory::open(path),
             };
             #[cfg(not(target_os = "linux"))]

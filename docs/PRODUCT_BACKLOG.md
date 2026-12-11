@@ -13883,11 +13883,6 @@ retention when all cells were occupied. Both returned exact bytes and
 committed their grant returns. This reduces startup lock calls in the tested
 layout, not the worst-case scan bound or read latency.
 
-**Taken — Pool cache delivery:** check enforced project and group hard
-limits for an opt-in auxiliary pack directory on Linux canonical ublk.
-Keep the existing identity-only option and the kernel allocation path.
-No quota provisioning or cross-node limit change.
-
 On Linux, `--pack-quota-identity PROJECT:GROUP` checks the locked auxiliary
 pack directory before export, the new inode before payload writes, and the
 directory again before linking.
@@ -13896,7 +13891,17 @@ prevented export without changing the member. When inheritance changed
 after a pack was synced, the checked build discarded the unnamed pack;
 the control without the last check linked it. Both live devices served
 exact bytes, and both members reopened exactly in the checked run.
-TideFS does not configure quotas or verify active limits.
+The identity option alone does not verify active limits.
+
+**Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
+also requires enforced, nonzero hard block limits at or below both
+declared ceilings. The [Linux ublk check](../validation/auxiliary-project-quota/#require-enforced-hard-block-limits)
+refused absent, disabled, or excessive limits before exporting the device.
+With strict admission enabled, two live devices hit independent project
+and group limits, served exact member bytes, and reused capacity only
+after the old pack descriptor closed. This adds an attachment-time
+guard, not quota provisioning, a new read path, or a cluster-wide budget.
+The auxiliary path's OpenZFS performance gap remains open.
 
 Two live canonical ublk volumes enforced [separate project limits and one
 shared group limit](../validation/auxiliary-project-quota/README.md#combine-dataset-and-shared-tier-limits)

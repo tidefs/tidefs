@@ -84,6 +84,14 @@ pub struct PackQuotaIdentity {
     pub group: std::num::NonZeroU32,
 }
 
+/// Maximum operator-approved quota limits, in KiB, at pack admission.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+pub struct PackQuotaCeilings {
+    pub project: std::num::NonZeroU64,
+    pub group: std::num::NonZeroU64,
+}
+
 #[cfg(target_os = "linux")]
 impl PackQuotaIdentity {
     fn check(self, file: &File, directory: bool) -> Result<(), Error> {
@@ -253,11 +261,26 @@ impl PackDirectory {
             quota: None,
         })
     }
-    /// Validate the operator's declaration on the locked directory inode.
+    /// Validate IDs and optional hard limits on the locked directory inode.
     #[cfg(target_os = "linux")]
-    pub fn open_with_quota_identity(path: &Path, expected: PackQuotaIdentity) -> Result<Self, Error> {
+    pub fn open_with_quota_identity(
+        path: &Path,
+        expected: PackQuotaIdentity,
+        ceilings: Option<PackQuotaCeilings>,
+    ) -> Result<Self, Error> {
         let mut store = Self::open(path)?;
         expected.check(&store.dir, true)?;
+        if let Some(ceilings) = ceilings {
+            let (project, group) = tidefs_linux_fsverity::quota::hard_block_limits(
+                &store.dir, expected.project.get(), expected.group.get(),
+            ).map_err(|e| io::Error::other(format!("cannot verify auxiliary pack hard quotas: {e}")))?;
+            if project > ceilings.project.get() || group > ceilings.group.get() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
+                    "auxiliary pack hard quotas exceed declared ceilings: project {project}/{} KiB, group {group}/{} KiB",
+                    ceilings.project, ceilings.group,
+                )).into());
+            }
+        }
         store.quota = Some(expected);
         Ok(store)
     }

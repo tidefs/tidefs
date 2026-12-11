@@ -24,7 +24,7 @@ mod pack_s3;
 pub use pack_s3::S3Mirror;
 mod pack_service;
 #[cfg(target_os = "linux")]
-pub use pack::PackQuotaIdentity;
+pub use pack::{PackQuotaCeilings, PackQuotaIdentity};
 pub use pack::{PackDirectory, PackId, PackTarget, PackedFrame, Retirement as PackRetirement};
 pub use pack_service::{PackProgress, PackWorker};
 pub use pool::{PackBatch, PackReceipt, PackedVolume, VolumePackPlan};
