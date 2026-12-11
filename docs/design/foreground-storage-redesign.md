@@ -1806,11 +1806,13 @@ when it holds identical root bytes. Before staging, the Pool rereads
 both selector copies and verifies the exact receipt and root frames;
 no history search is allowed. Final selection still repeats its own
 checks. If this path cannot bind a settled selection, it refuses rather
-than using ordinary recovery. Similarly, do
-not rebuild the candidate by loading the whole predecessor from the
-member under the owner as the old FUSE trial did. Carry the bounded,
-authenticated predecessor rows and source births from the worker into
-signing the one-inode delta.
+than using ordinary recovery. The signed fixture now carries the bounded,
+authenticated predecessor rows and observed births from the worker. After
+sealing the chunk and layout, it rechecks the capture and signs the
+one-inode delta without member I/O. The snapshot records retain their
+exact bytes under new transaction keys. Vacancy checks and independent
+successor validation still run. The ordinary manifest encoder is
+unchanged; larger or paged manifests still need a separate design.
 
 Use one reusable preparation lane, charged to the existing Pool and node
 extra-worker limits. `WorkerBudget::try_reserve_optional` checks the total

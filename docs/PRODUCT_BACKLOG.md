@@ -11739,10 +11739,16 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, sign one rebake delta from authenticated worker rows.**
-Replace the acceptance fixture's full predecessor reload before signing.
-Keep the exact transaction choice, snapshot rows and successor validation.
-No change to the ordinary manifest encoder or mounted dispatch.
+**The signed rebake fixture signs a one-inode delta without reloading the predecessor.**
+The worker carries the authenticated inline manifest, superblock, and
+exact snapshot records. After staging the chunk and layout, the signer
+rechecks the capture and observed births, then builds the successor
+without member I/O. The independent graph validator, vacancy check, and
+root selection still run. Five Linux loop cases passed, including cold
+reopen with exact retained data. The worker does three more member reads
+for the snapshot record in this fixture. Mounted dispatch is unchanged.
+Tested at `tidefs/tidefs@8fb844177`; run log SHA-256:
+`003a03c9a75bc991f0e01a1e8fe3403340c7ffb98363b797a6358cfdca96f338`.
 
 **Rebake capture uses the installed raw selection.**
 The Runtime retains the exact selector and record identity at import and
