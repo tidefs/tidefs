@@ -853,19 +853,31 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             PoolVolumeOwner::Standalone(runtime) => {
                 let guard = lock_pool_runtime(runtime)?;
                 let plan = if self.clustered_authority.is_none() && block_count > 1 {
-                    self.volume.prepare_local_export_read(&guard, start_block, block_count)
+                    self.volume.prepare_standalone_export_range(&guard, start_block, block_count)
                 } else {
                     Ok(None)
                 };
                 if let Ok(Some(plan)) = plan {
+                    let deferred = plan.defers_range_receipt();
                     drop(guard);
                     if let Ok(Some(payload)) = plan.read() {
                         payload
                     } else {
                         let guard = lock_pool_runtime(runtime)?;
-                        self.volume
-                            .read_blocks(&guard, start_block, block_count)
-                            .map_err(map_pool_runtime_error)?
+                        // Re-run the same guarded selection on speculative
+                        // refusal; an observed plan already did that work.
+                        let retry = if deferred {
+                            self.volume.prepare_local_export_read(&guard, start_block, block_count)
+                                .ok().flatten()
+                                .and_then(|plan| plan.read().ok().flatten())
+                        } else {
+                            None
+                        };
+                        match retry {
+                            Some(payload) => payload,
+                            None => self.volume.read_blocks(&guard, start_block, block_count)
+                                .map_err(map_pool_runtime_error)?,
+                        }
                     }
                 } else {
                     self.volume

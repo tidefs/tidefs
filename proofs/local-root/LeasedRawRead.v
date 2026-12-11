@@ -204,6 +204,31 @@ Proof. unfold deferred_receipt_read. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions deferred_read_requires_exact_receipt_and_payload.
 
+(* The same proof applies to a clean standalone range entirely within one
+   verified allocation. A refusal supplies no detached bytes; the guarded
+   reader still decides the result under its original policy. *)
+Definition deferred_volume_range clean single published pinned receipt digest payload
+    (start count : nat) (body : list nat) :=
+  if clean && single && deferred_receipt_read published pinned receipt digest payload
+     && (start + count <=? length body)
+  then Some (firstn count (skipn start body)) else None.
+
+Theorem deferred_range_requires_a_whole_verified_allocation
+    clean single published pinned receipt digest payload start count body bytes :
+  deferred_volume_range clean single published pinned receipt digest payload start count body = Some bytes ->
+  clean = true /\ single = true /\ pinned = true /\ receipt = true /\
+  digest = true /\ payload = true /\ bytes = firstn count (skipn start body).
+Proof.
+  unfold deferred_volume_range.
+  destruct (_ && _) eqn:E; [|discriminate].
+  intro H. inversion H; subst bytes.
+  rewrite !andb_true_iff in E.
+  destruct E as [[[C S] R] _].
+  apply deferred_read_requires_exact_receipt_and_payload in R. tauto.
+Qed.
+
+Print Assumptions deferred_range_requires_a_whole_verified_allocation.
+
 (* Dropping the payload read lease does not grant authority to seal the
    append. Its prepared bytes can be used only with the same live image
    and the same birth, including after an intervening reuse. *)

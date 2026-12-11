@@ -3793,6 +3793,7 @@ fn volume_block_has_data(bytes: &[u8]) -> bool {
 #[must_use]
 pub struct PreparedLocalVolumeRead<'a> {
     _volume: &'a PoolVolume,
+    deferred_range_receipt: bool,
     edit: Option<StagedReadEdit<'a>>,
     read: VolumeReadPlan,
 }
@@ -3859,6 +3860,11 @@ fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u
 }
 
 impl PreparedLocalVolumeRead<'_> {
+    #[must_use]
+    pub fn defers_range_receipt(&self) -> bool {
+        self.deferred_range_receipt
+    }
+
     pub fn read(self) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
         let Some(mut payload) = self.read.read()? else { return Ok(None); };
@@ -4108,6 +4114,7 @@ impl PoolVolume {
         })? {
             return Ok(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
                 _volume: self,
+                deferred_range_receipt: false,
                 edit: None,
                 read,
             }));
@@ -4170,6 +4177,27 @@ impl PoolVolume {
         start_block: u64,
         block_count: u64,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        self.prepare_export_range(runtime, start_block, block_count, false)
+    }
+
+    /// Also allow a clean standalone range within one allocation to defer
+    /// its receipt read. The caller must retry under the owner on refusal.
+    pub fn prepare_standalone_export_range(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        self.prepare_export_range(runtime, start_block, block_count, true)
+    }
+
+    fn prepare_export_range(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+        defer_receipt: bool,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
@@ -4204,12 +4232,12 @@ impl PoolVolume {
                         &dirty.base, start, read_len, false, |keys| runtime.pool().prepare_member_reads_by_digest(keys),
                     )?;
                     return Ok(read.map(|read| PreparedLocalVolumeRead {
-                        _volume: self, edit: Some(edit), read,
+                        _volume: self, deferred_range_receipt: false, edit: Some(edit), read,
                     }));
                 }
             }
         }
-        self.prepare_read_plan(runtime, offset, len)
+        self.prepare_read_plan(runtime, offset, len, defer_receipt)
     }
 
     /// Keep a detached, clean one-block read and its exact root pin together.
@@ -4253,6 +4281,7 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         offset: usize,
         len: usize,
+        defer_receipt: bool,
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let within = offset % VOLUME_CHUNK_SIZE;
@@ -4272,8 +4301,21 @@ impl PoolVolume {
         }
         let Some(spans) = self.export_read_spans(pool, chunk)? else { return Ok(None); };
         if first_len == len {
-            return Ok(Self::prepare_read_spans(&spans, within, len, true, |keys| pool.prepare_member_reads_by_digest(keys))?
-                .map(|read| PreparedLocalVolumeRead { _volume: self, edit: None, read }));
+            let mut deferred_range_receipt = false;
+            let read = Self::prepare_read_spans(&spans, within, len, true, |keys| {
+                if defer_receipt && !self.dirty_ranges.contains_key(&chunk) {
+                    if let &[(key, digest, len)] = keys {
+                        if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                            deferred_range_receipt = true;
+                            return Ok(Some(plan));
+                        }
+                    }
+                }
+                pool.prepare_member_reads_by_digest(keys)
+            })?;
+            return Ok(read.map(|read| PreparedLocalVolumeRead {
+                _volume: self, deferred_range_receipt, edit: None, read,
+            }));
         }
 
         let Some(left) = spans.last() else { return Ok(None); };
@@ -4332,6 +4374,7 @@ impl PoolVolume {
         let second = usize::from(right.offset) * BLOCK;
         Ok(Some(PreparedLocalVolumeRead {
             _volume: self,
+            deferred_range_receipt: false,
             edit,
             read: VolumeReadPlan {
                 plan,
@@ -9631,7 +9674,7 @@ mod tests {
             assert!(ordinary_reads > 0);
             let before = reads();
             let (offset, len) = volume.read_bounds(block, 1).unwrap();
-            assert!(volume.prepare_read_plan(&pool, offset, len).unwrap().is_none());
+            assert!(volume.prepare_read_plan(&pool, offset, len, false).unwrap().is_none());
             // The old immediate fallback paid for this selection and then
             // called read_blocks, which read the same map a second time.
             assert_eq!(reads() - before, ordinary_reads);
