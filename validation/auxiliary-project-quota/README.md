@@ -327,6 +327,24 @@ reads its unchanged pack. The test kills the first owner after observing
 live reuse, then separately checks exact member data and the saved snapshot.
 It injects the directory-sync error, not the kernel's allocation accounting.
 
+## Stop detach retirement when pack custody is unconfirmed
+
+Run `detach-missing` and `detach-refused`. Both start with two verified
+packs on one attachment and keep a second attachment serving its own
+pack. The first test removes the first pack's name; the second changes
+its header so retirement refuses it. Both faults are confined to the
+disposable auxiliary tier. The volume still reads exact bytes and
+completes its final member flush on detach.
+
+The old CLI at `tidefs/tidefs@98825692b` continued and unlinked the next
+pack in both cases. The fix tested at `tidefs/tidefs@fe20a3eca` on Linux
+`7.0.0-44-generic` stopped retirement, reported no retired pack on the
+affected detach, and left the next inode named and charged. The sibling
+stayed cached, and fresh read-only attachments verified both members.
+The stopped pass intentionally leaves unprocessed files in place;
+detach does not scan or adopt them. Retired bytes count what was unlinked,
+not how much the filesystem has freed.
+
 ## Stop a stalled mirror transfer during clean ublk shutdown
 
 Run `mirror-stop-put` and `mirror-stop-get`. The loopback server holds the

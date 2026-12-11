@@ -18378,9 +18378,12 @@ installed a verified replacement without another write or quota change.
 Both members reopened exact. No runtime policy changed; ext4 did not
 evict existing bytes on contraction.
 
-**Taken — Pool cache delivery:** make clean canonical ublk detach stop
-auxiliary retirement on a missing or refused pack, as the live worker
-already does. Keep authoritative flush and recovery independent.
+Clean canonical ublk detach now stops auxiliary retirement on a missing
+or refused pack, as the live worker does. The [Linux detach cases](../validation/auxiliary-project-quota/README.md#stop-detach-retirement-when-pack-custody-is-unconfirmed)
+reproduced the old behavior of unlinking the next pack. The fixed carrier
+left that inode named and charged, completed its authoritative flush,
+and reopened both members with exact bytes. Unprocessed auxiliary files
+are left in place rather than adopted by a later attachment.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
