@@ -3120,12 +3120,22 @@ impl PreparedFileChunks {
         let mut next_prefix = None;
         let mut second_chunk = None;
         if write_index == index {
-            if second.is_some() {
-                return Ok(None);
+            if let Some((offset, patch)) = second {
+                let second_index = offset / grain as u64;
+                if !next.is_empty() || second_index <= index {
+                    return Ok(None);
+                }
+                // Preserve both sides of the old-tail patch before extending it.
+                bytes.resize(grain, 0);
+                bytes[start..start + fill.len()].copy_from_slice(fill);
+                let mut chunk = vec![0; content_chunk_len(grain as u32, record.size, second_index)? as usize];
+                overlay_chunk_bytes(grain as u32, second_index, offset, patch, &mut chunk)?;
+                second_chunk = Some((second_index, chunk));
+            } else {
+                // Keep only the bytes preceding the write, or zero-fill to its start.
+                bytes.resize(start, 0);
+                bytes.extend_from_slice(fill);
             }
-            // Keep only the bytes preceding the write, or zero-fill to its start.
-            bytes.resize(start, 0);
-            bytes.extend_from_slice(fill);
         } else if write_index > index {
             // The old tail changes length even though the patch never touches it.
             bytes.resize(grain, 0);
@@ -4023,7 +4033,7 @@ pub(crate) fn short_tail_growth_two_extents(
     let write = first / grain;
     let last = second / grain;
     let first_end = first.checked_add(first_len as u64)?;
-    if eof % grain == 0 || write <= index
+    if eof % grain == 0 || write < index || last <= index || (write == index && first_end > eof)
         || first_len == 0 || second_len == 0 || first_end >= second
         || second.checked_add(second_len as u64) != Some(next)
         || (first_end - 1) / grain != write || (next - 1) / grain != last
@@ -4032,7 +4042,7 @@ pub(crate) fn short_tail_growth_two_extents(
     }
     // Charge the old tail and each touched chunk once; the last chunk
     // may be short. There is no charge for holes between the writes.
-    let middle = if write == last { 0 } else { grain };
+    let middle = if write == index || write == last { 0 } else { grain };
     Some((index, grain + middle + (next - last * grain)))
 }
 

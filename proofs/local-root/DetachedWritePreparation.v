@@ -505,6 +505,20 @@ Proof.
   rewrite A, B. lia.
 Qed.
 
+(* Extend the captured tail with zeros, then overlay the in-tail patch.
+   No byte outside that patch changes except past the old EOF. *)
+Theorem mixed_growth_tail_preserves_unpatched_bytes
+    start stop eof boundary offset prior captured patch :
+  start < stop -> stop <= eof -> eof < boundary -> offset < boundary ->
+  (forall i, i < eof -> captured i = prior i) ->
+  overwrite_range_byte start stop (fun i => if i <? eof then captured i else 0) patch offset =
+  overwrite_range_byte start stop (fun i => if i <? eof then prior i else 0) patch offset.
+Proof.
+  intros Start Stop Bound Offset H. unfold overwrite_range_byte.
+  destruct ((start <=? offset) && (offset <? stop)); [reflexivity|].
+  destruct (offset <? eof) eqn:E; [apply Nat.ltb_lt in E; auto|reflexivity].
+Qed.
+
 Theorem separate_new_extents_share_no_chunk_and_fit grain a b first_end second_end :
   a < first_end <= a + grain -> a + grain <= b -> b < second_end <= b + grain ->
   first_end <= b /\ grain + grain + (second_end - b) <= 3 * grain.

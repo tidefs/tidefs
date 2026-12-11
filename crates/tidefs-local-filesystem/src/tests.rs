@@ -638,6 +638,10 @@ fn detached_two_extent_tail_growth_charges_each_new_chunk_once() {
     let second = (base + g / 2, (g / 4) as usize);
     let next = second.0 + second.1 as u64;
     assert_eq!(short_tail_growth_two_extents(grain, eof, next, first, second), Some((2, g + next - base)));
+    let tail_patch = (2 * g + g / 8, (g / 8) as usize);
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next, tail_patch, second), Some((2, g + next - base)));
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next, (g + g / 8, tail_patch.1), second), None);
+    assert_eq!(short_tail_growth_two_extents(grain, eof, next, (eof - 1, 2), second), None);
     let remote = 4 * g;
     assert_eq!(short_tail_growth_two_extents(grain, eof, next + remote, first, (second.0 + remote, second.1)),
         Some((2, 2 * g + next - base)));
