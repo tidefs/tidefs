@@ -1017,13 +1017,32 @@ clustered fencing, or physical power loss. See the
 [joined-root carrier test](../validation/power-cut/README.md#joined-root-close-fence-the-attached-volume-after-a-failed-final-barrier).
 Run log SHA-256: `6f8b3478a4c2c3c9e3c585e7c49185576eb0e6032284aa0b6983feb333950f97`.
 
-**Taken — session four, local underwidth mounted barrier:** exercise the
-administratively degraded two-member mirror with a mounted root and named
-ublk. Check that the ordinary width refusal leaves reads and readmission
-available, while an attempted final member barrier that returns `EIO`
-requires reopening the shared owner before readmission. Verify previously
-acknowledged bytes after a VM cut. This does not change placement width,
-member-rebuild policy, or clustered admission.
+**Installed degraded mirror close.** On `tidefs/tidefs@38b692a9fe1716c0e60bce53ccd19572f47e50b0`,
+the two-member Linux FUSE mirror refused a write with one present member
+`Offline`, while FUSE and named ublk read the exact synchronized bytes.
+After a clean joined root close, member readmission restored writes on
+the original ublk descriptor. An injected member `fsync` failure instead
+returned the original `EIO`, reported `ReopenRequired` and refused both
+readmission and ublk flush and write. Fresh guests recovered exact data
+after both VM cuts. The faulted mirror kept the member `Offline` and the
+fresh owner readmitted it. The same package passed the full-width joined
+root close, clean ublk flush, detached secondary close and mixed shutdown
+checks. This is administrative degradation and guest loss, not missing
+media rebuild or physical power loss.
+Installed CLI SHA-256: `d448d927d07df9748fda99b7b1a801e57a290dfbd500bfa87cee74d05d9ac03d`.
+Combined carrier and refill log SHA-256: `59813f410330188e291c3e0933029cb6fd42f29a64b84d53daee984a2293c987`.
+
+**Near-full refill and mounted timing still fail on the same install.**
+The unchanged 256 MiB Strict and Writeback refill each stopped on pass two
+at 3,145,728 bytes with no complete file after successful truncation.
+The forwarded FUSE `syncfs` check on Linux `7.4.0-070400rc6-generic` recovered
+786,470 bytes and both original inodes after owner loss. Three matched
+`generic/001` mirror pairs on that kernel passed the row and its copy witness;
+the median row plus verified drain was 49.090 s on TideFS
+versus 6.039 s on ext4 RAID1 (**8.13×**, limit **1.25×**).
+This does not establish parity with OpenZFS. Syncfs and timing log SHA-256:
+`3344b81a5b0b38aa3e622aaffb7d4a00ff925905f45f235e67525db852c27797` and
+`bbb67ec265b564baabd682a73bd5df19b451adfef04ec447cc9cc60461629b87`.
 
 <a id="four-carrier-checks-and-failed-limits-on-c8232d20"></a>
 **Same installed build, four carrier checks.** In addition to the local
