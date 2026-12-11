@@ -4036,11 +4036,48 @@ not establish matched OpenZFS performance, near-full reuse, or physical
 power-loss durability. Delivery QA log SHA-256:
 `06b68cc4be089181b29477b7ae76d1c78071e784681220d261becf84e251fa8d`.
 
-**Taken — session four, strict Pool receipt routing:** borrow the existing
-I/O-class device list for unfenced reads instead of allocating and copying
-it per object. Preserve both receipt observations, device order, errors,
-and the fenced lifecycle fallback. Verify strict refusal and exact Linux
-FUSE reopen; do not change detached reads or receipt selection policy.
+<a id="strict-pool-receipt-routing"></a>
+
+**Strict Pool reads reuse the existing device list.** An unfenced read
+borrows its ordered I/O-class list instead of allocating and copying one
+list per object. Both receipt observations and all payload checks are
+unchanged. A removal fence still filters the device list. It can read the
+lifecycle predecessor when strict routing is unavailable or returns no
+object, but it does not fall back after a strict error.
+
+Rocq checked that borrowing preserves device order, read results and
+errors, given stable Pool routing and the same strict and lifecycle
+readers. It does not verify Rust or media I/O. Fifteen focused Store tests
+passed, including a raw singleton test that distinguishes the current
+receipt from a fenced predecessor and refuses corruption on either route.
+
+The default package from `tidefs/tidefs@4f4bc3cb` reopened 5 MiB of
+live data after interrupted mirror removal. It restored all 24 sparse
+files after owner loss and offline rollback, including allocation and
+seek results. Both mounted profiles recovered the first 128 KiB
+replacement on a 256 MiB loop member, not the sustained refill workload.
+Named ublk retained the later pack after each of three retirement
+refusals. Three singleton VM cuts covered acknowledged mixed I/O and
+unacknowledged prepare and selector boundaries, then reopened exact data.
+
+The `tidefs/tidefs@2824f5a7` package refused readmission with a damaged
+required copy without changing either image. After repair it verified 39
+receipts and reopened exact live and snapshot data. Both whole-VM mirror
+cuts recovered the mirror, then reopened the same named ublk volume:
+4,096 synced overwrites on one open descriptor, a new block, and exact
+live data, holes, and snapshot after a cold reopen.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Rocq compile and kernel check | `9aa94ed1f140eaaf8920c7daa6ef57409f11c31ff82854952bd1212fa1975ca5` |
+| Fifteen focused Store tests, `6485173c` | `6744c647ee51ce3b4840e70a9499bf7f66b934dda3b881e8f21fbb867725b4f0` |
+| Default CLI, `4f4bc3cb` | `45ffdebec17deb00e44b6d7d76f5f7303ad3e96ff881089ddefc25163d673f8a` |
+| Mounted recovery, `4f4bc3cb` | `8c3d6af8d54fe783ad9a0dfd6e960ef6c258ad5cd32873b5ec1f425d743cf6a9` |
+| Block recovery and refusal, `4f4bc3cb` | `f06d3450c8d06ada4cbc475f18c050e3230f08c710ac6fce28e00769ed16622a` |
+| Default CLI, `2824f5a7` | `e2a94bfdd23bc983fb00c732674b3bf278ce24efb17e653463dade9e25528047` |
+| Damaged copy, two VM cuts and receipt witness, `2824f5a7` | `a6a43c457b6b20d138c1900a8c84be86801528c2c94b9f24b0bbb78fd936dba9` |
+
+These runs do not establish a performance gain or qualify physical power loss.
 
 **Cold singleton filesystem import reads metadata in bounded windows.**
 After authenticating the manifest, the filesystem reads up to 64 rows at
