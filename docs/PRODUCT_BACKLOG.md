@@ -11558,6 +11558,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, copy an exact signed rebake source off the Pool owner.**
+Use one existing worker permit and a bounded read grant. Recheck all
+observed births at seal; test foreground progress and stale refusal on
+the signed singleton fixture. Keep mounted dispatch disabled.
+
 **The signed rebake fixture stages one chunk from the selected predecessor.**
 It checks the selected typed root, signed inode and layout, and exact
 source receipt within a separate read grant. The encoder takes the
