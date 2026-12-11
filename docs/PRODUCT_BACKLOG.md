@@ -1079,13 +1079,28 @@ independent copy witness and clean close. Median row plus drain was
 The timings exclude clean close. The QA guest returned to the stock
 kernel. Timing log SHA-256: `255c804195b8fdf35a131e78b8ed513f83de69310e1b561f6abe82ceec982e51`.
 
-**Taken — session six, sustained mounted mirror overwrite:** run the existing
-65,536 ublk and 8,192 FUSE sync profile on two 16 MiB mirror members.
-Keep both live handles and the clone through the final acknowledgment and
-cut. Verify both inventories, exact cold data and the saved hole. If the
-mounted mirror refuses before that cut, locate the specific failed admission
-before changing policy. This does not claim standalone retirement, mounted
-singleton refill, or any relaxed acknowledgment.
+**Installed long mixed-mirror reuse passed.** The default Nix install from
+`tidefs/tidefs@ffb28a4c29e1afd6d8109ca1ae64f13b089e627d` ran
+`--mixed-sustained long --mixed-sustained-mirror` on Linux `7.0.0-44-generic`
+with two 16 MiB virtio members. The original handles acknowledged 65,536
+synced ublk overwrites and 8,192 interleaved FUSE syncs, including a separate
+sync of a previously empty volume page. Both inventories selected generation
+251. The whole guest was killed with the file, volume and clone still open.
+A fresh guest verified the exact live data, clone and filesystem snapshot,
+then exported, rolled back the volume snapshot and verified its original
+bytes and hole before exporting again. The earlier installed `6649670b1`
+repeat also passed and selected generation 258 on both members.
+This verifies fixed-working-set reuse under guest loss, not near-full FUSE
+refill, physical power loss or OpenZFS-class throughput.
+
+| Installed long mirror evidence | Exact identity |
+| --- | --- |
+| Source archive SHA-256 | `e0d7c285f4576bad55540989484cd91a6817acfd6dcf0e1662a90f51a3580574` |
+| CLI SHA-256 | `d536fbd0828a502c1933b08b4b7dde615457868632eb5d64c2de2b2760f2fe2a` |
+| Package NAR | `sha256-HcU4eDmS0eJM5BiBASpJJk/l69a8deSLnNxV1Hr2iaQ=` |
+| Run log SHA-256 | `b21a8ac7c0db8186d874784f456987d7842d422561892efda133c91ac8fee351` |
+| Guest churn and cut console SHA-256 | `b908347cd33f3ba38b0b5ebc4ace12aa9ea1f95ad2ebda077f99578e4e6ad625` |
+| Fresh guest console SHA-256 | `7749d3ebeb555720d277f755d8a2334ad2e55ad31af3cc4cdaaf9b21b1883ab5` |
 
 **Mixed mirror reuse passed; single-member refill still fails.** On the
 same default Nix install from `tidefs/tidefs@83f6647c`, the independent
