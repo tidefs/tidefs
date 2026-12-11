@@ -25711,6 +25711,19 @@ running code still relies on receipt verification and durable barriers.
 This does not qualify throughput, p95, timed xfstests, or physical power
 loss.
 
+**Taken — session six, ordinary mounted mirror named-volume reuse.**
+On installed `6931c1731`, two 16 MiB virtio block members ran out of Data
+append space between 960 and 1,024 overwrites of a fixed 32-page named
+volume, interleaved with a synced FUSE page. The old owner sent the mirror
+through the ordinary inventory path without nominating superseded volume
+objects. Keep the mounted filesystem queue separate; try the existing
+verified mirror nomination path for the Pool-owned volume graph, and verify
+live capacity, exact mixed reopen, retained snapshots and clones, and clean
+export. Older detached views must remain protected. Do not remove any
+per-flush reclaim barrier until the replacement retirement path works.
+Control console SHA-256:
+`edbf66c3718c97334eb4327806a0e10c29a9d9ee38239f85d54d80cbfd9b9fca`.
+
 **Ordinary named-volume overwrites and Pool-owned retirement.** Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
 flush critical path. Exercise a fixed working set on a small member through
