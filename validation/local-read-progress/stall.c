@@ -104,6 +104,16 @@ ssize_t write(int fd, const void *buf, size_t count) {
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
+    const char *offset_file = getenv("TIDEFS_TEST_STALL_EXACT_READ_OFFSET");
+    const char *arm_exact = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *member_exact = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (offset_file && arm_exact && member_exact && !access(arm_exact, F_OK)
+        && exact_member(fd, member_exact)) {
+        FILE *target = fopen(offset_file, "r");
+        unsigned long long wanted;
+        if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
+        if ((unsigned long long)offset == wanted && stall_member(fd, 0)) _exit(196);
+    }
     const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
     if (manifest) {
         ssize_t result = real(fd, buf, count, offset);

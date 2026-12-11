@@ -2686,6 +2686,24 @@ mod prior_manifest_tests {
                 Ok((ready, source, budget, remaining, final_read, (inherited, old), funded_commit))
             })
             .unwrap();
+        // The opt-in Linux runner holds the worker just before the positioned
+        // read of this exact staged root. No production read hook is needed.
+        let member_hold = std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
+            assert!(case == RebakeCase::Cancel);
+            let owner = child.borrow_mut();
+            let pool = owner.pool_runtime().pool();
+            let location = pool.raw_primary_store().location_of(ready.reference().object_key).unwrap();
+            std::fs::write(offset, location.record_offset.to_string()).unwrap();
+            let gate = std::fs::OpenOptions::new().read(true).write(true)
+                .open(std::env::var_os("TIDEFS_TEST_STALL_RELEASE").unwrap()).unwrap();
+            let held = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_READY").unwrap());
+            assert!(!held.exists());
+            std::fs::File::create_new(std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap()).unwrap();
+            let probe = std::sync::Arc::new(pool.detached_member_source().unwrap().unwrap());
+            // The retained open-file view already holds one of the two pins.
+            assert!(probe.pin().is_some());
+            (gate, held, pool.stats(), probe)
+        });
         let staged_candidate = &ready;
         let capture = &current;
         let foreground_key = ObjectKey::from_name(b"foreground append during signed-only validation");
@@ -2706,13 +2724,30 @@ mod prior_manifest_tests {
                 eprintln!("off-owner-rebake: validation end");
                 Ok((checked?, remaining))
             }));
-            active.recv().unwrap();
+            if let Some((_, held, _, probe)) = &member_hold {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !held.exists() {
+                    assert!(!slot.is_finished() && std::time::Instant::now() < deadline,
+                            "validation did not enter the exact member read");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(probe.pin().is_none());
+            } else {
+                active.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }
             assert!(budget.try_reserve(1).is_none());
             assert!(!slot.start(scope, &budget, |_| panic!("cannot replace a live ticket")));
             if case == RebakeCase::Cancel {
                 eprintln!("supervised-rebake: cancel");
                 slot.cancel();
                 assert!(budget.try_reserve(1).is_none());
+                if let Some((gate, _, _, probe)) = &member_hold {
+                    assert!(!slot.is_finished());
+                    assert!(probe.pin().is_none());
+                    eprintln!("supervised-rebake: cancellation kept the live member pin");
+                    std::io::Write::write_all(&mut &*gate, b"g").unwrap();
+                    active.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                }
             } else if case == RebakeCase::ForegroundFsync {
                 let mut owner = primary.borrow_mut();
                 let generation = owner.pool_runtime().generation();
@@ -2741,6 +2776,14 @@ mod prior_manifest_tests {
                 std::thread::yield_now();
             }
             eprintln!("supervised-rebake: terminal uncollected");
+            if let Some((_, _, before, probe)) = &member_hold {
+                let owner = child.borrow_mut();
+                let pool = owner.pool_runtime().pool();
+                let after = pool.stats();
+                assert!(probe.pin().is_some());
+                assert_eq!(after.total_read_ops - before.total_read_ops, 3);
+                assert_eq!(after.total_write_ops, before.total_write_ops);
+            }
             assert!(budget.try_reserve(1).is_none());
             assert!(!slot.start(scope, &budget, |_| panic!("cannot replace an uncollected result")));
             let checked = slot.collect();
