@@ -4078,21 +4078,23 @@ pub(crate) fn partial_existing_chunk(
 }
 
 // Two touched chunks with at least one partial side, or three touched
-// chunks with exactly one full replacement.
+// chunks with exactly one full replacement. Aligned growth permits only
+// two partial old chunks followed by a fully supplied new chunk at EOF.
 pub(crate) fn partial_chunk_pair(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
-    if eof != next {
+    let stride = u64::from(grain);
+    let growing = next > eof;
+    if next < eof || (growing && (eof % stride != 0 || next % stride != 0)) {
         return None;
     }
-    let stride = u64::from(grain);
     let mut chunks = [(0, false); 3];
     let mut count = 0;
     let mut previous_end = None;
-    let chunk_bytes = |index: u64| (eof - index * stride).min(stride);
+    let chunk_bytes = |index: u64| (next - index * stride).min(stride);
     for (start, len) in extents {
         let end = start.checked_add(len as u64)?;
-        if len == 0 || end > eof || previous_end.is_some_and(|stop| start <= stop) {
+        if len == 0 || end > next || previous_end.is_some_and(|stop| start <= stop) {
             return None;
         }
         for index in start / stride..=(end - 1) / stride {
@@ -4100,10 +4102,20 @@ pub(crate) fn partial_chunk_pair(
                 // A separated later extent cannot fill the gap it leaves.
                 continue;
             }
-            *chunks.get_mut(count)? = (index, patch_covers_chunk(grain, eof, index, start, len));
+            *chunks.get_mut(count)? = (index, patch_covers_chunk(grain, next, index, start, len));
             count += 1;
         }
         previous_end = Some(end);
+    }
+    if growing {
+        return match &chunks[..count] {
+            &[(left, false), (right, false), (full, true)]
+                if right < eof / stride && full == next / stride - 1 && full >= eof / stride =>
+            {
+                Some((left, right, 3 * stride))
+            }
+            _ => None,
+        };
     }
     match &chunks[..count] {
         &[(left, full_left), (right, full_right)] if !full_left || !full_right => {

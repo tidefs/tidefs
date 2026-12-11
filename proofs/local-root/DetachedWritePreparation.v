@@ -1093,3 +1093,20 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by exact OutsideLeft.
   now apply (fully_covered_side_uses_only_patch old data full len full (full + len) i).
 Qed.
+
+(* Growth may use a paired lease for the two old writes. Beyond aligned
+   EOF, the full replacement depends on neither predecessor. *)
+Theorem aligned_paired_growth_uses_new_bytes
+    i eof left left_len right right_len start len old a b patch :
+  left + left_len <= eof -> right + right_len <= eof ->
+  eof <= start -> start <= i < start + len ->
+  partial_chunk_byte
+    (partial_chunk_byte
+      (partial_chunk_byte (mixed_growth_base eof old) a left left_len)
+      b right right_len) patch start len i = patch (i - start).
+Proof.
+  intros _ _ _ Inside.
+  now apply (fully_covered_side_uses_only_patch
+    (partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof old) a left left_len)
+      b right right_len) patch start len start (start + len) i).
+Qed.

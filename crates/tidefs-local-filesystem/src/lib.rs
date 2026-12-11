@@ -11424,13 +11424,13 @@ impl PoolDatasetOwner {
     fn detached_predecessor_range(eof: u64, next: u64, buffer: &WriteBuffer) -> Option<(u64, Option<u64>, u64)> {
         let extents = || buffer.segments().map(|(start, bytes)| (start, bytes.len()));
         let grain = content_chunk_size();
+        if let Some((left, right, charge)) = partial_chunk_pair(grain, eof, next, extents()) {
+            return Some((left, Some(right), charge));
+        }
         if next > eof {
             return short_tail_growth(grain, eof, next, extents())
                 .or_else(|| aligned_growth_with_old_patch(grain, eof, next, extents()))
                 .map(|(index, bytes)| (index, None, bytes));
-        }
-        if let Some((left, right, charge)) = partial_chunk_pair(grain, eof, next, extents()) {
-            return Some((left, Some(right), charge));
         }
         partial_existing_chunk(grain, eof, next, extents())
             .map(|(index, bytes)| (index, None, bytes))
