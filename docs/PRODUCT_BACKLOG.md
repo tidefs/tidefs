@@ -19689,6 +19689,32 @@ Retry the real current write after selection; continue to the next quote
 only with a fresh price. The 256 MiB Strict and Writeback repeated-copy
 and two-copy pinned gates remain open; the loop tests do not pass them.
 
+**Mounted single-selection trial — two complete replacements, not sustained reuse.**
+After a paired no-fit, the mount now exercises the private single-selection
+handoff and reprices at the installed cut. On fresh 256 MiB Linux loop
+members, Strict and Writeback both completed two explicit 4 MiB replacements,
+with exact data, inode metadata, ACLs, xattrs, and writable and read-only
+reopen after killing the mount owner. Four single selections succeeded per
+profile. Rocq checked the one-publication admission rule, not this run.
+
+The ordinary six-copy companion stopped on pass 2: 53 files were shorter
+than their Strict pass-1 lengths and 49 in Writeback. The pinned mixed-size
+row returned its expected output, but the real copy processes exited 1 in
+both passes and both profiles. Positive write bytes fell from 257,151,431 on
+pass 1 to 245,292,606 (Strict) and 234,845,924 (Writeback) on pass 2. The
+217-path manifests preserved inode, mode, owner, and ACL, but 162 Strict
+paths and 156 Writeback paths had different lengths and data hashes. Neither
+gate establishes the required reuse.
+
+At the [first short file's exact Strict cut](../validation/fuse-full-copy-reuse/single-publication-refusal-cut.txt),
+the old prefix settled at 3,932,160 bytes before the last grain refused.
+The current allocator's largest body gap was 122,076 bytes against a
+131,340-byte framed body. The wider read-only search also found no single
+placement among the 640 candidates it examined; this does not prove that no
+other geometry fits. Session five will test whether earlier funded
+settlement leaves enough reusable space. Session three retains the raw
+placement and cut checks. Keep the existing control reserve.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
