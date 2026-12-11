@@ -254,9 +254,13 @@ def backing_counts(member, packs, trace, intervals, replayable):
             match = PREAD.fullmatch(syscall)
             assert match, f'unparsed in-flight read: {line}'
             path, requested, offset, result = match.groups()
-            assert requested == result, line
             at = int(offset)
             file = Path(path)
+            if (file.parent == packs and file.suffix == '.tpack' and at == 0
+                    and int(requested) > 2 * BLOCK and int(result) == BLOCK):
+                counts['opening_short'] += 1
+                continue
+            assert requested == result, line
             if file == member:
                 if not replayable and at in (BLOCK, backup + BLOCK) and int(result) == 2 * BLOCK:
                     counts['root_pair'] += 1
@@ -274,6 +278,11 @@ def backing_counts(member, packs, trace, intervals, replayable):
             elif file.parent == packs and file.suffix == '.tpack':
                 if at == 0 and int(result) == 2 * BLOCK:
                     counts['pack_first'] += 1
+                elif at == 0 and int(result) > 2 * BLOCK:
+                    width, tail = divmod(int(result), BLOCK)
+                    assert not tail and 3 <= width <= 9, line
+                    counts['opening_span'] += 1
+                    counts['opening_frames'] += width - 1
                 elif at and int(result) > BLOCK:
                     width, tail = divmod(int(result), BLOCK)
                     assert not tail and 2 <= width <= 8, line
@@ -465,7 +474,7 @@ def fail_first_pack_pair(cli, work, replayable, shim):
 
 
 def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_root, expect_spans, fail_span,
-            expect_binding, short_binding, frame_alloc_probe):
+            expect_binding, short_binding, frame_alloc_probe, opening_spans, short_opening):
     member, packs, args, data = fixture(cli, work, replayable)
     expected = {}
     binding_offset = None
@@ -480,6 +489,8 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
             inject = ('-E', f'LD_PRELOAD={short_root.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}')
         elif dest and fail_span:
             inject = ('-E', f'LD_PRELOAD={fail_span.resolve(strict=True)}', '-E', f'TIDEFS_FAIL_PACK_SPAN={packs}')
+        elif dest and short_opening:
+            inject = ('-E', f'LD_PRELOAD={short_opening.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_PACK_OPEN={packs}')
         elif dest and short_binding:
             inject = ('-E', f'LD_PRELOAD={short_binding.resolve(strict=True)}', '-E', f'TIDEFS_SHORT_ROOT={member}',
                       '-E', f'TIDEFS_SHORT_BINDING_AT={binding_offset}')
@@ -548,18 +559,27 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
                         binding_offset = counts['binding_offset']
                     assert binding_offset == counts['binding_offset'], counts
             if dest:
-                assert counts['pack_header'] + counts['pack_first'] > 0, counts
-                assert counts['pack_body'] + counts['pack_first'] + counts['span_frames'] == frames, counts
+                assert counts['pack_header'] + counts['pack_first'] + counts['opening_span'] > 0, counts
+                assert sum(counts[k] for k in ('pack_body', 'pack_first', 'span_frames', 'opening_frames')) == frames, counts
+                if opening_spans:
+                    if size == BLOCK or opening_spans == 'off':
+                        assert not counts['opening_span'] and not counts['opening_short'], counts
+                    elif short_opening:
+                        assert counts['opening_short'] == 1 and not counts['opening_span'], counts
+                        assert not counts['pack_span'] and counts['pack_first'] > 0, counts
+                    else:
+                        assert counts['opening_span'] > 0 and not counts['opening_short'], counts
                 if fail_span:
                     assert not counts['pack_span'], counts
                 if expect_spans:
                     if size == BLOCK:
                         assert not counts['pack_span'], counts
-                    else:
-                        pack_calls = sum(counts[k] for k in ('pack_header', 'pack_first', 'pack_body', 'pack_span'))
-                        assert counts['pack_span'] > 0 and pack_calls <= 16, counts
+                    elif not short_opening:
+                        pack_calls = sum(counts[k] for k in ('pack_header', 'pack_first', 'pack_body',
+                                                             'pack_span', 'opening_span'))
+                        assert counts['pack_span'] + counts['opening_span'] > 0 and pack_calls <= 16, counts
                 if expect_combined and (at == 0 or size > BLOCK):
-                    assert counts['pack_first'] > 0, counts
+                    assert counts['pack_first'] + counts['opening_span'] > 0, counts
                 assert arena_calls + frames == expected[size, at] + 2 * bool(short_binding), counts
             else:
                 assert counts['pack_header'] == counts['pack_body'] == counts['pack_first'] == 0, counts
@@ -570,7 +590,10 @@ def profile(cli, work, replayable, expect_combined, expect_root_pairs, short_roo
         if damaged is not None:
             [counts] = backing_counts(member, packs, trace, [damaged], replayable)
             size = max(READ_SIZES)
-            assert counts['pack_span'] > 0, counts
+            if not short_opening:
+                assert counts['pack_span'] + counts['opening_span'] > 0, counts
+            if opening_spans == 'on' and not short_opening:
+                assert counts['opening_span'] > 0, counts
             assert counts['arena'] + counts['binding_pair'] + frame_reads(size, [0]) == expected[size, 0] + 1, counts
             print('damaged frame inside a span: exactly one member fallback', dict(counts), flush=True)
     if expect_binding and not short_binding:
@@ -588,6 +611,8 @@ if __name__ == '__main__':
                         help='require combined first-frame reads and exercise corrupt header/frame fallback')
     parser.add_argument('--expect-root-pairs', action='store_true', help='require two combined root reads')
     parser.add_argument('--expect-spans', action='store_true', help='require bounded wide reads and test interior damage')
+    parser.add_argument('--opening-spans', choices=('on', 'off'), help='check opening reads in the pack trace')
+    parser.add_argument('--short-pack-opening', type=Path, help='shorten opening spans with this shim')
     parser.add_argument('--fail-pack-span', type=Path, help='inject wide pack I/O errors with this shim')
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     parser.add_argument('--fail-first-pack-pair', type=Path,
@@ -622,6 +647,12 @@ if __name__ == '__main__':
         parser.error('--expect-combined requires --trace-reads')
     if opts.expect_spans and (not opts.trace_reads or opts.expect_combined):
         parser.error('--expect-spans requires --trace-reads without --expect-combined')
+    if opts.opening_spans and (not opts.trace_reads or not opts.expect_spans or any((
+            opts.fail_pack_span, opts.fail_first_pack_pair, opts.short_root_read,
+            opts.flat_map_alloc_probe, opts.rejected_header_attempts, opts.frame_alloc_probe))):
+        parser.error('--opening-spans requires a separate --trace-reads --expect-spans run')
+    if opts.short_pack_opening and opts.opening_spans != 'on':
+        parser.error('--short-pack-opening requires --opening-spans on')
     if opts.fail_pack_span and (not opts.trace_reads or opts.expect_spans or opts.expect_combined or opts.short_root_read):
         parser.error('--fail-pack-span requires a separate --trace-reads run')
     if (opts.expect_root_pairs or opts.short_root_read) and (not opts.trace_reads or opts.replayable):
@@ -662,7 +693,8 @@ if __name__ == '__main__':
         profile(cli, work, opts.replayable, opts.expect_combined, opts.expect_root_pairs,
                 opts.short_root_read, opts.expect_spans, opts.fail_pack_span,
                 opts.expect_binding_pair, opts.short_binding_pair,
-                opts.frame_alloc_probe.resolve(strict=True) if opts.frame_alloc_probe else None)
+                opts.frame_alloc_probe.resolve(strict=True) if opts.frame_alloc_probe else None,
+                opts.opening_spans, opts.short_pack_opening)
     else:
         print(command('zfs', 'version'), flush=True)
         compare(cli, work, opts.replayable, control, opts.samples)
