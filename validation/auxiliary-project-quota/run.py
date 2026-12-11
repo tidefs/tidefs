@@ -31,6 +31,7 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 LINK_SYNC_S3 = sys.argv[4:] == ['link-sync-s3']
 LINK_SYNC = sys.argv[4:] == ['link-sync'] or LINK_SYNC_S3
@@ -50,7 +51,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -100,7 +101,7 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -142,6 +143,11 @@ class Volume:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
                        TIDEFS_TEST_HEADER_GATE=str(retire_header_gate))
+        if mirror_read_gate is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-mirror-read.so'),
+                       TIDEFS_TEST_MIRROR_DIR=str(self.directory),
+                       TIDEFS_TEST_MIRROR_GATE=str(mirror_read_gate))
         if interrupt_wait:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'wait-signal.so'))
@@ -440,6 +446,57 @@ def interrupted_wait(left, right):
             exact(a, 0x21)
     print('PASS: interrupted ublk wait preserved the attachment, pack reuse and cold live/snapshot bytes',
           flush=True)
+
+
+def mirror_verified_payload(left, right):
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    gate = ROOT / 'mirror-read'
+    gate.mkdir()
+    with right.attached('payload-sibling') as (b, _):
+        seq_b = right.diskseq
+        with versity_gateway(True) as (mirror, remote), left.attached(
+            'payload-follow', follow=True, mirror=mirror, crash=True, mirror_read_gate=gate,
+        ) as (a, log):
+            seq_a = left.diskseq
+            until((gate / 'entered').exists, log.read_text)
+            old, = left.packs()
+            original = old.read_bytes()
+            assert len(original) == 3 * BLOCK and not list(remote.glob('*.tpack'))
+            with old.open('r+b') as media:
+                where = BLOCK + 64
+                def change(byte):
+                    assert os.pwrite(media.fileno(), bytes([byte]), where) == 1
+                    os.fsync(media.fileno())
+                change(original[where] ^ 1)
+                try:
+                    assert old.read_bytes() != original
+                    exact(a, 0x21)
+                    exact(b, 0x32)
+                    print('changed the auxiliary inode after its upload read', flush=True)
+                    (gate / 'release').touch()
+                    mirrored_bytes(remote / old.name, original)
+                    assert old.read_bytes() != original
+                finally:
+                    change(original[where])
+                    (gate / 'release').touch()
+            assert_pack_reads(old, a, 0x21)
+            write(a, 0x56)
+            successor = installed(left, a, 0x56, old)
+            assert left.packs() == {successor} and quota(left.project) == 4 * BLOCK
+            mirrored_bytes(remote / successor.name, successor.read_bytes())
+            assert (remote / old.name).read_bytes() == original
+            assert {p.name for p in remote.glob('*.tpack')} == {old.name, successor.name}
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+        assert left.packs() == {successor}, 'the owner must be killed, not drained'
+        with left.attached('payload-cold', readonly=True) as (a, _):
+            exact(a, 0x56)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('payload-snapshot', readonly=True) as (a, _):
+            exact(a, 0x21)
+        exact(b, 0x32)
+        assert right.diskseq == seq_b
+    print('PASS: S3 received the verified bytes, not a second read of the damaged inode', flush=True)
 
 
 def readonly_prefix(left, right):
@@ -1376,6 +1433,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if MIRROR_PAYLOAD:
+    mirror_verified_payload(left, right)
     sys.exit(0)
 
 if PREFIX:
