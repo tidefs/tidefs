@@ -22406,6 +22406,14 @@ individual timings, binaries' hashes and test logs:
 `~/tidefs-session-handoffs/clean-page-eviction-20261211/linux-clean-page-eviction.tar.gz`
 (SHA-256 `ddab68efdf26778bc9986111686c4fdee4a77b61ea2ad70ad6e23f08082cbaa9`).
 
+**Taken — session three, bind raw record framing to one body hash.**
+Test deriving the framing digest from the independently computed
+payload digest, exact header and footer. Change the unreleased
+object-store transcript in place; keep the version, magic, segment
+chain, endian encoding and post-barrier validation. Test both
+corruption fields, reject the prior record digest, and compare the
+ordinary mounted path on fresh carriers.
+
 **Not shipped — bounded parallel hashing for wide raw records.** The
 private candidate used existing Store workers to compute the same V2
 digests on raw prepublication records of 1 MiB or more. It kept the
