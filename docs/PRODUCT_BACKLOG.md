@@ -18176,6 +18176,10 @@ At 128 KiB the verifier cost was larger (163–231 µs), but the corresponding
 gap was 289 µs. Do not treat these separate measurements as additive or
 use them to qualify admission. No verifier or cache policy changed.
 
+**Taken — Pool cache delivery:** separate backend, dispatch, and completion
+time in exact canonical ublk reads, including carrier scheduling. This
+does not claim the named Pool read path or change any verification.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
