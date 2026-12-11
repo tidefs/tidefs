@@ -41,3 +41,6 @@ progress without weakening ordered publication.
 | Linux `tidefsctl` | `7102f57109cfd000c05efbca698b575af1cfccbab9aae78a74162a5b764ac410` |
 | Linux provider | `47f5e3f5c5d3a1bd39e5c5354f1fbf3748e339fc135d8a70531674ebf17ea0e8` |
 | Retained log manifest | `b6f975ab53966c86ca1c2863adf13e23d22dfa073d37d4f55d6808f34acf17a3` |
+
+The [two-writer follow-up](CURRENT-TWO-BODY-WRITES.md) tests separate
+body slots and ordered selection on this mounted path.
