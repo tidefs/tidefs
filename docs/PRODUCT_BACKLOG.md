@@ -962,11 +962,33 @@ persistence order, or format. Rocq checked the two-member decision, not
 Linux I/O. Integrated console manifest SHA-256:
 `eb633d4c2053fd12cdfac0a4be7dcbfbd10c231c3f39573d4daa64bddeccfd9a`.
 
-**Taken — live-packs delivery agent, clean ordinary ublk mirror receipt bodies.**
-Damage one or both selected receipt bodies without changing their selectors.
-Check clean flush and cold attach on the complete standalone raw mirror,
-including whether the other member can still recover. Keep the existing
-barriers, dirty publication and checkpoint replay policy.
+**Clean ordinary ublk flush refuses a damaged selected mirror receipt body.**
+The old `6d1b02e029d0` Linux build acknowledged the clean flush even when
+one or both selected bodies were corrupt and all selectors were intact.
+Cold attach refused even with one intact member. The Pool now checks each
+held body after its existing barrier using the singleton Store verifier.
+The original descriptor returned `EIO` and refused later mutations.
+Neither member changed beyond the injected bit faults. Two cold attach
+attempts per case refused at the damaged receipt without writing or creating
+a disk. Separate copies with only the fault bits restored recovered the
+exact 8 MiB live volume and snapshot, including holes, and accepted another
+synced write. No change to dirty publication, recovery policy or format.
+
+Linux `7.0.0-44-generic` release `2d17edfc8c82` passed 37 guest boots,
+including 12 whole-VM cuts and the mirror-selector and singleton controls.
+Rocq checked the two-member decision and fence rule in
+`RawCheckpointReplayFence`, assuming the Store's observation results.
+This covers complete raw mirrors, not degraded import or OpenZFS parity.
+The broader Store unit suite had 1,379 passes, two ignored tests, and
+three failures (receiptless deletion, sparse-segment accounting, and
+short-payload error classification). All three failed identically on
+unmodified `9ccf2202e`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Old release console manifest | `5e02532b5966e45c21d9f75f91df6daf760e107159d4a36777e28dc95ca6c31d` |
+| Tested release CLI | `d57a121ab4b256f609daa0d653c690506ea3bf456bfe65d5edb9d4226f8c11ae` |
+| Integrated console manifest | `60f57146bab67a2151e09c17e65a63f6a22efd0f6d442be5f812b600afa256b9` |
 
 **Cold receipt repair preserves the last exact witness.** On ordinary
 named Linux ublk, the existing owner repairs a missing receipt selector
