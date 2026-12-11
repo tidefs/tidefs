@@ -32992,6 +32992,33 @@ native admission caps the genesis append below the Store seal threshold
 and does not publish an inventory rollover. Saturation manifest SHA-256:
 `a7d3ed862557024cea7f10944935321576876c62da2cb6c1eae4c9747dae6447`.
 
+The rollover candidate preserved the selected canonical receipt, all
+represented physical births, and the next sequence. It wrote a normal
+Store inventory and a clean stop in predecessor-free space, then
+published each span selector with its own barrier and exact readback.
+The offline `e9311aac5` package completed and synced 4,096 overwrites
+on the same attachment, advancing the span selector from generation 1
+to 3. After the host killed QEMU, separate native and ublk boots matched
+all 2,048 blocks, including the untouched holes. Faults on the first and
+second span selector sectors fenced the native disk; cold ublk recovered
+all 906 acknowledged writes from both media prefixes. Mounted ext4,
+receipt prefix and fault, and read-only handoff controls also passed.
+Package evidence SHA-256:
+`03c9aa7796c748ff88f6c082ce7e260339dcceba1df4b875934ff65d0ea7be6e`.
+
+The extended saturation test on that package acknowledged 5,936 synced
+writes, then returned `ENOSPC` twice with no change to any member byte on
+retry. After the QEMU cut, cold ublk again matched every block. Extended
+fixture evidence SHA-256:
+`e751a4c2c7adeda63775b33e27ae7dbfa8c1cc8b9694cac399aba05eace8a14c`.
+The rollover retains every represented birth. To sustain rewrites,
+native still needs a reclaim projection that protects current and
+predecessor reachability, including shared snapshot and clone data.
+Neither the VM cut nor fault injection qualifies physical power loss.
+`NativeOrdinaryRollover.v` models the custody handoff; `coqc` and `coqchk`
+checked five closed native rollover theorems. That assumes verified
+selection and lower durability; it does not prove executable conformance.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
