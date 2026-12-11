@@ -3979,6 +3979,33 @@ pub(crate) fn short_tail_growth(
     (previous_end == next).then_some((index, charge))
 }
 
+// For aligned growth there is no short tail to rebuild. A partial patch
+// to one old chunk can seed that chunk; a separate new extent needs no read.
+pub(crate) fn aligned_growth_with_old_patch(
+    grain: u32,
+    eof: u64,
+    next: u64,
+    mut extents: impl Iterator<Item = (u64, usize)>,
+) -> Option<(u64, u64)> {
+    let stride = u64::from(grain);
+    if eof % stride != 0 || next <= eof {
+        return None;
+    }
+    let (old_start, old_len) = extents.next()?;
+    let (new_start, new_len) = extents.next()?;
+    let index = old_start / stride;
+    if extents.next().is_some() || old_start >= eof || new_start < eof
+        || old_len as u64 >= stride
+        || old_start.checked_add(old_len as u64)? > (index + 1) * stride
+    {
+        return None;
+    }
+    // Both extents are backed by their dirty bytes plus at most the one
+    // old chunk proved above. Charge touched chunks, not the sparse gap.
+    let bytes = detached_replacement_bytes(grain, 0, next, [(old_start, old_len), (new_start, new_len)])?;
+    (bytes <= 3 * stride).then_some((index, bytes))
+}
+
 // Match separated patches that leave part of one existing chunk unchanged.
 pub(crate) fn partial_existing_chunk(
     grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
@@ -4111,9 +4138,14 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             let exact = match (&prepared.predecessors, request.patches) {
                 (Some((first, None)), _) if tail_growth == Some(first.index) => matches_live(first),
                 (Some((first, None)), patches) => {
-                    partial_existing_chunk(grain, predecessor.file_size, size,
-                        patches.iter().map(|patch| (patch.offset, patch.bytes.len())),
-                    ) == Some(first.index) && matches_live(first)
+                    let extents = || patches.iter().map(|patch| (patch.offset, patch.bytes.len()));
+                    let index = if size > predecessor.file_size {
+                        aligned_growth_with_old_patch(grain, predecessor.file_size, size, extents())
+                            .map(|(index, _)| index)
+                    } else {
+                        partial_existing_chunk(grain, predecessor.file_size, size, extents())
+                    };
+                    index == Some(first.index) && matches_live(first)
                 }
                 (Some((first, Some(right))), patches) => {
                     partial_chunk_pair(grain, predecessor.file_size, size,

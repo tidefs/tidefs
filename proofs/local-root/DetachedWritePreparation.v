@@ -842,3 +842,28 @@ Proof.
   destruct ((start <=? i) && (i <? start + len))%bool; auto.
   destruct (i <? split); auto.
 Qed.
+
+(* Aligned old EOF needs no synthetic tail. Unchanged bytes in the one
+   selected old chunk come from its live birth; new chunks start at zero. *)
+Definition mixed_growth_base eof old i := if i <? eof then old i else 0.
+
+Theorem aligned_mixed_growth_matches_guarded
+    eof i start len old captured patch verified live_birth :
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte (mixed_growth_base eof captured) patch start len i =
+  partial_chunk_byte (mixed_growth_base eof old) patch start len i.
+Proof.
+  intros Live Exact. apply andb_true_iff in Live as [Read Birth].
+  unfold partial_chunk_byte, mixed_growth_base.
+  destruct ((start <=? i) && (i <? start + len))%bool; auto.
+  destruct (i <? eof); auto.
+Qed.
+
+Theorem aligned_mixed_growth_leaves_gap old_end growth_start i :
+  old_end <= i < growth_start ->
+  mixed_growth_base old_end (fun _ => 1) i = 0.
+Proof.
+  intros [Below _]. unfold mixed_growth_base.
+  now rewrite (proj2 (Nat.ltb_ge _ _) Below).
+Qed.

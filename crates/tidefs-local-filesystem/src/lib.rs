@@ -11414,6 +11414,7 @@ impl PoolDatasetOwner {
         let grain = content_chunk_size();
         if next > eof {
             return short_tail_growth(grain, eof, next, extents())
+                .or_else(|| aligned_growth_with_old_patch(grain, eof, next, extents()))
                 .map(|(index, bytes)| (index, None, bytes));
         }
         let grain_bytes = u64::from(grain);
