@@ -254,6 +254,22 @@ opener closes, require the disk and control slot to disappear. Export
 normally, boot a second guest, and verify both changed pages and all
 untouched bytes. This check needs a kernel with `TRY_STOP_DEV`.
 
+## Local owner handoff while the old export reply drains
+
+```sh
+for carrier in fuse ublk; do
+  python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" \
+    "$SCRATCH/handoff-$carrier" --owner-handoff "$carrier" || exit
+done
+```
+
+Hold the old owner's client thread just after it sends the successful export
+reply. An ordinary FUSE successor must acquire the Pool, attach the named
+volume and read the synced contents while that thread is still held. Let the
+old owner exit. The successor's socket and manifest must still identify it,
+`pool status` must reach it, and both carriers must sync new data and export
+normally. A cold guest verifies the resulting file and all volume bytes.
+
 ## FUSE-owned Pool: report failures from both carriers during shutdown
 
 ```sh

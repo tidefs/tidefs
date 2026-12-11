@@ -44,7 +44,7 @@ def elf_runtime_paths(cli):
 def mixed_guest(opts):
     return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
-            or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
+            or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close or opts.owner_handoff
             or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
@@ -1009,6 +1009,8 @@ def main():
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
     modes.add_argument('--mixed-drain', choices=('active', 'exported'),
                        help='test mounted Pool labels after a failed ublk drain')
+    modes.add_argument('--owner-handoff', choices=('fuse', 'ublk'),
+                       help='complete old owner exit while its successor serves ordinary FUSE and ublk')
     modes.add_argument('--mixed-shutdown', action='store_true',
                        help='shut down with a busy secondary and an injected ublk final flush error')
     modes.add_argument('--secondary-close', action='store_true',
@@ -1336,6 +1338,15 @@ def main():
         boot(opts, 'mixed-drain-fail:volume-first', disk,
              expect=('M2:mixed-drain-member-sync-injected ', f'M2:mixed-drain-label {opts.mixed_drain.upper()}'))
         boot(opts, 'mixed-drain-recover:volume-first', disk,
+             expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
+        return
+    if opts.owner_handoff:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, f'mixed-handoff-{opts.owner_handoff}:volume-first', disk,
+             expect=('M2:owner-handoff-successor-serving', 'M2:owner-handoff-successor-exported'))
+        boot(opts, 'mixed-final:volume-first', disk,
              expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_shutdown:
