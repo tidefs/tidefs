@@ -33,6 +33,8 @@ pinned snapshot fixture and `--census-probe <probe> --detach-one` in a
 private Linux mount namespace. Next, move the positioned body transfer out
 of the owner, keep its exact range until terminal completion, and repeat
 the [same-mount and cross-Pool hold](HOSTED-BODY-WAIT.md) on this carrier.
+The [current raw provider trial](CURRENT-BODY-PROVIDER.md) tests terminal
+body custody without the FUSE dispatcher.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
