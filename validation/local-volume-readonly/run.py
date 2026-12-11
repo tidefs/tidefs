@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -174,7 +175,12 @@ def history(root):
             seed(disk, tail)
             check_bytes(disk, tail)
 
+    def member_digest():
+        with member.open('rb') as image:
+            return hashlib.file_digest(image, 'sha256').digest()
+
     for name in ('leaf', 'parent/child'):
+        before = member_digest()
         with attach(name, standalone=True) as disk:
             if args.expect_write_through:
                 check_bytes(disk, tail)
@@ -186,7 +192,18 @@ def history(root):
                 set_readonly('volume', name, 'off', 'unsupported live-owner command')
                 if name == 'parent/child':
                     set_readonly('filesystem', 'parent', 'off', 'unsupported live-owner command')
+                # A before/after-only check misses labels activated for the
+                # life of the attachment and restored by clean export.
+                assert member_digest() == before, 'read-only attach changed the member'
+                with attach('parent/override') as sibling:
+                    check_readonly(sibling, tail)
+                refused = ctl('volume', 'resize', f'{pool}/parent/override',
+                              '--size', str(16 * mib), expected=1)
+                assert 'read-only' in refused.stderr, refused
+                assert member_digest() == before, 'read-only owner changed the member'
                 print('READONLY-AUTHORITY-PASS standalone', name, flush=True)
+        if not args.expect_write_through:
+            assert member_digest() == before, 'read-only detach changed the member'
 
     if not args.expect_write_through:
         with imported():
