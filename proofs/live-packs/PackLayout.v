@@ -13,6 +13,22 @@ Proof. unfold offset;lia. Qed.
 Theorem beyond_body_refused count slot : count<=slot -> body_slot count slot=false.
 Proof. apply Nat.ltb_ge. Qed.
 Inductive check := Owner | Root | Volume.
+(* In the opted-in quota path the locked directory is checked before
+   creation, the opened stage before payload writes, and the directory
+   again before linking. Identity is not proof of an enforced limit. *)
+Definition quota_payload directory stage := directory && stage.
+Definition quota_link directory stage before_link := quota_payload directory stage && before_link.
+
+Theorem quota_payload_requires_both_observations directory stage :
+  quota_payload directory stage = true -> directory = true /\ stage = true.
+Proof. apply andb_true_iff. Qed.
+
+Theorem quota_link_requires_current_directory directory stage before_link :
+  quota_link directory stage before_link = true -> before_link = true.
+Proof. unfold quota_link. rewrite andb_true_iff. tauto. Qed.
+
+Print Assumptions quota_payload_requires_both_observations.
+Print Assumptions quota_link_requires_current_directory.
 Definition required := [Owner;Root;Volume].
 Definition current (holds:check->bool) := forallb holds required.
 Theorem install_exact holds : current holds=true <-> forall c,holds c=true.

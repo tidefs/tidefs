@@ -72,6 +72,34 @@ pub struct PackDirectory {
     pending: Arc<Pending>,
     reaper: Mutex<()>,
     pid: u32,
+    #[cfg(target_os = "linux")]
+    quota: Option<PackQuotaIdentity>,
+}
+
+/// Expected Linux quota identities, not a declaration of active limits.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+pub struct PackQuotaIdentity {
+    pub project: std::num::NonZeroU32,
+    pub group: std::num::NonZeroU32,
+}
+
+#[cfg(target_os = "linux")]
+impl PackQuotaIdentity {
+    fn check(self, file: &File, directory: bool) -> Result<(), Error> {
+        let (project, inherit_project) = tidefs_linux_fsverity::project_identity(file)
+            .map_err(|error| io::Error::other(format!("cannot check auxiliary pack quota identity: {error}")))?;
+        let meta = file.metadata()?;
+        let inherits = inherit_project && meta.mode() & libc::S_ISGID != 0;
+        if project != self.project.get() || meta.gid() != self.group.get() || (directory && !inherits) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
+                "auxiliary pack quota identity mismatch: expected project {} and group {}; got project {} and group {}{}",
+                self.project, self.group, project, meta.gid(),
+                if directory && !inherits { " (missing project or group inheritance)" } else { "" },
+            )).into());
+        }
+        Ok(())
+    }
 }
 
 fn is_capacity_error(error: &io::Error) -> bool {
@@ -221,7 +249,17 @@ impl PackDirectory {
             pending: Arc::default(),
             reaper: Mutex::new(()),
             pid: std::process::id(),
+            #[cfg(target_os = "linux")]
+            quota: None,
         })
+    }
+    /// Validate the operator's declaration on the locked directory inode.
+    #[cfg(target_os = "linux")]
+    pub fn open_with_quota_identity(path: &Path, expected: PackQuotaIdentity) -> Result<Self, Error> {
+        let mut store = Self::open(path)?;
+        expected.check(&store.dir, true)?;
+        store.quota = Some(expected);
+        Ok(store)
     }
     pub(super) fn lock_directory(path: &Path, exclusive: bool) -> Result<File, Error> {
         let f = OpenOptions::new()
@@ -267,6 +305,10 @@ impl PackDirectory {
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let h = crate::pack_header::encode(pool, nonce, frames)?;
         let id = PackId(*blake3::hash(&h).as_bytes());
+        #[cfg(target_os = "linux")]
+        if let Some(expected) = self.quota {
+            expected.check(&self.dir, true)?;
+        }
         // On Linux an interrupted prepare must not leave a named partial
         // object that no subsequent directory session can safely retire.
         #[cfg(target_os = "linux")]
@@ -284,6 +326,10 @@ impl PackDirectory {
         );
         #[cfg(not(target_os = "linux"))]
         let f = self.object(id, OFlags::CREATE | OFlags::EXCL | OFlags::RDWR)?;
+        #[cfg(target_os = "linux")]
+        if let Some(expected) = self.quota {
+            expected.check(&f, false)?;
+        }
         let meta = f.metadata()?;
         let identity = (meta.dev(), meta.ino());
         enum Part {
@@ -308,6 +354,9 @@ impl PackDirectory {
                     #[cfg(target_os = "linux")]
                     {
                         use rustix::fs::{linkat, AtFlags, CWD};
+                        if let Some(expected) = self.quota {
+                            expected.check(&self.dir, true)?;
+                        }
                         use std::os::fd::AsRawFd;
                         // Open the same inode read-only before linking. If this
                         // fails, no name needs cleanup. The writable stage never

@@ -195,6 +195,27 @@ This verifies limits configured in Linux ext4 on one node. TideFS does not
 provision these limits, enforce them across hosts, or infer them from pack
 retirement counters. The test does not qualify physical NVMe performance.
 
+## Check the pack directory's quota identity
+
+When attaching a canonical volume with `--pack-copy-dir`, you can pass
+`--pack-quota-identity PROJECT:GROUP` to check the destination against the
+IDs assigned to that volume. Use nonzero numeric IDs. The directory must
+have project inheritance and its set-group-ID bit enabled. TideFS checks
+the locked directory before export, checks the new pack inode before
+writing its payload, and checks the directory again before linking the pack.
+
+Append `quota-identity` to run this test. It checks refusal before export
+for a swapped directory, a wrong group, and missing inheritance. It then
+clears group inheritance while a synced pack is still unnamed. TideFS
+drops the staged pack and stops copying; both live devices still return
+exact bytes. Closing the unnamed inode releases its charge. After restoring inheritance, a fresh attachment can
+install a pack again.
+
+This option checks IDs and inheritance. It does not configure quotas,
+verify that limits are active, or protect against an administrator changing
+the tier concurrently. Keep the directory under operator custody and make
+quota identity changes with the pack worker stopped.
+
 ## Lower a live shared project limit
 
 Append `shared-contract` to start with a 32 KiB ext4 project limit shared

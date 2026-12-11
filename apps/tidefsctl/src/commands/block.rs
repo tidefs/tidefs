@@ -55,6 +55,10 @@ pub struct CanonicalAttachOptions {
     /// Store auxiliary verified volume frames in this existing, privately owned local directory.
     #[arg(long, requires_all = ["canonical_member", "pack_bytes"], conflicts_with = "read_only")]
     pack_copy_dir: Option<PathBuf>,
+    /// Require these inherited Linux quota IDs on auxiliary pack storage (PROJECT:GROUP).
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_copy_dir", value_name = "PROJECT:GROUP", value_parser = pack_quota_identity)]
+    pack_quota_identity: Option<tidefs_local_member::PackQuotaIdentity>,
     /// Maximum bytes per new pack including its 4 KiB header (8 KiB..16 MiB).
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
@@ -80,6 +84,16 @@ pub struct CanonicalAttachOptions {
     /// Require the committed pool root digest (64 hex digits) reported by pool status.
     #[arg(long, requires = "canonical_member", value_name = "HEX")]
     expected_root_digest: Option<blake3::Hash>,
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_identity(value: &str) -> Result<tidefs_local_member::PackQuotaIdentity, &'static str> {
+    let error = "expected nonzero decimal project and group IDs as PROJECT:GROUP";
+    let (project, group) = value.split_once(':').ok_or(error)?;
+    Ok(tidefs_local_member::PackQuotaIdentity {
+        project: project.parse().map_err(|_| error)?,
+        group: group.parse().map_err(|_| error)?,
+    })
 }
 
 /// Subcommands for the `tidefsctl block` group.
@@ -485,7 +499,14 @@ fn attach_canonical(
         )
         .map(|(path, n)| {
             let target = tidefs_local_member::PackTarget::from_bytes(n)?;
-            match tidefs_local_member::PackDirectory::open(path) {
+            #[cfg(target_os = "linux")]
+            let directory = match canonical.pack_quota_identity {
+                Some(expected) => tidefs_local_member::PackDirectory::open_with_quota_identity(path, expected),
+                None => tidefs_local_member::PackDirectory::open(path),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let directory = tidefs_local_member::PackDirectory::open(path);
+            match directory {
                 Ok(dir) => Ok(Some((Arc::new(dir), target))),
                 Err(tidefs_local_member::Error::MemberBusy)
                     if canonical.pack_follow && mirror.is_none() =>

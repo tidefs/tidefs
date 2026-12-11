@@ -36,8 +36,12 @@ int fsync(int fd)
     if (marker < 0 || dprintf(marker, "%lld %lld\n", (long long)st.st_size,
                               (long long)st.st_blocks * 512) < 0 || close(marker) != 0)
         _exit(81);
-    // The test kills the owner here. Bound the wait if the test goes away.
-    for (int i = 0; i < 3000; ++i)
+    // Without a release path the process-loss test kills the owner here.
+    const char *release = getenv("TIDEFS_TEST_STAGE_RELEASE");
+    for (int i = 0; i < 3000; ++i) {
+        if (release && access(release, F_OK) == 0)
+            return result;
         nanosleep(&(const struct timespec){.tv_nsec = 10000000}, NULL);
+    }
     _exit(82);
 }

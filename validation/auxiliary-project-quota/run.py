@@ -56,6 +56,7 @@ RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
 CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
+IDENTITY = sys.argv[4:] == ['quota-identity']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
@@ -69,7 +70,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, BUSY,
+assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -128,7 +129,8 @@ class Volume:
     @contextlib.contextmanager
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
-                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20):
+                 link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
+                 quota_identity=None, stage_release=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -137,6 +139,8 @@ class Volume:
         if follow:
             args += ['--pack-follow']
         args += mirror
+        if quota_identity is not None:
+            args += ['--pack-quota-identity', quota_identity]
         if readonly:
             args += ['--read-only']
         if link_trace is not None:
@@ -159,6 +163,8 @@ class Volume:
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-stage-sync.so'),
                        TIDEFS_TEST_STAGE_DIR=str(self.directory),
                        TIDEFS_TEST_STAGE_GATE=str(stage_gate))
+            if stage_release is not None:
+                env['TIDEFS_TEST_STAGE_RELEASE'] = str(stage_release)
         if link_sync_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
@@ -527,6 +533,66 @@ def layered_quota(left, right):
             exact(disk, value)
     print('PASS: independent project and group refusals; unlinked pack pins held both charges; '
           'release admitted a verified pack on the same ublk device; both members reopened exact', flush=True)
+
+
+def quota_identity(left, right):
+    original = hashlib.sha256(left.image.read_bytes()).digest()
+    control = Path('/sys/class/ublk-char')
+    before = set(control.iterdir())
+
+    def refuse(path, identity):
+        check = sp.run([CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                        '--pack-copy-dir', path, '--pack-bytes', '12288', '--pack-quota-identity', identity],
+                       stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+        assert check.returncode != 0 and 'auxiliary pack quota identity mismatch' in check.stdout, check.stdout
+        assert 'carrier: serving' not in check.stdout and set(control.iterdir()) == before
+        assert hashlib.sha256(left.image.read_bytes()).digest() == original
+        print(check.stdout, end='', flush=True)
+
+    refuse(right.directory, '21:24601')
+    refuse(left.directory, '21:24602')
+    sp.run(['chmod', 'g-s', left.directory], check=True, timeout=10)
+    try:
+        refuse(left.directory, '21:24601')
+    finally:
+        sp.run(['chmod', 'g+s', left.directory], check=True, timeout=10)
+    assert not left.packs() and not right.packs()
+    assert project_charge(left.project) == (16, BLOCK) and project_charge(right.project) == (40, BLOCK)
+
+    staged, release = ROOT / 'identity-stage', ROOT / 'identity-release'
+    with right.attached('identity-sibling', follow=True, quota_identity='22:24601') as (b, _):
+        other = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('identity-drift', follow=True, quota_identity='21:24601',
+                           stage_gate=staged, stage_release=release) as (a, log):
+            seq_a = left.diskseq
+            try:
+                until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
+                assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+                assert project_charge(left.project) == (16, 4 * BLOCK) and not left.packs()
+                sp.run(['chmod', 'g-s', left.directory], check=True, timeout=10)
+            finally:
+                release.touch()
+            until(lambda: project_charge(left.project) == (16, BLOCK), log.read_text)
+            assert not left.packs()
+            exact(a, 0x21)
+            write(a, 0x43)
+            exact(a, 0x43)
+            assert left.diskseq == seq_a and not left.packs()
+            assert_pack_reads(other, b, 0x32)
+            assert right.diskseq == seq_b
+        assert 'auxiliary pack quota identity mismatch' in log.read_text(), log.read_text()
+        sp.run(['chmod', 'g+s', left.directory], check=True, timeout=10)
+        with left.attached('identity-restored', follow=True, quota_identity='21:24601') as (a, _):
+            restored = installed(left, a, 0x43)
+            assert restored.stat().st_gid == 24601 and project_charge(left.project) == (16, 4 * BLOCK)
+        assert_pack_reads(other, b, 0x32)
+    for v, value in ((left, 0x43), (right, 0x32)):
+        with v.attached('identity-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+        assert not v.packs() and quota(v.project) == BLOCK
+    print('PASS: quota identity rejected before export and before linking; '
+          'both devices and cold members returned exact bytes', flush=True)
 
 
 def contract_shared_project(left, right):
@@ -2190,6 +2256,10 @@ if CONTRACT:
 
 if LAYERED:
     layered_quota(left, right)
+    sys.exit(0)
+
+if IDENTITY:
+    quota_identity(left, right)
     sys.exit(0)
 
 if MIRROR:

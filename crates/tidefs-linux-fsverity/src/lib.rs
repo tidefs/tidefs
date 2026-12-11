@@ -50,4 +50,25 @@ pub fn native_checkpoint(block: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Read the project and project-inheritance flag on an opened Linux inode.
+pub fn project_identity(file: &File) -> io::Result<(u32, bool)> {
+    // Linux UAPI struct fsxattr: five u32 fields and eight padding bytes.
+    #[repr(C)]
+    struct Attributes {
+        flags: u32,
+        extent_size: u32,
+        extents: u32,
+        project: u32,
+        cow_extent_size: u32,
+        padding: [u8; 8],
+    }
+    const GET: ioctl::Opcode = opcode::read::<Attributes>(b'X', 31);
+    const _: () = assert!(std::mem::size_of::<Attributes>() == 28);
+    const PROJECT_INHERIT: u32 = 0x200;
+    // SAFETY: FS_IOC_FSGETXATTR fills this fsxattr on success. Its fields
+    // accept every bit pattern and contain no user pointers.
+    let attrs = unsafe { ioctl::ioctl(file, ioctl::Getter::<GET, Attributes>::new()) }?;
+    Ok((attrs.project, attrs.flags & PROJECT_INHERIT != 0))
+}
+
 pub mod pack_move;
