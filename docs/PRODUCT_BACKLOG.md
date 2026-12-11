@@ -23937,6 +23937,13 @@ Linux `7.0.0-44-generic` optimized CLI `e9e3967c2f08a03de0a07b2d3f6800bda69f623d
 from `5c9fe5cc5`: mounted log `aa5d7f00d74bad3986888326d5d97895c927b8ae264151b5953d93a13f50c6fa`,
 standalone log `8bc7a9558481240f570ed69c14915c21d9acc73a7eb89a32fa86f24a958c6b18`.
 
+**Taken — live-packs delivery, allocation from a mounted named-volume release.**
+On a disposable bounded Linux member, compare a selected victim volume with
+its release under the same pressure. Keep the primary ublk and FUSE handles,
+measure actual reuse of retired member records rather than object counts,
+and check exact cold live/snapshot bytes. Scope is the shipped local release
+cursor, not the mounted refill allocator, standalone selector or S3 jobs.
+
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release
 cursor after foreground payload claims clear. The Pool authenticates current
