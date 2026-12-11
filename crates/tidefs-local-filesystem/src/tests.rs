@@ -689,6 +689,16 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     assert!(initial.is_some());
     let mut image = fs.pin_detached_file(inode, initial).unwrap().unwrap();
     assert_eq!(image.base_size, size as u64);
+    if let Some((left, right)) = partial_separate_chunks(grain, size as u64, size as u64, patches()) {
+        if let Some(full) = [left, right].into_iter().find(|&index| {
+            patches().any(|(start, len)| patch_covers_chunk(grain, size as u64, index, start, len))
+        }) {
+            assert!(matches!(&image.predecessors,
+                Some(CapturedChunkPredecessors::LeasedOneWithManifest {
+                    other: Some(CapturedChunkPredecessor::Replaced { index }), ..
+                }) if *index == full));
+        }
+    }
     let prepared = image.encode().unwrap().unwrap();
     assert!(prepared.retained_manifest.is_some());
     assert!(fs.detached_file_image_is_current(inode, &image));
@@ -722,6 +732,18 @@ fn detached_paired_overwrites_refuse_stale_image() {
     check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[first, second]);
     check_detached_overwrite_is_rejected_after_an_overlapping_write(
         3 * g + g / 2, &[first, (g + g / 2, g / 8), (second.0 + g, second.1), (3 * g + 3 * g / 8, g / 8)],
+    );
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_mixed_pair_skips_the_replaced_predecessor_and_refuses_a_stale_image() {
+    let g = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * g, &[(0, g), (2 * g + g / 8, g / 8), (2 * g + g / 2, g / 8)],
+    );
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        3 * g + g / 2, &[(g + g / 8, g / 8), (3 * g, g / 2)],
     );
 }
 

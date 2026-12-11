@@ -3988,26 +3988,36 @@ pub(crate) fn partial_chunk_crossing(grain: u32, eof: u64, next: u64, start: u64
     (start % grain != 0 || end < right_end).then_some(index)
 }
 
-// Two distinct existing chunks, each patched only partly and with no
-// extent crossing a boundary. The caller has already bounded extent count.
+// Two distinct existing chunks with at least one partial side and no
+// extent crossing a boundary. Full replacement of both needs no predecessor.
 pub(crate) fn partial_separate_chunks(
     grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64)> {
+    if eof != next {
+        return None;
+    }
+    let stride = u64::from(grain);
     let mut left = None;
     let mut right = None;
     let mut end = None;
-    for extent @ (start, len) in extents {
-        if end.is_some_and(|end| start <= end) {
+    let mut full = 0;
+    for (start, len) in extents {
+        let stop = start.checked_add(len as u64)?;
+        if len == 0 || stop > eof || end.is_some_and(|end| start <= end) {
             return None;
         }
-        let index = partial_existing_chunk(grain, eof, next, std::iter::once(extent))?;
+        let index = start / stride;
+        if (stop - 1) / stride != index {
+            return None;
+        }
         let first = *left.get_or_insert(index);
         if index != first && *right.get_or_insert(index) != index {
             return None;
         }
-        end = start.checked_add(len as u64);
+        full += usize::from(patch_covers_chunk(grain, eof, index, start, len));
+        end = Some(stop);
     }
-    Some((left?, right?))
+    (full < 2).then_some((left?, right?))
 }
 
 pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, len: usize) -> bool {
@@ -4054,8 +4064,8 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                 range
             }));
             let matches_live = |captured: &ChunkPredecessorProof| match &captured.source {
-                ChunkPredecessorSource::Replaced => matches!(request.patches, [patch]
-                    if patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),
+                ChunkPredecessorSource::Replaced => request.patches.iter().any(|patch|
+                    patch_covers_chunk(grain, size, captured.index, patch.offset, patch.bytes.len())),
                 ChunkPredecessorSource::Materialized(reference, birth) => {
                     let key = content_chunk_object_key_for_version(predecessor.inode_id, reference.data_version, captured.index);
                     find_chunk_in_manifest(old, captured.index) == Some(reference)
