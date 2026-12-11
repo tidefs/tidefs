@@ -3961,7 +3961,7 @@ pub(crate) fn short_tail_growth(
 }
 
 // For aligned growth there is no short tail to rebuild. A partial patch
-// to one old chunk can seed that chunk; a separate new extent needs no read.
+// to one old chunk can seed that chunk; bytes beyond EOF need no read.
 pub(crate) fn aligned_growth_with_old_patch(
     grain: u32,
     eof: u64,
@@ -3973,17 +3973,25 @@ pub(crate) fn aligned_growth_with_old_patch(
         return None;
     }
     let (old_start, old_len) = extents.next()?;
-    let (new_start, new_len) = extents.next()?;
     let index = old_start / stride;
-    if extents.next().is_some() || old_start >= eof || new_start < eof
-        || old_len as u64 >= stride
-        || old_start.checked_add(old_len as u64)? > (index + 1) * stride
-    {
+    let old_end = old_start.checked_add(old_len as u64)?;
+    if let Some((new_start, new_len)) = extents.next() {
+        if extents.next().is_some() || old_start >= eof || new_start < eof
+            || old_len as u64 >= stride || old_end > (index + 1) * stride
+        {
+            return None;
+        }
+        // Charge touched chunks, not the sparse gap.
+        let bytes = detached_replacement_bytes(grain, 0, next, [(old_start, old_len), (new_start, new_len)])?;
+        return (bytes <= 3 * stride).then_some((index, bytes));
+    }
+    // A single crossing must start inside the last full old chunk and
+    // supply everything through the new EOF. Its chunk-aligned prefix is
+    // the only part that comes from the predecessor.
+    if old_start >= eof || old_start % stride == 0 || eof - old_start >= stride || old_end != next {
         return None;
     }
-    // Both extents are backed by their dirty bytes plus at most the one
-    // old chunk proved above. Charge touched chunks, not the sparse gap.
-    let bytes = detached_replacement_bytes(grain, 0, next, [(old_start, old_len), (new_start, new_len)])?;
+    let bytes = next - index * stride;
     (bytes <= 3 * stride).then_some((index, bytes))
 }
 

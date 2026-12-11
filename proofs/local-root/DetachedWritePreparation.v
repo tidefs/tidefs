@@ -867,3 +867,25 @@ Proof.
   intros [Below _]. unfold mixed_growth_base.
   now rewrite (proj2 (Nat.ltb_ge _ _) Below).
 Qed.
+
+(* Crossing aligned EOF with one patch leaves the captured prefix before
+   the write and needs no predecessor bytes in the newly added suffix. *)
+Theorem aligned_crossing_preserves_prefix_and_uses_patch
+    eof start len i old captured patch verified live_birth :
+  start < eof < start + len -> i < start + len ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte (mixed_growth_base eof captured) patch start len i =
+  (if i <? start then old i else patch (i - start)).
+Proof.
+  intros Cross Bound Live Exact.
+  rewrite (aligned_mixed_growth_matches_guarded eof i start len old captured patch verified live_birth Live Exact).
+  unfold partial_chunk_byte, mixed_growth_base.
+  rewrite (proj2 (Nat.ltb_lt _ _) Bound), andb_true_r.
+  destruct (i <? start) eqn:Prefix.
+  - apply Nat.ltb_lt in Prefix.
+    rewrite (proj2 (Nat.leb_gt _ _) Prefix), (proj2 (Nat.ltb_lt i eof)) by lia.
+    reflexivity.
+  - apply Nat.ltb_ge in Prefix.
+    now rewrite (proj2 (Nat.leb_le _ _) Prefix).
+Qed.
