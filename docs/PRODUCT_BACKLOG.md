@@ -20337,6 +20337,30 @@ and one 131,340-byte body. Session five will check that combined projection and
 the remaining mounted demand. Session three owns compact inventory geometry.
 No runtime code from this variant landed, and the pinned row is still open.
 
+**Mounted compact inventory and retry after ordinary admission.**
+At the next short write with the original inventory width, all 28 Pool-owned
+and 10 file retirement candidates passed exact verification. Even with those
+records omitted from the proposed layout, the bounded search found no fit for
+36,866 append bytes and a 131,340-byte body. This was not a receipt refusal.
+
+The compact inventory handoff and mounted retirement together passed that
+point on fresh 256 MiB Linux loop members. Pass 2 still left 43 files short
+in Strict and 46 in Writeback. At one new failure, the ordinary append claim
+could not grow although a detached body still fit. The outstanding ordinary
+buffer made the detached retry ineligible. A private variant settles only
+the already-accepted prefix after a clean raw-claim refusal, then prices the
+incoming write again. It does not roll back the old group or treat the force
+as credit for new bytes. The Rocq prefix model checks refusal after verified
+settlement; it does not prove that the mounted code meets that model.
+
+With the wider diagnostic searches disabled, the unchanged test reached
+253,624,320 bytes and 43 full files in Strict, and 253,755,392 bytes and
+44 full files in Writeback on pass 2. That still left 18 and 17 files short,
+respectively. The first remaining Strict failure had already reached the
+funded detached selector and needed 50,701 append bytes, 72 added rows and a
+131,340-byte body. Session five will check the remaining complete publication
+charge; session three retains raw placement. No runtime variant landed.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
