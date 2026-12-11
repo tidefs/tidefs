@@ -20451,15 +20451,29 @@ The raw QA log SHA-256 is
 `0f10b349c11ffe4b782cce778b879b893775e07e92b6ecfb7f7f1146a3363b41`.
 The code is not on `master` and does not qualify near-full reuse.
 
-**Taken — session three, compact the current raw checkpoint inventory.**
-Bring the verified member-sized offset and length fields to the active
-`master` inventory codec and checkpoint quote, including the current
-mirror omission records. On a near-full Linux member demonstrate a
-checkpoint whose smaller inventory fits where the previous format does
-not, and reopen through both selector outcomes. Preserve births,
-checksums, omission authority and the control reserve. This does not
-select the private rebank planner or claim mounted retry or pinned-copy
-acceptance; session five retains those mounted changes.
+**Shipped — compact inventory on the current raw checkpoint path.**
+`75c291cfa` prices and writes offsets and lengths using the same fixed
+member-sized width. Births, checksums and the full mirror omission entries
+are unchanged, as are the reserve and selector barriers. Recreate development
+members; the old inventory encoding has no runtime reader.
+
+On an actual 32 MiB Linux loop member, 69 retained records produced a
+3,950-byte inventory versus 4,501 bytes in the former encoding. Including
+the descriptor and alignment, only the new inventory fit the last 8,192
+staging bytes. After writing just the inventory and descriptor, read-only
+reopen selected the predecessor. After the first selector sector, read-only
+reopen selected the successor without repairing the other copy. In both
+cases the retained locations, births and payloads matched exactly. A new
+writable owner repaired the second selector, appended into retired space,
+and reopened the exact new bytes.
+
+The delivery build passed the loop regression, 38 raw-checkpoint checks,
+six raw-mirror checks, and release all-targets checking. Rocq checked the
+bounded address round trip, relocation-invariant charge and unchanged
+omission cost, not the Rust or device I/O. This is a raw-member cut test,
+not the mounted refill gate or physical power loss. Session five retains
+the sustained and pinned-copy trials. Delivery log SHA-256:
+`4f113838815f4fc41efb66fc74026a5af428453f9184cb8ede2be4548b179596`.
 
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
