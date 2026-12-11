@@ -15660,26 +15660,34 @@ impl Pool {
         })
     }
 
+    fn raw_replacement_pair(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
+        let mut pair = None;
+        self.visit_raw_replacement_records(std::iter::once(key), |_, birth| {
+            pair = Some(birth);
+            birth.payload.payload_len <= Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
+                && birth.receipt.payload_len <= 4096
+        }).then_some(pair).flatten()
+    }
+
+    fn raw_replacement_pair_bound(&self, birth: RawReceiptIdentity) -> ReplacementReadCredit {
+        let member = self.raw_primary_store();
+        let (body_reads, body_bytes) = member.raw_frame_read_bound(birth.payload);
+        let (receipt_reads, receipt_bytes) = member.raw_frame_read_bound(birth.receipt);
+        ReplacementReadCredit {
+            reads: body_reads + 2 * receipt_reads,
+            bytes: body_bytes + 2 * receipt_bytes,
+        }
+    }
+
     /// Quote the current exact pair without issuing member I/O.
     pub fn raw_replacement_read_bound(
         &self,
         expected: &PlacementReceipt,
         birth: RawReceiptIdentity,
     ) -> Option<ReplacementReadCredit> {
-        if !self.visit_raw_replacement_records(std::iter::once(expected.object_key), |_, current| current == birth)
-            || birth.payload.payload_len != expected.payload_len
-            || birth.payload.payload_len > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES as u64
-            || birth.receipt.payload_len > 4096
-        {
-            return None;
-        }
-        let member = self.raw_primary_store();
-        let (body_reads, body_bytes) = member.raw_frame_read_bound(birth.payload);
-        let (receipt_reads, receipt_bytes) = member.raw_frame_read_bound(birth.receipt);
-        Some(ReplacementReadCredit {
-            reads: body_reads + 2 * receipt_reads,
-            bytes: body_bytes + 2 * receipt_bytes,
-        })
+        (self.raw_replacement_pair(expected.object_key) == Some(birth)
+            && birth.payload.payload_len == expected.payload_len)
+            .then(|| self.raw_replacement_pair_bound(birth))
     }
 
     /// Reread the exact indexed receipt on both sides of the staged payload.
@@ -15692,17 +15700,54 @@ impl Pool {
         credit: &mut ReplacementReadCredit,
     ) -> Result<Option<Vec<u8>>> {
         let Some(bound) = self.raw_replacement_read_bound(expected, birth) else { return Ok(None); };
-        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
         if !credit.charge(bound) {
             return Ok(None);
         }
+        Ok(self.read_raw_replacement_pair(expected.object_key, birth, Some(expected))?.map(|(bytes, _)| bytes))
+    }
+
+    /// Check one plain singleton dependency with no history fallback. Body
+    /// credit covers one payload and its bytes. Control credit covers the
+    /// other positioned requests and all framing. Admit them together before
+    /// the first read; a failed check does not refund the charge.
+    pub fn read_raw_replacement_dependency(
+        &self,
+        key: ObjectKey,
+        body: &mut ReplacementReadCredit,
+        control: &mut ReplacementReadCredit,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>> {
+        let Some(birth) = self.raw_replacement_pair(key) else { return Ok(None); };
+        let total = self.raw_replacement_pair_bound(birth);
+        let payload = ReplacementReadCredit { reads: 1, bytes: birth.payload.payload_len };
+        let mut body_after = *body;
+        let mut control_after = *control;
+        if !body_after.charge(payload) || !control_after.charge(ReplacementReadCredit {
+            reads: total.reads - payload.reads,
+            bytes: total.bytes - payload.bytes,
+        }) {
+            return Ok(None);
+        }
+        *body = body_after;
+        *control = control_after;
+        Ok(self.read_raw_replacement_pair(key, birth, None)?.map(|(bytes, receipt)| (bytes, receipt, birth)))
+    }
+
+    fn read_raw_replacement_pair(
+        &self,
+        key: ObjectKey,
+        birth: RawReceiptIdentity,
+        expected: Option<&PlacementReceipt>,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
         let accounting = device.read_accounting();
         let read = |location| {
             accounting.observe(self.raw_primary_store().read_raw_plain_frame_once(location))
         };
         let Some(first) = read(birth.receipt)? else { return Ok(None); };
-        let receipt = decode_strict_receipt(&first, expected.object_key)?;
-        if &receipt != expected {
+        let receipt = decode_strict_receipt(&first, key)?;
+        if expected.is_some_and(|expected| expected != &receipt)
+            || birth.payload.payload_len != receipt.payload_len
+        {
             return Ok(None);
         }
         let [target] = receipt.targets.as_slice() else { return Ok(None); };
@@ -15720,7 +15765,7 @@ impl Pool {
                 reason: "staged placement receipt changed during final read",
             });
         }
-        Ok(Some(payload))
+        Ok(Some((payload, receipt)))
     }
 
     /// Visit each indexed pair in a bounded serial replacement batch under

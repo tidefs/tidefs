@@ -1834,7 +1834,7 @@ fn try_validate_chunk_bytes_from_write_store<S: ContentWriteStore + ?Sized>(
     })
 }
 
-fn try_validate_chunk_bytes_with_get(
+pub(crate) fn try_validate_chunk_bytes_with_get(
     inode_id: InodeId,
     chunk_ref: &ContentChunkRef,
     raw_bytes: &[u8],
