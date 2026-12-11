@@ -1331,7 +1331,7 @@ power loss during rollback or OpenZFS-class performance.
 | Installed `tidefsctl` | `3ed44665fdd566ce10b144c5d697ef1113bd83613f33424eaa866081a977f895` |
 | Landed gate log, including all six console hashes | `1768b16fa265178a12b765d73664e11dcdfdc58cc3adfa88c63950412d8ff3d1` |
 
-**Open — the standalone resize fence fixture misses its fault.** The
+**Taken — session six, restore the local resize fence gate.** The
 unqualified `--ordinary-ublk-fence` first arm, separate from the export
 checks, reported a successful sibling resize and never reached
 `ublk-final-pool-sync-injected` on either installed `0342ddb3b` or
