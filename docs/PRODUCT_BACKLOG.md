@@ -13145,10 +13145,14 @@ p95, with deviations of 9.8% and 8.2%. Guest CPU steal was 5.9–10.1%.
 The reference did not meet the 5% allowance, so no paired TideFS timings
 were taken. This does not qualify new cache policy or change the runtime.
 
-**Taken — Pool cache delivery:** remove the duplicate receipt read on an
-eligible clean 4 KiB standalone named ublk read. Pin the published raw
-positions under the owner, check the exact receipt and payload off-owner,
-and preserve strict fallback and the existing mounted and clustered paths.
+An eligible clean 4 KiB standalone named ublk read pins the published raw
+positions under the Pool owner and checks the receipt and allocation after
+releasing it. The [Linux ublk trace](../validation/standalone-zvol-read/#count-allocation-receipt-reads)
+showed one allocation receipt read instead of two: seven member reads
+and 68,415 bytes instead of eight reads and 68,908 bytes. Both builds
+refused a damaged receipt or damaged allocation. Hole reads and the
+mounted and clustered paths are unchanged. This is an I/O count, not a
+latency result or a cache-policy qualification.
 
 An eligible 4 KiB standalone named ublk read now releases the shared Pool
 owner after selecting and pinning the authenticated allocation. On Linux

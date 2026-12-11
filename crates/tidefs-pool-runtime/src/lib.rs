@@ -4033,6 +4033,27 @@ impl PoolVolume {
         runtime: &PoolRuntime,
         block: u64,
     ) -> Result<LocalExportBlockRead<'_>> {
+        self.select_local_export_block_read(runtime, block, true)
+    }
+
+    /// Retry after a deferred check refused. The original owner-side receipt
+    /// observation must still report corruption before ordinary fallback.
+    pub fn retry_local_export_block_read(&self, runtime: &PoolRuntime, block: u64) -> Result<Vec<u8>> {
+        match self.select_local_export_block_read(runtime, block, false)? {
+            LocalExportBlockRead::Complete(bytes) => Ok(bytes),
+            LocalExportBlockRead::Detached(plan) => match plan.read() {
+                Ok(Some(bytes)) => Ok(bytes),
+                _ => self.read_blocks(runtime, block, 1),
+            },
+        }
+    }
+
+    fn select_local_export_block_read(
+        &self,
+        runtime: &PoolRuntime,
+        block: u64,
+        defer_receipt: bool,
+    ) -> Result<LocalExportBlockRead<'_>> {
         use volume_ranges::BLOCK;
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(block, 1)?;
@@ -4054,7 +4075,16 @@ impl PoolVolume {
             return Ok(LocalExportBlockRead::Complete(vec![0; BLOCK]));
         };
         let spans = volume_leaf_spans(pool, leaf)?;
-        if let Some(read) = Self::prepare_read_spans(pool, &spans, within, BLOCK, false)? {
+        if let Some(read) = Self::prepare_read_spans(&spans, within, BLOCK, false, |keys| {
+            if defer_receipt {
+                if let &[(key, digest, len)] = keys {
+                    if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                        return Ok(Some(plan));
+                    }
+                }
+            }
+            pool.prepare_member_reads_by_digest(keys)
+        })? {
             return Ok(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
                 _volume: self,
                 edit: None,
@@ -4150,7 +4180,7 @@ impl PoolVolume {
                         }, within, len)
                     };
                     let read = Self::prepare_read_spans(
-                        runtime.pool(), &dirty.base, start, read_len, false,
+                        &dirty.base, start, read_len, false, |keys| runtime.pool().prepare_member_reads_by_digest(keys),
                     )?;
                     return Ok(read.map(|read| PreparedLocalVolumeRead {
                         _volume: self, edit: Some(edit), read,
@@ -4186,7 +4216,7 @@ impl PoolVolume {
             (within / volume_ranges::BLOCK) as u16,
         )?;
         let spans = selected.as_slice();
-        if let Some(read) = Self::prepare_read_spans(pool, spans, within, len, false)? {
+        if let Some(read) = Self::prepare_read_spans(spans, within, len, false, |keys| pool.prepare_member_reads_by_digest(keys))? {
             return Ok(CommittedVolumeBlockRead::Detached(PreparedCommittedVolumeRead {
                 _volume: self,
                 read,
@@ -4221,7 +4251,7 @@ impl PoolVolume {
         }
         let Some(spans) = self.export_read_spans(pool, chunk)? else { return Ok(None); };
         if first_len == len {
-            return Ok(Self::prepare_read_spans(pool, &spans, within, len, true)?
+            return Ok(Self::prepare_read_spans(&spans, within, len, true, |keys| pool.prepare_member_reads_by_digest(keys))?
                 .map(|read| PreparedLocalVolumeRead { _volume: self, edit: None, read }));
         }
 
@@ -4308,11 +4338,11 @@ impl PoolVolume {
     }
 
     fn prepare_read_spans(
-        pool: &Pool,
         spans: &[volume_ranges::Span],
         within: usize,
         len: usize,
         allow_pair: bool,
+        prepare: impl FnOnce(&[(ObjectKey, [u8; 32], u64)]) -> tidefs_local_object_store::Result<Option<PreparedMemberReads>>,
     ) -> Result<Option<VolumeReadPlan>> {
         use volume_ranges::BLOCK;
         let end = within + len;
@@ -4358,7 +4388,7 @@ impl PoolVolume {
             None
         };
         let count = 1 + usize::from(second.is_some());
-        let Some(plan) = pool.prepare_member_reads_by_digest(&keys[..count])? else {
+        let Some(plan) = prepare(&keys[..count])? else {
             return Ok(None);
         };
         Ok(Some(VolumeReadPlan { plan, first, second }))

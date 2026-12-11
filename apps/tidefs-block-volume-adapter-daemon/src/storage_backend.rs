@@ -844,7 +844,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         } else {
                             let guard = lock_pool_runtime(runtime)?;
                             self.volume
-                                .read_blocks(&guard, start_block, 1)
+                                .retry_local_export_block_read(&guard, start_block)
                                 .map_err(map_pool_runtime_error)?
                         }
                     }

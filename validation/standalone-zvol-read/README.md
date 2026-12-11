@@ -73,6 +73,31 @@ Three alternating warm pairs on the same member gave median IOPS of
 slower in the last pair, and control p95 ranged from 0.618 to 2.285 ms.
 The trace demonstrates less copying, not a qualified performance gain.
 
+## Count allocation receipt reads
+
+Run the trace with `--allocation-receipt-reads 1`. For the earlier build,
+pass `--allocation-receipt-reads 2`. The trace uses the allocation key to
+identify its receipt, rather than counting every record of the same size.
+The runner damages the selected receipt while the device is live, checks
+that the read fails without returning a block, then restores the receipt
+and checks the exact reply on the same device. It also checks damage in the
+allocation outside the requested block and reopens after restoration.
+
+On Linux `7.0.0-44-generic`, the candidate issued seven member reads and
+requested 68,415 bytes on each of five exact 4 KiB reads. The control
+issued eight reads and requested 68,908 bytes. Both builds refused damaged
+receipts and allocations. The candidate still reads the whole allocation.
+With `--sparse-control --trace-named`, the candidate still needed four
+member reads for a hole in a mapped leaf and two for an absent leaf. All
+three regions refused a damaged map and read exactly after restoration.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `0e11d4bc34b835a42c17f7559df979f19826346af7a308431c11e2dd2d479a25` |
+| Control CLI | `54e035a3e4dbc7f1eff0f0b2b946a36df83e51d5b1b131a7494155ebcee9f5cc` |
+| Candidate trace summary | `5dda6e3bc1bba2716feddf4d19bc1e2677328cd88aedbedccf99441729b7f4d9` |
+| Sparse trace summary | `88fbffdff6466c5419b84a86b983893061f876767b2c5d1a8bd915745ed0b63a` |
+
 ## Attribute warm read work
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `nm`, and an

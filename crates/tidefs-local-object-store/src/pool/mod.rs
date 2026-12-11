@@ -2056,6 +2056,7 @@ struct PreparedMemberRead {
 enum PreparedReadReceipt {
     Observed(PlacementReceipt),
     Expected(PlacementReceipt),
+    PublishedDigest { key: ObjectKey, digest: [u8; 32], epoch: u64, member: [u8; 16] },
     FromManifest { key: ObjectKey, generation: u64, epoch: u64, member: [u8; 16] },
 }
 
@@ -2352,6 +2353,18 @@ impl PreparedMemberReads {
                             || current.payload_len != plan.payload.stored_len()
                             || target.device_guid != *member
                             || target.stored_digest != current.payload_digest
+                        {
+                            return Ok(None);
+                        }
+                        current
+                    }
+                    PreparedReadReceipt::PublishedDigest { key, digest, epoch, member } => {
+                        let current = decode_strict_receipt(&copy, *key)?;
+                        let [target] = current.targets.as_slice() else { return Ok(None); };
+                        if current.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                            || current.epoch != *epoch || current.payload_digest != *digest
+                            || current.payload_len != plan.payload.stored_len()
+                            || target.device_guid != *member
                         {
                             return Ok(None);
                         }
@@ -11326,6 +11339,41 @@ impl Pool {
             MemberReadPin::Shared,
             None,
         )
+    }
+
+    /// Select a single published raw allocation whose immutable parent
+    /// authenticates its digest and full length. No record bytes are read
+    /// during selection. The caller must use the strict owner path if this
+    /// plan refuses or its positioned reads cannot establish authority.
+    pub fn prepare_published_member_read_by_digest(
+        &self,
+        key: ObjectKey,
+        digest: [u8; 32],
+        len: u64,
+    ) -> Result<Option<PreparedMemberReads>> {
+        let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        let [device @ Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
+        let member = device.store();
+        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+        if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt)
+            || payload.stored_len() != len || copy.stored_len() > 4096
+            || len.saturating_add(copy.stored_len()) > 2 * 1024 * 1024
+        {
+            return Ok(None);
+        }
+        // raw_receipt_identity rejects unpublished positions, pending deletion,
+        // and a receipt older than the payload. Pin before releasing the owner.
+        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        Ok(Some(PreparedMemberReads {
+            lease,
+            accounting: single.read_accounting(),
+            plans: vec![PreparedMemberRead {
+                payload, copy, receipt: PreparedReadReceipt::PublishedDigest {
+                    key, digest, member: birth.member, epoch: birth.topology,
+                },
+            }],
+        }))
     }
 
     /// Pin the current payload and receipt positions without reading them.
@@ -33433,6 +33481,11 @@ mod tests {
         assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_none());
         drop(exclusive);
         assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_some());
+
+        let published = |digest, len| pool.prepare_published_member_read_by_digest(key, digest, len).unwrap();
+        assert!(published(digest, 4095).is_none());
+        assert!(published([0; 32], 4096).unwrap().read(None).is_none());
+        assert_eq!(published(digest, 4096).unwrap().read(None).unwrap().remove(0).unwrap(), bytes);
     }
 
     #[test]

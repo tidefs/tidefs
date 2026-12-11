@@ -919,6 +919,10 @@ pub(crate) struct LeasedRawRecord {
 }
 
 impl LeasedRawRecord {
+    pub(crate) fn is_at(&self, location: ObjectLocation) -> bool {
+        self.location == location
+    }
+
     pub(crate) fn stored_len(&self) -> u64 {
         self.location.payload_len
     }

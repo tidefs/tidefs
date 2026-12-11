@@ -103,7 +103,7 @@ def member_reads(trace, device, intervals):
                 yield at, int(received), int(offset)
 
 
-def trace_reads(attach, device, work, data, probe):
+def trace_reads(attach, device, work, data, probe, receipt_reads):
     trace = work / 'named.trace'
     alloc_log = work / 'named.allocs'
     inject = ('-E', f'LD_PRELOAD={probe}', '-E', f'TIDEFS_FRAME_ALLOC_LOG={alloc_log}') if probe else None
@@ -116,15 +116,23 @@ def trace_reads(attach, device, work, data, probe):
             end = time.time_ns()
             assert got == REQUEST and page[:] == data[at:at + REQUEST], (at, got)
             intervals.append((at, start, end))
+        if receipt_reads is not None:
+            observations = list(member_reads(trace, device, intervals[:1]))
+            receipt_at = allocation_receipt(device, observations)
+            observed = sum(off == receipt_at for _, _, off in observations)
+            assert observed == receipt_reads, (observed, receipt_reads, receipt_at, observations)
+            print(json.dumps(dict(allocation_receipt_reads=observed, allocation_receipt_at=receipt_at)), flush=True)
+            check_receipt_damage(device, fd, page, data, receipt_at + 96)
 
     counts = {at: Counter() for at, _, _ in intervals}
     first_tail = []
-    for at, size, offset in member_reads(trace, device, intervals):
+    observations = list(member_reads(trace, device, intervals))
+    for at, size, offset in observations:
         counts[at][size] += 1
         if at == 0 and size == (64 << 10) + 128:
             first_tail.append(offset)
     stamps = [stamp for (stamp,) in struct.iter_unpack('=Q', alloc_log.read_bytes())] if probe else []
-    if probe:
+    if probe or receipt_reads is not None:
         assert len(first_tail) == 1, first_tail
         check_damage(attach, device, work, data, first_tail[0])
     for at, counter in counts.items():
@@ -136,6 +144,47 @@ def trace_reads(attach, device, work, data, probe):
         print(json.dumps(dict(offset=at, member_calls=sum(counter.values()),
                               member_bytes=sum(n * count for n, count in counter.items()),
                               read_sizes=counter, **allocation)), flush=True)
+
+
+def allocation_receipt(device, observations):
+    tails = [off for _, size, off in observations if size == (64 << 10) + 128]
+    first_tail, = tails
+    # The receipt matches the allocation's exact key, not its size or order.
+    with Path(device).open('rb', buffering=0) as backing:
+        header = os.pread(backing.fileno(), 96, first_tail - 96)
+        assert header.startswith(b'VLOSREC1'), header[:8]
+        key = header[56:88]
+        offsets = {off for _, size, off in observations if 160 <= size <= 1024}
+        receipts = []
+        for off in offsets:
+            wire = os.pread(backing.fileno(), 68, off + 96)
+            if wire[:40] == b'TFSPRC3\0' + key:
+                assert int.from_bytes(wire[60:68], 'little') == 64 << 10, wire
+                receipts.append(off)
+    receipt_at, = receipts
+    return receipt_at
+
+
+def check_receipt_damage(device, fd, page, data, at):
+    with Path(device).open('r+b', buffering=0) as backing:
+        before = os.pread(backing.fileno(), 8, at)
+        assert before == b'TFSPRC3\0', before
+        try:
+            assert os.pwrite(backing.fileno(), b'!', at) == 1
+            os.fsync(backing.fileno())
+            page[:] = bytes([0xA7]) * REQUEST
+            try:
+                os.preadv(fd, [page], 0)
+            except OSError as error:
+                assert error.errno in (errno.EIO, errno.EINVAL), error
+            else:
+                raise AssertionError('damaged allocation receipt returned a block')
+            assert page[:] == bytes([0xA7]) * REQUEST
+        finally:
+            assert os.pwrite(backing.fileno(), before, at) == len(before)
+            os.fsync(backing.fileno())
+        assert os.preadv(fd, [page], 0) == REQUEST and page[:] == data[:REQUEST]
+    print('PASS: damaged allocation receipt was refused; restored bytes read on the same device', flush=True)
 
 
 def check_damage(attach, device, work, data, payload_at):
@@ -169,7 +218,7 @@ def check_damage(attach, device, work, data, payload_at):
     print('PASS: damage outside the reply refused; restored allocation and fresh reopen exact', flush=True)
 
 
-def sparse_trace(attach, device, work, data):
+def sparse_trace(attach, device, work, data, receipt_reads):
     trace = work / 'sparse.trace'
     intervals, bad = [], []
     with block.attach(attach, work / 'sparse-trace.log', trace=trace) as disk, \
@@ -193,7 +242,7 @@ def sparse_trace(attach, device, work, data):
     expected = {
         'absent-leaf': Counter({493: 1, 334: 1}),
         'mapped-hole': Counter({493: 2, 334: 1, 842: 1}),
-        'populated': Counter({493: 4, 334: 1, 842: 1, 96: 1, 65664: 1}),
+        'populated': Counter({493: 2 + receipt_reads, 334: 1, 842: 1, 96: 1, 65664: 1}),
     }
     for arm, base in SPARSE_START.items():
         observed = [count for at, count in counts.items() if base <= at < base + PAYLOAD]
@@ -239,7 +288,7 @@ def check_map_damage(attach, device, work, data, payload_at):
     print('PASS: all three regions refused the damaged map and read exactly after restoration', flush=True)
 
 
-def sparse_control(cli, work, samples, only_trace):
+def sparse_control(cli, work, samples, only_trace, receipt_reads):
     pool = 'tfssparse' + hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
     target = f'{pool}/read'
     seed = random.Random(20261210).randbytes(PAYLOAD)
@@ -253,7 +302,7 @@ def sparse_control(cli, work, samples, only_trace):
         with block.attach(attach, work / 'seed.log') as disk:
             block.seed(disk, seed)
         if only_trace:
-            sparse_trace(attach, device, work, data)
+            sparse_trace(attach, device, work, data, receipt_reads)
             return True
         rows = {arm: [] for arm in SPARSE_START}
         for trial, order in enumerate(SPARSE_ORDERS, 1):
@@ -273,7 +322,7 @@ def sparse_control(cli, work, samples, only_trace):
         return stable
 
 
-def run(cli, work, trace, probe):
+def run(cli, work, trace, probe, receipt_reads):
     name = hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
     pool = f'tfsnamed{name}'
     zpool = f'tfsref{name}'
@@ -292,7 +341,7 @@ def run(cli, work, trace, probe):
             block.seed(disk, data)
 
         if trace:
-            trace_reads(attach, named, work, data, probe)
+            trace_reads(attach, named, work, data, probe, receipt_reads)
             return True
 
         scan = work / 'zvol-import'
@@ -347,6 +396,8 @@ def main():
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--trace-named', action='store_true',
                         help='count exact member preads in a separate run, without timing')
+    parser.add_argument('--allocation-receipt-reads', type=int, choices=(1, 2),
+                        help='check the number of allocation receipt reads and test corruption refusal')
     parser.add_argument('--allocation-probe', type=Path,
                         help='count 65536-byte allocations and check corrupt allocation refusal')
     parser.add_argument('--sparse-control', action='store_true',
@@ -354,6 +405,8 @@ def main():
     parser.add_argument('--sparse-samples', type=int, default=8192,
                         help='number of timed reads per sparse-control arm')
     opts = parser.parse_args()
+    if opts.allocation_receipt_reads and not opts.trace_named:
+        parser.error('--allocation-receipt-reads requires --trace-named')
     if opts.allocation_probe and not opts.trace_named:
         parser.error('--allocation-probe requires --trace-named')
     if opts.sparse_control and opts.allocation_probe:
@@ -377,9 +430,10 @@ def main():
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
     probe = opts.allocation_probe.resolve(strict=True) if opts.allocation_probe else None
     if opts.sparse_control:
-        qualified = sparse_control(cli, work, opts.sparse_samples, opts.trace_named)
+        qualified = sparse_control(cli, work, opts.sparse_samples, opts.trace_named,
+                                   opts.allocation_receipt_reads or 1)
     else:
-        qualified = run(cli, work, opts.trace_named, probe)
+        qualified = run(cli, work, opts.trace_named, probe, opts.allocation_receipt_reads)
     assert not block.ublk_present()
     for image in work.glob('*.img'):
         assert not command('losetup', '-j', image)

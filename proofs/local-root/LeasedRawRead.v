@@ -192,6 +192,18 @@ Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
 
+(* The owner selects published locations. The pinned positions supply a
+   strict receipt and the whole allocation before any block is returned. *)
+Definition deferred_receipt_read published pinned receipt_ok digest_ok payload_ok :=
+  published && pinned && receipt_ok && digest_ok && payload_ok.
+
+Theorem deferred_read_requires_exact_receipt_and_payload published pinned receipt digest payload :
+  deferred_receipt_read published pinned receipt digest payload = true ->
+  published = true /\ pinned = true /\ receipt = true /\ digest = true /\ payload = true.
+Proof. unfold deferred_receipt_read. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions deferred_read_requires_exact_receipt_and_payload.
+
 (* Dropping the payload read lease does not grant authority to seal the
    append. Its prepared bytes can be used only with the same live image
    and the same birth, including after an intervening reuse. *)
