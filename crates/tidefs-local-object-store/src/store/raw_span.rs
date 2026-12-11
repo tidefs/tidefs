@@ -489,9 +489,27 @@ fn relocation_window(
     best
 }
 
+pub(super) enum CopyPlacement {
+    Packed { cursor: u64 },
+    Scattered(std::collections::BTreeMap<u64, u64>),
+}
+
+impl CopyPlacement {
+    pub(super) fn take(&mut self, source: u64, length: u64, descriptor: u64) -> Option<u64> {
+        match self {
+            Self::Packed { cursor } => {
+                let start = *cursor;
+                *cursor = start.checked_add(length).filter(|end| *end <= descriptor)?;
+                Some(start)
+            }
+            Self::Scattered(placed) => placed.remove(&source),
+        }
+    }
+}
+
 pub(super) struct RelocationPlan {
     pub window: Range<u64>,
-    pub copies_start: u64,
+    pub copies: CopyPlacement,
     pub descriptor: u64,
 }
 
@@ -567,7 +585,7 @@ pub(super) fn plan_relocation(
                 };
                 let plan = || RelocationPlan {
                     window: target.clone(),
-                    copies_start: start,
+                    copies: CopyPlacement::Packed { cursor: start },
                     descriptor: start + budget,
                 };
                 if net > score {
@@ -599,6 +617,83 @@ pub(super) fn plan_relocation(
         }) {
             return Some(plan);
         }
+    }
+    if let Some(floor) = pressure_floor.filter(|_| for_grant) {
+        // A grant needs real progress, even if a same-size checkpoint fits.
+        return scattered_grant_window(&staging, &retained, metadata, limit, floor.max(previous.checked_add(1)?)).or(best);
+    }
+    best
+}
+
+/// The descriptor needs a contiguous interval; each copied record needs only
+/// its own predecessor-free interval outside the proposed successor window.
+fn scattered_grant_window(
+    staging: &[Range<u64>], rows: &[(Range<u64>, bool)], metadata: u64, limit: u64, width: u64,
+) -> Option<RelocationPlan> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let try_window = |window: Range<u64>| {
+        let first = rows.partition_point(|(range, _)| range.end <= window.start);
+        let mut sources = Vec::new();
+        let mut bytes = 0u64;
+        for (range, movable) in rows[first..].iter().take_while(|(range, _)| range.start < window.end) {
+            let length = range.end - range.start;
+            bytes = bytes.checked_add(length)?;
+            if !movable || bytes > TARGET { return None; }
+            sources.push((length, range.start));
+        }
+        let mut lanes = Vec::new();
+        for gap in staging {
+            for (start, end) in [(gap.start, gap.end.min(window.start)), (gap.start.max(window.end), gap.end)] {
+                if start < end { lanes.push((end - start, start)); }
+            }
+        }
+        if lanes.iter().map(|(len, _)| len).sum::<u64>() < metadata.checked_add(bytes)? { return None; }
+        lanes.sort_unstable_by(|a, b| b.cmp(a));
+        sources.sort_unstable_by(|a, b| b.cmp(a));
+        for &(len, descriptor) in lanes.iter().take(4) {
+            if len < metadata { break; }
+            let mut free: BTreeSet<_> = lanes.iter().copied().collect();
+            free.remove(&(len, descriptor));
+            free.insert((len - metadata, descriptor + metadata));
+            // Largest records first; carve each whole record from the
+            // smallest remaining interval that fits it. Never touch a pin.
+            let mut placed = BTreeMap::new();
+            for &(size, source) in &sources {
+                let Some(slot) = free.range((size, 0)..).next().copied() else { break; };
+                free.remove(&slot);
+                free.insert((slot.0 - size, slot.1 + size));
+                placed.insert(source, slot.1);
+            }
+            if placed.len() == sources.len() {
+                return Some((sources.len(), RelocationPlan { window, descriptor, copies: CopyPlacement::Scattered(placed) }));
+            }
+        }
+        None
+    };
+    let width = width.checked_next_multiple_of(ALIGN)?;
+    let mut best = None;
+    let mut rank = (0, std::cmp::Reverse(usize::MAX));
+    // A descriptor may occupy a staging edge while the target crosses the
+    // rest of that same gap. Leave its exact width at either end as well.
+    let anchors = [(DATA_START, false), (limit, true)].into_iter().chain(staging.iter().take(4).flat_map(|r| {
+        let fits = r.end - r.start >= metadata;
+        [Some((r.start, false)), Some((r.end, true)), fits.then(|| (r.start + metadata, false)),
+         fits.then(|| (r.end - metadata, true))].into_iter().flatten()
+    }));
+    for (anchor, right) in anchors {
+        let cap = if right { anchor - DATA_START } else { limit - anchor };
+        if cap < width { continue; }
+        let at = |n| if right { anchor - n..anchor } else { anchor..anchor + n };
+        let Some(mut found) = try_window(at(width)) else { continue; };
+        // A feasible floor suffices. Probe larger windows for headroom;
+        // failure of this bounded packing heuristic is never capacity credit.
+        let (mut lo, mut hi) = (width / ALIGN, cap / ALIGN);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if let Some(plan) = try_window(at(mid * ALIGN)) { lo = mid; found = plan; } else { hi = mid - 1; }
+        }
+        let current = (lo, std::cmp::Reverse(found.0));
+        if current > rank { rank = current; best = Some(found.1); }
     }
     best
 }
@@ -853,8 +948,9 @@ mod checkpoint_activation_tests {
         assert!(choose(true, false).is_none());
         let selected = choose(true, true).unwrap();
         assert_eq!(selected.window, at(0)..at(9));
-        assert!(selected.copies_start >= stage.start);
-        assert!(selected.copies_start + 3 * mib <= selected.descriptor);
+        let CopyPlacement::Packed { cursor } = selected.copies else { panic!("fits one gap") };
+        assert!(cursor >= stage.start);
+        assert!(cursor + 3 * mib <= selected.descriptor);
         assert!(selected.descriptor + ALIGN <= stage.end);
         assert!(choose(false, true).is_none());
     }

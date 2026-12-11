@@ -27,3 +27,23 @@ Proof.
   { intros g n; induction n; simpl; lia. }
   rewrite !charge. apply Nat.mul_assoc.
 Qed.
+
+(* A sibling keeps its selected grant even if it has an unpublished release.
+   If it has grown, cover its live grant instead. The local writer can use
+   only its own converted bytes; moving records grants no additional credit. *)
+Theorem selected_peer_plus_growth selected live :
+  selected + (live - selected) = Nat.max selected live.
+Proof. lia. Qed.
+Theorem other_dataset_survives_conversion width writer local selected live :
+  writer + local + selected + (live - selected) <= width ->
+  Nat.max selected live <= width - writer - local.
+Proof. lia. Qed.
+
+(* Carving a whole record from the front of a predecessor-free interval
+   leaves its unused suffix disjoint. Both stay on the same side of the
+   selected window. This is placement safety, not a proof of finding a fit. *)
+Theorem carve_outside_window start stop width window_start window_end :
+  start + width <= stop -> (stop <= window_start \/ window_end <= start) ->
+  (start + width <= window_start \/ window_end <= start) /\
+  (stop <= window_start \/ window_end <= start + width).
+Proof. lia. Qed.

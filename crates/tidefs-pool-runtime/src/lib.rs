@@ -3238,8 +3238,7 @@ impl PoolRuntime {
     pub fn make_file_grant_room(&mut self, id: DatasetId, local_floor: u64,
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>, demand: u64) -> Result<bool> {
         if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
-            || self.pending_payload.total() != 0 || self.root.file_reservations.total == 0
-            || self.root.file_reservations.total != self.filesystem_reserved_bytes(id)
+            || self.pending_payload.total() != 0 || self.filesystem_reserved_bytes(id) == 0
         {
             return Ok(false);
         }

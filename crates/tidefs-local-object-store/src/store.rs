@@ -10428,7 +10428,7 @@ impl LocalObjectStore {
                 )
             });
             if let Some(pack) = pack {
-                let mut start = pack.copies_start;
+                let mut destinations = pack.copies;
                 let window = pack.window;
                 let descriptor = pack.descriptor;
                 for (key, records) in &mut projected {
@@ -10441,19 +10441,15 @@ impl LocalObjectStore {
                         if exact.contains(&original) || original.record_offset >= window.end || end <= window.start {
                             continue;
                         }
-                        record.record_offset = start;
-                        record.payload_offset = start + RECORD_HEADER_LEN_U64;
-                        start += Self::checked_record_total_len_u64(original.payload_len);
+                        let destination = destinations.take(original.record_offset, end - original.record_offset, descriptor)
+                            .ok_or(StoreError::InvalidOptions { reason: "raw staging plan does not cover this record" })?;
+                        record.record_offset = destination;
+                        record.payload_offset = destination + RECORD_HEADER_LEN_U64;
                         if projected_index.get(key) == Some(&original) {
                             projected_index.insert(*key, *record);
                         }
                         copies.push((original, *record));
                     }
-                }
-                if start > descriptor {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "relocated checkpoint records exceed their staging reservation",
-                    });
                 }
                 placement = raw_span::Active::checkpoint_window(
                     limit,
