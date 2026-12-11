@@ -172,19 +172,33 @@ Theorem member_only_when_busy_local_follow follow mirror result :
   follow = true /\ mirror = false /\ result = DirectoryBusy.
 Proof. destruct follow, mirror, result; simpl; intuition discriminate. Qed.
 
-(* Read-only media is a retryable optional-cache refusal only when no
-   anonymous inode has been created and no prefix is staged. It is not a retirement or a receipt. *)
+(* A refused anonymous create adds no row or pin. Follow preserves any
+   verified prefix of this cut; the usual full-view gate still applies. *)
 Inductive tier_failure := ReadOnlyCreate | LaterTierFailure.
-Definition retry_read_only follow prefix failure :=
+Definition retry_read_only follow failure :=
   match failure with
-  | ReadOnlyCreate => follow && negb prefix
+  | ReadOnlyCreate => follow
   | LaterTierFailure => false
   end.
 
-Theorem readonly_retry_requires_follow_before_creation follow prefix failure :
-  retry_read_only follow prefix failure = true <->
-  follow = true /\ prefix = false /\ failure = ReadOnlyCreate.
-Proof. destruct follow, prefix, failure; simpl; intuition discriminate. Qed.
+Theorem readonly_retry_requires_follow_before_creation follow failure :
+  retry_read_only follow failure = true <-> follow = true /\ failure = ReadOnlyCreate.
+Proof. destruct follow, failure; simpl; intuition discriminate. Qed.
+
+Inductive deferred_action := Abandon | Hold | Restage.
+Definition deferred_copy (same_cut due : bool) :=
+  if same_cut then if due then Restage else Hold else Abandon.
+
+Theorem deferred_copy_never_resumes_stale due :
+  deferred_copy false due = Abandon.
+Proof. reflexivity. Qed.
+
+Theorem deferred_restage_requires_exact_cut_and_deadline same_cut due :
+  deferred_copy same_cut due = Restage <-> same_cut = true /\ due = true.
+Proof. destruct same_cut, due; simpl; intuition discriminate. Qed.
+Print Assumptions readonly_retry_requires_follow_before_creation.
+Print Assumptions deferred_copy_never_resumes_stale.
+Print Assumptions deferred_restage_requires_exact_cut_and_deadline.
 
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
