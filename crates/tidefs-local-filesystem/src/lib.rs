@@ -11434,7 +11434,7 @@ impl PoolDatasetOwner {
             return Some((left, Some(right), charge(left) + charge(right)));
         }
         partial_existing_chunk(grain, eof, next, extents())
-            .map(|index| (index, None, charge(index)))
+            .map(|(index, bytes)| (index, None, bytes))
     }
 
     fn prepare_initial_detached_manifest(&self, inode: InodeId) -> Result<Option<InitialPatchManifestRead>> {

@@ -1005,3 +1005,20 @@ Proof.
   now rewrite (proj2 (Nat.ltb_ge _ _) Past), andb_false_r,
     (proj2 (Nat.ltb_lt _ _) BeforeEof), (Exact Read Birth).
 Qed.
+
+(* The two fully supplied chunks of a three-chunk overwrite are independent
+   of the predecessor. Only the partial end may use authenticated old bytes. *)
+Theorem contiguous_overwrite_two_full_chunks_need_no_seed
+    i begin boundary stop old seed patch start len :
+  start <= begin -> stop <= start + len ->
+  (begin <= i < boundary \/ boundary <= i < stop) ->
+  begin <= boundary <= stop ->
+  partial_chunk_byte seed patch start len i =
+  partial_chunk_byte old patch start len i.
+Proof.
+  intros Start End InChunk Order.
+  assert (Inside : begin <= i < stop) by (destruct InChunk; lia).
+  rewrite (fully_covered_side_uses_only_patch seed patch start len begin stop i Start End Inside).
+  symmetry.
+  now apply (fully_covered_side_uses_only_patch old patch start len begin stop i).
+Qed.

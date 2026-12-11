@@ -4005,10 +4005,11 @@ pub(crate) fn aligned_growth_with_old_patch(
     (previous_end == next).then_some((seed?, bytes))
 }
 
-// Match separated patches that leave part of one existing chunk unchanged.
+// Match separated patches in one chunk, or a contiguous overwrite of three
+// chunks with two full replacements. In either case only one chunk needs a seed.
 pub(crate) fn partial_existing_chunk(
     grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
-) -> Option<u64> {
+) -> Option<(u64, u64)> {
     if eof != next {
         return None;
     }
@@ -4016,11 +4017,25 @@ pub(crate) fn partial_existing_chunk(
     let (start, len) = extents.next()?;
     let mut end = start.checked_add(len as u64)?;
     let index = start / grain;
-    let chunk_end = (start - start % grain).saturating_add(grain).min(eof);
-    if len == 0 || end > chunk_end {
+    let chunk_start = index * grain;
+    let chunk_end = chunk_start.saturating_add(grain).min(eof);
+    if len == 0 || end > eof {
         return None;
     }
-    let partial = start % grain != 0 || end < chunk_end;
+    if end > chunk_end {
+        let last = (end - 1) / grain;
+        if last - index != 2 || extents.next().is_some() {
+            return None;
+        }
+        let last_end = (last * grain).saturating_add(grain).min(eof);
+        let seed = match (start > chunk_start, end < last_end) {
+            (true, false) => index,
+            (false, true) => last,
+            _ => return None,
+        };
+        return Some((seed, last_end - chunk_start));
+    }
+    let partial = start > chunk_start || end < chunk_end;
     for (offset, len) in extents {
         if offset <= end || len == 0 {
             return None;
@@ -4030,7 +4045,7 @@ pub(crate) fn partial_existing_chunk(
             return None;
         }
     }
-    partial.then_some(index)
+    partial.then_some((index, chunk_end - chunk_start))
 }
 
 // Two existing chunks with at least one partial side. A single extent can
@@ -4143,6 +4158,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                             .map(|(index, _)| index)
                     } else {
                         partial_existing_chunk(grain, predecessor.file_size, size, extents())
+                            .map(|(index, _)| index)
                     };
                     index == Some(first.index) && matches_live(first)
                 }
