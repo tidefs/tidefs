@@ -127,3 +127,51 @@ Proof. reflexivity. Qed.
 
 Print Assumptions unsupported_host_keeps_original_claim_and_defers_recovery.
 Print Assumptions host_preflight_preserves_admitted_target_decision.
+
+(* The claimed carrier's resolved access chooses its runtime mode before
+   Pool open. If the read-only projection is inadmissible, it does not
+   escalate to writable recovery. The carrier claim has the same lifetime
+   for either access and is not write permission. *)
+Inductive CarrierRuntime := ReopenReadOnly | ReopenWritable.
+
+Definition carrier_runtime access :=
+  match access with
+  | Refused => None
+  | ReadOnly => Some ReopenReadOnly
+  | Writable => Some ReopenWritable
+  end.
+
+Definition writable_effects runtime :=
+  match runtime with ReopenWritable => true | ReopenReadOnly => false end.
+
+Definition serve_carrier access exact_target runtime_admitted :=
+  if exact_target && runtime_admitted then carrier_runtime access else None.
+
+Theorem no_writable_effects_for_readonly_carrier exact admitted :
+  serve_carrier ReadOnly exact admitted <> Some ReopenWritable /\
+  writable_effects ReopenReadOnly = false /\
+  writes_on_export (after_probe Pending ReadOnly exact) = false.
+Proof. now destruct exact, admitted. Qed.
+
+Theorem failed_readonly_reopen_does_not_escalate exact :
+  serve_carrier ReadOnly exact false = None.
+Proof. now destruct exact. Qed.
+
+Theorem writable_carrier_needs_exact_authentication_and_admission access exact admitted :
+  serve_carrier access exact admitted = Some ReopenWritable ->
+  access = Writable /\ exact = true /\ admitted = true.
+Proof. now destruct access, exact, admitted. Qed.
+
+(* A secondary disk cannot override a read-only Pool runtime even when its
+   own volume property would permit writes under a writable owner. *)
+Definition effective_volume_readonly runtime volume_ro :=
+  negb (writable_effects runtime) || volume_ro.
+
+Theorem readonly_carrier_keeps_every_sibling_readonly volume_ro :
+  effective_volume_readonly ReopenReadOnly volume_ro = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_writable_effects_for_readonly_carrier.
+Print Assumptions failed_readonly_reopen_does_not_escalate.
+Print Assumptions writable_carrier_needs_exact_authentication_and_admission.
+Print Assumptions readonly_carrier_keeps_every_sibling_readonly.
