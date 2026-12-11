@@ -1149,6 +1149,33 @@ enumeration for one recovered image, not a general impossibility result.
 Test multiple staging ranges or successive safe relocations against this case;
 never count scattered gaps as spendable until the Pool can actually use them.
 
+#### Smaller file records do not make the grant spendable
+
+On `926b85415`, the [mounted reservation test](../../validation/fuse-reservation-spend/README.md)
+spent all 16 MiB with a sync after each 1 MiB write. With a sync after each
+4 KiB write, it returned `ENOSPC` with 4,710,400 bytes still reserved.
+
+To isolate record size from the sibling's layout, sync the 64 MiB sibling
+with 128 KiB records, export the 96 MiB member, and take three byte-identical
+copies. On each copy, set `TIDEFS_CONTENT_CHUNK_SIZE` before creating and
+reserving the target, then reopen and sync every 4 KiB write. Remove the
+override for cold readback. All three copies recovered the exact sibling,
+written prefix, zero tail and reservation after killing the mount owner.
+None finished the grant.
+
+| Target record | Bytes synced | Bytes still reserved | Largest observed target manifest (rows) | Manifest bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 128 KiB | 10,887,168 | 5,890,048 | 84 | 3,412 |
+| 32 KiB | 11,407,360 | 5,369,856 | 349 | 14,012 |
+| 4 KiB | 8,269,824 | 8,507,392 | 2,019 | 80,812 |
+
+The manifests are intact frames observed in each stopped member, not a count
+of selected or reclaimable bytes. Each row costs 40 bytes. A smaller record
+reduces the payload replaced by one write but can enlarge the manifest that
+must be published with it. These runs don't establish an optimal record size
+or isolate the cause of `ENOSPC`. Keep dense writes in large frames and test
+a mapping that can publish a changed range without re-encoding unrelated rows.
+
 ### Select a bounded mapping update, not a new member inventory
 
 The first [raw-member test](../PRODUCT_BACKLOG.md) holds A before its
