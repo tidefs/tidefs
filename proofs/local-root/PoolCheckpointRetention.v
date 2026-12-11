@@ -474,3 +474,14 @@ Proof. reflexivity. Qed.
 Print Assumptions mirror_file_ack_needs_selected_absence_on_both.
 Print Assumptions mirror_file_cut_after_first_keeps_queue.
 Print Assumptions mirror_file_uncertain_pair_is_not_absence.
+
+(* Switching raw windows changes usable append credit. Do not select a
+   mirror retirement window under an outstanding foreground reservation. *)
+Definition mirror_file_checkpoint_due due has_reservation :=
+  due && negb has_reservation.
+
+Theorem mirror_file_checkpoint_preserves_outstanding_credit due :
+  mirror_file_checkpoint_due due true = false.
+Proof. now destruct due. Qed.
+
+Print Assumptions mirror_file_checkpoint_preserves_outstanding_credit.
