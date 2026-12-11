@@ -140,3 +140,39 @@ Print Assumptions only_the_original_ticket_can_release_the_result.
 Print Assumptions draining_an_abandoned_write_fences_both_append_kinds.
 Print Assumptions stable_receipt_and_canonical_have_distinct_outcomes.
 Print Assumptions canonical_ack_requires_its_exact_selection_and_final_seal.
+
+(* The adapter holds at most one waiting request. It has no member ticket
+   until the running request has been collected and live identity rechecked. *)
+Definition enqueue_successor (queued : option nat) (candidate : nat) :=
+  match queued with None => Some candidate | Some _ => queued end.
+
+Inductive successor_action := KeepWaiting | Discard | RecheckAndReserve.
+
+Definition inspect_successor (f : frontier) (cancelled current : bool) :=
+  if cancelled then Discard else
+  match admission f with
+  | Park _ => KeepWaiting
+  | Reopen => Discard
+  | Admit => if current then RecheckAndReserve else Discard
+  end.
+
+Lemma full_successor_slot_preserves_waiter prior later :
+  enqueue_successor (Some prior) later = Some prior.
+Proof. reflexivity. Qed.
+
+Lemma successor_can_reserve_only_with_idle_frontier_and_live_request f c live :
+  inspect_successor f c live = RecheckAndReserve -> f = Idle /\ c = false /\ live = true.
+Proof. destruct c, f, live; simpl; intuition discriminate. Qed.
+
+Lemma cancelled_successor_never_reserves f live :
+  inspect_successor f true live = Discard.
+Proof. reflexivity. Qed.
+
+Lemma no_successor_after_failed_predecessor live :
+  inspect_successor Fenced false live = Discard.
+Proof. reflexivity. Qed.
+
+Print Assumptions full_successor_slot_preserves_waiter.
+Print Assumptions successor_can_reserve_only_with_idle_frontier_and_live_request.
+Print Assumptions cancelled_successor_never_reserves.
+Print Assumptions no_successor_after_failed_predecessor.
