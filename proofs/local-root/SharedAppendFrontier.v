@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool List.
 
 (* One raw member's append frontier. Tickets stand for exact identities;
    the runtime must bind the owner incarnation, member, range and births.
@@ -232,3 +232,23 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions writable_open_respects_permanent_fence.
 Print Assumptions ready_writable_open_does_not_authorize_truncation.
+
+(* Each waiting body owns exactly one bounded chunk. Its inode is distinct
+   from the active append and all other waiting bodies. *)
+Definition body_slot_available (limit active inode : nat) (queued : list nat) :=
+  (length queued <? limit) && negb ((active =? inode) || existsb (Nat.eqb inode) queued).
+
+Lemma admitted_body_queue_stays_bounded limit active inode queued :
+  body_slot_available limit active inode queued = true ->
+  length (cons inode queued) <= limit.
+Proof.
+  unfold body_slot_available. intros H. apply andb_true_iff in H as [H _].
+  apply Nat.ltb_lt in H. simpl. exact H.
+Qed.
+
+Lemma active_inode_cannot_wait_again limit inode queued :
+  body_slot_available limit inode inode queued = false.
+Proof. unfold body_slot_available. rewrite Nat.eqb_refl. apply andb_false_r. Qed.
+
+Print Assumptions admitted_body_queue_stays_bounded.
+Print Assumptions active_inode_cannot_wait_again.
