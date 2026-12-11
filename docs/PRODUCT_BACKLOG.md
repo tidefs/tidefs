@@ -12696,6 +12696,29 @@ on reopen. This is separate from unconditional fill, reclaim and statfs work. Th
 than rewriting a whole content chunk and serializing the inode allocator. See
 [the file-range design and comparison gates](design/foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator).
 
+**One file can now spend its grant in individually synced pages.** On
+`2668fc955`, a 96 MiB single-member Pool with a synced 64 MiB sibling
+accepted a 16 MiB reservation. `validation/fuse-reservation-spend` spent all
+16 MiB through FUSE both with 4 KiB writes and with 1 MiB writes. Each write
+was synced. After killing the owner, read-only import verified both files
+and zero outstanding reservation. The earlier 4 KiB run on `98aaa7cd7`
+stopped with 4,722,688 bytes still reserved.
+
+When a write converting the sole grant cannot fit, `cab20ce3c` lets the
+single-member allocator select a wider append window. It prefers a gap that
+needs no copies and never counts a planned move as free space: the ordinary
+write must pass admission again after the successor is selected. This covers
+mount-owner loss, not hardware power loss, mirror placement, or throughput.
+
+**Two reserved files still stop early.** On the same public revision, keep the
+64 MiB sibling, reserve 8 MiB each for two other files and alternate direct
+writes with a sync after each. At 1 MiB per write both files finished. At
+4 KiB per write each synced 212,992 bytes before the first file got `ENOSPC`.
+Read-only import after owner loss verified both prefixes, both zero tails, the
+sibling, and the 16,351,232 bytes still reserved. The next change must fund a
+conversion without borrowing the other file's grant. A clean reopen or an
+aggregate free-space count is not evidence that the next write is payable.
+
 **Full and incremental receive of a partially spent grant.** `7ac5122a4`
 keeps sparse records at the sender's offsets, retains the outstanding grant,
 and captures each snapshot's records before the next snapshot can reuse their

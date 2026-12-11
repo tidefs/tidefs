@@ -29,3 +29,8 @@ Python invocation. The first binary creates and exports the grant once.
 Each binary then imports a separate, SHA-256-checked copy of that member.
 Allow space for three 96 MiB members. The test reports both synced prefixes
 before failing if either writer hit `ENOSPC`; a longer prefix is not a pass.
+
+To check competing grants in one filesystem, pass `--split`. The same 16 MiB
+is now reserved by two files, 8 MiB each. Writes alternate between the two
+files, and read-only recovery checks each prefix and zero tail separately.
+The pass condition is unchanged: both grants must be spent in full.
