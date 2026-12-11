@@ -89,6 +89,10 @@ pub struct LiveOwnerHandle {
     #[cfg(feature = "block-volume")]
     block_export: SharedBlockExport,
     join: Option<JoinHandle<()>>,
+    endpoint: Option<LiveOwnerEndpoint>,
+}
+
+struct LiveOwnerEndpoint {
     socket_path: PathBuf,
     manifest_path: PathBuf,
 }
@@ -152,28 +156,23 @@ impl LiveOwnerHandle {
         wait_for_block_export_stop(&self.block_export)
     }
 
-    /// Publish the result of carrier teardown and Pool ownership release.
-    ///
-    /// A live `pool export` request does not receive its response until this
-    /// completion is published.  This keeps request acceptance distinct from
-    /// a completed export.
-    pub fn complete_export(&self, result: Result<(), String>) {
-        let endpoint_result = cleanup_endpoint_result(&self.socket_path, &self.manifest_path);
-        self.export_completion
-            .complete(combine_completion_results(result, endpoint_result));
+    /// Retire the shared names before releasing the Pool claim. Accepted
+    /// clients can still receive their reply on the connected socket.
+    pub fn retire_endpoint(&mut self) -> Result<(), String> {
+        self.endpoint.take().map_or(Ok(()), |endpoint| {
+            cleanup_endpoint_result(&endpoint.socket_path, &endpoint.manifest_path)
+        })
     }
 
-    pub fn stop(mut self) {
-        self.export_completion.complete(Err(
-            "live owner stopped before Pool export completion was published".to_string(),
-        ));
-        self.shutdown.store(true, Ordering::Release);
-        #[cfg(feature = "block-volume")]
-        stop_active_block_exports(&self.block_export);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-        cleanup_endpoint(&self.socket_path, &self.manifest_path);
+    /// Reply to already connected export clients after carrier teardown and
+    /// Pool ownership release, without touching the successor's paths.
+    pub fn complete_export(&self, result: Result<(), String>) {
+        debug_assert!(self.endpoint.is_none());
+        self.export_completion.complete(result);
+    }
+
+    pub fn stop(self) {
+        drop(self);
     }
 }
 
@@ -188,7 +187,7 @@ impl Drop for LiveOwnerHandle {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
-        cleanup_endpoint(&self.socket_path, &self.manifest_path);
+        let _ = self.retire_endpoint();
     }
 }
 
@@ -1007,8 +1006,7 @@ fn start_owner(
         #[cfg(feature = "block-volume")]
         block_export,
         join: Some(join),
-        socket_path,
-        manifest_path,
+        endpoint: Some(LiveOwnerEndpoint { socket_path, manifest_path }),
     })
 }
 

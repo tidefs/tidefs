@@ -878,7 +878,7 @@ fn handle_attach(
         rebuild_only: false,
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
-    let live_owner = match start_block_owner(
+    let mut live_owner = match start_block_owner(
         owner_config,
         Arc::clone(&runtime),
         target.dataset.clone(),
@@ -976,6 +976,7 @@ fn handle_attach(
     drop(backend);
     let siblings_result = live_owner.drain_standalone_siblings();
     drop(runtime);
+    let endpoint_result = live_owner.retire_endpoint();
     let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;
     let export_result = if carrier_released && siblings_result.is_ok() {
         import_owner
@@ -998,6 +999,9 @@ fn handle_attach(
     }
     if let Err(error) = &export_result {
         completion_errors.push(error.clone());
+    }
+    if let Err(error) = endpoint_result {
+        completion_errors.push(error);
     }
     let completion = if completion_errors.is_empty() {
         Ok(())
