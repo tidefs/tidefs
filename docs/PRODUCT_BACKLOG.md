@@ -9951,9 +9951,15 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
-**Taken — snajpagent, replay torn raw erasure refill prefixes.** Keep the
-same receipt and survivor births. Compare a short footer, a missing
-integrity trailer, and a complete frame on the same-member refill trial.
+**Raw erasure refill replay distinguishes an indexed shard from a verified shard.**
+On Linux, replay of a real `2+1` refill frame stopped at a short footer.
+An ordinary degraded read still returned the exact payload. With a complete
+footer but no integrity trailer, replay indexed the new location and
+advanced the target's record frontier, but both ordinary and strict reads
+refused it. The complete frame passed strict read. All cuts kept the
+original receipt and both survivor locations. This is a persisted-prefix
+fixture, not a physical power-cut test. Before release, the refill needs a
+bounded recovery path for an indexed but unverified birth.
 
 **The erasure refill trial refuses a damaged record.** On a raw Linux
 `2+1` Pool, a readable shard with the wrong receipt digest was still
