@@ -25641,11 +25641,20 @@ look for ways to avoid repeated reads without reading more unneeded sectors
 or changing corruption refusal. Comparison log SHA-256:
 `9ab94c9de0d7dbf360dcf29eeb0f2ee642af4027b0b732c1ce12fa51dc0b56d6`.
 
-**Taken — session six, replayable ublk edit payloads.** Reuse the exact
-payload from this edit's successful retained read where edit construction
-currently reads the same frame again. Never reuse a previous edit's
-observation, infer payload from a gap, or change the corruption fence,
-intent barriers, cold replay, or ordinary named Pool behavior.
+**Same-edit replayable ublk payload reuse did not improve ext4.** Installed
+candidate `dd0d5aab2` used exact payload templates only after the current
+edit reauthenticated all retained frames. It fell back to the original
+read on a miss or an individually retried sector. Three 1,024-sync ext4
+trials on 64 MiB replayable members took a median 22.38 s (28.91 ms p95),
+versus 20.84 s (24.66 ms p95) on installed `7b8ecb2cd`, Linux
+`7.0.0-44-generic`. Elapsed spread exceeded 5% on the control and p95
+spread exceeded 5% on both builds. All six drained, passed `e2fsck -fn`,
+and reopened with exact bytes; the development candidate also passed the
+seven replayable guest cuts and error cases. Do not ship this change or
+repeat small read-elision variants against this workload. No runtime or
+model change landed; the whole retained scan remains the main cost.
+Comparison log SHA-256:
+`e2e8b7d0b602c9f510552ce193dc63dd63e65fc4ec428401e833276e2fc1c4d6`.
 
 **Fresh retained-sector checks dominate replayable ext4 churn.**
 Three approximately one-second trace windows on the installed replayable
