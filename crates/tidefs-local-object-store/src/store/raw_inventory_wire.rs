@@ -26,6 +26,41 @@ impl Layout {
         32 + 2 * self.address_bytes + 8 + 8 + 1
     }
 
+    pub(crate) fn encode_row(self, row: &Row, out: &mut [u8]) -> Option<()> {
+        if out.len() != self.row_bytes() {
+            return None;
+        }
+        let fields = [row.start.to_le_bytes(), row.len.to_le_bytes()];
+        if fields
+            .iter()
+            .any(|field| field[self.address_bytes..].iter().any(|byte| *byte != 0))
+        {
+            return None;
+        }
+        out[..32].copy_from_slice(&row.key);
+        let mut at = 32;
+        for field in fields {
+            out[at..at + self.address_bytes].copy_from_slice(&field[..self.address_bytes]);
+            at += self.address_bytes;
+        }
+        out[at..at + 8].copy_from_slice(&row.sequence.to_le_bytes());
+        out[at + 8..at + 16].copy_from_slice(&row.checksum.to_le_bytes());
+        out[at + 16] = match row.kind {
+            Kind::Historical => 0,
+            Kind::Current => 1,
+            Kind::Retired => 2,
+        };
+        Some(())
+    }
+
+    pub(crate) fn header(self, next: u64, omissions: u64) -> [u8; HEADER] {
+        let mut bytes = [0; HEADER];
+        bytes[..8].copy_from_slice(&next.to_le_bytes());
+        bytes[8..16].copy_from_slice(&omissions.to_le_bytes());
+        bytes[16] = self.address_bytes as u8;
+        bytes
+    }
+
     fn read_address(self, encoded: &[u8]) -> u64 {
         let mut value = [0; 8];
         value[..self.address_bytes].copy_from_slice(encoded);
@@ -40,6 +75,7 @@ pub(crate) enum Kind {
     Retired,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Row {
     pub(crate) key: [u8; 32],
     pub(crate) sequence: u64,

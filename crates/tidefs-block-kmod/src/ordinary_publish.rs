@@ -204,7 +204,7 @@ use super::{
     volume_root_wire::BLOCK,
 };
 
-fn zero_tail(member: &Member, at: u64) -> Result<()> {
+pub(super) fn zero_tail(member: &Member, at: u64) -> Result<()> {
     let mut raw = [0; wire::RECORD_HEADER_LEN];
     member.read_exact(at, &mut raw)?;
     if raw != [0; wire::RECORD_HEADER_LEN] {
@@ -234,6 +234,7 @@ pub(super) fn advance(
     at: u64,
     data: &[u8; BLOCK as usize],
     started: &mut bool,
+    window_full: &mut bool,
 ) -> Result<()> {
     let root_key = pool_keys_wire::canonical_root_key();
     let receipt_key = pool_keys_wire::placement_receipt_key(root_key);
@@ -366,6 +367,7 @@ pub(super) fn advance(
         .checked_add(wire::RECORD_HEADER_LEN_U64)
         .ok_or(code::ENOSPC)?;
     if !at_least_credit(base, base.stop, end) {
+        *window_full = true;
         return Err(code::ENOSPC);
     }
     let mut append = KVVec::from_elem(0, (end - frame_start) as usize, GFP_KERNEL)?;

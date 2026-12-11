@@ -14,7 +14,6 @@ pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
     remaining.saturating_sub((capacity / 32).min(TARGET))
 }
 
-
 const POINTER_LEN: usize = 40;
 const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
 pub(crate) const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
@@ -58,6 +57,33 @@ impl Selector {
             digest: [0; DIGEST_LEN],
         },
     };
+
+    pub(crate) fn following_descriptor(
+        self,
+        id: BlockStoreIdentity,
+        offset: u64,
+        start: u64,
+        end: u64,
+        inventory: &[u8],
+    ) -> Option<(Self, [u8; DESCRIPTOR_LEN])> {
+        let generation = self.generation.checked_add(1)?;
+        let mut bytes = [0; DESCRIPTOR_LEN];
+        bytes[..8].copy_from_slice(DESCRIPTOR_MAGIC);
+        bytes[8..16].copy_from_slice(&generation.to_le_bytes());
+        bytes[16..24].copy_from_slice(&start.to_le_bytes());
+        bytes[24..32].copy_from_slice(&end.to_le_bytes());
+        self.tip.write(&mut bytes[32..72]);
+        if !inventory.is_empty() {
+            bytes[72..80].copy_from_slice(&(inventory.len() as u64).to_le_bytes());
+            bytes[80..DESCRIPTOR_BODY_LEN].copy_from_slice(blake3::hash(inventory).as_bytes());
+        }
+        seal(id, &mut bytes);
+        let tip = Pointer {
+            offset,
+            digest: bytes[DESCRIPTOR_BODY_LEN..].try_into().unwrap(),
+        };
+        Some((Self { generation, tip }, bytes))
+    }
 
     pub(crate) fn first_copy_offset(self) -> u64 {
         SELECTOR + (self.generation % 2) * ALIGN

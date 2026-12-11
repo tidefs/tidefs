@@ -21,9 +21,12 @@ pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predeces
 
 pub(super) use super::raw_span_wire::{MAX_CHECKPOINT_BYTES, TARGET};
 use super::raw_span_wire::{
-    inventory_end, seal, select_pair, successor, valid_window, Chain, Pointer, Selector, Step,
-    DESCRIPTOR_BODY_LEN, DESCRIPTOR_LEN, DESCRIPTOR_MAGIC, SELECTOR_LEN,
+    inventory_end, select_pair, successor, valid_window, Chain, Selector, Step, DESCRIPTOR_LEN,
+    SELECTOR_LEN,
 };
+
+#[cfg(test)]
+use super::raw_span_wire::{seal, DESCRIPTOR_BODY_LEN};
 
 fn invalid(reason: &'static str) -> StoreError {
     StoreError::InvalidOptions { reason }
@@ -333,11 +336,6 @@ impl Active {
         window: Range<u64>,
         payload: Vec<u8>,
     ) -> Result<Transition> {
-        let generation = self
-            .selection
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| invalid("raw span generation exhausted"))?;
         let checkpoint_metadata_end = if payload.is_empty() {
             None
         } else {
@@ -346,26 +344,15 @@ impl Active {
                     .ok_or_else(|| invalid("raw checkpoint metadata end overflows"))?,
             )
         };
-        let mut bytes = [0; DESCRIPTOR_LEN];
-        bytes[..8].copy_from_slice(DESCRIPTOR_MAGIC);
-        bytes[8..16].copy_from_slice(&generation.to_le_bytes());
-        bytes[16..24].copy_from_slice(&range.start.to_le_bytes());
-        bytes[24..32].copy_from_slice(&range.end.to_le_bytes());
-        self.selection.tip.write(&mut bytes[32..72]);
-        if !payload.is_empty() {
-            bytes[72..80].copy_from_slice(&(payload.len() as u64).to_le_bytes());
-            bytes[80..DESCRIPTOR_BODY_LEN].copy_from_slice(blake3::hash(&payload).as_bytes());
-        }
-        seal(self.id, &mut bytes);
-        let tip = Pointer {
-            offset,
-            digest: bytes[DESCRIPTOR_BODY_LEN..].try_into().unwrap(),
-        };
+        let (selection, bytes) = self
+            .selection
+            .following_descriptor(self.id, offset, range.start, range.end, &payload)
+            .ok_or_else(|| invalid("raw span generation exhausted"))?;
         Ok(Transition {
             predecessor: self.selection,
             next: Self {
                 id: self.id,
-                selection: Selector { generation, tip },
+                selection,
                 start: window.start,
                 end: window.end,
                 checkpoint_metadata_end,

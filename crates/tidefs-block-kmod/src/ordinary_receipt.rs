@@ -119,6 +119,7 @@ pub(super) struct WriteBase {
     pub(super) id: BlockStoreIdentity,
     pub(super) placement_epoch: u64,
     pub(super) window_epoch: u64,
+    pub(super) span: raw_span_wire::Selector,
     pub(super) stop: u64,
     pub(super) append_end: u64,
     pub(super) member_end: u64,
@@ -146,6 +147,7 @@ struct Admitted {
 struct WriteHeader {
     choice: Choice,
     window_epoch: u64,
+    span: raw_span_wire::Selector,
     stop: u64,
     append_end: u64,
     space_end: u64,
@@ -188,6 +190,7 @@ pub(super) fn check(
         id,
         placement_epoch: epoch,
         window_epoch: w.window_epoch,
+        span: w.span,
         stop: w.stop,
         append_end: w.append_end,
         space_end: w.space_end,
@@ -213,7 +216,7 @@ pub(super) fn check(
 }
 
 #[inline(never)]
-fn read_selected_receipt(
+pub(super) fn read_selected_receipt(
     member: &Member,
     birth: ReceiptBirth,
     key: [u8; 32],
@@ -260,7 +263,7 @@ fn admit(
     let key = pool_keys_wire::placement_receipt_key(root_key);
     let reservation_key = pool_keys_wire::generation_high_water_key();
     let mut index = Index::new();
-    let scan = ordinary_checkpoint::select(member, limit, id, key, birth.sequence, &mut index)?;
+    let scan = ordinary_checkpoint::select(member, limit, id, key, birth.sequence, Some(&mut index), None)?;
     if write && !scan.settled {
         return Err(unsupported());
     }
@@ -415,9 +418,9 @@ fn admit(
         let (row, frontier) = root
             .singleton_volume_offsets(index_in_catalog)
             .ok_or_else(unsupported)?;
-        // Never rotate or repair a serial span from this owner. An inventory
-        // window already bounds ordinary replay; genesis must not meet its
-        // first ordinary seal threshold at either write barrier.
+        // An inventory window bounds ordinary replay. Before genesis hits
+        // its first Store seal threshold, roll to a self-contained inventory;
+        // never publish or repair a serial span from native custody.
         let append_end = if scan.epoch == 0 {
             scan_limit.min(scan.start.saturating_add(raw_span_wire::TARGET - 1))
         } else {
@@ -426,6 +429,7 @@ fn admit(
         Some(WriteHeader {
             choice,
             window_epoch: scan.epoch,
+            span: scan.selection,
             stop: at,
             append_end,
             space_end: scan.end,

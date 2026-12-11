@@ -180,7 +180,10 @@ static int promotion(const char *mode, const char *path)
 /* Put patterns in several ordinary 1 MiB leaves, not only in the first.
  * A multi-block allocation is overwritten in the middle; its retained
  * suffix must read at the original nonzero payload offset. */
-#define ORDINARY_FILL_LIMIT 2048
+/* The bounded rollover still retains every physical birth. It must report
+ * exhaustion before this limit on the 64 MiB direct-member fixture. */
+#define ORDINARY_FILL_LIMIT 8192
+#define ORDINARY_ROLLOVER_WRITES 4096
 #define ORDINARY_FILL_BLOCK 770
 
 static unsigned char ordinary_fill_value(unsigned writes)
@@ -197,10 +200,12 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
     const int repeated = !strcmp(mode, "ordinary-verify-repeated");
     const int written = !strcmp(mode, "ordinary-verify-written") || repeated;
     const int fill = !strcmp(mode, "ordinary-fill");
+    const int rollover = !strcmp(mode, "ordinary-rollover");
+    const int rollover_fault = !strcmp(mode, "ordinary-rollover-fault");
     const int retry = !strcmp(mode, "ordinary-retry-full");
     if ((!strcmp(mode, "ordinary-verify-full") || retry) != (acknowledged != 0)) return 2;
     uint64_t bytes;
-    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat || fill || retry ? O_RDWR : O_RDONLY;
+    int access = seed ? O_RDWR | O_DSYNC : overwrite || repeat || fill || retry || rollover || rollover_fault ? O_RDWR : O_RDONLY;
     int fd = open(path, access | O_DIRECT | O_CLOEXEC);
     if (fd < 0 || ioctl(fd, BLKGETSIZE64, &bytes) || bytes != (empty ? 2 * CAPACITY : CAPACITY))
         fail("ordinary open/size");
@@ -212,6 +217,22 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
         put(fd, 769, 0x60);
         put(fd, 2047, 0x73);
         if (fdatasync(fd)) fail("ordinary fdatasync");
+    } else if (rollover || rollover_fault) {
+        for (unsigned i = 1; i <= ORDINARY_ROLLOVER_WRITES; i++) {
+            memset(expected, ordinary_fill_value(i), BLOCK);
+            ssize_t n = pwrite(fd, expected, BLOCK, (off_t)ORDINARY_FILL_BLOCK * BLOCK);
+            if (rollover_fault && i > 1 && n == -1 && errno == EIO) {
+                printf("M3B:ordinary-rollover-fault-acked=%u\n", i - 1);
+                return close(fd) ? 1 : 0;
+            }
+            if (n != BLOCK) fail("ordinary rollover write");
+            if (fdatasync(fd)) fail("ordinary rollover sync");
+        }
+        if (rollover_fault) {
+            fputs("ordinary rollover selector fault did not occur\n", stderr);
+            return 1;
+        }
+        printf("M3B:ordinary-rollover-acked=%u\n", ORDINARY_ROLLOVER_WRITES);
     } else if (fill || retry) {
         unsigned start = retry ? acknowledged : 0;
         unsigned stop = retry ? acknowledged + 1 : ORDINARY_FILL_LIMIT;
@@ -372,7 +393,9 @@ int main(int argc, char **argv)
                       !strcmp(argv[1], "ordinary-verify-written") ||
                       !strcmp(argv[1], "ordinary-overwrite-repeat") ||
                       !strcmp(argv[1], "ordinary-verify-repeated") ||
-                      !strcmp(argv[1], "ordinary-fill"))) return ordinary(argv[1], argv[2], 0);
+                      !strcmp(argv[1], "ordinary-fill") ||
+                      !strcmp(argv[1], "ordinary-rollover") ||
+                      !strcmp(argv[1], "ordinary-rollover-fault"))) return ordinary(argv[1], argv[2], 0);
     if (argc == 4 && (!strcmp(argv[1], "ordinary-verify-full") ||
                       !strcmp(argv[1], "ordinary-retry-full"))) {
         char *end;

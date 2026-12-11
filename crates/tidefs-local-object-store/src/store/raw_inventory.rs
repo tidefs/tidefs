@@ -10,7 +10,7 @@ use crate::ObjectKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) use super::raw_inventory_wire::Layout;
-use super::raw_inventory_wire::{Inventory, Kind, HEADER, OMISSION_ENTRY};
+use super::raw_inventory_wire::{Inventory, Kind, Row, HEADER, OMISSION_ENTRY};
 
 impl Layout {
     pub(super) fn encoded_len(
@@ -25,16 +25,6 @@ impl Layout {
                 bytes.checked_add(records.len().checked_mul(self.row_bytes())?)
             })
             .filter(|&size| size <= raw_span::MAX_CHECKPOINT_BYTES)
-    }
-
-    fn write_address(self, out: &mut Vec<u8>, value: u64) -> Result<()> {
-        let value = value.to_le_bytes();
-        let (encoded, rest) = value.split_at(self.address_bytes);
-        if rest.iter().any(|&byte| byte != 0) {
-            return Err(invalid("raw checkpoint address exceeds inventory width"));
-        }
-        out.extend_from_slice(encoded);
-        Ok(())
     }
 }
 
@@ -65,9 +55,7 @@ pub(super) fn encode(
         return Err(invalid("raw checkpoint index differs from its put history"));
     }
     let mut bytes = Vec::with_capacity(capacity);
-    bytes.extend_from_slice(&next_sequence.to_le_bytes());
-    bytes.extend_from_slice(&(omissions.len() as u64).to_le_bytes());
-    bytes.push(layout.address_bytes as u8);
+    bytes.extend_from_slice(&layout.header(next_sequence, omissions.len() as u64));
     for (key, digest) in omissions {
         if history.contains_key(key)
             || history.contains_key(&crate::pool::placement_receipt_object_key(*key))
@@ -79,16 +67,25 @@ pub(super) fn encode(
     }
     for (key, records) in history {
         for record in records {
-            bytes.extend_from_slice(key.as_bytes());
-            layout.write_address(&mut bytes, record.record_offset)?;
-            layout.write_address(&mut bytes, record.payload_len)?;
-            bytes.extend_from_slice(&record.sequence.to_le_bytes());
-            bytes.extend_from_slice(&record.payload_checksum.get().to_le_bytes());
-            bytes.push(if retired.contains(&record.sequence) {
-                2
-            } else {
-                u8::from(*key != canonical_receipt && index.get(key) == Some(record))
-            });
+            let row = Row {
+                key: *key.as_bytes(),
+                sequence: record.sequence,
+                start: record.record_offset,
+                end: 0, // Implied by the stored length, not serialized.
+                len: record.payload_len,
+                checksum: record.payload_checksum.get(),
+                kind: if retired.contains(&record.sequence) {
+                    Kind::Retired
+                } else if *key != canonical_receipt && index.get(key) == Some(record) {
+                    Kind::Current
+                } else {
+                    Kind::Historical
+                },
+            };
+            let at = bytes.len();
+            bytes.resize(at + layout.row_bytes(), 0);
+            layout.encode_row(&row, &mut bytes[at..])
+                .ok_or_else(|| invalid("raw checkpoint address exceeds inventory width"))?;
         }
     }
     debug_assert_eq!(bytes.len(), capacity);

@@ -24,6 +24,8 @@ pub(super) struct Scan {
     pub(super) rows: usize,
     pub(super) receipt: Option<Row>,
     pub(super) settled: bool,
+    pub(super) selection: Selector,
+    pub(super) metadata_end: u64,
 }
 
 #[inline(never)]
@@ -33,7 +35,8 @@ pub(super) fn select(
     id: BlockStoreIdentity,
     receipt_key: [u8; 32],
     selected_birth: u64,
-    index: &mut Index,
+    mut index: Option<&mut Index>,
+    mut retained: Option<&mut KVVec<Row>>,
 ) -> Result<Scan> {
     let at = raw_receipt_wire::SPAN_SELECTOR;
     let mut copies = [None; 2];
@@ -55,6 +58,8 @@ pub(super) fn select(
             rows: 0,
             receipt: None,
             settled,
+            selection: span,
+            metadata_end: 0,
         });
     }
     let mut chain = Chain::new(id, span, predecessor, limit);
@@ -100,13 +105,18 @@ pub(super) fn select(
         let row = row.map_err(|why| corrupt(at, why))?;
         seen.push((row.start, row.end, row.sequence), GFP_KERNEL)?;
         if row.kind == Kind::Current {
-            index.push_current(&row)?;
+            if let Some(index) = &mut index {
+                index.push_current(&row)?;
+            }
         }
         if row.sequence == selected_birth {
             if row.key != receipt_key || row.kind == Kind::Retired {
                 return Err(corrupt(row.start, "selected receipt birth is not retained"));
             }
             receipt = Some(row);
+        }
+        if let Some(rows) = &mut retained {
+            rows.push(row, GFP_KERNEL)?;
         }
     }
     let seen = seen.as_mut_slice();
@@ -126,5 +136,7 @@ pub(super) fn select(
         rows: inventory.len(),
         receipt,
         settled,
+        selection: span,
+        metadata_end,
     })
 }

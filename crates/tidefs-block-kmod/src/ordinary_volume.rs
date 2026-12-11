@@ -431,7 +431,8 @@ impl State {
             return Err(code::EIO);
         }
         let mut started = false;
-        let result = super::ordinary_publish::advance(
+        let mut window_full = false;
+        let mut result = super::ordinary_publish::advance(
             &mut self.member,
             &mut writer.base,
             &mut self.graph,
@@ -439,7 +440,26 @@ impl State {
             byte,
             data,
             &mut started,
+            &mut window_full,
         );
+        if window_full {
+            debug_assert!(!started);
+            result = super::ordinary_rollover::rotate(&mut self.member, &mut writer.base, &mut started);
+            if result.is_ok() {
+                started = false;
+                window_full = false;
+                result = super::ordinary_publish::advance(
+                    &mut self.member,
+                    &mut writer.base,
+                    &mut self.graph,
+                    &mut writer.pages,
+                    byte,
+                    data,
+                    &mut started,
+                    &mut window_full,
+                );
+            }
+        }
         if result.is_err() && started {
             writer.fenced = true;
         }

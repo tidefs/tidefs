@@ -33,6 +33,8 @@ mod ordinary_publish;
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
 mod ordinary_root;
+#[path = "ordinary_rollover.rs"]
+mod ordinary_rollover;
 #[path = "ordinary_volume.rs"]
 mod ordinary_volume;
 #[path = "ordinary_write_graph.rs"]
@@ -44,10 +46,10 @@ mod pool_keys_wire;
 #[allow(dead_code)]
 #[path = "../../tidefs-pool-runtime/src/pool_root_wire.rs"]
 mod pool_root_wire;
-#[allow(dead_code)] // Inventory writing remains in Store.
+#[allow(dead_code)] // Native and userspace share the wire codec.
 #[path = "../../tidefs-local-object-store/src/store/raw_inventory_wire.rs"]
 mod raw_inventory_wire;
-#[allow(dead_code)] // Writes and serial chains are outside this reader.
+#[allow(dead_code)] // Native still refuses serial chains.
 #[path = "../../tidefs-local-object-store/src/store/raw_span_wire.rs"]
 mod raw_span_wire;
 #[allow(dead_code)] // Headers, footers and digests are also emitted and decoded by Store.
