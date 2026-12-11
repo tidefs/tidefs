@@ -27317,6 +27317,13 @@ member was unchanged. All seven existing replayable crash cases passed.
 `RedoSeal` checks the exact-copy requirement, not device persistence.
 This is not a throughput or physical power-loss result.
 
+**Taken — live-packs delivery agent, cold canonical ublk redo header.**
+Cut after an acknowledged replayable checkpoint and test cold attachment
+with an unreadable redo header. Check whether a caller-pinned exact root
+can recover using the other complete copy. Keep uncertain or unpinned
+selection read-only and fail closed. This does not cover live verification,
+ordinary Store headers, or native admission.
+
 **Replayable canonical ublk can recover a full unsealed append tail.**
 On Linux `7.0.0-44-generic`, `validation/pack-power/run.py --replayable-full-tail`
 killed the guest after all 24 KiB of staged arena data was synced but before
