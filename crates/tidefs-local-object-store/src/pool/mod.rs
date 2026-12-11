@@ -36,6 +36,9 @@ use tidefs_types_pool_label_core::{
     self as pool_label, features, DeviceClass as LabelDeviceClass, PoolLabelV1, PoolState,
 };
 
+// A checksum witness is scoped to the unchanged buffer returned with it.
+type CheckedPayload = (Vec<u8>, Option<IntegrityDigest64>);
+
 use crate::device::{
     Device, DeviceBacking, DeviceClass, DeviceConfig, DeviceImpl, DeviceKind, DeviceState,
     DeviceStats, DeviceStatus, IoClass,
@@ -10946,6 +10949,27 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        Ok(self.read_current_checked_payload(class, key)?
+            .map(|((bytes, _), receipt)| (bytes, receipt)))
+    }
+
+    /// Return the current payload and, if already available, the checksum
+    /// verified on these exact bytes. Transformed or reconstructed bytes
+    /// and predecessor fallbacks can return no checksum witness.
+    pub fn get_with_current_receipt_and_stored_checksum(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt, Option<IntegrityDigest64>)>> {
+        Ok(self.read_current_checked_payload(class, key)?
+            .map(|((bytes, checksum), receipt)| (bytes, receipt, checksum)))
+    }
+
+    fn read_current_checked_payload(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(CheckedPayload, PlacementReceipt)>> {
         let indices = self
             .class_map
             .get(class)
@@ -10957,9 +10981,10 @@ impl Pool {
             })
             .collect::<Vec<_>>();
         if indices.is_empty() && self.allocation_fenced_device_guid.is_some() {
-            return self.get_with_device_lifecycle_predecessor_receipt(class, key);
+            return self.get_with_device_lifecycle_predecessor_receipt(class, key)
+                .map(|result| result.map(|(bytes, receipt)| ((bytes, None), receipt)));
         }
-        let current = self.get_with_current_receipt_from_indices(class, key, &indices)?;
+        let current = self.read_current_checked_payload_from_indices(class, key, &indices)?;
         if current.is_some() || self.allocation_fenced_device_guid.is_none() {
             return Ok(current);
         }
@@ -10967,6 +10992,7 @@ impl Pool {
         // current only on the still-attached fenced target. Preserve mounted
         // reads through that exact predecessor until a retry relocates it.
         self.get_with_device_lifecycle_predecessor_receipt(class, key)
+            .map(|result| result.map(|(bytes, receipt)| ((bytes, None), receipt)))
     }
 
     /// Cold composition read. An incomplete ordinary raw roster decision is
@@ -11276,6 +11302,16 @@ impl Pool {
         key: ObjectKey,
         indices: &[usize],
     ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        Ok(self.read_current_checked_payload_from_indices(class, key, indices)?
+            .map(|((bytes, _), receipt)| (bytes, receipt)))
+    }
+
+    fn read_current_checked_payload_from_indices(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+        indices: &[usize],
+    ) -> Result<Option<(CheckedPayload, PlacementReceipt)>> {
         if self.locked {
             return Err(StoreError::InvalidOptions {
                 reason: "pool is locked: encryption key required for I/O",
@@ -11352,7 +11388,7 @@ impl Pool {
 
         self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
         let payload =
-            self.get_with_receipt_strict(&receipt)?
+            self.read_checked_payload_strict(&receipt)?
                 .ok_or(StoreError::InvalidOptions {
                     reason: "strict read could not recover the current receipted payload",
                 })?;
@@ -11360,7 +11396,7 @@ impl Pool {
             usize::try_from(receipt.payload_len).map_err(|_| StoreError::InvalidOptions {
                 reason: "placement receipt payload length exceeds platform usize",
             })?;
-        if payload.len() != expected_len {
+        if payload.0.len() != expected_len {
             return Err(StoreError::InvalidOptions {
                 reason: "strict read payload length does not match placement receipt",
             });
@@ -11390,18 +11426,23 @@ impl Pool {
     // payload digest. Replica reads do so for each returned candidate,
     // including the raw predecessor; EC does so after removing padding.
     fn get_with_receipt_strict(&self, receipt: &PlacementReceipt) -> Result<Option<Vec<u8>>> {
+        Ok(self.read_checked_payload_strict(receipt)?.map(|(bytes, _)| bytes))
+    }
+
+    fn read_checked_payload_strict(&self, receipt: &PlacementReceipt) -> Result<Option<CheckedPayload>> {
         match receipt.policy {
             PoolRedundancyPolicy::Replicated { .. } => {
                 self.get_replicated_with_receipt_strict(receipt)
             }
-            PoolRedundancyPolicy::Erasure { .. } => self.get_erasure_with_receipt_strict(receipt),
+            PoolRedundancyPolicy::Erasure { .. } => self.get_erasure_with_receipt_strict(receipt)
+                    .map(|result| result.map(|bytes| (bytes, None))),
         }
     }
 
     fn get_replicated_with_receipt_strict(
         &self,
         receipt: &PlacementReceipt,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<CheckedPayload>> {
         self.ensure_receipt_replay_authority(receipt)?;
         let mut missing_indices = BTreeSet::new();
         let expected_len =
@@ -11426,15 +11467,15 @@ impl Pool {
                     reason: "strict read could not resolve every replicated placement target",
                 });
             };
-            let mut read = self.devices[idx].get(receipt.object_key).map(|payload| {
-                payload.map(|bytes| {
+            let mut read = self.devices[idx].get_with_stored_checksum(receipt.object_key).map(|payload| {
+                payload.map(|(bytes, checksum)| {
                     let digest = digest32(&bytes);
-                    (bytes, digest)
+                    ((bytes, checksum), digest)
                 })
             });
             if target.stored_digest == receipt.payload_digest
                 && match &read {
-                    Ok(Some((bytes, digest))) => {
+                    Ok(Some(((bytes, _), digest))) => {
                         bytes.len() != expected_len || *digest != receipt.payload_digest
                     }
                     Err(StoreError::ChecksumMismatch { .. }) => true,
@@ -11444,10 +11485,10 @@ impl Pool {
                 // Raw replay can index an unreceipted replacement by its intact
                 // framing even when its payload did not survive.
                 if let Some(predecessor) = self.read_replicated_append_predecessor(idx, receipt, expected_len)? {
-                    read = Ok(Some((predecessor, receipt.payload_digest)));
+                    read = Ok(Some(((predecessor, None), receipt.payload_digest)));
                 }
             }
-            let (payload, payload_digest) = read
+            let ((payload, checksum), payload_digest) = read
                 .map_err(|_| StoreError::InvalidOptions {
                     reason: "strict read could not read every replicated placement target",
                 })?
@@ -11468,13 +11509,13 @@ impl Pool {
             }
             if canonical
                 .as_ref()
-                .is_some_and(|canonical: &Vec<u8>| canonical != &payload)
+                .is_some_and(|(canonical, _): &CheckedPayload| canonical != &payload)
             {
                 return Err(StoreError::InvalidOptions {
                     reason: "strict read found divergent replicated placement targets",
                 });
             }
-            canonical.get_or_insert(payload);
+            canonical.get_or_insert((payload, checksum));
         }
         if canonical.is_none() {
             return Err(StoreError::InvalidOptions {

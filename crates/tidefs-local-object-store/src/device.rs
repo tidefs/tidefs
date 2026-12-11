@@ -4068,6 +4068,18 @@ impl Device {
         }
     }
 
+    pub(crate) fn get_with_stored_checksum(
+        &self,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, Option<IntegrityDigest64>)>> {
+        if let Self::Single(device) = self {
+            if device.store.supports_raw_retirement() {
+                return device.read_accounting.observe(device.store.get_with_stored_checksum(key));
+            }
+        }
+        Ok(self.get(key)?.map(|bytes| (bytes, None)))
+    }
+
     /// Read every physical copy slot for one exact placement-receipt key.
     ///
     /// Strict object reads need all copies of their own receipt to agree, but

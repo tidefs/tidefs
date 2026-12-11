@@ -1297,8 +1297,13 @@ impl<'a> MountedContentReadAuthority<'a> {
             ));
         }
 
-        let bytes = self.read_stored_chunk(inode_id, chunk_ref)?;
-        try_validate_chunk_bytes_with_get(inode_id, chunk_ref, &bytes, |canonical_key| {
+        let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref)?;
+        if checksum.unwrap_or_else(|| checksum64(&bytes)) != chunk_ref.checksum {
+            return Err(FileSystemError::CorruptState {
+                reason: "Pool-authorized content chunk checksum or decode mismatch",
+            });
+        }
+        try_decode_checked_chunk(inode_id, chunk_ref, &bytes, |canonical_key| {
             Ok(self
                 .read_current_object(canonical_key)?
                 .map(|(canonical, _receipt)| canonical))
@@ -1309,11 +1314,20 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 
     /// Stored frame at the generation named by a non-hole destination reference.
+    #[cfg(feature = "replication-io")]
     pub(crate) fn read_stored_chunk(
         &self,
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
     ) -> Result<Vec<u8>> {
+        self.read_stored_chunk_with_checksum(inode_id, chunk_ref).map(|(bytes, _)| bytes)
+    }
+
+    fn read_stored_chunk_with_checksum(
+        &self,
+        inode_id: InodeId,
+        chunk_ref: &ContentChunkRef,
+    ) -> Result<(Vec<u8>, Option<IntegrityDigest64>)> {
         let key = content_chunk_object_key_for_version(
             inode_id,
             chunk_ref.data_version,
@@ -1326,8 +1340,9 @@ impl<'a> MountedContentReadAuthority<'a> {
                 expected_generation,
             });
         }
-        let (bytes, receipt) =
-            self.read_current_object(key)?
+        let (bytes, receipt, checksum) = self.pool.get_with_current_receipt_and_stored_checksum(
+                DeviceIoClass::Data, self.keyspace.scope(key),
+            )?
                 .ok_or(FileSystemError::ReceiptAuthorityUnavailable {
                     object_key: key,
                     expected_generation,
@@ -1344,7 +1359,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             });
         }
 
-        Ok(bytes)
+        Ok((bytes, checksum))
     }
 }
 
