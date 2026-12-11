@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, replayable_media):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -17,6 +17,9 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
     ) if replayable else (
         "prepared", "renamed", "published", "group-prepared", "group-renamed", "group-published",
     )
+    if replayable_media:
+        points = tuple(f"replayable-media-{side}" for side in (
+            "primary", "backup", "both", "permanent", "vacant"))
     if replayable_native:
         points = ("replayable-native",)
     if native_budget:
@@ -90,6 +93,7 @@ if __name__ == "__main__":
         p.add_argument(name, type=Path)
     p.add_argument("--accel", choices=["kvm", "tcg"], default="kvm")
     profiles = p.add_mutually_exclusive_group()
+    profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")

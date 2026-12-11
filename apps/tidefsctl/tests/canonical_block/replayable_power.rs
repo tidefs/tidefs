@@ -56,7 +56,8 @@ fn assert_native_refusal(member: &File, digest: &str, writable: bool, errno: i32
 #[ignore = "isolated nested VM created by validation/pack-power/run.py --replayable"]
 fn acknowledged_block_write() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
-    assert!(matches!(
+    let media = point.strip_prefix("replayable-media-");
+    assert!(media.is_some() || matches!(
         point.as_str(),
         "replayable"
             | "replayable-native"
@@ -74,6 +75,7 @@ fn acknowledged_block_write() {
     let checkpoint = wide || seal_error || point == "replayable-checkpoint";
     let preack = matches!(point.as_str(), "replayable-before" | "replayable-partial");
     let member = Path::new("/member/replayable");
+    const MEMBER_BYTES: u64 = 8388608;
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
@@ -114,10 +116,64 @@ fn acknowledged_block_write() {
             ));
             0
         };
+        let base = reader.recover_root(0).unwrap().stamp;
         drop(reader);
         let mut export = export_command(member, VOL, expected, None);
         export.args(["--expected-root-digest", &digest]);
+        let mut repaired = None;
+        if let Some(side) = media {
+            let rel = tidefs_canonical_frame::intent_wire::position(
+                base.generation.get(),
+                usize::from(side == "vacant"),
+            );
+            let backup = MEMBER_BYTES - LABEL_AREA_BYTES + rel;
+            let at = if side == "backup" { backup } else { rel };
+            export
+                .env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_INTENT_READ_EIO", at.to_string());
+            if side == "both" {
+                export.env("TIDEFS_TEST_SECOND_READ_EIO", backup.to_string());
+            }
+            if side == "permanent" {
+                export.env("TIDEFS_TEST_PERMANENT_READ_EIO", "1");
+            }
+            let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+            if matches!(side, "primary" | "backup" | "permanent") {
+                let mut mate = [0; 8192];
+                raw.read_exact_at(&mut mate, if at == rel { backup } else { rel })
+                    .unwrap();
+                assert_eq!(&mate[..8], b"TIDEVINT");
+                raw.write_all_at(&[0; 8192], at).unwrap();
+                raw.sync_all().unwrap();
+                repaired = Some((raw, at, mate));
+            }
+            if matches!(side, "both" | "permanent" | "vacant") {
+                let before = fs::read(member).unwrap();
+                expect_refused(export, "Input/output error");
+                if side == "permanent" {
+                    // The repair store may pass, but without readback no
+                    // root, allocator or other intent may have changed.
+                    let (_, at, mate) = repaired.take().unwrap();
+                    let mut only_repair = before.clone();
+                    only_repair[at as usize..at as usize + mate.len()].copy_from_slice(&mate);
+                    assert_eq!(fs::read(member).unwrap(), only_repair);
+                } else {
+                    assert_eq!(fs::read(member).unwrap(), before);
+                }
+                println!(
+                    "\nCOLD-CHECKED {point} refused generation={} digest={digest}",
+                    base.generation
+                );
+                return;
+            }
+        }
         let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));
+        if let Some((raw, at, mate)) = repaired {
+            let mut observed = [0; 8192];
+            raw.read_exact_at(&mut observed, at).unwrap();
+            assert_eq!(observed, mate);
+            println!("COLD-REPAIRED-INTENT {at}");
+        }
         let io = direct(&dev);
         let mut output = Page([0; 4096]);
         io.read_exact_at(&mut output.0, 0).unwrap();
@@ -224,7 +280,6 @@ fn acknowledged_block_write() {
         LocalPool::snapshot_volume_offline(member, ID, before.generation.get(), VOL, snapshot)
             .unwrap()
     };
-    const MEMBER_BYTES: u64 = 8388608;
     let generation = before.generation.get() + 1; // write must not advance the exact base
     let rel = |g| (3 + 51 * (g % 3)) * 4096;
     let raw = File::open(member).unwrap();

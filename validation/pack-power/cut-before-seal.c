@@ -3,6 +3,8 @@
 // optionally making only the descriptor sector durable. The store-error
 // case instead returns EIO with the earlier backup intent made durable.
 #define _GNU_SOURCE
+// This file defines the symbols instead of using libc fortified wrappers.
+#undef _FORTIFY_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -10,6 +12,45 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+static int replayable_member(int fd)
+{
+    char proc[64], path[128];
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+    ssize_t len = readlink(proc, path, sizeof(path) - 1);
+    if (len < 0)
+        return 0;
+    path[len] = '\0';
+    return strcmp(path, "/member/replayable") == 0;
+}
+
+static ssize_t read_at(int fd, void *buf, size_t count, off64_t offset)
+{
+    const char *target = getenv("TIDEFS_TEST_INTENT_READ_EIO");
+    const char *second = getenv("TIDEFS_TEST_SECOND_READ_EIO");
+    static int injected;
+    if (target && count == 8192 &&
+        (offset == strtoll(target, NULL, 10) ||
+         (second && offset == strtoll(second, NULL, 10))) &&
+        (second || getenv("TIDEFS_TEST_PERMANENT_READ_EIO") || !injected) &&
+        replayable_member(fd)) {
+        injected = 1;
+        dprintf(STDERR_FILENO, "INJECTED-INTENT-READ-EIO %lld\n", (long long)offset);
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_pread64, fd, buf, count, offset);
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+    return read_at(fd, buf, count, offset);
+}
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    return read_at(fd, buf, count, offset);
+}
 
 static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
