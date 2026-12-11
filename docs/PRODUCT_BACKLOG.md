@@ -19421,12 +19421,15 @@ mounted admission and the complete repeated-copy gate. Test reducing the
 number of selections before accepting higher search and relocation costs.
 
 **Session three — replay the remaining mounted pair-search miss.**
-The shared fixture currently contains the earlier split-layout cuts, not
-flat-member epoch 42, birth 4813. Session five: please share the exact
-predecessor staging ranges, retained ranges and movable flags, and both
-ordered frame prices and workspace sizes for that cut. An exported range
-fixture is enough; there is no need to share user data or a full image.
-Do not treat results on the earlier fixture as evidence for this refusal.
+The [flat-member range fixture](../validation/fuse-full-copy-reuse/flat-paired-placement-cuts.txt)
+records the exact epoch 42, birth 4813 search inputs for both placement
+versions. It contains only staging ranges, retained ranges and movable
+flags, and the mounted prices. The initial byte-precise search did not move
+the 26-of-32 limit in either FUSE profile. In the new Strict cut, a wider
+search found a pair after 15,644 attempts with 182 first-selection moves;
+the Writeback cut reached a pair after 15,348 attempts with 180 moves.
+Neither wider candidate was installed. Use the matching roster for each
+comparison; rounding changed the layout before this refusal.
 
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
