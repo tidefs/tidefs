@@ -2933,10 +2933,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — one-payload sparse cold reads on attached FUSE (snajpagent):**
-admit a bounded sparse window with one live chunk through the existing
-leased read path. Verify exact data and holes during an unrelated real member
-barrier, and refusal after a same-file rewrite.
+**One-payload sparse cold reads on attached FUSE:** a bounded sparse read
+with one live chunk uses the leased path without parallel workers. Linux
+overlapped the unrelated member barrier in both stall orders; `962e01ad6`
+waited. A same-file rewrite withdrew the old view. Reopen verified exact
+bytes and hole boundaries. All-hole windows still use the guarded path.
 
 **Capacity observation preserves cold-read admission:** ordinary FUSE
 `statvfs` and live `pool status` refresh accounting without withdrawing an
