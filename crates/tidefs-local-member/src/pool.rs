@@ -2076,6 +2076,13 @@ impl ReadOnlyVolume {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackReadOrder {
+    PackFirst,
+    PackThenMember,
+    MemberFirst,
+}
+
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
@@ -2248,7 +2255,7 @@ impl AttachedVolume {
         let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
             Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
         };
-        match self.read_using(offset, len, |_, _| false, with)? {
+        match self.read_using(offset, len, |_, _, _| PackReadOrder::PackFirst, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
             std::ops::ControlFlow::Break(never) => match never {},
         }
@@ -2258,7 +2265,7 @@ impl AttachedVolume {
         &mut self,
         offset: u64,
         len: usize,
-        mut prefer_member: impl FnMut(&PackedVolume, &crate::PackedFrame) -> bool,
+        mut order: impl FnMut(&PackedVolume, RootStamp, &crate::PackedFrame) -> PackReadOrder,
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
@@ -2298,31 +2305,35 @@ impl AttachedVolume {
                     return Ok(false);
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
-                    if let Some((row, result)) = copy.with_matching_frame(
-                        pack_reader,
-                        q,
-                        &p.frame,
-                        &v.chunks,
-                        end,
-                        |bytes| append_piece(out, bytes, piece.clone()),
-                    ) {
-                        if let Ok(appended) = result {
-                            self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
-                            return Ok(appended?);
-                        }
-                        // This member read is only a source candidate. A failure
-                        // is final only if the optional remote probe cannot help.
-                        let member_error = if prefer_member(copy, row) {
+                    if let Some(row) = copy.matching_frame(q, &p.frame) {
+                        let route = order(copy, stamp, row);
+                        let mut member_error = None;
+                        if route == PackReadOrder::MemberFirst {
                             match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
                                 Ok(appended) => {
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
                                     return Ok(appended?);
                                 }
-                                Err(error) => Some(error),
+                                Err(error) => member_error = Some(error),
                             }
-                        } else {
-                            None
-                        };
+                        }
+                        if let Ok(appended) = copy.with_frame(pack_reader, q, row, &v.chunks, end,
+                            |bytes| append_piece(out, bytes, piece.clone()))
+                        {
+                            self.pack_reads.0 = self.pack_reads.0.saturating_add(1);
+                            return Ok(appended?);
+                        }
+                        // A failed member read is only final if neither exact
+                        // pack candidate can satisfy this request.
+                        if route == PackReadOrder::PackThenMember {
+                            match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
+                                Ok(appended) => {
+                                    self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
+                                    return Ok(appended?);
+                                }
+                                Err(error) => member_error = Some(error),
+                            }
+                        }
                         if let Some(bytes) =
                             miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
                         {

@@ -474,26 +474,28 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         .get();
     drop(pool);
     let log = d.path().join("attach.log");
-    let server = Server(
-        export_command(&member, VOL, floor, None)
-            .args(["--units", "raw"])
-            .arg("--pack-copy-dir")
-            .arg(&local)
-            .args([
-                "--pack-bytes",
-                "12288",
-                "--s3-read-fallback",
-                "--s3-region",
-                "us-east-1",
-                "--s3-mirror",
-                &format!("http://{addr}/bucket"),
-                "--s3-netrc",
-            ])
-            .arg(&netrc)
-            .stderr(Stdio::from(File::create(&log).unwrap()))
-            .spawn()
-            .unwrap(),
-    );
+    let trace = d.path().join("pack-opens");
+    let traced = matches!(trial, MirrorReadTrial::MissingRange { both: false })
+        && std::env::var_os("TIDEFS_TEST_TRACE_MISSING_OPENS").is_some();
+    let mut command = export_command(&member, VOL, floor, None);
+    command.args(["--units", "raw"])
+        .arg("--pack-copy-dir")
+        .arg(&local)
+        .args([
+            "--pack-bytes", "12288", "--s3-read-fallback", "--s3-region", "us-east-1",
+            "--s3-mirror", &format!("http://{addr}/bucket"), "--s3-netrc",
+        ])
+        .arg(&netrc);
+    if traced {
+        let mut wrapper = Command::new("strace");
+        wrapper.args(["-D", "-ff", "-qq", "-y", "-e", "trace=openat", "-o"])
+            .arg(&trace)
+            .arg(command.get_program())
+            .args(command.get_args());
+        command = wrapper;
+    }
+    let server = Server(command.stderr(Stdio::from(File::create(&log).unwrap()))
+        .spawn().unwrap());
     let (server, dev, _) = ublk::wait_for_export(server);
     let direct = OpenOptions::new()
         .read(true)
@@ -582,22 +584,35 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             MirrorReadTrial::UnavailableRange | MirrorReadTrial::RefusedConnection | MirrorReadTrial::MissingRange { .. }
         ).then(|| {
             use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
-            let frame = packs.iter().find_map(|p| {
+            let (path, frame) = packs.iter().find_map(|p| {
                 let bytes = fs::read(p).unwrap();
                 bytes[FRAME_BYTES..].chunks_exact(FRAME_BYTES)
                     .find(|f| f[HEADER_BYTES..] == expected[..MAX_PAYLOAD])
-                    .map(<[u8]>::to_vec)
+                    .map(|frame| (p.clone(), frame.to_vec()))
             }).unwrap();
             let image = fs::read(&member).unwrap();
             let mut offsets = image.chunks_exact(FRAME_BYTES).enumerate()
                 .filter_map(|(i, f)| (f == frame).then_some((FRAME_BYTES * i + HEADER_BYTES) as u64));
             let at = offsets.next().unwrap();
             assert!(offsets.next().is_none());
-            at
+            (path, at)
         });
+        let held_pack = d.path().join("held-original-pack");
         for path in packs {
-            fs::remove_file(path).unwrap();
+            if missing_range && !both_missing && damaged_at.as_ref().is_some_and(|(selected, _)| *selected == path) {
+                fs::rename(path, &held_pack).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
         }
+        let count_missing_opens = || {
+            let leaf = damaged_at.as_ref().unwrap().0.file_name().unwrap().to_str().unwrap();
+            fs::read_dir(d.path()).unwrap().map(|entry| entry.unwrap())
+                .filter(|entry| entry.file_name().to_str().unwrap().starts_with("pack-opens."))
+                .map(|entry| fs::read_to_string(entry.path()).unwrap().lines()
+                    .filter(|line| line.contains(leaf) && line.contains("ENOENT")).count())
+                .sum::<usize>()
+        };
         if refused {
             listen.send(false).unwrap();
             listen_changed.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -610,6 +625,8 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             assert!(first >= Duration::from_millis(1800), "first read: {first:?}");
         }
         assert_eq!(ranges.load(Ordering::SeqCst), usize::from(!refused));
+        let before_opens = traced.then(count_missing_opens);
+        assert!(before_opens.is_none_or(|opens| opens > 0), "first miss did not open the pack");
         let start = Instant::now();
         if both_missing {
             check(8192);
@@ -621,6 +638,12 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             }
         }
         let following = start.elapsed();
+        if let Some(before) = before_opens {
+            let repeated = count_missing_opens() - before;
+            eprintln!("missing local pack opens across three exact repeats: {repeated}");
+            let control = std::env::var_os("TIDEFS_TEST_PACK_FIRST_MISSING").is_some();
+            assert_eq!(repeated, if control { 3 } else { 0 });
+        }
         let healthy_probes = ranges.load(Ordering::SeqCst);
         if refused {
             assert_eq!(healthy_probes, 0, "the endpoint was not listening");
@@ -643,12 +666,20 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             assert_eq!(other.0, expected[8192..]);
             assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1);
         }
-        if missing_range {
-            restored.store(true, Ordering::SeqCst);
-        }
-        if let Some(at) = damaged_at {
+        if let Some((path, at)) = damaged_at {
             let media = OpenOptions::new().write(true).open(&member).unwrap();
             media.write_all_at(&[expected[0] ^ 1], at).unwrap();
+            if neighbor_probe {
+                // Restore the exact pinned inode, not a byte-identical new file.
+                // Member failure must still allow the local pack before S3.
+                fs::rename(&held_pack, &path).unwrap();
+                check(0);
+                assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1);
+                fs::remove_file(path).unwrap();
+            }
+            if missing_range {
+                restored.store(true, Ordering::SeqCst);
+            }
             check(0);
             media.write_all_at(&expected[..1], at).unwrap();
             media.sync_all().unwrap();

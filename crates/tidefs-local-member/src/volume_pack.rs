@@ -137,16 +137,19 @@ impl PackedVolume {
     pub(super) fn reader(&self) -> crate::pack::PackRead<'_> {
         self.store.reader()
     }
-    pub(super) fn with_matching_frame<'a, T>(
+    pub(super) fn matching_frame(&self, ord: u64, expected: &FrameRef) -> Option<&PackedFrame> {
+        self.rows.get(&ord).filter(|p| &p.frame == expected)
+    }
+
+    pub(super) fn with_frame<'a, T>(
         &'a self,
         reader: &mut crate::pack::PackRead<'a>,
         ord: u64,
-        expected: &FrameRef,
+        p: &'a PackedFrame,
         chunks: &BTreeMap<u64, FramePlacement>,
         end: u64,
         consume: impl FnOnce(&[u8]) -> T,
-    ) -> Option<(&'a PackedFrame, Result<T, Error>)> {
-        let p = self.rows.get(&ord).filter(|p| &p.frame == expected)?;
+    ) -> Result<T, Error> {
         let width = || {
             // Match each future row to the authenticated live map. Gaps,
             // changed frames and pack boundaries end the span.
@@ -171,7 +174,7 @@ impl PackedVolume {
             }
             width
         };
-        Some((p, reader.with_frame(p, width, consume)))
+        reader.with_frame(p, width, consume)
     }
     pub(crate) fn mirror_cut(&self) -> PackMirrorCut {
         PackMirrorCut(self.cut.clone())

@@ -26657,11 +26657,6 @@ verified remote rescue on the same open device. Exact bytes survived
 detach and reopen. This checks request routing, not S3 throughput or
 cluster failover.
 
-**Taken — Pool cache delivery, missing local pack opens:** count whether an
-exact missing-pack hint can avoid redundant local pack opens on canonical
-Linux ublk. Verify member bytes, continued rescue, and no effect on a
-different pack. No quorum, NVMe, or remote publication changes.
-
 **Shipped — prefer verified member data after a missing S3 pack.**
 An optional S3 range GET that returns HTTP 404 prefers verified member
 data for that exact pack, read view, and endpoint for up to five seconds.
@@ -26677,6 +26672,14 @@ Linux ublk fixture and signed loopback endpoint, eight exact alternating
 eight. Both builds rescued a damaged member frame from a verified remote
 copy and reopened with exact data. This measures fault-path requests,
 not representative latency or throughput.
+
+A current missing-pack hint now tries the verified member frame before
+opening that local pack. In the matched Linux ublk test, three exact
+repeated reads made zero failed local opens instead of three. Both builds
+still read a different pack and recovered a damaged member frame, first
+from the restored local inode and then from the verified remote copy.
+Endpoint-wide outage hints retain their original ordering. This counts
+avoided calls on the fault path, not throughput or comparative latency.
 
 **Shipped — prefer verified member data after a failed S3 connection.**
 A failed TCP connection to the optional range endpoint now starts the same

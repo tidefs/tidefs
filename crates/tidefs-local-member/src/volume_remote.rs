@@ -53,15 +53,22 @@ impl AttachedVolume {
             Instant::now() < *deadline && endpoint.as_ptr() == Arc::as_ptr(remote)
         });
         let missing = v.remote_missing.clone();
-        let prefer_member = |copy: &PackedVolume, row: &PackedFrame| {
-            endpoint_unavailable || missing.iter().flatten().any(|hint| {
+        let order = |copy: &PackedVolume, root, row: &PackedFrame| {
+            let known_missing = root == copy.cut.root && missing.iter().flatten().any(|hint| {
                 copy.remote.as_ref().is_some_and(|remote| hint.matches(copy, remote, row))
-            })
+            });
+            if known_missing {
+                PackReadOrder::MemberFirst
+            } else if endpoint_unavailable {
+                PackReadOrder::PackThenMember
+            } else {
+                PackReadOrder::PackFirst
+            }
         };
-        let probe = match v.read_using(offset, len, prefer_member, |p, root, q, f| {
+        let probe = match v.read_using(offset, len, order, |p, root, q, f| {
             if root == p.cut.root {
                 if let (Some(row), Some(remote)) =
-                    (p.rows.get(&q).filter(|r| r.frame == *f), &p.remote)
+                    (p.matching_frame(q, f), &p.remote)
                 {
                     return Err(Probe {
                         cut: p.cut.clone(),

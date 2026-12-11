@@ -93,3 +93,21 @@ Theorem neither_hint_disables_rescue first second :
 Proof. destruct first, second; reflexivity. Qed.
 Print Assumptions either_recent_pack_prefers_a_verified_member.
 Print Assumptions neither_hint_disables_rescue.
+
+(* Callers reach this ordering only after verifying the selected binding.
+   Reordering uses an exact missing-pack hint, not endpoint-only failure. *)
+Inductive pack_route := VerifiedMember | VerifiedLocalPack | RemoteOrRefuse.
+Definition select_pack (missing member local : bool) :=
+  if missing && member then VerifiedMember else
+  if local then VerifiedLocalPack else
+  if member then VerifiedMember else RemoteOrRefuse.
+Theorem member_first_skips_open local : select_pack true true local = VerifiedMember.
+Proof. reflexivity. Qed.
+Theorem failed_member_preserves_pack_options hint local :
+  select_pack hint false local = if local then VerifiedLocalPack else RemoteOrRefuse.
+Proof. destruct hint, local; reflexivity. Qed.
+Theorem unrelated_pack_still_first member : select_pack false member true = VerifiedLocalPack.
+Proof. destruct member; reflexivity. Qed.
+Print Assumptions member_first_skips_open.
+Print Assumptions failed_member_preserves_pack_options.
+Print Assumptions unrelated_pack_still_first.
