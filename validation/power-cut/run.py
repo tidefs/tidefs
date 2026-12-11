@@ -1579,6 +1579,7 @@ def main():
         if opts.ordinary_ublk_startup == 'queue-refused':
             boot(opts, 'volume-fence-startup-queue-refused', disk,
                  expect=('M2:ublk-invalid-queue-left-pool-unchanged',
+                         'M2:ublk-mounted-kernel-shape-refused-and-removed',
                          'M2:ublk-mounted-invalid-queue-and-retry-exact',
                          'M2:ublk-queue-retry-reopened-exact'))
             return
