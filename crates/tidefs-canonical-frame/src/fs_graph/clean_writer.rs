@@ -417,15 +417,6 @@ fn reference(edge: leaf_wire::Edge, version: NonZeroU64) -> root_wire::Reference
 }
 
 impl<P: ExclusiveMember> CleanWriter<P> {
-    /// A flush acknowledges only a live writer. A failed barrier fences all
-    /// subsequent service until this ownership is discarded and recovered.
-    pub fn flush(&mut self) -> Result<(), GraphError> {
-        if self.fenced || !self.port.held() {
-            return Err(GraphError::Io);
-        }
-        self.port.sync().inspect_err(|_| self.fenced = true)
-    }
-
     /// Publish one aligned logical sector as an atomic append-only edit.
     /// All successful writes are stable, including FUA. No request may reuse
     /// a reservation after an uncertain I/O or partially confirmed root.

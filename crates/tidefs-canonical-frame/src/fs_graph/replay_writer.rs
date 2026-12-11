@@ -364,6 +364,26 @@ impl<P: ExclusiveMember> CleanWriter<P> {
         Ok(())
     }
 
+    /// Check the held intent copies before the existing block barrier.
+    /// A flush never folds the window or changes the selected base.
+    pub fn flush(
+        &mut self,
+        scratch: Option<ReplayScratch<'_>>,
+        hash: impl Fn(&[u8]) -> [u8; 32],
+    ) -> Result<(), OpenError> {
+        if self.fenced || !self.port.held() {
+            return Err(OpenError::NotExclusive);
+        }
+        self.fenced = true;
+        if self.log.len != 0 {
+            let mut log = scratch.ok_or(GraphError::Workspace)?;
+            self.confirm_held_intents(&mut log, self.bytes - LABEL_AREA_BYTES, &hash)?;
+        }
+        self.port.sync()?;
+        self.fenced = false;
+        Ok(())
+    }
+
     /// Fold the current prefix under the live owner. The carrier serializes
     /// this with I/O; no later write is covered by this receipt.
     #[inline(never)]
@@ -381,7 +401,7 @@ impl<P: ExclusiveMember> CleanWriter<P> {
             return Err(GraphError::UnsupportedProfile.into());
         }
         if self.log.len == 0 {
-            return self.flush().map_err(Into::into);
+            return self.flush(None, hash);
         }
         self.checkpoint(&mut work, candidate, &mut log, &hash)
     }

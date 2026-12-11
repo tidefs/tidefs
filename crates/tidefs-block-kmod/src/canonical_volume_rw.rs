@@ -299,7 +299,10 @@ unsafe extern "C" fn tidefs_rw_operate(
                 hash,
             )
             .map_err(map_open),
-        (2, _) => state.writer.flush().map_err(|_| code::EIO),
+        (2, replay) => state
+            .writer
+            .flush(replay.map(|buf| replay_scratch(buf.as_mut_slice())), hash)
+            .map_err(|_| code::EIO),
         _ => Err(Error::from_errno(-(bindings::EOPNOTSUPP as i32))),
     };
     result.map_or_else(|e| e.to_errno(), |()| 0)

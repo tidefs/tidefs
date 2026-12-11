@@ -289,6 +289,49 @@ Theorem native_barrier_never_retires base prefix sealed :
 Proof. now destruct sealed. Qed.
 End NativeAdminCheckpoint.
 
+(* The native block flush is not a checkpoint. Under the ordered worker
+   and exclusive lower writer, confirm both exact images of every held
+   intent before issuing the existing barrier. [sync_ok] denotes its
+   actual result; no path here stores frames or retires the held window. *)
+Inductive NativeFlush := RefusePrefix | RefuseSync | FlushStable.
+
+Definition native_block_flush prefix sync_ok :=
+  if forallb exact_pair prefix then
+    if sync_ok : bool then FlushStable else RefuseSync
+  else RefusePrefix.
+
+Theorem native_flush_refuses_without_sync prefix sync_ok copies :
+  In copies prefix -> (fst copies = false \/ snd copies = false) ->
+  native_block_flush prefix sync_ok = RefusePrefix.
+Proof.
+  intros I Bad. unfold native_block_flush.
+  destruct (forallb exact_pair prefix) eqn:E; [|reflexivity].
+  rewrite forallb_forall in E. specialize (E copies I).
+  unfold exact_pair in E. apply andb_true_iff in E. intuition congruence.
+Qed.
+
+Theorem native_flush_success_requires_exact_prefix_and_barrier prefix sync_ok :
+  native_block_flush prefix sync_ok = FlushStable ->
+  sync_ok = true /\ (forall copies, In copies prefix -> exact_pair copies = true).
+Proof.
+  unfold native_block_flush.
+  destruct (forallb exact_pair prefix) eqn:E; try discriminate.
+  destruct sync_ok; try discriminate.
+  now rewrite forallb_forall in E.
+Qed.
+
+Definition native_flush_fenced result :=
+  match result with FlushStable => false | _ => true end.
+
+Theorem native_flush_failure_fences prefix sync_ok :
+  native_block_flush prefix sync_ok <> FlushStable ->
+  native_flush_fenced (native_block_flush prefix sync_ok) = true.
+Proof. now destruct (native_block_flush prefix sync_ok). Qed.
+
+Print Assumptions native_flush_refuses_without_sync.
+Print Assumptions native_flush_success_requires_exact_prefix_and_barrier.
+Print Assumptions native_flush_failure_fences.
+
 (* Once the held root and requested base bytes are authenticated, a read
    outside the pending writes can return those bytes alone. A read that uses
    pending bytes must first confirm the same base and the whole live prefix.
