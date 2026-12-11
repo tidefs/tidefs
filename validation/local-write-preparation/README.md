@@ -184,8 +184,9 @@ manifest hold.
 chunk after an untouched gap. Compare `serial` on the baseline and `overlap`
 on the candidate with `--manifest-gate first`. The `-wide` case adds a fourth
 touched chunk and still waits. `extend-mixed-paired-prefix-gap` leaves the
-new chunk's prefix unwritten and also waits. Reopen checks exact bytes and
-holes.
+new chunk's prefix unwritten. Use `serial` on the baseline and `overlap` on
+the candidate. Reopen checks exact bytes, including the zero prefix, and
+the hole before the new chunk.
 `extend-mixed-new-shared` and `extend-mixed-new-separated` add two new
 extents in one or two new chunks. Use `serial` on the baseline and `overlap`
 on the candidate with the same gate. `extend-mixed-new-wide` touches three
