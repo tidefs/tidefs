@@ -31,14 +31,18 @@ Definition choose (bound eligible recent member_ok : bool) :=
 (* Negative routing state is only useful for a bounded service failure.
    A missing object, a refused request or a corrupt reply is not a health
    signal for other objects on the endpoint. *)
-Inductive failure := Timeout | ServiceUnavailable | Other.
+Inductive failure := ConnectFailed | Timeout | ServiceUnavailable | Other.
 Definition prefer_verified_member f :=
-  match f with Timeout | ServiceUnavailable => true | Other => false end.
+  match f with ConnectFailed | Timeout | ServiceUnavailable => true | Other => false end.
 Theorem service_failure_preserves_rescue f :
   choose true true (prefer_verified_member f) false = Probe.
 Proof. destruct f; reflexivity. Qed.
 Theorem service_unavailable_uses_verified_member eligible :
   choose true eligible (prefer_verified_member ServiceUnavailable) true = Member.
+Proof. destruct eligible; reflexivity. Qed.
+
+Theorem connect_failure_uses_verified_member eligible :
+  choose true eligible (prefer_verified_member ConnectFailed) true = Member.
 Proof. destruct eligible; reflexivity. Qed.
 
 Theorem bad_binding_cannot_probe eligible recent ok :

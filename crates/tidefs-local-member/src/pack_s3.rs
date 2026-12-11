@@ -177,9 +177,9 @@ impl S3Mirror {
             &FRAME_BYTES.to_string(),
         ]);
         let (exit, code, got) = Self::response(get, FRAME_BYTES, None, None)?;
-        // curl exit 28 is a transport timeout. HTTP 503 also describes
-        // service availability, unlike a missing or invalid object.
-        if exit.code() == Some(28) || code == 503 {
+        // A failed TCP connection (curl 7), timeout (28), or HTTP 503
+        // describes endpoint availability, not a missing or invalid object.
+        if matches!(exit.code(), Some(7 | 28)) || code == 503 {
             return Ok(RangeReply::Unavailable);
         }
         let ok = exit.success();
