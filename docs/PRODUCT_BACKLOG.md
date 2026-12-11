@@ -22801,6 +22801,33 @@ recovery reserve or claim reuse from a fixture-assigned range. Session five
 retains mounted pricing and retry; native and mirrored paths are outside
 the first carrier trial. Do not ship a new wire layout without their readers.
 
+The private follow-up to `726e27d7e` put the complete successor in the
+side branch, including the canonical root and prepared receipt. On a
+64 MiB Linux loop member the Pool used an exact previously released gap,
+spending 384 inline bytes (288 generation marker, 96 link), preserving
+7,920 held bytes and the recovery reserve. One extra held byte gave
+`ENOSPC` without calling the encoder or advancing either frontier. The
+selected root, dependencies, receipts and unrelated guard reopened
+byte-exact. Rocq checked six abstract selection and credit rules, not the
+Rust code or media. The selection cuts and other readers are unqualified.
+
+**Not shipped.** On the unchanged 256 MiB mounted workload, both profiles
+again filled 61 files and copied 257,687,552 bytes. Pass two wrote zero
+bytes, reported 72 `ENOSPC` errors per profile and stopped before cold
+readback at a metadata mismatch. This older private base differs from
+`ad89339d8`; the two results are not a matched performance comparison.
+The trace found 59 refused branch quotes per profile. At the first one,
+only 7,821,022 append bytes remained and ordinary credit was already zero;
+all 59 also failed the settled-Store check before planning a side range.
+The last two combined requests were larger than the 128-entry limit.
+The next physical change must fund turnover before reaching this frontier
+and keep already-held credits intact; a cheaper root or settling Store
+work at the same frontier is not sufficient. QA archives:
+`linux-detached-canonical-initial.tar.gz` SHA-256
+`50d08c1664d50647af7d0aa613b5ec1219cdd3715a68663ed74373bdb160eeda`;
+`linux-detached-canonical-refusal.tar.gz` SHA-256
+`590abf8e65370d363a4e1d12d73b475d5d3ee692e131898eca6ede14ba3aa43e`.
+
 **Not shipped — raw replay split at ordinary file flush.** The private
 commit hook `d31739e32` reached the Store only at setup and again with
 7,821,791 (Strict) or 7,821,775 (Writeback) append bytes left, already below
