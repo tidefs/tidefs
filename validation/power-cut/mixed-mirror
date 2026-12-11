@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in release-live|release-cold|sustained-write|sustained-cold|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
     sustained-*) exit 2;;
@@ -71,7 +71,7 @@ if [ "$mode" = refuse ]; then
     echo 'M2:mixed-damaged-prepare-refused'; exit 0
 fi
 case "$mode" in pressure-fill|pressure-resize|pressure-hold-*) pressure_seed=yes;; *) pressure_seed=no;; esac
-if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
+if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -143,6 +143,62 @@ detach() {
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 300 ] || { echo 'M2:mixed-attach-did-not-drain'; exit 1; }; $bb sleep .05
     done
 }
+if [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ]; then
+    uuid=$($bb sed -n 's/^  pool_guid=//p' /layout.log | $bb tr -d -)
+    runtime=/run/tidefs/pools/$uuid
+    : > /arm-owner-handoff
+    if [ "$mode" = handoff-fuse ]; then
+        export LD_PRELOAD=/checkpoint-cut.so
+        mount_owner "$@"
+        unset LD_PRELOAD
+        attach
+        m2-consumer busy-seed "$order"
+        detach
+    else
+        mount_owner "$@"; attach
+        m2-consumer busy-seed "$order"
+        detach
+        tidefsctl pool export "$pool"
+        wait "$owner"
+        LD_PRELOAD=/checkpoint-cut.so tidefsctl block attach "$pool/v" --devices "$@" >/owner.log 2>&1 & owner=$!
+        i=0
+        until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log && [ -b /dev/ublkb0 ]; do
+            kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .05
+        done
+        printf 'standalone handoff sync\n' | $bb dd of=/dev/ublkb0 bs=4096 seek=500 conv=sync,fsync
+    fi
+    old_owner=$owner
+    tidefsctl pool export "$pool" >/export.log 2>&1 & exporter=$!
+    i=0
+    until [ -e /owner-reply-held ]; do
+        kill -0 "$old_owner"; i=$((i+1)); [ "$i" -lt 200 ]; $bb sleep .02
+    done
+    [ ! -e /run/tidefs/import/"$uuid" ]
+    [ ! -e "$runtime/owner.sock" ]; [ ! -e "$runtime/owner.json" ]
+    mount_owner "$@"
+    attach
+    [ -S "$runtime/owner.sock" ]; [ -f "$runtime/owner.json" ]
+    if [ "$mode" = handoff-ublk ]; then
+        $bb dd if="$disk" bs=4096 skip=500 count=1 iflag=direct 2>/dev/null | $bb grep -aq 'standalone handoff sync'
+        printf '\0' | $bb dd of="$disk" bs=4096 seek=500 count=1 conv=sync,fsync
+    fi
+    m2-consumer verify-seed "$order"
+    echo M2:owner-handoff-successor-serving
+    : > /release-owner-reply
+    wait "$exporter"; wait "$old_owner"
+    if [ ! -S "$runtime/owner.sock" ] || [ ! -f "$runtime/owner.json" ]; then
+        echo M2:owner-handoff-successor-endpoint-lost
+        exit 1
+    fi
+    $bb grep -Fq "\"pid\": $owner," "$runtime/owner.json"
+    tidefsctl pool status "$pool"
+    m2-consumer advance "$order"
+    detach
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:owner-handoff-successor-exported
+    exit 0
+fi
 if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     if [ "$mode" = sustained-write ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy single --devices "$@"

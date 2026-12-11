@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -41,6 +42,32 @@ static struct mirror_prepare {
     uint64_t birth, generation;
     pid_t sync_tid;
 } mirror_prepare[2] = {{.fd = -1}, {.fd = -1}};
+
+// Hold the old owner only after its successful export reply was written.
+// This keeps its admin client thread alive while the successor imports.
+static void hold_export_reply(const void *buf, ssize_t n)
+{
+    const char message[] = "live owner shutdown and Pool export completed";
+    if (n <= 0 || !memmem(buf, (size_t)n, message, sizeof(message) - 1) ||
+        unlink("/arm-owner-handoff") != 0)
+        return;
+    int ready = open("/owner-reply-held", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (ready < 0 || close(ready)) _exit(93);
+    for (unsigned i = 0; i < 500; ++i) {
+        if (access("/release-owner-reply", F_OK) == 0) return;
+        usleep(20000);
+    }
+    _exit(94);
+}
+
+ssize_t send(int fd, const void *buf, size_t count, int flags)
+{
+    ssize_t (*real)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
+    if (!real) _exit(93);
+    ssize_t n = real(fd, buf, count, flags);
+    hold_export_reply(buf, n);
+    return n;
+}
 
 static int is_pool_root(const unsigned char *header, size_t len)
 {
@@ -128,6 +155,7 @@ ssize_t write(int fd, const void *buf, size_t count)
         return -1;
     }
     ssize_t n = real(fd, buf, count);
+    hold_export_reply(buf, n);
     if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0) {
         struct stat opened;
         if (fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(21);
