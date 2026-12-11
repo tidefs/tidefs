@@ -5534,6 +5534,14 @@ and 32,768-file oracles matched twice after immediate owner kill and again
 after clean export and reopen on both QA builds. These are measurements,
 not product speedups.
 
+**Taken — session eight, share raw record digest setup.** Measure and
+remove duplicate BLAKE3 initialization and common prefix work from the
+production record integrity trailer in the local object Store. Keep the
+current digests, format, exact readback, typed refusals and barriers. Use
+the installed default FUSE Linux source prefix and immediate owner-loss
+oracle. This does not claim changes to placement receipts, reclaim
+selection, or raw append ordering.
+
 **Mounted filesystem commits retain unchanged extent maps.** A new root
 can carry the preceding authenticated reference only when the dataset,
 inode, birth transaction and full serialized map match. Changes stage a
