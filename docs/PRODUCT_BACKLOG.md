@@ -21491,15 +21491,28 @@ First cut archive SHA-256:
 Accounting rerun archive SHA-256:
 `451774f5becafcdd249308aa0f9054534add086fdadc821a0f83eed329660a04`.
 
-**Taken — session three, useful credit at the first raw activation:**
-The captured first cut has less aggregate space than a 4 MiB replacement,
-unchanged reserve and two inventories require. Do not select split ranges
-on that basis. Fix the separate one-donor regression: a harmless extra
-truncate must not leave the first singleton handoff with negligible Data
-credit when the existing bounded activation can restore its useful floor.
-Keep the rule one-time and retain exact retirement, the existing copy
-ceiling and reserve, and ordinary post-activation payback. Session five
-retains mounted admission and retry policy.
+**Shipped — useful credit at the first raw activation.** `e5330be5e`
+lets the existing bounded activation search run when a direct checkpoint
+would leave positive Data credit below its existing useful floor. The
+exhausted serial predecessor, projected retirement, copy ceiling, replay
+stop, control reserve, and ordinary post-activation payback are unchanged.
+The Pool still verifies the exact omissions before installing the plan.
+
+On fresh 256 MiB Linux loop members, the control returned `ENOSPC` on the
+128 KiB direct write after successfully truncating both full files. With
+the fix, the unchanged request completed in Strict and Writeback. The
+replacement, empty donor, untouched data, inode metadata, ACLs and guard
+matched after owner `SIGKILL`, writable import, clean export and read-only
+import. Both no-donor controls also recovered. All 38 raw-checkpoint tests
+passed; Rocq checked the activation guard and credit arithmetic, not the
+range planner or device barriers. Linux logs and patch:
+`~/tidefs-session-handoffs/raw-activation-e5330be5e/linux-raw-activation.tar.gz`
+(SHA-256 `eeabffc035cc09406e71f9cc764be6cd41e827a631b0b30af7c81bc73ba4b698`).
+
+The unchanged six-copy workload still stops on copy two at 3 MiB, zero
+complete files, and 72 `ENOSPC` / zero `EIO` in both profiles. It does not
+reach cold recovery. The fix is not sustained refill, power-loss evidence,
+or performance parity.
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
