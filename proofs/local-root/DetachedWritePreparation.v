@@ -975,3 +975,17 @@ Proof.
   unfold partial_chunk_byte at 1. rewrite Before. cbn.
   now apply (aligned_growth_separated_patches_keep_old_gap eof i first len second len2 old captured a b verified live_birth).
 Qed.
+
+(* Fully covered old chunks require no predecessor bytes. Only untouched
+   bytes in the partially covered chunk depend on its authenticated seed. *)
+Theorem aligned_growth_full_replacement_needs_no_seed
+    i begin stop old seed patch start len :
+  start <= begin -> stop <= start + len -> begin <= i < stop ->
+  partial_chunk_byte seed patch start len i =
+  partial_chunk_byte old patch start len i.
+Proof.
+  intros Start End Inside.
+  rewrite (fully_covered_side_uses_only_patch seed patch start len begin stop i Start End Inside).
+  symmetry.
+  now apply (fully_covered_side_uses_only_patch old patch start len begin stop i).
+Qed.

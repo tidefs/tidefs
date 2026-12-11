@@ -3960,40 +3960,36 @@ pub(crate) fn short_tail_growth(
     (previous_end == next).then_some((index, charge))
 }
 
-// For aligned growth there is no short tail to rebuild. A partial patch
-// to one old chunk can seed that chunk; bytes beyond EOF need no read.
+// For aligned growth only partially covered old chunks need a seed.
+// Full replacements and bytes beyond EOF come from the dirty extents.
 pub(crate) fn aligned_growth_with_old_patch(
     grain: u32,
     eof: u64,
     next: u64,
-    mut extents: impl Iterator<Item = (u64, usize)>,
+    extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64)> {
     let stride = u64::from(grain);
     if eof % stride != 0 || next <= eof {
         return None;
     }
-    let (old_start, old_len) = extents.next()?;
-    if old_start >= eof || old_len == 0 {
-        return None;
-    }
-    let index = old_start / stride;
-    let old_chunk_end = (index + 1) * stride;
-    let old_chunk_start = index * stride;
-    if old_start == old_chunk_start && old_len as u64 >= stride {
-        // A fully replaced chunk takes the path that needs no seed.
-        return None;
-    }
+    let mut seed = None;
     let mut previous_end = 0;
     let mut charged_end = 0;
     let mut bytes = 0_u64;
-    for (start, len) in std::iter::once((old_start, old_len)).chain(extents) {
+    for (start, len) in extents {
         let end = start.checked_add(len as u64)?;
         if len == 0 || start < previous_end || end > next {
             return None;
         }
-        // All dirty bytes below old EOF must lie in the same seed chunk.
-        if start < eof && (start >= old_chunk_end || end.min(eof) > old_chunk_end) {
-            return None;
+        if start < eof {
+            // Only the two edges can leave old bytes uncovered. Reject
+            // a distinct seed; a full replacement needs no receipt read.
+            let old_end = end.min(eof);
+            for edge in [start, old_end] {
+                if edge % stride != 0 && *seed.get_or_insert(edge / stride) != edge / stride {
+                    return None;
+                }
+            }
         }
         let chunk_start = start - start % stride;
         let chunk_end = end.saturating_add((stride - end % stride) % stride).min(next);
@@ -4004,7 +4000,7 @@ pub(crate) fn aligned_growth_with_old_patch(
         previous_end = end;
         charged_end = chunk_end;
     }
-    (previous_end == next).then_some((index, bytes))
+    (previous_end == next).then_some((seed?, bytes))
 }
 
 // Match separated patches that leave part of one existing chunk unchanged.
