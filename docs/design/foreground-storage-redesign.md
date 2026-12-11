@@ -2595,6 +2595,16 @@ append credit. Skipping scheduled work is not a capacity policy: when
 ordinary writes cannot fund their next safe commit, require funded
 retirement or refuse before admission rather than weaken `fsync`.
 
+The first bound applies only to the raw singleton's soft-debt drain:
+at most 16 uncached edge checks, with separate bounds on catalog and
+manifest entries. It reuses exact birth witnesses, not a second cache or
+worker. The append-headroom check is a scheduling hint, not a reservation.
+No partial walk authorizes deletion, and the existing idle and pressure
+paths can still complete the checks. This removes a large foreground
+stall on the paced workload but does not scale into a latency guarantee:
+larger graphs can defer all soft retirement, and later queue publication
+and the remaining member barriers still need their own cost bounds.
+
 On a small host this avoids a second write buffer and a worker handoff
 for two barriers. At checkpoint scale, spend parallelism on independent
 member reads and staging while keeping the terminal decision with its

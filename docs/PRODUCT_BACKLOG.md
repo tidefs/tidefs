@@ -10976,9 +10976,25 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
-**Taken — snajpagent, bound soft foreground reclaim protection.**
-Check whether the ordinary raw-singleton FUSE sync can defer partial
-protection work without deleting objects or changing hard-pressure reclaim.
+**Soft foreground reclaim stops before an unfunded protection check.**
+On a raw singleton with append headroom and no checkpoint due, the
+soft-debt drain now limits cold protection checks separately from the
+number of retirement candidates. Incomplete protection keeps the debt
+pending; it cannot authorize deletion. Tight-tail, hard-pressure, and
+explicit drains keep their previous paths. File `fsync` still waits for
+the same publication and final barrier.
+
+In three interleaved runs per arm of the 96-overwrite fixture below, the
+median of run p95 `fsync` fell from 72.76 ms to 39.99 ms. The same-host
+OpenZFS reference measured 6.64 ms. Paced rates were 12.55, 14.31, and
+23.95 MiB/s respectively. All nine runs reopened read-only and verified
+128 MiB of live and snapshot data per run. These are not saturation
+throughput or parity results. Two Linux mounted recycling cases on 64
+and 256 MiB members passed exact read-only recovery after owner loss.
+A focused raw test confirmed the unfinished walk kept the durable debt
+and the existing idle handoff could retire it later. Two idle-planner
+assertions comparing protection key sets failed on both the change and
+its parent; that broader group is not green. Mounted rebake stays off.
 
 **Foreground reclaim accounts for the singleton sync step-up.**
 Three instrumented runs from `tidefs/tidefs@461e903a9` repeated the
