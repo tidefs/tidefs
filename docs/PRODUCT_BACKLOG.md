@@ -19947,6 +19947,18 @@ single selection. Do not retry the data write against the empty cut or
 persist the offline second placement. Check owner loss between the two
 selections as well as the sustained and pinned-copy workloads.
 
+The `aa2ebee48` Linux-loop regression stops at the two actual media
+boundaries. Inventory staging alone reopens the old selection with the
+exact prior cut and births. After one selector write, read-only reopen
+sees the empty cut and leaves the split selectors untouched. A writable
+barrier repairs the remaining copy before repricing; the separately
+funded append and detached body then reopen exactly. This stages the
+cuts explicitly; it is not the mounted owner-kill trial. The change is
+test-only and available in
+`~/tidefs-session-handoffs/refill-rebank-cut-aa2ebee48.bundle` (base
+`c813e2302`, SHA-256
+`0ea97361e6e5d495d92ec98ca84412022b190c2355ca3dbc61d9365962b2ecdb`).
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
