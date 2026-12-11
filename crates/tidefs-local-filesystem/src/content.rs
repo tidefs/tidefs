@@ -3076,9 +3076,10 @@ impl PreparedFileChunks {
                 (ChunkPredecessorProof { index: reference.chunk_index, source: ChunkPredecessorSource::Materialized(reference, birth) }, bytes)
             }
         };
-        if proof.index != index || start < bytes.len() {
+        if proof.index != index {
             return Ok(None);
         }
+        // Keep only the bytes preceding the write, or zero-fill to its start.
         bytes.resize(start, 0);
         let room = grain - start;
         let (fill, next) = suffix.split_at(suffix.len().min(room));
@@ -3926,12 +3927,12 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
-// Only one extent starting at or after EOF in the old short tail and
-// ending at the new EOF qualifies. The gap and write span at most three chunks.
+// Only one extent starting inside the old short tail and ending at the
+// new EOF qualifies. The preserved prefix and write span at most three chunks.
 pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
     let index = eof / grain;
-    (eof % grain != 0 && start >= eof && start / grain == index
+    (eof % grain != 0 && next > eof && start % grain != 0 && start / grain == index
         && len != 0 && len as u64 <= 3 * grain - start % grain
         && start.checked_add(len as u64) == Some(next)).then_some(index)
 }
