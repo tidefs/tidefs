@@ -14480,60 +14480,35 @@ fn production_integrity_digests_v2(
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
 ) -> ProductionIntegrityRecordDigests {
-    let payload_digest = production_integrity_payload_digest_v2(record, payload);
-    let record_digest =
-        production_integrity_record_digest_v2(record, header, payload, footer, payload_digest);
+    static PUT: LazyLock<blake3::Hasher> =
+        LazyLock::new(|| blake3::Hasher::new_derive_key(DOMAIN_CONTEXT_PUT_RECORD));
+    static DELETE: LazyLock<blake3::Hasher> =
+        LazyLock::new(|| blake3::Hasher::new_derive_key(DOMAIN_CONTEXT_DELETE_RECORD));
+    let mut record_hasher = match record.kind {
+        RecordKind::Put => (*PUT).clone(),
+        RecordKind::Delete | RecordKind::Retire => (*DELETE).clone(),
+    };
+    record_hasher.update(&record.format_version.to_le_bytes());
+    record_hasher.update(&record.kind.as_u16().to_le_bytes());
+    record_hasher.update(&record.sequence.to_le_bytes());
+    record_hasher.update(&record.payload_len.to_le_bytes());
+    record_hasher.update(&record.payload_checksum.get().to_le_bytes());
+    record_hasher.update(&record.key.as_bytes32());
+
+    // Both digests start with these exact fields. Fork before adding the
+    // payload: the record digest still binds the original wire framing.
+    let payload_digest = record_hasher.clone().update(payload).finalize();
+    record_hasher.update(payload_digest.as_bytes());
+    record_hasher.update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
+    record_hasher.update(header);
+    record_hasher.update(payload);
+    record_hasher.update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
+    record_hasher.update(footer);
     ProductionIntegrityRecordDigests {
-        payload_digest,
-        record_digest,
-    }
-}
-
-fn production_integrity_payload_digest_v2(
-    record: RecordHeader,
-    payload: &[u8],
-) -> ProductionIntegrityDigest {
-    let domain = domain_for_kind(record.kind);
-    let mut hasher = blake3::Hasher::new_derive_key(domain);
-    hasher.update(&record.format_version.to_le_bytes());
-    hasher.update(&record.kind.as_u16().to_le_bytes());
-    hasher.update(&record.sequence.to_le_bytes());
-    hasher.update(&record.payload_len.to_le_bytes());
-    hasher.update(&record.payload_checksum.get().to_le_bytes());
-    hasher.update(&record.key.as_bytes32());
-    hasher.update(payload);
-    ProductionIntegrityDigest::from_bytes32(*hasher.finalize().as_bytes())
-}
-
-fn production_integrity_record_digest_v2(
-    record: RecordHeader,
-    header: &[u8; RECORD_HEADER_LEN],
-    payload: &[u8],
-    footer: &[u8; RECORD_FOOTER_LEN],
-    payload_digest: ProductionIntegrityDigest,
-) -> ProductionIntegrityDigest {
-    let domain = domain_for_kind(record.kind);
-    let mut hasher = blake3::Hasher::new_derive_key(domain);
-    hasher.update(&record.format_version.to_le_bytes());
-    hasher.update(&record.kind.as_u16().to_le_bytes());
-    hasher.update(&record.sequence.to_le_bytes());
-    hasher.update(&record.payload_len.to_le_bytes());
-    hasher.update(&record.payload_checksum.get().to_le_bytes());
-    hasher.update(&record.key.as_bytes32());
-    hasher.update(&payload_digest.as_bytes32());
-    hasher.update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
-    hasher.update(header);
-    hasher.update(payload);
-    hasher.update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
-    hasher.update(footer);
-    ProductionIntegrityDigest::from_bytes32(*hasher.finalize().as_bytes())
-}
-
-/// Return the domain-separation context for a record kind.
-fn domain_for_kind(kind: RecordKind) -> &'static str {
-    match kind {
-        RecordKind::Put => DOMAIN_CONTEXT_PUT_RECORD,
-        RecordKind::Delete | RecordKind::Retire => DOMAIN_CONTEXT_DELETE_RECORD,
+        payload_digest: ProductionIntegrityDigest::from_bytes32(*payload_digest.as_bytes()),
+        record_digest: ProductionIntegrityDigest::from_bytes32(
+            *record_hasher.finalize().as_bytes(),
+        ),
     }
 }
 
