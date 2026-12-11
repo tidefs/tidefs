@@ -11656,6 +11656,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, mounted rebake admission under foreground demand.**
+Reconcile the current signed fixture with the old supervised FUSE trial.
+Specify one bounded, nonwaiting job and its refusal and shutdown behavior.
+Do not add a command, register a service, or enable mounted rebake.
+
 **The signed rebake fixture seals the chunk and layout together.**
 The Pool supplies the chunk's exact receipt generation to the layout
 encoder. One protected batch covers both objects without spending
