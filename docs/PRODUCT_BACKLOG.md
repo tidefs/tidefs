@@ -9728,9 +9728,13 @@ also queues nothing. The next valid replica plan receives the unused
 session ID and sends its ordinary batch. This does not enable shard
 reconstruction or qualify rack-loss restoration.
 
-**Taken — snajpagent, bind rebuilt EC shards to their receipt.** Reject a
-local Pool repair before writing when its reconstructed shard disagrees
-with the exact predecessor receipt. Leave ordinary degraded reads unchanged.
+**Local EC repair checks rebuilt shards against the predecessor receipt.**
+A Linux raw `2+1` fixture recovered the exact logical bytes from two data
+shards, but the rebuilt parity did not match its receipt. Repair refused
+without advancing the receipt generation or any member's append frontier.
+Read-only reopen kept the original receipt and could still serve the
+logical bytes. This check hashes only rebuilt shards on the repair path;
+it does not change ordinary reads or the full-stripe rewrite policy.
 
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving
