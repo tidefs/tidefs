@@ -126,6 +126,20 @@ Proof.
 Qed.
 Print Assumptions accepted_host_policy_uses_anchor.
 
+(* Frequency records serve optional prune notifications, not the kernel's
+   lookup references. An unavailable boundary neither records nor scans. *)
+Definition prune_observe (available : bool) (history : list nat) ino :=
+  if available then ino :: history else history.
+
+Definition prune_scan (available pressure : bool) :=
+  andb available pressure.
+
+Theorem unavailable_prune_leaves_history_and_skips_scan history ino pressure :
+  prune_observe false history ino = history /\ prune_scan false pressure = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions unavailable_prune_leaves_history_and_skips_scan.
+
 (* Attribute replies and inode ARC entries share the same dataset quota.
    A live hit or refresh replaces no charge. Removing entries returns only
    their own weight, after they have left the cache. *)

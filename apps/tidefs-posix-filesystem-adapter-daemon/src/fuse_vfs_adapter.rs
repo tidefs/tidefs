@@ -3306,7 +3306,8 @@ pub struct FuseVfsAdapter {
     forget_refcounts: Arc<Mutex<BTreeMap<u64, u64>>>,
     /// Per-inode lookup frequency counter for reclaim hotness classification.
     /// This is adapter hotness only and must not allocate or preserve inodes.
-    lookup_counts: Mutex<BTreeMap<u64, u64>>,
+    // Allocate frequency history only for an installed prune consumer.
+    lookup_counts: Option<Mutex<BTreeMap<u64, u64>>>,
     /// Zero-TTL attributes for inodes removed while the kernel still owns
     /// lookup references. Entries are served only while `forget_refcounts`
     /// has a live projected reference for the same inode.
@@ -3437,7 +3438,7 @@ impl FuseVfsAdapter {
             poll_registrations: Mutex::new(PollRegistrationTable::default()),
             dirty_state: Arc::new(Mutex::new(BTreeMap::new())),
             forget_refcounts: Arc::new(Mutex::new(BTreeMap::new())),
-            lookup_counts: Mutex::new(BTreeMap::new()),
+            lookup_counts: None,
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::new(256))),
@@ -3539,6 +3540,8 @@ impl FuseVfsAdapter {
     #[cfg(test)]
     #[must_use]
     fn with_prune_notify_sink(mut self, sink: Arc<dyn FusePruneNotifySink>) -> Self {
+        self.lookup_counts = matches!(sink.boundary_status(), FusePruneNotifyBoundaryStatus::Available)
+            .then(Default::default);
         self.prune_notify_sink = sink;
         self
     }
@@ -3572,16 +3575,16 @@ impl FuseVfsAdapter {
             return tick;
         }
 
-        let candidates = self.select_prune_notify_candidates();
-        tick.candidates_seen = candidates.len();
-        if candidates.len() > self.prune_notify_rate_limit {
-            tick.rate_limited = candidates.len() - self.prune_notify_rate_limit;
-        }
-
         if let FusePruneNotifyBoundaryStatus::Unavailable(reason) = boundary_status {
             record_fuse_prune_notification_unavailable(reason);
             tick.unavailable = tick.unavailable.saturating_add(1);
             return tick;
+        }
+
+        let candidates = self.select_prune_notify_candidates();
+        tick.candidates_seen = candidates.len();
+        if candidates.len() > self.prune_notify_rate_limit {
+            tick.rate_limited = candidates.len() - self.prune_notify_rate_limit;
         }
 
         for candidate in candidates.into_iter().take(self.prune_notify_rate_limit) {
@@ -3610,7 +3613,8 @@ impl FuseVfsAdapter {
             .iter()
             .map(|(&ino, &lookup_refs)| (ino, lookup_refs))
             .collect::<Vec<_>>();
-        let lookup_counts = self.lookup_counts.lock().unwrap().clone();
+        let lookup_counts = self.lookup_counts.as_ref()
+            .map(|counts| counts.lock().unwrap().clone()).unwrap_or_default();
         let mut candidates = refs
             .into_iter()
             .filter(|&(_, lookup_refs)| lookup_refs > 0)
@@ -4801,8 +4805,11 @@ impl FuseVfsAdapter {
     }
 
     fn record_lookup_count(&self, ino: u64) {
-        let mut counts = self.lookup_counts.lock().unwrap();
-        *counts.entry(ino).or_insert(0) = counts.get(&ino).unwrap_or(&0).saturating_add(1);
+        if let Some(counts) = &self.lookup_counts {
+            let mut counts = counts.lock().unwrap();
+            let count = counts.entry(ino).or_default();
+            *count = count.saturating_add(1);
+        }
     }
 
     fn has_forget_refcount(&self, ino: u64) -> bool {
@@ -9247,13 +9254,12 @@ impl FuseVfsAdapter {
     /// Return the per-inode lookup frequency count for `ino`.
     ///
     /// This is a monotonically-increasing metric that the reclaim path
-    /// can use to distinguish hot inodes from cold ones.
+    /// can use to distinguish hot inodes from cold ones. With no prune
+    /// consumer, no counts are stored and this returns zero.
     pub fn lookup_count(&self, ino: u64) -> u64 {
         self.lookup_counts
-            .lock()
-            .unwrap()
-            .get(&ino)
-            .copied()
+            .as_ref()
+            .and_then(|counts| counts.lock().unwrap().get(&ino).copied())
             .unwrap_or(0)
     }
 
@@ -11710,10 +11716,11 @@ mod tests {
             )
         );
         assert_eq!(tick.pressure, BackpressureSignal::SoftPressure);
-        assert_eq!(tick.candidates_seen, 1);
+        assert_eq!(tick.candidates_seen, 0);
         assert_eq!(tick.sent, 0);
         assert_eq!(tick.acknowledged, 0);
         assert_eq!(tick.unavailable, 1);
+        assert_eq!(adapter.forget_refcounts.lock().unwrap().get(&42), Some(&1));
         let after = crate::observability::fuse_prune_notification_snapshot();
         assert!(after.unavailable >= before.unavailable + 1);
         assert!(after.unavailable_unsupported >= before.unavailable_unsupported + 1);
@@ -11730,9 +11737,11 @@ mod tests {
         for ino in [30, 10, 20] {
             adapter.bump_forget_refcount(ino);
         }
-        adapter.lookup_counts.lock().unwrap().insert(30, 30);
-        adapter.lookup_counts.lock().unwrap().insert(10, 10);
-        adapter.lookup_counts.lock().unwrap().insert(20, 20);
+        for ino in [30, 10, 20] {
+            for _ in 0..ino {
+                adapter.record_lookup_count(ino);
+            }
+        }
         let before = crate::observability::fuse_prune_notification_snapshot();
 
         let tick = adapter.emit_governor_prune_notifications();
@@ -36556,7 +36565,7 @@ mod tests {
     // ── Per-inode lookup-count metric tests ────────────────────────────
 
     #[test]
-    fn lookup_count_increments_on_successful_lookup() {
+    fn lookup_without_prune_consumer_does_not_store_frequency() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let root_ino_id = fixture
@@ -36581,18 +36590,16 @@ mod tests {
             .expect("lookup file");
 
         let count = fixture.adapter.lookup_count(attr.inode_id.get());
-        assert_eq!(
-            count, 1,
-            "lookup_count increments on first successful lookup"
-        );
+        assert_eq!(count, 0);
+        assert!(fixture.adapter.lookup_counts.is_none());
     }
 
     #[test]
     fn lookup_count_accumulates_on_repeated_lookups() {
-        let fixture = adapter_fixture();
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let adapter = adapter.with_prune_notify_sink(Arc::new(RecordingPruneNotifySink::default()));
         let ctx = root_ctx();
-        let root_ino_id = fixture
-            .adapter
+        let root_ino_id = adapter
             .engine
             .lock()
             .unwrap()
@@ -36601,7 +36608,7 @@ mod tests {
 
         // Create a regular file to look up repeatedly.
         let file_inode = {
-            let engine = fixture.adapter.engine.lock().unwrap();
+            let engine = adapter.engine.lock().unwrap();
             let (attr, _) = engine
                 .create(root_ino_id, b"multi_count_file", 0o644, 0, &ctx)
                 .expect("create file");
@@ -36609,13 +36616,12 @@ mod tests {
         };
 
         for _ in 0..5 {
-            fixture
-                .adapter
+            adapter
                 .dispatch_lookup(&ctx, root_ino_id.get(), b"multi_count_file")
                 .expect("lookup file");
         }
 
-        let count = fixture.adapter.lookup_count(file_inode);
+        let count = adapter.lookup_count(file_inode);
         assert_eq!(count, 5, "lookup_count accumulates across repeated lookups");
     }
 
@@ -36624,6 +36630,70 @@ mod tests {
         let fixture = adapter_fixture();
         let count = fixture.adapter.lookup_count(999_999);
         assert_eq!(count, 0, "lookup_count is zero for unknown inodes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_lookup_under_inode_pressure_needs_no_prune_history() {
+        use std::os::unix::fs::MetadataExt;
+
+        // Observe the actual lookup callback after it replies to the kernel.
+        struct ObserveLookups(FuseVfsAdapter, Arc<AtomicU64>);
+        impl Filesystem for ObserveLookups {
+            fn init(&mut self, req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
+                self.0.init(req, config)
+            }
+            fn lookup(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
+                self.0.lookup(req, parent, name, reply);
+                assert!(self.0.lookup_counts.is_none(), "lookup retained prune history");
+                assert!(!self.0.forget_refcounts.lock().unwrap().is_empty());
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+            fn getattr(&mut self, req: &Request<'_>, ino: u64, reply: ReplyAttr) {
+                self.0.getattr(req, ino, reply);
+            }
+            fn forget(&mut self, req: &Request<'_>, ino: u64, nlookup: u64) {
+                self.0.forget(req, ino, nlookup);
+            }
+            fn batch_forget(&mut self, req: &Request<'_>, nodes: &[fuser::fuse_forget_one]) {
+                self.0.batch_forget(req, nodes);
+            }
+            fn destroy(&mut self) {
+                self.0.destroy();
+            }
+        }
+
+        let AdapterFixture { adapter, _root } = adapter_fixture();
+        let ctx = root_ctx();
+        let entries = {
+            let engine = adapter.engine.lock().unwrap();
+            let root = engine.get_root_inode(&ctx).unwrap();
+            (0..32).map(|i| {
+                let name = format!("lookup-{i:02}");
+                let (attr, handle) = engine.create(root, name.as_bytes(), 0o640, 0, &ctx).unwrap();
+                engine.release(&handle).unwrap();
+                (name, attr.inode_id.get())
+            }).collect::<Vec<_>>()
+        };
+        let adapter = adapter.with_governor(governor_with_used(InodeState, 701));
+        let count = Arc::new(AtomicU64::new(0));
+        let mount = tempfile::tempdir().unwrap();
+        let before = crate::observability::fuse_prune_notification_snapshot();
+        let session = fuser::spawn_mount2(ObserveLookups(adapter, count.clone()), mount.path(),
+            &[fuser::MountOption::RO]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+        for (name, ino) in &entries {
+            let attr = std::fs::metadata(mount.path().join(name)).unwrap();
+            assert_eq!(attr.ino(), *ino);
+            assert_eq!(attr.mode() & 0o777, 0o640);
+            assert_eq!(attr.len(), 0);
+        }
+        session.join();
+        assert_eq!(count.load(Ordering::Relaxed), entries.len() as u64);
+        let after = crate::observability::fuse_prune_notification_snapshot();
+        assert!(after.unavailable_unsupported >= before.unavailable_unsupported + entries.len() as u64);
+        assert_eq!(after.sent, before.sent);
     }
 
     // ── Dispatch getattr / setattr unit tests (#3566) ──────────────────
