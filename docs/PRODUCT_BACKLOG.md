@@ -26548,6 +26548,13 @@ the retired record was absent. All 41 focused raw checkpoint tests passed.
 `RawCheckpointRetry.v` checks attempt history, not Rust atomics or disk
 I/O. No change to placement, admission, or the media format.
 
+**Taken — session three, fail closed on a corrupt raw relocation source.**
+After the replay framing check, a relocation still reads the retained
+source payload. A complete invalid source must fence writes without
+selecting the new inventory. A failed transfer by itself is not evidence
+of damage. Cover the distinction on a disposable Linux block member.
+This does not change native block projection or the mounted admission path.
+
 **A failed prefix barrier fences the raw writer.** On a 32 MiB Linux loop
 member an injected `fdatasync` error before checkpoint staging left the
 control build willing to mutate. The fix returns the original error and
