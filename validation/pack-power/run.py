@@ -29,7 +29,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
     if replayable_prefix:
         points = ("replayable-prefix",)
     if replayable_full_tail:
-        points = ("replayable-full-tail",)
+        points = ("replayable-full-tail-repair", "replayable-full-tail")
     if replayable_native:
         points = ("replayable-native",)
     if native_budget:

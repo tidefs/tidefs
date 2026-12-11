@@ -114,7 +114,8 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
                     if (syscall(SYS_pwrite64, fd, buf, 4096, offset) != 4096 ||
                         fdatasync(fd) != 0)
                         _exit(88);
-                } else if (strcmp(point, "replayable-full-tail") == 0) {
+                } else if (strcmp(point, "replayable-full-tail") == 0 ||
+                           strcmp(point, "replayable-full-tail-repair") == 0) {
                     // Keep the staged arena bytes, but not a single seal byte.
                     if (fdatasync(fd) != 0)
                         _exit(88);

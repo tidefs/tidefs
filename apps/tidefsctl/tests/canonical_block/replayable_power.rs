@@ -623,13 +623,36 @@ fn replayable_takeover_after_unsealed_tail() {
     let follow = Wide([0xac; 8192]);
     let mut before = vec![0; CAPACITY as usize];
     before[..8192].fill(0x5a);
+    let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
+    let repair = point.ends_with("-repair");
 
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        let damaged_header = repair.then(|| {
+            let raw = OpenOptions::new().read(true).write(true).open(member).unwrap();
+            let end = raw.metadata().unwrap().len() - LABEL_AREA_BYTES;
+            for slot in 0..redo_layout::SLOTS {
+                let at = redo_layout::slot_start(slot);
+                let mut header = [0; 4096];
+                let mut copy = [0; 4096];
+                raw.read_exact_at(&mut header, at).unwrap();
+                raw.read_exact_at(&mut copy, end + at).unwrap();
+                if redo_wire::decode(&header, &mut [0; 4096], ID, end, at,
+                    |bytes: &[u8]| *blake3::hash(bytes).as_bytes()).unwrap()
+                    .is_some_and(|(_, exact)| blake3::Hash::from_bytes(exact).to_hex().as_str() == digest)
+                {
+                    assert_eq!(header, copy);
+                    raw.write_all_at(&[0; 4096], at).unwrap();
+                    raw.sync_all().unwrap();
+                    return (at, header);
+                }
+            }
+            panic!("cut root has no mirrored header");
+        });
         let reader = MemberReader::open(member, ID).unwrap();
         let view = reader.recover_pool(0).unwrap();
         let base = view.stamp();
         assert_eq!(blake3::Hash::from_bytes(base.digest).to_hex().as_str(), digest);
-        assert_eq!(view.missing_root_copies(), Some(0));
+        assert_eq!(view.missing_root_copies(), Some(u8::from(repair)));
         assert_eq!(view.read_volume(VOL, 0, before.len()).unwrap(), before);
         assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, before.len()).unwrap(), before);
         let budget = view.inspect_append_recovery().unwrap();
@@ -646,10 +669,33 @@ fn replayable_takeover_after_unsealed_tail() {
         };
         expect_refused(export(&"00".repeat(32)), "RootDigestMismatch");
         assert!(fs::read(member).unwrap() == original);
+        if repair {
+            expect_refused(
+                export_command(member, VOL, base.generation.get(), None),
+                "no space left on device",
+            );
+            assert!(fs::read(member).unwrap() == original);
+        }
+        if let Some((at, _)) = &damaged_header {
+            // The preload verifies the exact cut witness before injecting a
+            // primary write fault. The cold boot has a fresh /run.
+            fs::write("/run/replayable-cut-prior", &digest).unwrap();
+            let mut failed_repair = export(&digest);
+            failed_repair
+                .env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_CUT_POINT", "replayable-checkpoint-error")
+                .env("TIDEFS_TEST_CUT_SEAL", at.to_string());
+            expect_refused(failed_repair, "INJECTED-PRIMARY-REDO-EIO");
+            assert!(fs::read(member).unwrap() == original);
+        }
         eprintln!("COLD-FULL-TAIL {} {digest}", budget.abandoned_prefix_bytes);
         let (srv, dev, _) = ublk::wait_for_export(Server(export(&digest).spawn().unwrap()));
         let raw = File::open(member).unwrap();
         let mut sector = [0; 4096];
+        if let Some((at, header)) = damaged_header {
+            raw.read_exact_at(&mut sector, at).unwrap();
+            assert_eq!(sector, header);
+        }
         let g = base.generation.checked_add(1).unwrap();
         let rel = redo_layout::relative(g);
         raw.read_exact_at(&mut sector, rel).unwrap();
@@ -688,7 +734,7 @@ fn replayable_takeover_after_unsealed_tail() {
         assert_eq!(view.remaining_append_bytes(), 0);
         assert_eq!(view.read_volume(VOL, 0, live.len()).unwrap(), live);
         assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, before.len()).unwrap(), before);
-        println!("COLD-CHECKED replayable-full-tail generation={} digest={digest} allocator={}",
+        println!("COLD-CHECKED {point} generation={} digest={digest} allocator={}",
             view.stamp().generation, desc.refs[1].offset);
         return;
     }
@@ -722,7 +768,7 @@ fn replayable_takeover_after_unsealed_tail() {
     let mut cmd = export_command(member, VOL, base.generation.get(), None);
     let (_srv, dev, _) = ublk::wait_for_export(Server(cmd
         .env("LD_PRELOAD", "/cut-before-seal.so")
-        .env("TIDEFS_TEST_CUT_POINT", "replayable-full-tail")
+        .env("TIDEFS_TEST_CUT_POINT", &point)
         .env("TIDEFS_TEST_CUT_SEAL", cut.to_string())
         .spawn().unwrap()));
     let raw = File::open(member).unwrap();
