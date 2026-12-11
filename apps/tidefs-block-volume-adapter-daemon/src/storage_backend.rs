@@ -922,7 +922,11 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
                 let mut runtime = lock_pool_runtime(runtime)?;
-                volume.flush(&mut runtime).map_err(map_pool_runtime_error)
+                if self.clustered_authority.is_some() {
+                    volume.flush(&mut runtime).map_err(map_pool_runtime_error)
+                } else {
+                    volume.flush_standalone(&mut runtime).map_err(map_pool_runtime_error)
+                }
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 owner.flush_mounted_volume(volume).map_err(map_filesystem_error)
