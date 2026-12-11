@@ -22438,6 +22438,20 @@ free-inventory case. The bound does not cover moving retained records or
 retiring more objects under a later signed root. Identify the exact blockers
 at the gap edges before testing another layout; keep the existing reserve.
 
+The exact retained roster shows why moving records alone cannot fix this
+cut. The lower edge holds the selected Pool root, reclaim index, and their
+receipts. The upper edge holds live file chunks. The private retry using the
+authenticated Pool ancestry walk gained 32,903 free bytes in each profile
+but did not widen the main gap. All 1,933 remaining full-size chunks were
+protected by the signed filesystem or Pool roots. Even counting every free
+fragment and ignoring inventory and staging costs, the projected layout
+was still 199,885 bytes short of a full replacement plus the existing reserve.
+The [byte-conservation model](../proofs/local-root/MountedFreeByteConservation.v)
+checks the bound, not the Rust allocator. Both first writes recovered exactly
+on writable and read-only mounts after owner loss; sustained refill remains
+unverified. Trace the reserve and mandatory publication costs from the first
+fill onward before trying another relocation or changing admission.
+
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
 window and ignored conflicts with copy staging. With the current copy
