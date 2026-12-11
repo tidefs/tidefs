@@ -6762,6 +6762,11 @@ takeover blocked by the provider's import record. After the provider
 exited, cold reopen returned the exact bytes. See the [Linux trial](../validation/performance/hosted-singleton/MOUNTED-PROVIDER-READ-SHUTDOWN.md).
 No product activation or on-disk change.
 
+**Taken — snajpagent, one ordinary singleton append through the provider:**
+stage the absent plain Data frame and its ordinary receipt at the live
+append frontier, then let the same FUSE owner finish publication.
+No change to the allocator, EC, or canonical selector policy.
+
 **Native singleton file-body barrier:** an exact hold of the ordinary
 preselection body `fdatasync` stopped FUSE ingress on the same mount.
 A pre-opened writer waited in the kernel privilege check and a fresh open
