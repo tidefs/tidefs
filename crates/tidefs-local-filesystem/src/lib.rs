@@ -2771,15 +2771,15 @@ impl SharedPoolDatasetOwner {
 
     fn member_read_record(owner: &PoolDatasetOwner, inode: InodeId) -> Result<Option<InodeRecord>> {
         let record = owner.inode(inode)?;
-        if record.kind() != NodeKind::File
-            || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
-            || owner.filesystem.dedup_enabled
-            || owner.filesystem.write_buffers.contains_key(&inode)
-            || owner.filesystem.state.corrupted_inodes.contains(&inode)
-        {
-            return Ok(None);
-        }
-        Ok(Some(record))
+        Ok((Self::plain_member_file(owner, &record) && !owner.filesystem.write_buffers.contains_key(&inode))
+            .then_some(record))
+    }
+
+    fn plain_member_file(owner: &PoolDatasetOwner, record: &InodeRecord) -> bool {
+        record.kind() == NodeKind::File
+            && owner.filesystem.content_compression_policy.algorithm == ContentCompressionAlgorithm::None
+            && !owner.filesystem.dedup_enabled
+            && !owner.filesystem.state.corrupted_inodes.contains(&record.inode_id)
     }
 
     fn supports_open_read(&self) -> bool {
@@ -2941,22 +2941,35 @@ impl SharedPoolDatasetOwner {
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
-        let prepared = if (self.attached || self.dataset == ROOT_DATASET_ID)
-            && (4096..=128 * 1024).contains(&bytes.len())
-            && !owner.inode_has_pending_sync_work(inode)
-        {
-            Self::member_read_record(&owner, inode).ok().flatten()
-                .filter(|record| {
-                    if append {
-                        record.size >= u64::from(content_chunk_size())
-                    } else {
-                        offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size)
-                    }
-                })
-                .and_then(|record| owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten())
-        } else {
-            None
-        };
+        let prepared = (|| {
+            if !self.supports_open_read() || !(4096..=128 * 1024).contains(&bytes.len()) {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if !Self::plain_member_file(&owner, &record) {
+                return None;
+            }
+            let base = if owner.inode_has_pending_sync_work(inode) {
+                if !append || !self.attached {
+                    return None;
+                }
+                owner.buffered_append_base(&record)?
+            } else {
+                if owner.has_buffered_file_state(inode) {
+                    return None;
+                }
+                &record
+            };
+            let eligible = if append {
+                base.size >= u64::from(content_chunk_size())
+            } else {
+                offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size)
+            };
+            if !eligible {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
+        })();
         let retained = if let Some(read) = prepared {
             // This read does not reserve dirty space or select a write base.
             // If it fails, ordinary guarded admission reports the live error.
@@ -11779,6 +11792,13 @@ impl PoolDatasetOwner {
             || self.filesystem.buffered_write_base_records.contains_key(&inode)
     }
 
+    fn buffered_append_base(&self, record: &InodeRecord) -> Option<&InodeRecord> {
+        let inode = record.inode_id;
+        let base = self.filesystem.buffered_write_base_records.get(&inode)?;
+        // A pending shrink must materialize its clipped prefix first.
+        (self.filesystem.write_buffers.contains_key(&inode) && base.size <= record.size).then_some(base)
+    }
+
     /// Flush buffered writes for a single inode to the object store.
     pub fn flush_write_buffer(&mut self, inode_id: InodeId) -> Result<()> {
         self.flush_write_buffer_with_prepared(inode_id, None).map(|_| ())
@@ -12725,7 +12745,9 @@ impl PoolDatasetOwner {
             // The admission loop can commit already accepted work. Never
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
-                if self.inode_has_pending_sync_work(inode_id) {
+                if self.inode_has_pending_sync_work(inode_id)
+                    && (offset != record.size || self.buffered_append_base(&record).is_none())
+                {
                     return None;
                 }
                 let layout = self.mounted_content_reader()
