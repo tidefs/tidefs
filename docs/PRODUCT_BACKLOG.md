@@ -3508,13 +3508,37 @@ leave archive extraction, mounted mutation admission, body allocation and
 Pool-root publication with their current owners. Beating OpenZFS on the
 same guarantees is the target, not a result.
 
-**Taken — session three, mounted `stat` on fragmented files:** count
-allocated bytes directly from the live extent map instead of collecting
-and copying all extent rows. Preserve data, pending data, holes, and
-unwritten reservations past EOF. Compare the Strict Linux FUSE path
-with its parent and a matched OpenZFS control; verify block counts and
-exact bytes after owner loss. Leave partial-range accounting, mutations,
-and kernel attribute cache policy unchanged.
+**Mounted `stat` counts whole-file allocation without copying rows —
+`84f38e488`.** Use the active extent map's existing allocated-byte
+counter for `st_blocks`; partial-range accounting and cache policy are
+unchanged. Pending and finalized data and unwritten allocations beyond
+EOF count, holes do not. Rocq checks equivalence to the whole-range
+sum given valid rows and an exact header. It does not check the Rust
+maintenance paths or I/O. All 441 extent-map library tests passed,
+including a new restore test and the three map representations.
+
+Three runs per binary and three OpenZFS 2.4.1 controls used fresh
+512 MiB Linux loop members, one 8 MiB file with 1,024 written 4 KiB
+pages separated by 4 KiB holes, and 5,000 `fstat` calls on an open fd.
+Each arm synced the file and directory. TideFS Strict lost its owner;
+OpenZFS (`sync=standard`, 4 KiB records, compression and dedup off)
+exported cleanly. All recovered exact bytes and their original inode
+and block counts. A separate TideFS file kept its 12 KiB KEEP_SIZE
+reservation beyond EOF and exactly seven written bytes after reopen.
+
+| Live `fstat` median of three runs | Parent | Candidate | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Calls/s | 32,494 | 38,625 | 646,435 |
+| p95 (µs) | 36.761 | 28.561 | 1.580 |
+
+Parent and candidate in the comparison differ only by the allocation
+projection (`51214544a` base). The delivery source repeated the Linux
+carrier check and recovered exactly. This improves the fragmented
+`stat` path, not source-tree throughput or OpenZFS parity; the clean
+OpenZFS reopen is not a matched crash cut. Matrix and delivery binary
+SHA-256:
+`e8d6b1359ec5c099d4a53d1b95df7e367c6b207293b724a01bb1c3ab779f5133`,
+`c887d6da4203aef0ca42d572838a1549253e9709da6ed0c5c5b076c83c01200f`.
 
 The Linux loop baseline (`efdeb117e`) wrote and synced 2 GiB and then
 acknowledged 122,880 consecutive entries. At 124,928 entries `fsyncdir`
