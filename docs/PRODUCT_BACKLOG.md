@@ -10876,6 +10876,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, locate the foreground singleton sync step-up.**
+Attribute the existing paced overwrite workload to selected publication,
+foreground maintenance and member barriers without changing durability.
+
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
 512 MiB preallocated file members, a 64 MiB guard, and a 32 MiB file
