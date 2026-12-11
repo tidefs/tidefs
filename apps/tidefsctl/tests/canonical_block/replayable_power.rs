@@ -60,6 +60,17 @@ fn acknowledged_block_write() {
     let redo = point.strip_prefix("replayable-redo-");
     let final_flush = redo.and_then(|fault| fault.strip_prefix("flush-"));
     let pending_flush = final_flush.and_then(|fault| fault.strip_prefix("pending-"));
+    let fold = redo.and_then(|fault| fault.strip_prefix("fold-"));
+    let (fold_full, fold_fault) = match fold {
+        Some("wide-prior") => (false, true),
+        Some("wide-healthy") => (false, false),
+        Some("full-prior") => (true, true),
+        Some("full-healthy") => (true, false),
+        None => (false, false),
+        Some(other) => panic!("unknown foreground fold fixture: {other}"),
+    };
+    let pending = final_flush.is_some_and(|s| s.starts_with("pending-")) || fold.is_some();
+    let needs_replay = pending_flush == Some("prior") || fold_fault;
     let retained_fault = matches!(final_flush, Some("tip" | "prior" | "pending-prior"));
     assert!(media.is_some() || redo.is_some() || matches!(
         point.as_str(),
@@ -87,7 +98,9 @@ fn acknowledged_block_write() {
     let snapshot = [11; 16];
     let old = [0x5a; 4096];
     let new = [0xa7; 4096];
-    let pending = [0xc4; 4096];
+    let pending_page = [0xc4; 4096];
+    let fold_page = [0xd3; 4096];
+    let fold_offset = 16384;
     let want = if preack {
         old
     } else if seal_error {
@@ -170,7 +183,7 @@ fn acknowledged_block_write() {
             println!("\nNATIVE-REFUSED-PENDING {digest}");
         }
         let reader = MemberReader::open(member, ID).unwrap();
-        let expected = if preack || seal_error || (redo.is_some() && pending_flush != Some("prior")) {
+        let expected = if preack || seal_error || (redo.is_some() && !needs_replay) {
             let view = reader.recover_pool(0).unwrap();
             assert_eq!(
                 blake3::Hash::from_bytes(view.stamp().digest)
@@ -254,7 +267,7 @@ fn acknowledged_block_write() {
             expect_refused(stale, "Input/output error");
             assert!(fs::read(member).unwrap() == before);
             redo_repair = Some((raw, at, first));
-        } else if let Some(side) = redo.filter(|_| final_flush.is_none()) {
+        } else if let Some(side) = redo.filter(|_| final_flush.is_none() && fold.is_none()) {
             let age = match side {
                 "expired" => 2,
                 "prior" => 1,
@@ -390,9 +403,9 @@ fn acknowledged_block_write() {
                 return;
             }
         }
-        if let Some(side) = final_flush {
+        if final_flush.is_some() || fold.is_some() {
             let reader = MemberReader::open(member, ID).unwrap();
-            if side == "pending-prior" {
+            if needs_replay {
                 assert_eq!(blake3::Hash::from_bytes(base.digest).to_hex().as_str(), digest);
                 assert!(matches!(reader.recover_pool(0), Err(Error::VolumeIntentNeedsReplay)));
             } else {
@@ -422,7 +435,23 @@ fn acknowledged_block_write() {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, want);
             io.read_exact_at(&mut output.0, 8192).unwrap();
-            assert_eq!(output.0, if pending_flush.is_some() { pending } else { [0; 4096] });
+            assert_eq!(output.0, if pending { pending_page } else { [0; 4096] });
+        }
+        if fold.is_some() {
+            let mut exact = vec![0; 65536];
+            exact[..4096].copy_from_slice(&want);
+            exact[4096..8192].copy_from_slice(&want);
+            exact[8192..12288].copy_from_slice(&pending_page);
+            if !fold_fault {
+                let at = fold_offset as usize;
+                let len = if fold_full { 4096 } else { 8192 };
+                exact[at..at + len].fill(fold_page[0]);
+            }
+            let mut actual = Page([0; 4096]);
+            for (p, bytes) in exact.chunks_exact(4096).enumerate() {
+                io.read_exact_at(&mut actual.0, p as u64 * 4096).unwrap();
+                assert_eq!(actual.0, bytes);
+            }
         }
         if wide || store_error || prefix {
             io.read_exact_at(&mut output.0, 4096).unwrap();
@@ -479,7 +508,7 @@ fn acknowledged_block_write() {
                     .unwrap(),
                 old
             );
-            if redo == Some("expired") || final_flush.is_some() {
+            if redo == Some("expired") || final_flush.is_some() || fold.is_some() {
                 let mut exact = vec![0; 65536];
                 exact[..4096].copy_from_slice(&old);
                 assert_eq!(
@@ -488,8 +517,13 @@ fn acknowledged_block_write() {
                 );
                 exact[..4096].copy_from_slice(&want);
                 exact[4096..8192].copy_from_slice(&old);
-                if pending_flush.is_some() {
-                    exact[8192..12288].copy_from_slice(&pending);
+                if pending {
+                    exact[8192..12288].copy_from_slice(&pending_page);
+                }
+                if fold.is_some() && !fold_fault {
+                    let at = fold_offset as usize;
+                    let len = if fold_full { 4096 } else { 8192 };
+                    exact[at..at + len].fill(fold_page[0]);
                 }
                 assert_eq!(view.read_volume(VOL, 0, exact.len()).unwrap(), exact);
             }
@@ -679,7 +713,7 @@ fn acknowledged_block_write() {
         #[repr(align(4096))]
         struct TwoPages([u8; 8192]);
         // A wide write uses the sealed redo path, not the intent window.
-        let rotations = if matches!(redo, Some("expired" | "prior")) || final_flush.is_some() {
+        let rotations = if matches!(redo, Some("expired" | "prior")) || final_flush.is_some() || fold.is_some() {
             3
         } else {
             1
@@ -698,7 +732,7 @@ fn acknowledged_block_write() {
         let sealed = generation + rotations;
         assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
         let mut cut_generation = sealed;
-        if let Some(side) = final_flush {
+        if let Some(side) = final_flush.or(fold.map(|_| "pending-prior")) {
             let age = match side {
                 "tip" | "healthy" | "pending-healthy" => 0,
                 "prior" | "pending-prior" => 1,
@@ -722,26 +756,60 @@ fn acknowledged_block_write() {
             let mut original = [0; 4096];
             raw.read_exact_at(&mut original, arena).unwrap();
             assert_eq!(original, mirror);
-            if pending_flush.is_some() {
-                dev.write_all_at(&Page(pending).0, 8192).unwrap();
-                let slot = tidefs_canonical_frame::intent_wire::position(sealed, 0);
+            if pending {
+                let count = if fold_full { tidefs_canonical_frame::intent_wire::LIMIT } else { 1 };
+                for i in 0..count {
+                    let page = if i + 1 == count { pending_page } else { [i as u8; 4096] };
+                    dev.write_all_at(&Page(page).0, 8192).unwrap();
+                }
                 let mut a = [0; 8192];
                 let mut b = [0; 8192];
-                raw.read_exact_at(&mut a, slot).unwrap();
-                raw.read_exact_at(&mut b, MEMBER_BYTES - LABEL_AREA_BYTES + slot).unwrap();
-                assert_eq!(&a[..8], b"TIDEVINT");
-                assert_eq!(a, b);
+                for i in 0..count {
+                    let slot = tidefs_canonical_frame::intent_wire::position(sealed, i);
+                    raw.read_exact_at(&mut a, slot).unwrap();
+                    raw.read_exact_at(&mut b, MEMBER_BYTES - LABEL_AREA_BYTES + slot).unwrap();
+                    assert_eq!(&a[..8], b"TIDEVINT");
+                    assert_eq!(a, b);
+                }
                 let mut live = Page([0; 4096]);
                 dev.read_exact_at(&mut live.0, 8192).unwrap();
-                assert_eq!(live.0, pending);
+                assert_eq!(live.0, pending_page);
             }
-            if !matches!(side, "healthy" | "pending-healthy") {
+            if fold_fault || (fold.is_none() && !matches!(side, "healthy" | "pending-healthy")) {
                 raw.write_all_at(&[0; 4096], backup + 4096).unwrap();
                 raw.sync_all().unwrap();
             }
             let damaged = fs::read(member).unwrap();
             dev.read_exact_at(&mut check.0, 0).unwrap();
             assert_eq!(check.0, data.0);
+            if let Some(mode) = fold {
+                let result = if fold_full {
+                    dev.write_at(&Page(fold_page).0, fold_offset)
+                } else {
+                    dev.write_at(&TwoPages([fold_page[0]; 8192]).0, fold_offset)
+                };
+                let changed = fs::read(member).unwrap() != damaged;
+                println!("\nLIVE-REDO-FOLD {mode} result={result:?} changed={changed}");
+                if fold_fault {
+                    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+                    assert_eq!(
+                        dev.write_at(&Page(fold_page).0, fold_offset).unwrap_err().raw_os_error(),
+                        Some(libc::EIO)
+                    );
+                    assert!(!changed);
+                    assert_eq!(fs::read(member).unwrap(), damaged);
+                    assert_eq!(exact(sealed, 0), exact(sealed, MEMBER_BYTES - LABEL_AREA_BYTES));
+                } else {
+                    assert_eq!(result.unwrap(), if fold_full { 4096 } else { 8192 });
+                    assert!(changed);
+                    cut_generation += 1;
+                    assert_eq!(exact(cut_generation, 0), exact(cut_generation, MEMBER_BYTES - LABEL_AREA_BYTES));
+                }
+                println!("POWER-CUT {point} {}", exact(cut_generation, 0));
+                loop {
+                    thread::park();
+                }
+            }
             drop(dev);
             let exit = ublk::terminate_export(server);
             let report = fs::read_to_string(log).unwrap();
