@@ -13444,6 +13444,13 @@ fill a named ublk volume to refusal, then spend both reservations in small
 synced writes. Check both file balances and all three datasets after owner
 loss. This covers the mounted FUSE/ublk path, not missing-member repair.
 
+On `1cdd62860` with two 96 MiB members, the sibling volume synced 71 MiB.
+Each file then synced only 724,992 bytes of its 8 MiB reservation before
+`ENOSPC`. Killing the owner and importing both members recovered both file
+prefixes, the unspent balances, every acknowledged volume block and zeros at
+the refused block. Run `parent_and_child_grants_survive_a_mirrored_volume_fill`
+in `local_operator_lifecycle` to reproduce the unpaid reservations.
+
 **Spending two file reservations after a sibling volume fills a singleton.**
 On a 96 MiB raw member, the mounted parent and child each reserved and
 synced 8 MiB. Previously the named ublk volume could sync 71 MiB, but

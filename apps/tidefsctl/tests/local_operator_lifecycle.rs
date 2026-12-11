@@ -27,6 +27,19 @@ fn json(command: &mut Command) -> Value {
         .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&stdout)))
 }
 
+fn ready_pool_status(name: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let output = ctl().args(["pool", "status", name, "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).expect("pool status JSON");
+        if output.status.success() {
+            return report;
+        }
+        assert!(report["kind"] == "owner_busy" && Instant::now() < deadline, "{output:?}");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 struct Pool<'a> {
     name: String,
     member: PathBuf,
@@ -226,18 +239,7 @@ fn named_volume_detach_preserves_owner_sibling_and_data() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "vol-detach");
     json(pool.create().arg("--no-mount"));
-    let status = || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            let output = ctl().args(["pool", "status", &pool.name, "--json"]).output().unwrap();
-            let report: Value = serde_json::from_slice(&output.stdout).expect("pool status JSON");
-            if output.status.success() {
-                return report;
-            }
-            assert!(report["kind"] == "owner_busy" && Instant::now() < deadline, "{output:?}");
-            thread::sleep(Duration::from_millis(25));
-        }
-    };
+    let status = || ready_pool_status(&pool.name);
     let imported = json(ctl()
         .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
         .arg(&pool.member));

@@ -226,14 +226,19 @@ fn detach_volume(pool: &Pool<'_>, mut client: AttachClient, name: &str) {
     assert!(client.0.wait().unwrap().success());
 }
 
-fn create_volume_pressure_pool(pool: &Pool<'_>) {
+fn create_volume_pressure_pool(pool: &Pool<'_>, peer: Option<&std::path::Path>) {
     File::options()
         .write(true)
         .open(&pool.member)
         .unwrap()
         .set_len(96 << 20)
         .unwrap();
-    json(pool.create().arg("--no-mount"));
+    let mut create = pool.create();
+    if let Some(path) = peer {
+        File::create(path).unwrap().set_len(96 << 20).unwrap();
+        create.arg(path).args(["--redundancy", "replicated=2"]);
+    }
+    json(create.arg("--no-mount"));
     json(
         ctl()
             .args([
@@ -244,7 +249,8 @@ fn create_volume_pressure_pool(pool: &Pool<'_>) {
                 "117440512",
                 "--devices",
             ])
-            .arg(&pool.member),
+            .arg(&pool.member)
+            .args(peer),
     );
 }
 
@@ -271,7 +277,7 @@ fn fill_volume(vol: &File, buf: &mut [u8]) -> usize {
 fn synced_preallocation_survives_a_sibling_volume_fill() {
     let work = tempfile::tempdir().unwrap().keep();
     let mut pool = Pool::new(&work, "preallocation");
-    create_volume_pressure_pool(&pool);
+    create_volume_pressure_pool(&pool, None);
     pool.mount_again(&[]);
     let file = pool.mount.join("reserved");
     let promised = File::create(&file).unwrap();
@@ -328,16 +334,33 @@ fn synced_preallocation_survives_a_sibling_volume_fill() {
 #[test]
 #[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
 fn parent_and_child_grants_survive_a_sibling_volume_fill() {
+    spend_parent_and_child_grants(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux FUSE, ublk, and writable Pool runtime directories"]
+fn parent_and_child_grants_survive_a_mirrored_volume_fill() {
+    spend_parent_and_child_grants(true);
+}
+
+fn spend_parent_and_child_grants(mirrored: bool) {
     const GRANT: usize = 8 * MIB;
     let work = tempfile::tempdir().unwrap().keep();
     let mut pool = Pool::new(&work, "twogrants");
-    create_volume_pressure_pool(&pool);
-    pool.mount_again(&[]);
+    let peer = work.join("second.img");
+    let peers = [peer.as_path()];
+    let peers = if mirrored { &peers[..] } else { &[] };
+    create_volume_pressure_pool(&pool, peers.first().copied());
+    pool.mount_again_on(&[], peers);
     let child = format!("{}/child", pool.name);
     json(ctl().args(["fs", "mk", &child]));
     let dirs = [pool.mount.clone(), pool.mount.join("child")];
     let paths = dirs.each_ref().map(|dir| dir.join("reserved"));
     let check = |pool: &Pool<'_>, spent: [usize; 2]| {
+        let status = super::ready_pool_status(&pool.name);
+        assert_eq!(status["health"], "Online");
+        assert_eq!(status["members_missing"], 0);
+        assert_eq!(status["members_present"], 1 + peers.len());
         for (i, dataset) in [&pool.name, &child].into_iter().enumerate() {
             assert_eq!(
                 success(
@@ -362,7 +385,7 @@ fn parent_and_child_grants_survive_a_sibling_volume_fill() {
         File::open(dir).unwrap().sync_all().unwrap();
     }
     pool.export();
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], peers);
     check(&pool, [0; 2]);
     let (client, vol) = attach(&pool, "a", 0);
     let mut storage = vec![0_u8; MIB + 4095];
@@ -414,7 +437,7 @@ fn parent_and_child_grants_survive_a_sibling_volume_fill() {
             .output()
             .unwrap(),
     );
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], peers);
     let (client, vol) = attach(&pool, "a", 0);
     check(&pool, spent);
     let mut expected = vec![0; MIB];
