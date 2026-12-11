@@ -66,7 +66,8 @@ SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-two-in-one", "extend-tail-two-in-separate", "extend-tail-two-wide",
                      "extend-tail-mixed", "extend-tail-mixed-earlier", "extend-tail-four", "extend-tail-four-wide",
                      "extend-tail-crossing-patches", "extend-tail-crossing-wide",
-                     "extend-tail-earlier-full", "extend-tail-earlier-partial")
+                     "extend-tail-earlier-full", "extend-tail-earlier-partial",
+                     "extend-tail-prefix-full", "extend-tail-prefix-partial")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
               *MIXED_EXTENSIONS, *MIXED_NEW_EXTENTS, *ALIGNED_CROSSINGS, *ALIGNED_CROSSING_GAPS,
@@ -161,6 +162,9 @@ def extension(shape):
     if shape.startswith("extend-tail-earlier-"):
         length = (128 if shape.endswith("full") else 112) << 10
         return [(0, CHILD[:length]), (8208 << 10, CHILD[192 << 10:224 << 10])]
+    if shape.startswith("extend-tail-prefix-"):
+        start = (128 if shape.endswith("-full") else 144) << 10
+        return [(start, CHILD[start:288 << 10]), (8208 << 10, CHILD[320 << 10:352 << 10])]
     if shape.startswith("extend-tail-crossing-"):
         length = (240 if shape.endswith("wide") else 112) << 10
         return [(288 << 10, CHILD[:length]), (8208 << 10, CHILD[192 << 10:224 << 10])]
@@ -627,7 +631,8 @@ def scenario(cli, work, mode, child_sync, sparse, shape, member_read_gate=None, 
                     expected.extend(bytes(max(0, start + len(data) - len(expected))))
                     expected[start:start + len(data)] = data
                 assert child_path.read_bytes() == expected
-                if shape.startswith(("extend-tail-mixed", "extend-tail-four", "extend-tail-crossing-", "extend-tail-earlier-")):
+                if shape.startswith(("extend-tail-mixed", "extend-tail-four", "extend-tail-crossing-",
+                                     "extend-tail-earlier-", "extend-tail-prefix-")):
                     with child_path.open("rb", buffering=0) as f:
                         hole = {"extend-tail-crossing-patches": 512, "extend-tail-crossing-wide": 640}.get(shape, 384) << 10
                         assert os.lseek(f.fileno(), 320 << 10, os.SEEK_HOLE) == hole

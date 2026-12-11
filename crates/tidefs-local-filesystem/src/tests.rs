@@ -653,6 +653,9 @@ fn detached_tail_growth_charges_each_new_chunk_once() {
     let tail_patch = (2 * g + g / 8, (g / 8) as usize);
     assert_eq!(charge(next, [tail_patch, second]), Some((2, g + next - base)));
     assert_eq!(charge(next, [(0, g as usize), second]), Some((2, 2 * g + next - base)));
+    assert_eq!(charge(next, [(g, (g + g / 4) as usize), second]), Some((2, 2 * g + next - base)));
+    assert_eq!(charge(next, [(g + g / 8, (g + g / 8) as usize), second]), None);
+    assert_eq!(charge(next, [(g, (2 * g) as usize), second]), None); // The tail is fully supplied.
     assert_eq!(charge(next, [(0, (2 * g) as usize), second]), None);
     assert_eq!(charge(next, [(g + g / 8, tail_patch.1), second]), None);
     assert_eq!(charge(next, [(eof - 1, 2), second]), Some((2, g + next - base)));
@@ -665,6 +668,15 @@ fn detached_tail_growth_charges_each_new_chunk_once() {
     assert_eq!(charge(next + 2 * g, [(first.0, g as usize), (second.0 + 2 * g, second.1)]), None);
     let four = [tail_patch, first, second, (second.0 + remote, second.1)];
     assert_eq!(short_tail_growth(grain, eof, next + remote, four.into_iter()), Some((2, 2 * g + next - base)));
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_short_tail_growth_with_full_prefix_refuses_a_stale_image() {
+    let g = content_chunk_size() as usize;
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(
+        2 * g + g / 2, &[(g, g + g / 4), (16 * g, g / 4)],
+    );
 }
 
 #[test]
@@ -810,7 +822,9 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     let grain = content_chunk_size();
     let patches = || extents.iter().map(|&(start, len)| (start as u64, len));
     let chunk_bytes = |index| u64::from(grain).min(size as u64 - index * u64::from(grain));
-    let prepared_bytes = if let Some((_, charge)) = aligned_growth_with_old_patch(grain, size as u64, bytes.len() as u64, patches()) {
+    let prepared_bytes = if let Some((_, charge)) = short_tail_growth(grain, size as u64, bytes.len() as u64, patches())
+        .or_else(|| aligned_growth_with_old_patch(grain, size as u64, bytes.len() as u64, patches()))
+    {
         charge
     } else if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
         chunk_bytes(left) + chunk_bytes(right)

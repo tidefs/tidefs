@@ -139,6 +139,11 @@ Use `--extents extend-mixed` with `serial` on the baseline and `overlap` on
 the candidate for a batch replacing a full predecessor chunk and writing
 past EOF. Reopen checks the replacement, the old bytes on either side,
 and the sparse gap. With `--member-read-gate` and `--manifest-gate first`,
+use `extend-tail-prefix-full` for a write that fully replaces one old chunk
+and ends inside the short tail, followed by a sparse extension. Use `serial`
+on the baseline and `overlap` on the candidate. `extend-tail-prefix-partial`
+leaves old bytes in the earlier chunk and still waits on the candidate.
+With the same gate,
 `extend-mixed-partial` holds the actual predecessor manifest read for one
 partial old chunk plus a sparse extension. Use `serial` on the baseline and
 `overlap` on the candidate. `serial --extents extend-mixed-two-partial`
