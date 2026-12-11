@@ -20373,21 +20373,35 @@ be read after readmission; it cannot authorize retirement in a new epoch.
 | Installed three-arm acceptance log | `4fc5f8a5d11940eee29a95599431defcaf4969cf213214dc7d6734a813d29e8e` |
 | Older `device online` refusal console | `2fc646ebb8156955efcc1599eb68032ecbd14d1717fa1cbb0d97e6ad89c2312c` |
 
-**Taken — session six, sustained reuse after administrative readmission:**
-The extended carrier gate confirmed that `89d64ab0f` completes readmission
-and clean close, then returns `ENOSPC` after 1,288 acknowledgments rather than
-reaching 4,096. Allowing older canonical ancestors from the same member roster
-to nominate obsolete objects reached 1,863. The lagging member selected a new
-inventory but retained 674 old-epoch canonical reclaim rows and their births.
-The retained births then exceeded the 1,024-root history bound. The current
-candidate also matches those specific rows to their exact replacement in the
-member's verified ancestry so one inventory can retire the birth and row
-together. This does not relax the current-epoch check for selecting an inventory.
-Keep the gate open until the exact landed build passes sustained writes,
-exact cold reopen, snapshot rollback and clean export.
+**Sustained mirror reuse after administrative readmission passed the installed gate.**
+On December 11, 2026 UTC, the exact default Nix install from `eb3181d9f`
+passed on Linux `7.0.0-44-generic` in KVM. The first whole-guest cut left
+one member at inventory epoch 2 and the other at epoch 1, after 671 syncs.
+After FUSE offline/online and clean export, ublk reopened the acknowledged
+prefix exactly and closed cleanly. The resumed volume reached 4,096 synced
+4 KiB overwrites and allocated a new block. After a second whole-guest cut,
+a fresh boot verified live data, the guard and holes, restored the exact
+snapshot, and closed cleanly. The standalone mirror and singleton
+omission-read failure/retry controls passed in the same install.
+
+The `89d64ab0f` control readmitted the member but returned `ENOSPC` after
+1,288 acknowledgments. Allowing older ancestors from the same roster to
+nominate obsolete objects raised that to 1,863. The lagging member retained
+674 old-epoch canonical reclaim rows and their births, then exceeded the
+1,024-root history bound. The fix requires the exact replacement in that
+member's verified ancestry and retires the row and its birth together. It
+still requires current-epoch authority to select an inventory.
+
+Both mirrors used two 16 MiB raw members. At the second cut the readmission
+arm had inventory epochs 85 and 117; the standalone control had 9 and 9.
+This is a checkpoint-cost signal for the raw placement and reclaim owners,
+not a matched timing result. Physical power loss and OpenZFS-class
+performance remain unqualified.
 
 | Follow-up evidence | SHA-256 |
 | --- | --- |
+| Installed `eb3181d9f` CLI | `e2b59ed758880466ba326d850ace1a2146e9c5f9241e0331332cab0a0bc2033e` |
+| Installed three-arm sustained reuse log | `6fee1d85b5c543437c1d4b4bdca593e187efbe9620b466e3eed389c04bc4ed59` |
 | Extended gate against installed `89d64ab0f` | `df34dc01cb0437df2b835ede0b7d27460969cbe31cb0a7ff9ee9bc006beb1422` |
 | Installed Linux FUSE damaged-copy refusal and restored readmission | `d6cdee7514bbed670ec3ea837bdb4adc68b515b3d9bbc371191c3829bd1996d6` |
 | QA trace of the 1,863-write control | `be9ac200fdf48998f4e515c416937a90b1c94c66ca5adb43568af12c4836faa0` |
