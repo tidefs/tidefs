@@ -308,9 +308,10 @@ pub(super) fn scan(
                 });
                 continue;
             }
-            if same {
-                lost_seal = lost_seal.max(Some(record.generation()));
-            }
+            // A complete matching backup already continued above. The
+            // primary header is attempted only after the backup package;
+            // even alone it may be evidence of an acknowledged write.
+            lost_seal = lost_seal.max(Some(record.generation()));
         }
         if let Some(error) = unreadable {
             return Err(error.into());
@@ -326,8 +327,7 @@ pub(super) fn scan(
     };
     let tip = top.record;
     let generation = tip.root.stamp.generation;
-    // Both authenticated headers could be from an acknowledged write.
-    // Unlike a torn backup-only candidate, we cannot discard such a seal
+    // Unlike a torn backup-only candidate, we cannot discard a primary seal
     // without risking rollback. Only the expired slot can be ignored; the
     // two recovered roots must still link below.
     if lost_seal.is_some_and(|lost| lost.get() >= generation.get().saturating_sub(1)) {
@@ -545,7 +545,7 @@ mod tests {
                 drop(file);
                 let installed = (header_a && arena == full) || (header_b && mask_b == full);
                 let reader = MemberReader::open(&path, id).unwrap();
-                if header_a && header_b && !installed {
+                if header_a && !installed {
                     // This cut is indistinguishable from loss after a
                     // successful receipt; neither may roll back silently.
                     assert!(matches!(reader.recover_pool(0), Err(Error::InvalidRoot)));

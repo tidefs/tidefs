@@ -138,9 +138,22 @@ Theorem cold_header_refuses_fallback single exact linked :
   cold_header_repair single true false linked = false.
 Proof. now destruct single. Qed.
 
-(* Matching authenticated mirrors are evidence of a seal, even when both
-   bodies fail their hashes. A lower complete root cannot make that seal
-   absent. The expired third slot is outside the two-root recovery set. *)
+(* The publisher attempts the primary header only after storing the backup
+   package. Its authenticated presence can also outlive an acknowledged
+   write. Neither case lets an unrecoverable body authorize rollback.
+   A lone incomplete backup can be a cut inside the first store. *)
+Definition lost_primary_seal primary_header primary_body matching_backup :=
+  primary_header && negb (primary_body || matching_backup).
+
+Theorem primary_without_recoverable_body_is_lost :
+  lost_primary_seal true false false = true.
+Proof. reflexivity. Qed.
+
+Theorem incomplete_backup_without_primary_is_not_lost :
+  lost_primary_seal false false false = false.
+Proof. reflexivity. Qed.
+
+(* The expired third slot is outside the two-root recovery set. *)
 Definition lost_retained_seal lost complete_tip :=
   Nat.leb (Nat.pred complete_tip) lost.
 
