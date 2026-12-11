@@ -12082,6 +12082,7 @@ impl LocalObjectStore {
         data_end: u64,
     ) -> Option<Result<(Vec<u8>, u8)>> {
         Self::try_read_small_raw_record_with(file, path, location, data_end, RawPositionedIo::Recovery)
+            .map(|record| validate_location_record(location, record?))
     }
 
     fn try_read_small_raw_record_with(
@@ -12090,7 +12091,7 @@ impl LocalObjectStore {
         location: ObjectLocation,
         data_end: u64,
         read: RawPositionedIo,
-    ) -> Option<Result<(Vec<u8>, u8)>> {
+    ) -> Option<Result<DecodedStoredRecord>> {
         let len = Self::small_raw_frame_len(location, data_end)?;
         let mut bytes = [0_u8; Self::SMALL_RAW_FRAME_BYTES];
         let bytes = &mut bytes[..len];
@@ -12115,7 +12116,7 @@ impl LocalObjectStore {
                     reason: "header no longer matches the in-memory location index",
                 });
             }
-            let decoded = decode_stored_record_after_header(
+            decode_stored_record_after_header(
                 &mut &bytes[RECORD_HEADER_LEN..],
                 path,
                 location.segment_id,
@@ -12123,8 +12124,7 @@ impl LocalObjectStore {
                 data_end,
                 header,
                 Some(location),
-            )?;
-            validate_location_record(location, decoded)
+            )
         })())
     }
 
@@ -12147,21 +12147,53 @@ impl LocalObjectStore {
     /// consult the append readback buffer, search history, or retry a short
     /// transfer. The caller caps the indexed payload before entering here.
     pub(crate) fn read_raw_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
+        let record = self.read_indexed_raw_frame_once(location)?;
+        Ok((record.header.compression_algorithm == 0).then_some(record.payload))
+    }
+
+    fn read_indexed_raw_frame_once(&self, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         debug_assert!(self.supports_raw_retirement());
         Self::validate_indexed_payload_offset(location)?;
         let file = &self.current_file;
         let path = &self.root;
         let end = self.capacity_bytes();
         let read = RawPositionedIo::SingleAttempt;
-        let (payload, compression) = match Self::try_read_small_raw_record_with(file, path, location, end, read) {
+        let record = match Self::try_read_small_raw_record_with(file, path, location, end, read) {
             Some(result) => result?,
-            None => {
-                let record = Self::read_raw_record_tail_with_read(file, path, end, location, read)?
-                    .into_verified_record(path, location)?;
-                (record.payload, record.header.compression_algorithm)
-            }
+            None => Self::read_raw_record_tail_with_read(file, path, end, location, read)?
+                .into_verified_record(path, location)?,
         };
-        Ok((compression == 0).then_some(payload))
+        validate_location_header(location, record.header)?;
+        Ok(record)
+    }
+
+    /// Project only a settled selector with adjacent live payload and receipt
+    /// frames. A newer unselected payload is not a reason to search history.
+    pub(crate) fn raw_replacement_predecessor_locations(
+        &self, key: ObjectKey,
+    ) -> Option<(ObjectLocation, ObjectLocation)> {
+        if !self.raw_selectors_need_no_barrier_work() {
+            return None;
+        }
+        let chosen = self.raw_receipt_selection?.receipt()?;
+        let (payload, receipt) = self.raw_evidence_locations(key, crate::pool::canonical_root_receipt_key())?;
+        (receipt.sequence == chosen.sequence
+            && payload.sequence.checked_add(1) == Some(receipt.sequence)
+            && payload.record_offset.checked_add(Self::checked_record_total_len_u64(payload.payload_len))
+                == Some(receipt.record_offset))
+            .then_some((payload, receipt))
+    }
+
+    /// Read only the chosen receipt's exact frame, including its selector link.
+    pub(crate) fn read_raw_replacement_receipt_once(&self, location: ObjectLocation) -> Result<Vec<u8>> {
+        let record = self.read_indexed_raw_frame_once(location)?;
+        let birth = Self::verified_raw_receipt_birth(record.header, &record.payload)?;
+        if record.header.compression_algorithm != 0
+            || self.raw_receipt_selection.and_then(|choice| choice.receipt()) != Some(birth)
+        {
+            return Err(StoreError::InvalidOptions { reason: "raw replacement receipt differs from selected birth" });
+        }
+        Ok(record.payload)
     }
 
     fn read_raw_record(

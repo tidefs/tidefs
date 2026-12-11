@@ -1937,6 +1937,7 @@ impl ReceiptPublicationDurability {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CanonicalRootReplacement {
     StalePredecessor,
+    PredecessorNotAdmitted,
     ReceiptGenerationNotReserved,
     Selected { pool_barrier_complete: bool },
 }
@@ -10295,6 +10296,8 @@ impl Pool {
     /// encoder, append, or barrier. On selection, the caller must finish
     /// the Pool barrier unless the fresh selector already covered it.
     /// Selection never extends the durable receipt-generation reservation.
+    /// The first authority check admits only a bounded live raw pair.
+    /// Later publication checks and ordinary recovery are unchanged.
     /// Errors keep the ordinary publisher's `root_write_started` contract.
     ///
     /// The caller verifies the source and staged dependencies under the Pool
@@ -10308,14 +10311,42 @@ impl Pool {
         root_write_started: &mut bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<CanonicalRootReplacement> {
+        self.ensure_writable("prepare serial canonical root replacement")?;
+        if !self.pending_deletions.is_empty() {
+            return Ok(CanonicalRootReplacement::PredecessorNotAdmitted);
+        }
         self.check_serial_replacement_root(expected)?;
         if !self.has_reserved_replacement_generation() {
             return Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved);
         }
-        let Some(predecessor) = self.load_current_placement_receipt_strict(&[0], expected.object_key)?
-            .filter(|receipt| receipt == expected) else {
-            return Ok(CanonicalRootReplacement::StalePredecessor);
+        let store = self.raw_primary_store();
+        let Some((payload, receipt)) = store.raw_replacement_predecessor_locations(expected.object_key)
+            .filter(|(payload, receipt)| payload.payload_len <= 64 * 1024 && receipt.payload_len <= 4096)
+        else {
+            return Ok(CanonicalRootReplacement::PredecessorNotAdmitted);
         };
+        let Device::Single(device) = &self.devices[0] else { unreachable!("checked raw singleton") };
+        let accounting = device.read_accounting();
+        let read = |location| accounting.observe(store.read_raw_plain_frame_once(location));
+        self.verify_raw_replacement_generation(store, read)?;
+        let wire = accounting.observe(store.read_raw_replacement_receipt_once(receipt))?;
+        let predecessor = decode_strict_receipt(&wire, expected.object_key)?;
+        if predecessor != *expected {
+            return Ok(CanonicalRootReplacement::StalePredecessor);
+        }
+        if predecessor.policy != self.properties.redundancy_policy
+            || predecessor.generation > self.reserved_placement_receipt_generation_through
+            || predecessor.epoch > self.placement_epoch
+            || predecessor.targets.len() != 1
+            || self.resolve_receipt_target(&predecessor.targets[0]) != Some(0)
+            || predecessor.targets[0].stored_digest != predecessor.payload_digest
+        {
+            return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
+        }
+        let Some(bytes) = read(payload)? else {
+            return Ok(CanonicalRootReplacement::PredecessorNotAdmitted);
+        };
+        verify_detached_payload(&bytes, &predecessor)?;
         // This call plans only one receipt and keeps the mutable Pool borrow
         // through its allocation. The ordinary planner still checks the live
         // ceiling; it cannot extend it for that one receipt.
@@ -10325,6 +10356,33 @@ impl Pool {
         Ok(CanonicalRootReplacement::Selected {
             pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,
         })
+    }
+
+    fn verify_raw_replacement_generation(
+        &self,
+        store: &LocalObjectStore,
+        read: impl FnOnce(ObjectLocation) -> Result<Option<Vec<u8>>>,
+    ) -> Result<()> {
+        let result = (|| {
+            let location = store.location_of(receipt_generation_high_water_key())
+                .filter(|location| location.payload_len == RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64
+                    && store.raw_frame_read_bound(*location).0 == 1)
+                .ok_or(StoreError::InvalidOptions { reason: "raw replacement generation marker has no exact frame" })?;
+            let bytes = read(location)?.ok_or(StoreError::InvalidOptions {
+                reason: "raw replacement generation marker is not plain",
+            })?;
+            let marker = decode_receipt_generation_high_water(&bytes)?;
+            if marker.pool_guid != self.pool_guid
+                || marker.reserved_through != self.reserved_placement_receipt_generation_through
+            {
+                return Err(StoreError::InvalidOptions { reason: "raw replacement generation marker disagrees with Pool authority" });
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.raw_store_mutation_allowed.set_receipt_allowed(false);
+        }
+        result
     }
 
     fn verify_serial_replacement_root(&self, expected: &PlacementReceipt) -> Result<Option<PlacementReceipt>> {
@@ -32516,6 +32574,63 @@ mod tests {
                 .0,
             b"guard"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serial_replacement_authority_refuses_corrupt_marker_and_displaced_payload() {
+        use std::os::unix::fs::FileExt;
+
+        for corrupt_marker in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            let old = b"selected predecessor";
+            pool.put(IoClass::Data, root, old).unwrap();
+            pool.sync_all().unwrap();
+            let captured = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().1;
+
+            let marker = pool.raw_primary_store().location_of(receipt_generation_high_water_key()).unwrap();
+            let member = fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+            let mut byte = [0];
+            if corrupt_marker {
+                member.read_exact_at(&mut byte, marker.payload_offset).unwrap();
+                member.write_all_at(&[byte[0] ^ 1], marker.payload_offset).unwrap();
+                member.sync_data().unwrap();
+            } else {
+                // This append changes the live payload slot, not the selector.
+                pool.raw_primary_store_mut().put(root, &vec![0x6a; 128 * 1024]).unwrap();
+                assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(),
+                    Some((old.to_vec(), captured.clone())));
+            }
+            let frontier = pool.raw_member_next_records();
+            let reads = pool.stats().total_read_ops;
+            let mut started = false;
+            let result = pool.replace_canonical_root_if_current(&captured, 3, 0, &mut started, |_| {
+                panic!("a refused predecessor cannot encode a new root")
+            });
+            if corrupt_marker {
+                assert!(matches!(result, Err(StoreError::ChecksumMismatch { .. })));
+                assert_eq!(pool.stats().total_read_ops, reads + 1);
+                assert!(pool.mutation_requires_reopen());
+                member.write_all_at(&byte, marker.payload_offset).unwrap();
+                member.sync_data().unwrap();
+                assert!(pool.mutation_requires_reopen());
+            } else {
+                assert_eq!(result.unwrap(), CanonicalRootReplacement::PredecessorNotAdmitted);
+                assert_eq!(pool.stats().total_read_ops, reads);
+                assert!(!pool.mutation_requires_reopen());
+            }
+            assert!(!started);
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            drop(pool);
+            let recovered = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(recovered.get_with_current_receipt(IoClass::Data, root).unwrap(),
+                Some((old.to_vec(), captured)));
+        }
     }
 
     #[test]

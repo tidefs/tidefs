@@ -215,3 +215,20 @@ Qed.
 
 Print Assumptions serial_receipt_gate_never_reserves_a_new_window.
 Print Assumptions serial_receipt_gate_admits_at_inclusive_ceiling.
+
+(* The first authority observation admits three indexed frames, never a
+   history search. The marker must pass before reading either predecessor
+   frame, and the selector-named receipt must pass before reading payload. *)
+Definition serial_authority_reads (admitted marker_ok receipt_ok : bool) :=
+  if admitted then 1 + (if marker_ok then 2 + (if receipt_ok then 2 else 0) else 0) else 0.
+
+Theorem serial_authority_observation_is_bounded admitted marker_ok receipt_ok :
+  serial_authority_reads admitted marker_ok receipt_ok <= 5.
+Proof. destruct admitted, marker_ok, receipt_ok; simpl; lia. Qed.
+
+Theorem serial_authority_bad_marker_reads_no_predecessor receipt_ok :
+  serial_authority_reads true false receipt_ok = 1.
+Proof. reflexivity. Qed.
+
+Print Assumptions serial_authority_observation_is_bounded.
+Print Assumptions serial_authority_bad_marker_reads_no_predecessor.

@@ -522,6 +522,7 @@ pub enum FilesystemReplacementOutcome {
     FinalReadNotFunded,
     FinalReadRejected,
     PredecessorChangedAfterFinalRead,
+    PredecessorNotAdmittedAfterFinalRead,
     Selected,
 }
 
@@ -1465,6 +1466,7 @@ impl PoolRuntime {
             },
         ) {
             Ok(CanonicalRootReplacement::StalePredecessor) => Ok(PredecessorChangedAfterFinalRead),
+            Ok(CanonicalRootReplacement::PredecessorNotAdmitted) => Ok(PredecessorNotAdmittedAfterFinalRead),
             // From the admission check through this call, only reads of the
             // same Pool ran. A refusal here must not look like clean deferral.
             Ok(CanonicalRootReplacement::ReceiptGenerationNotReserved) => Err(
