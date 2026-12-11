@@ -18333,6 +18333,82 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_member_header_last_stops_recovered_gap_refill() {
+        // Each case uses the ordinary raw format and real cold scanner. The
+        // later record's leading header is the only byte range under test.
+        for (later_header, expect_after_refill) in [(0, false), (48, false), (RECORD_HEADER_LEN, true)] {
+            let dir = tempdir().unwrap();
+            let image = create_block_image(&dir);
+            let id = block_test_identity();
+            let options = block_options(raw_span::TARGET);
+            let mut owner = LocalObjectStore::open_block_device_writable_existing(
+                &image, options.clone(), id,
+            ).unwrap();
+            let guard = ObjectKey::from_name(b"header-last guard");
+            let early = ObjectKey::from_name(b"header-last earlier");
+            let later = ObjectKey::from_name(b"header-last later");
+            owner.put(guard, b"protected bytes").unwrap();
+            owner.sync_data().unwrap();
+            let start = owner.current_offset;
+            let next = owner.next_sequence;
+            let epoch = owner.raw_span.unwrap().epoch();
+            drop(owner);
+
+            let earlier_bytes = vec![0x67; 64 * 1024];
+            let later_bytes = vec![0xa3; 64 * 1024];
+            let encode = |key, sequence, bytes: &[u8]| {
+                let mut wire = Vec::new();
+                encode_record_frame(RecordHeader {
+                    format_version: RECORD_FORMAT_VERSION,
+                    raw_window_epoch: epoch,
+                    raw_receipt_prepared: false,
+                    raw_receipt_parent: None,
+                    kind: RecordKind::Put,
+                    sequence,
+                    key,
+                    payload_len: bytes.len() as u64,
+                    payload_checksum: checksum64(bytes),
+                    compression_algorithm: 0,
+                }, bytes).append_to(&mut wire);
+                wire
+            };
+            let a = encode(early, next, &earlier_bytes);
+            let b = encode(later, next + 1, &later_bytes);
+            let b_start = start + a.len() as u64;
+            let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            let cold = || LocalObjectStore::open_block_device_read_only_existing(
+                &image, options.clone(), id.pool_guid, id.device_guid,
+            ).unwrap();
+
+            // Later media transfer completes before any earlier frame is
+            // present. Simulate a partial or full header only in the controls.
+            disk.write_all_at(&b[RECORD_HEADER_LEN..], b_start + RECORD_HEADER_LEN_U64).unwrap();
+            if later_header != 0 {
+                disk.write_all_at(&b[..later_header], b_start).unwrap();
+            }
+            disk.sync_data().unwrap();
+            let recovered = cold();
+            assert_eq!(recovered.current_offset, start);
+            assert_eq!(recovered.next_sequence, next);
+            assert!(recovered.location_of(early).is_none());
+            assert!(recovered.location_of(later).is_none());
+            assert_eq!(recovered.get(guard).unwrap().as_deref(), Some(&b"protected bytes"[..]));
+            drop(recovered);
+
+            // Install exactly one earlier frame without writing its next
+            // stop header, as at the write/terminator gap in a crash cut.
+            // No Rust index or Pool selector is changed by the fixture.
+            disk.write_all_at(&a, start).unwrap();
+            disk.sync_data().unwrap();
+            let recovered = cold();
+            assert_eq!(recovered.next_sequence, next + 1 + u64::from(expect_after_refill));
+            assert_eq!(recovered.get(early).unwrap().as_deref(), Some(earlier_bytes.as_slice()));
+            assert_eq!(recovered.get(later).unwrap().as_deref(), expect_after_refill.then_some(later_bytes.as_slice()));
+            assert_eq!(recovered.get(guard).unwrap().as_deref(), Some(&b"protected bytes"[..]));
+        }
+    }
+
+    #[test]
     fn raw_member_never_clears_a_key_on_a_torn_delete_header() {
         let dir = tempdir().unwrap();
         let image = match std::env::var_os("TIDEFS_TEST_COLD_FRAMING_MEMBER") {
