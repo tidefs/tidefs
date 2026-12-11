@@ -28438,9 +28438,24 @@ Evidence manifest SHA-256: `110cba8536519620bfb3e7741af2a0b3efd1bf7db80ca159a8b9
 This binds the labels on the import handles; it does not pin the runtime's
 separate path opens, establish a native ownership handoff, or qualify M3.
 
-**Taken — session b851, M3 member handles for named block admission:**
-use the admitted member handles for the ordinary standalone ublk and
-vhost-user-blk access probe and read-only open. Bind root selection to the
-same handles that passed the roster check. Cover replacement of a former
-path after admission. This does not change the on-disk format, add native
-export, or take ownership of writable topology changes.
+### M3: resolve named block read authority from held Pool members
+
+Standalone ublk and vhost-user-blk now use the verified member handles and
+selected label copies for the access probe and read-only serving. The former
+path is only a roster key and diagnostic name. This does not fence another
+writer with direct access to the same medium. Writable recovery still opens
+by path; ordinary named native export and full M3 acceptance remain open.
+
+The offline Nix package at `12a55c3606f7547cf1ee4a02bd84d7c51507f301` passed
+`validation/guest-block/named.py` on Linux 7.0 KVM. The direct and inherited
+read-only policies held in both the guest and host ublk: Linux marked the
+ublk disk read-only, all 2,048 blocks matched, and neither read-only owner
+changed the backing bytes. The guest reset and writable handback also
+passed, as did the separate `ordinary-native-refusal` profile.
+
+All 135 import tests passed. The replacement-path test selected the
+original root in both read views, changed neither file, and released the
+claim. Reintroducing just the path reopen failed on Store identity, not
+compilation. Coq 8.20.1 checked both new `OpenedMountRoster` properties
+with no open assumptions after adapting the standard-library prefix.
+Evidence manifest SHA-256: `f1d3a5b26226f0f52cf5c8e5dfe70839657dba28200a159bb9daec3297e97c22`.
