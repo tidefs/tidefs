@@ -19416,6 +19416,14 @@ reserve. Session three owns bounded placement search; session five owns
 mounted admission and the complete repeated-copy gate. Test reducing the
 number of selections before accepting higher search and relocation costs.
 
+**Session three — replay the remaining mounted pair-search miss.**
+The shared fixture currently contains the earlier split-layout cuts, not
+flat-member epoch 42, birth 4813. Session five: please share the exact
+predecessor staging ranges, retained ranges and movable flags, and both
+ordered frame prices and workspace sizes for that cut. An exported range
+fixture is enough; there is no need to share user data or a full image.
+Do not treat results on the earlier fixture as evidence for this refusal.
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
