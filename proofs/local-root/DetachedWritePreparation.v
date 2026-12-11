@@ -452,6 +452,27 @@ Proof.
   rewrite A, B. cbn. f_equal. lia.
 Qed.
 
+(* Between the predecessor EOF and the first dirty byte, guarded growth
+   and preparing from a captured prefix both contribute only zeros. *)
+Theorem captured_tail_gap_matches_guarded
+    chunk_start eof start next offset prior captured patch :
+  chunk_start <= offset < next -> eof <= start ->
+  (forall i, chunk_start <= i < eof -> captured i = prior i) ->
+  overwrite_range_byte start next (fun i => if i <? eof then prior i else 0) patch offset =
+    if offset <? eof then captured offset
+    else if offset <? start then 0 else patch (offset - start).
+Proof.
+  intros [L R] E H. unfold overwrite_range_byte.
+  assert (B : (offset <? next) = true) by now apply Nat.ltb_lt.
+  rewrite B. destruct (offset <? eof) eqn:F.
+  - apply Nat.ltb_lt in F.
+    assert (A : (start <=? offset) = false) by (apply Nat.leb_gt; lia).
+    rewrite A. symmetry. apply H. lia.
+  - apply Nat.ltb_ge in F. destruct (offset <? start) eqn:S.
+    + apply Nat.ltb_lt in S. now rewrite (proj2 (Nat.leb_gt start offset) S).
+    + apply Nat.ltb_ge in S. now rewrite (proj2 (Nat.leb_le start offset) S).
+Qed.
+
 Theorem captured_tail_append_third_chunk_matches_guarded
     eof boundary grain next row_offset prior patch :
   eof <= boundary -> boundary + grain + row_offset < next ->

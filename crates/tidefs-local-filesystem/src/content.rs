@@ -3054,17 +3054,20 @@ impl PreparedFileChunks {
         Ok(Some(Self { batch, descriptors, zero_chunks, predecessors: None, retained_manifest: None }))
     }
 
-    pub(crate) fn encode_tail_append(
+    pub(crate) fn encode_tail_growth(
         record: &InodeRecord,
         tail: CapturedChunkPredecessor,
+        start: u64,
         suffix: &[u8],
         policy: &ContentCompressionPolicy,
     ) -> Result<Option<Self>> {
         let grain = content_chunk_size() as usize;
+        let index = start / grain as u64;
+        let start = (start % grain as u64) as usize;
         let (proof, mut bytes) = match tail {
             CapturedChunkPredecessor::Replaced { .. } => return Ok(None),
             CapturedChunkPredecessor::Hole { index, len: prefix_len } => {
-                let mut bytes = Vec::with_capacity(grain.min(prefix_len + suffix.len()));
+                let mut bytes = Vec::with_capacity(grain.min(start.saturating_add(suffix.len())));
                 bytes.resize(prefix_len, 0);
                 (ChunkPredecessorProof { index, source: ChunkPredecessorSource::Hole }, bytes)
             }
@@ -3073,10 +3076,13 @@ impl PreparedFileChunks {
                 (ChunkPredecessorProof { index: reference.chunk_index, source: ChunkPredecessorSource::Materialized(reference, birth) }, bytes)
             }
         };
-        let room = grain - bytes.len();
+        if proof.index != index || start < bytes.len() {
+            return Ok(None);
+        }
+        bytes.resize(start, 0);
+        let room = grain - start;
         let (fill, next) = suffix.split_at(suffix.len().min(room));
         bytes.extend_from_slice(fill);
-        let index = proof.index;
         let sparse = matches!(proof.source, ChunkPredecessorSource::Hole);
         let mut prepared = Self {
             batch: Vec::new(),
@@ -3920,13 +3926,14 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
-// Only a single extent exactly filling the growth, touching the old short
-// chunk and at most one new chunk, qualifies.
-pub(crate) fn short_tail_append(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
+// Only one extent starting at or after EOF in the old short tail and
+// ending at the new EOF qualifies. The gap and write span at most three chunks.
+pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
     let grain = u64::from(grain);
-    let prefix = eof % grain;
-    (prefix != 0 && start == eof && len != 0 && len as u64 <= 3 * grain - prefix
-        && eof.checked_add(len as u64) == Some(next)).then_some(eof / grain)
+    let index = eof / grain;
+    (eof % grain != 0 && start >= eof && start / grain == index
+        && len != 0 && len as u64 <= 3 * grain - start % grain
+        && start.checked_add(len as u64) == Some(next)).then_some(index)
 }
 
 // Match a proper subrange of one existing chunk, including either edge.
@@ -4009,7 +4016,7 @@ pub(crate) fn write_mounted_content_with_patch_batch(
                             && right.index == first.index + 1
                             && matches_live(first) && matches_live(right)
                     } else {
-                        short_tail_append(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                        short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
                             .or_else(|| partial_existing_chunk(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()))
                             == Some(first.index) && matches_live(first)
                     }
@@ -4941,8 +4948,8 @@ mod tests {
                 reference.checksum = checksum64(&encoded);
             }
             let tail = CapturedChunkPredecessor::Materialized { reference, birth, payload: PredecessorChunkPayload::Owned(encoded) };
-            assert!(matches!(PreparedFileChunks::encode_tail_append(
-                &live, tail, &suffix, &ContentCompressionPolicy::default(),
+            assert!(matches!(PreparedFileChunks::encode_tail_growth(
+                &live, tail, committed.size, &suffix, &ContentCompressionPolicy::default(),
             ), Err(FileSystemError::CorruptState { reason: "invalid predecessor chunk" })));
         }
         assert!(fs.has_buffered_file_state(inode));
