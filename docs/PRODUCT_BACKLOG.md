@@ -4676,6 +4676,15 @@ or two-level map. On `2c569ca6c` and with a committed map on the candidate,
 it waited. No block flush replied early. Reopen verified exact bytes;
 predecessor, capacity, and publication checks still run under the Pool lock.
 
+**Taken — session six, read a committed flat map outside the mounted flush owner.**
+Reuse the current exact singleton node pin before releasing the Pool lock.
+Verify the bytes, then recheck the import, predecessor and live birth before
+accepting the captured node. Otherwise use the existing guarded capture.
+Keep dirty-leaf bounds, capacity and publication unchanged. On Linux, hold
+the actual read and require a disjoint FUSE sync without an early block reply;
+verify the exact data after reopen. Standalone reads and deeper maps stay
+with their current owners and paths.
+
 **Detached rewrite of a committed flat mounted ublk map:** authenticate one
 predecessor node under the Pool lock, then pack the bounded edits and encode
 the successor outside it. In the matched Linux regression, FUSE synced during
