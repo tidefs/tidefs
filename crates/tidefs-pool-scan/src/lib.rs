@@ -1299,6 +1299,23 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
         scanned.push((info, copies));
     }
 
+    select_scanned_labels(scanned)
+}
+
+/// Reselect complete label authority on already opened members. Paths identify
+/// entries and errors; neither device discovery nor I/O resolves them again.
+pub fn scan_open_labels_with_offsets<'a>(
+    devices: impl IntoIterator<Item = (&'a Path, &'a mut fs::File)>,
+) -> Result<SelectedLabels, ScanError> {
+    let scanned = devices.into_iter().map(|(path, file)| {
+        let info = DeviceInfo::new(path.to_path_buf());
+        let copies = PoolLabelReader::read_open_label_copies(file, path)?;
+        Ok((info, copies))
+    }).collect::<Result<Vec<_>, ScanError>>()?;
+    select_scanned_labels(scanned)
+}
+
+fn select_scanned_labels(scanned: Vec<(DeviceInfo, Vec<ScannedLabelCopy>)>) -> Result<SelectedLabels, ScanError> {
     let selected = select_highest_complete_topology(&scanned)?;
     let mut offsets = BTreeMap::new();
     let entries = scanned

@@ -55,3 +55,27 @@ Section MemberRead.
     exists handle, held = Some handle /\ read_root handle = Some root.
   Proof. destruct held; simpl; intros H; [eexists; eauto|discriminate]. Qed.
 End MemberRead.
+
+(* One local writer keeps the admitted roster until all serving stops.
+   Path lookup is allowed before admission but provides no write authority
+   after it. Failure to close or verify the export retains the Pool claim. *)
+Section MemberWriter.
+  Context {Member Path : Type}.
+
+  Definition admitted_targets (held : list Member) (_ : Path -> option Member) (owned : bool) :=
+    if owned then held else nil.
+
+  Definition can_release (stopped labels_verified : bool) := stopped && labels_verified.
+
+  Theorem writer_uses_only_admitted_members held paths owned member :
+    In member (admitted_targets held paths owned) -> owned = true /\ In member held.
+  Proof. destruct owned; simpl; tauto. Qed.
+
+  Theorem writer_targets_do_not_change_on_path_replacement held before after owned :
+    admitted_targets held before owned = admitted_targets held after owned.
+  Proof. reflexivity. Qed.
+
+  Theorem release_requires_stop_and_verified_export stopped labels_verified :
+    can_release stopped labels_verified = true -> stopped = true /\ labels_verified = true.
+  Proof. apply andb_true_iff. Qed.
+End MemberWriter.

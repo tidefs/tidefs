@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1955,17 +1955,19 @@ enum PoolOpenMode {
     MissingMemberRebuild,
 }
 
-/// Read projection of an existing Pool under a carrier's import claim.
+/// Open an existing Pool under a standalone volume carrier's import claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdmittedReadView {
+pub enum AdmittedVolumeOpen {
     /// Resolve access before permitting the writer's recovery.
     VolumeProbe,
     /// Serve an already read-only volume without repair.
     ReadOnly,
+    /// Recover and serve an admitted writable volume.
+    Writable,
 }
 
 /// One exact open raw member and its selected label bytes from import.
-pub struct AdmittedReadMember {
+pub struct AdmittedVolumeMember {
     /// Installed member opened and verified by the import owner.
     pub file: fs::File,
     /// Exact label copy chosen and verified by the import owner.
@@ -3854,6 +3856,10 @@ fn read_pool_label_copies(config: &DeviceConfig) -> Result<Vec<PoolLabelCopy>> {
             path: device_root.clone(),
             source,
         })?;
+    Ok(read_open_pool_label_copies(&file, size))
+}
+
+fn read_open_pool_label_copies(file: &fs::File, size: u64) -> Vec<PoolLabelCopy> {
     let label_size = pool_label::POOL_LABEL_SIZE as u64;
     let mut copies = Vec::with_capacity(2);
     for offset in [0, size.saturating_sub(label_size)] {
@@ -3861,17 +3867,13 @@ fn read_pool_label_copies(config: &DeviceConfig) -> Result<Vec<PoolLabelCopy>> {
             continue;
         }
         let mut bytes = vec![0; pool_label::POOL_LABEL_SIZE];
-        if file
-            .seek(SeekFrom::Start(offset))
-            .and_then(|_| file.read_exact(&mut bytes))
-            .is_ok()
-        {
+        if file.read_exact_at(&mut bytes, offset).is_ok() {
             if let Some(copy) = decode_pool_label_copy(bytes) {
                 copies.push(copy);
             }
         }
     }
-    Ok(copies)
+    copies
 }
 
 fn select_highest_complete_pool_topology(
@@ -4296,19 +4298,20 @@ impl Pool {
         )
     }
 
-    /// Recover a non-mutating Pool view from the exact roster admitted by
+    /// Open an existing Pool from the exact roster admitted by
     /// the caller. The caller must retain its import claim until all I/O is
     /// terminal. Paths are roster keys and diagnostics, not I/O authority.
-    pub fn open_admitted_read_view(
+    pub fn open_admitted_volume(
         config: PoolConfig,
         properties: PoolProperties,
         options: &StoreOptions,
-        view: AdmittedReadView,
-        members: BTreeMap<PathBuf, AdmittedReadMember>,
+        view: AdmittedVolumeOpen,
+        members: BTreeMap<PathBuf, AdmittedVolumeMember>,
     ) -> Result<Self> {
         let mode = match view {
-            AdmittedReadView::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
-            AdmittedReadView::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+            AdmittedVolumeOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
+            AdmittedVolumeOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+            AdmittedVolumeOpen::Writable => PoolOpenMode::Writable,
         };
         Self::open_with_mode(config, properties, options, mode, Some(members))
     }
@@ -4318,19 +4321,24 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
         mode: PoolOpenMode,
-        admitted: Option<BTreeMap<PathBuf, AdmittedReadMember>>,
+        admitted: Option<BTreeMap<PathBuf, AdmittedVolumeMember>>,
     ) -> Result<Self> {
         if mode.opens_writable_devices() {
             properties.validate_local_placement_policy()?;
         }
-        let (selected_label_bytes, admitted_files) = if let Some(admitted) = admitted {
-            if config.devices.len() != admitted.len()
+        let (selected_label_bytes, mut admitted_files) = if let Some(admitted) = admitted {
+            if config.devices.is_empty()
+                || config.devices.iter().any(|device| {
+                    !device.backing.is_byte_addressable_pool_member()
+                        || !matches!(&device.kind, DeviceKind::Block { path } if *path == device.path)
+                })
+                || config.devices.len() != admitted.len()
                 || config.devices.iter().map(|device| &device.path).collect::<BTreeSet<_>>().len()
                     != admitted.len()
                 || !config.devices.iter().all(|device| admitted.contains_key(&device.path))
             {
                 return Err(StoreError::InvalidOptions {
-                    reason: "admitted read members do not match the Pool roster",
+                    reason: "admitted byte-addressable members do not match the Pool roster",
                 });
             }
             let (labels, files): (BTreeMap<_, _>, BTreeMap<_, _>) = admitted
@@ -4707,7 +4715,7 @@ impl Pool {
         };
 
         if !label_found {
-            if mode.has_read_only_namespace() {
+            if admitted_files.is_some() || mode.has_read_only_namespace() {
                 return Err(StoreError::InvalidOptions {
                     reason: "read-only pool import requires existing labels",
                 });
@@ -4854,7 +4862,15 @@ impl Pool {
             })
             .collect();
         let mut held = if mode == PoolOpenMode::Writable {
-            hold_regular_file_members(&config)?
+            if let Some(mut files) = admitted_files.take() {
+                config.devices.iter().map(|config| {
+                    files.remove(&config.path).map(Some).ok_or(StoreError::InvalidOptions {
+                        reason: "no admitted write handle for the configured Pool member",
+                    })
+                }).collect::<Result<Vec<_>>>()?
+            } else {
+                hold_regular_file_members(&config)?
+            }
         } else {
             (0..config.devices.len()).map(|_| None).collect()
         };
@@ -5550,6 +5566,16 @@ impl Pool {
         Ok(())
     }
 
+    fn read_bootstrap_label_copies(&self, index: usize) -> Result<Vec<PoolLabelCopy>> {
+        let config = &self.config.devices[index];
+        if config.backing.uses_fixed_offset_pool_labels() {
+            let (file, capacity) = retained_byte_member(&self.devices[index])?;
+            Ok(read_open_pool_label_copies(file, capacity))
+        } else {
+            read_pool_label_copies(config)
+        }
+    }
+
     fn persist_bootstrap_topology_roster(&mut self) -> Result<()> {
         // Publish a complete backup family before touching the primary family.
         // A crash at any cut therefore leaves either the rosterless primary or
@@ -5565,7 +5591,7 @@ impl Pool {
                 if copy_index == 1 && !config.backing.uses_fixed_offset_pool_labels() {
                     continue;
                 }
-                let copies = read_pool_label_copies(config)?;
+                let copies = self.read_bootstrap_label_copies(device_index)?;
                 let Some(copy) = copies.get(copy_index) else {
                     family_complete = false;
                     break;
@@ -5628,24 +5654,23 @@ impl Pool {
                     continue;
                 };
                 let config = &self.config.devices[*device_index];
-                let target = if config.backing.uses_fixed_offset_pool_labels() {
-                    fixed_target
+                let operation = "pool_bootstrap_write_topology_roster";
+                if config.backing.uses_fixed_offset_pool_labels() {
+                    let (file, capacity) = retained_byte_member(&self.devices[*device_index])?;
+                    let bytes = encode_pool_label_with_lifecycle(
+                        label.clone(), Some(layout), &self.device_guids, lifecycle.as_ref(),
+                    )?;
+                    write_open_pool_label_copies(file, capacity, &config.path, &bytes, fixed_target, operation)?;
                 } else {
-                    PoolLabelCopyTarget::Both
-                };
-                write_pool_label_copies_with_lifecycle(
-                    config,
-                    label.clone(),
-                    Some(layout),
-                    &self.device_guids,
-                    lifecycle.as_ref(),
-                    target,
-                    "pool_bootstrap_write_topology_roster",
-                )?;
+                    write_pool_label_copies_with_lifecycle(
+                        config, label.clone(), Some(layout), &self.device_guids,
+                        lifecycle.as_ref(), PoolLabelCopyTarget::Both, operation,
+                    )?;
+                }
             }
 
             for (device_index, expected_copy, _) in expected {
-                let verified = read_pool_label_copies(&self.config.devices[device_index])?;
+                let verified = self.read_bootstrap_label_copies(device_index)?;
                 let actual = verified.get(copy_index).ok_or(StoreError::InvalidOptions {
                     reason: "Pool bootstrap topology roster label readback is missing",
                 })?;
@@ -5661,8 +5686,8 @@ impl Pool {
             }
         }
 
-        for (device_index, config) in self.config.devices.iter().enumerate() {
-            let verified = read_pool_label_copies(config)?;
+        for device_index in 0..self.config.devices.len() {
+            let verified = self.read_bootstrap_label_copies(device_index)?;
             if !verified.iter().any(|copy| {
                 copy.label.pool_guid == self.pool_guid
                     && copy.label.device_guid == self.device_guids[device_index]
@@ -18039,6 +18064,94 @@ fn write_pool_label_copies_with_lifecycle(
     target: PoolLabelCopyTarget,
     operation: &'static str,
 ) -> Result<()> {
+    let buf = encode_pool_label_with_lifecycle(label, device_layout, topology_roster, lifecycle)?;
+    let device_root = device_root_path(device_config);
+    if device_config.backing.uses_fixed_offset_pool_labels() {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&device_root)
+            .map_err(|e| StoreError::Io {
+                operation,
+                path: device_root.clone(),
+                source: e,
+            })?;
+        let size = file.seek(SeekFrom::End(0)).map_err(|e| StoreError::Io {
+            operation,
+            path: device_root.clone(),
+            source: e,
+        })?;
+        return write_open_pool_label_copies(&file, size, &device_root, &buf, target, operation);
+    }
+
+    fs::create_dir_all(&device_root).map_err(|e| StoreError::Io {
+        operation,
+        path: device_root.clone(),
+        source: e,
+    })?;
+    let _ = target;
+    let label_path = label_file_path(&device_root);
+    let mut file = fs::File::create(&label_path).map_err(|e| StoreError::Io {
+        operation,
+        path: label_path.clone(),
+        source: e,
+    })?;
+    file.write_all(&buf).map_err(|e| StoreError::Io {
+        operation,
+        path: label_path.clone(),
+        source: e,
+    })?;
+    file.sync_all().map_err(|e| StoreError::Io {
+        operation,
+        path: label_path,
+        source: e,
+    })?;
+    Ok(())
+}
+
+fn write_open_pool_label_copies(
+    file: &fs::File,
+    size: u64,
+    path: &Path,
+    buf: &[u8],
+    target: PoolLabelCopyTarget,
+    operation: &'static str,
+) -> Result<()> {
+    let label_size = pool_label::POOL_LABEL_SIZE as u64;
+    if size < label_size {
+        return Err(StoreError::InvalidOptions {
+            reason: "pool member is too small for redundant labels",
+        });
+    }
+    let offsets: &[u64] = match target {
+        PoolLabelCopyTarget::Primary => &[0],
+        PoolLabelCopyTarget::Backup => &[size - label_size],
+        PoolLabelCopyTarget::Both if size == label_size => &[0],
+        PoolLabelCopyTarget::Both => &[size - label_size, 0],
+    };
+    for offset in offsets {
+        file.write_all_at(buf, *offset)
+            .map_err(|e| StoreError::Io {
+                operation,
+                path: path.to_path_buf(),
+                source: e,
+            })?;
+    }
+    file.sync_all().map_err(|e| StoreError::Io {
+        operation,
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
+}
+
+fn encode_pool_label_with_lifecycle(
+    label: PoolLabelV1,
+    device_layout: Option<&DeviceLayoutV1>,
+    topology_roster: &[[u8; 16]],
+    lifecycle: Option<&PoolLifecycleLabelRecord>,
+) -> Result<Vec<u8>> {
     let layout_bytes = device_layout.map(|layout| {
         let mut bytes = [0u8; pool_label::POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
         encode_device_layout_v1(layout, &mut bytes);
@@ -18106,76 +18219,7 @@ fn write_pool_label_copies_with_lifecycle(
     .map_err(|_| StoreError::InvalidOptions {
         reason: "label encode failed",
     })?;
-
-    let device_root = device_root_path(device_config);
-    if device_config.backing.uses_fixed_offset_pool_labels() {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&device_root)
-            .map_err(|e| StoreError::Io {
-                operation,
-                path: device_root.clone(),
-                source: e,
-            })?;
-        let size = file.seek(SeekFrom::End(0)).map_err(|e| StoreError::Io {
-            operation,
-            path: device_root.clone(),
-            source: e,
-        })?;
-        let label_size = pool_label::POOL_LABEL_SIZE as u64;
-        if size < label_size {
-            return Err(StoreError::InvalidOptions {
-                reason: "pool member is too small for redundant labels",
-            });
-        }
-        let offsets: &[u64] = match target {
-            PoolLabelCopyTarget::Primary => &[0],
-            PoolLabelCopyTarget::Backup => &[size - label_size],
-            PoolLabelCopyTarget::Both if size == label_size => &[0],
-            PoolLabelCopyTarget::Both => &[size - label_size, 0],
-        };
-        for offset in offsets {
-            file.seek(SeekFrom::Start(*offset))
-                .and_then(|_| file.write_all(&buf))
-                .map_err(|e| StoreError::Io {
-                    operation,
-                    path: device_root.clone(),
-                    source: e,
-                })?;
-        }
-        file.sync_all().map_err(|e| StoreError::Io {
-            operation,
-            path: device_root,
-            source: e,
-        })?;
-        return Ok(());
-    }
-
-    fs::create_dir_all(&device_root).map_err(|e| StoreError::Io {
-        operation,
-        path: device_root.clone(),
-        source: e,
-    })?;
-    let _ = target;
-    let label_path = label_file_path(&device_root);
-    let mut file = fs::File::create(&label_path).map_err(|e| StoreError::Io {
-        operation,
-        path: label_path.clone(),
-        source: e,
-    })?;
-    file.write_all(&buf).map_err(|e| StoreError::Io {
-        operation,
-        path: label_path.clone(),
-        source: e,
-    })?;
-    file.sync_all().map_err(|e| StoreError::Io {
-        operation,
-        path: label_path,
-        source: e,
-    })?;
-    Ok(())
+    Ok(buf)
 }
 
 /// Map the runtime [`crate::device::DeviceClass`] to the on-disk
