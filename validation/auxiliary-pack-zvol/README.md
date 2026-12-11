@@ -173,6 +173,55 @@ The small packed median differences did not establish a repeatable gain.
 The runtime patch remains on `experiment/canonical-root-topology-once`,
 not `master`. The OpenZFS gate remains unmet.
 
+### Measure full-frame verification apart from the carrier
+
+`frame-cost.rs` calls the canonical verifier on warm in-memory frames
+encoded from the same deterministic 512 KiB payload as the ublk fixture.
+It checks that the verifier rejects a changed payload and a misplaced
+frame. The separate byte-comparison arm compares each full frame against
+an exact in-memory copy. That arm measures comparison cost, **not** a
+read path or an alternative authority check.
+
+To reproduce the diagnostic, use the same Rust toolchain and optimized
+`tidefs-canonical-frame` build as the CLI. Set `DEPS` to that build's
+dependency directory and `FRAME_RLIB` to its exact canonical-frame rlib.
+On Linux, build the benchmark and run it with the fixture's seed:
+
+```sh
+rustc --edition 2021 -C opt-level=2 -L "dependency=$DEPS" \
+  --extern "tidefs_canonical_frame=$FRAME_RLIB" \
+  validation/auxiliary-pack-zvol/frame-cost.rs -o "$SCRATCH/frame-cost"
+python3 -c 'from random import Random; from sys import stdout; stdout.buffer.write(Random(20261209).randbytes(512 * 1024))' \
+  > "$SCRATCH/seed.raw"
+"$SCRATCH/frame-cost" < "$SCRATCH/seed.raw"
+```
+
+On Linux `7.0.0-44-generic`, the diagnostic alternated six batches of
+8,192 ranges per size and per arm. The table shows the range of median
+thread CPU times across three runs: unpinned and pinned to one vCPU in
+each of two runs. Individual batches varied widely.
+
+| Request | Canonical frame verification (µs/request) | Exact byte comparison (µs/request) | Member / pack gap to zvol (µs/request) |
+| ---: | ---: | ---: | ---: |
+| 4 KiB | 9.6–11.3 | 0.6–0.7 | 86 / 147 |
+| 128 KiB | 162.6–230.5 | 12.2–13.9 | 289 / 387 |
+
+The gap uses the difference in reciprocal median IOPS, not p95 or
+measured verifier time inside the carrier. On the same guest, the
+optimized control CLI (`tidefs/tidefs@98825692b`) ran three rotating
+`run.py --samples 8192` trials at both sizes: 147,456 exact direct device
+reads in all, with every expected pack hit and zero fallbacks. At
+4 KiB the member, pack, and zvol medians were 5,036, 3,861, and 8,918
+IOPS; at 128 KiB they were 1,965, 1,646, and 4,539 IOPS. Guest CPU steal
+was 1.7–13.6%; throughput spread exceeded the 5% gate cap.
+
+The 4 KiB measurements argue against pursuing a RAM tier solely to avoid
+frame hashing on this path. At 128 KiB, full-frame checks are a larger
+cost, but their isolated medians still do not account for the full gap.
+These are different measurements, not an additive latency model or a
+bound on a future tier that might also remove I/O. No checks, cache
+admission, or residency changed in the carrier.
+
 ## First measurement
 
 Linux `7.0.0-44-generic`, six vCPUs, OpenZFS userspace `2.2.2` and kernel
