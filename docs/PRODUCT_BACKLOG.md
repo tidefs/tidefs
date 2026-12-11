@@ -18391,6 +18391,11 @@ left that inode named and charged, completed its authoritative flush,
 and reopened both members with exact bytes. Unprocessed auxiliary files
 are left in place rather than adopted by a later attachment.
 
+**Taken — Pool cache delivery:** preserve a terminal live retirement
+refusal through the same canonical ublk attachment's clean detach.
+Check that shutdown cannot start a second retirement pass after custody
+was lost, while the authoritative member still drains and reopens.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
