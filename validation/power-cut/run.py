@@ -1706,7 +1706,8 @@ def main():
         with disk.open('xb') as image:
             image.truncate(128 << 20)
         boot(opts, 'volume-fence-map-cut', disk, cut_when=('M2:ublk-volume-map-grow-acked',))
-        boot(opts, 'volume-fence-map-reopen', disk, expect=('M2:ublk-volume-map-exact',))
+        boot(opts, 'volume-fence-map-reopen', disk, cut_when=('M2:ublk-volume-map-zeroout-acked',))
+        boot(opts, 'volume-fence-map-zeroout-reopen', disk, expect=('M2:ublk-volume-map-exact',))
         return
     if opts.ordinary_ublk_fence:
         ordinary_ublk_fence(opts)

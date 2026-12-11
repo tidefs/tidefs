@@ -3,11 +3,13 @@
 """Check that an offline named-volume shrink refuses to remove mapped blocks."""
 import argparse
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -146,11 +148,24 @@ def history(root):
         assert member_digest() == before, name
         with imported(), attach(name) as disk:
             verify(disk, old, offset, tail)
+            queue = Path('/sys/class/block') / disk.name / 'queue/write_zeroes_max_bytes'
+            assert int(queue.read_text()) >= 2 * page
+            with disk.open('r+b', buffering=0) as f:
+                fcntl.ioctl(f.fileno(), 0x127f, struct.pack('=QQ', offset, 2 * page))  # BLKZEROOUT
+                os.fdatasync(f.fileno())
+            verify(disk, old, offset, bytes(page))
+        # The zeroed mapping still prevents removal. The next block is a hole.
+        resize(name, offset + page)
+        before = member_digest()
+        resize(name, new, expected=1)
+        assert member_digest() == before, name
+        with imported(), attach(name) as disk:
+            verify(disk, offset + page, offset, bytes(page))
             sp.run(['blkdiscard', '--offset', str(offset), '--length', str(page), disk],
                    check=True, timeout=10)
             with disk.open('r+b', buffering=0) as f:
                 os.fsync(f.fileno())
-            verify(disk, old, offset, bytes(page))
+            verify(disk, offset + page, offset, bytes(page))
         resize(name, new)
         with imported(), attach(name) as disk:
             verify(disk, new, offset, b'')

@@ -481,6 +481,14 @@ static void volume_map(const char *phase, const char *path)
         map_page(fd, boundary - FRAME, 0x28, 1);
         map_page(fd, boundary, 0x39, 1);
         CHECK(fsync(fd) == 0);
+    } else if (!strcmp(phase, "volume-map-zeroout-tail")) {
+        uint64_t range[] = {boundary - FRAME, 3 * FRAME};
+        CHECK(ioctl(fd, BLKZEROOUT, range) == 0);
+        CHECK(fdatasync(fd) == 0);
+        map_page(fd, boundary + FRAME, 0, 0);
+        map_page(fd, boundary, 0, 0);
+        map_page(fd, boundary - FRAME, 0, 0);
+        map_page(fd, 0, 0x17, 0);
     } else if (!strcmp(phase, "volume-map-discard-tail")) {
         uint64_t discard[] = {boundary - FRAME, 2 * FRAME};
         CHECK(ioctl(fd, BLKDISCARD, discard) == 0);

@@ -509,7 +509,11 @@ from 8 MiB to 1 MiB plus two 4 KiB blocks, keeping the last mapped page.
 The shrink must return `ENOSPC` without writing any member sectors. After export and a fresh boot, verify
 the exact admitted catalog, the original 8 MiB geometry, and the synced
 bytes and holes on both carriers.
-Use `--ordinary-ublk-map` for successful resize, regrowth and rollback.
+Use `--ordinary-ublk-map` for resize, regrowth and rollback. Cut the guest
+again after a cross-leaf `BLKZEROOUT` and `fdatasync`. After reopen the zeros
+are exact, a neighboring hole can be shrunk away, and shrinking through the
+zeroed mappings refuses without changing the member. Explicit discard then
+permits shrink, and snapshot rollback restores the original nonzero bytes.
 
 Run `--mixed-hold-pressure fuse` and `--mixed-hold-pressure ublk` to hold one
 successful direct write without syncing it. The other carrier issues bounded

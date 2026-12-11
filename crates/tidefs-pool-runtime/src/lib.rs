@@ -7301,6 +7301,40 @@ mod tests {
     }
 
     #[test]
+    fn no_unmap_zeroout_respects_staged_edits_and_fresh_mappings() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        let seed = [[1; BLOCK], [2; BLOCK], [3; BLOCK]].concat();
+        volume.write_blocks(&pool, boundary - 2, &seed).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.zero_blocks(&pool, boundary - 1, 1).unwrap();
+        volume.write_blocks(&pool, boundary - 3, &[4; BLOCK]).unwrap();
+        let plan = volume.plan_mounted_zero_mapped(boundary - 3, 5);
+        let plan = plan.capture_fresh_leaves(&pool).unwrap().prepare().unwrap();
+        plan.write_releasing_owner(&pool, |guard| *guard).unwrap();
+        assert_eq!(volume.read_blocks(&pool, boundary - 3, 5).unwrap(), [0; 5 * BLOCK]);
+        volume.flush(&mut pool).unwrap();
+        drop(volume);
+        let pool = reopen(pool);
+        let volume = pool.open_volume("vol").unwrap();
+        let leaf = |index| {
+            decode_fresh_volume_leaf(volume.load_fresh_leaf_bytes(pool.pool(), index).unwrap()).unwrap()
+        };
+        let a = leaf(0);
+        let b = leaf(1);
+        assert!(a.contains_base(BLOCKS - 3));
+        assert!(a.contains_base(BLOCKS - 2));
+        assert!(!a.contains_base(BLOCKS - 1));
+        assert!(b.contains_base(0));
+        assert!(!b.contains_base(1));
+        assert_eq!(volume.read_blocks(&pool, boundary - 3, 5).unwrap(), [0; 5 * BLOCK]);
+    }
+
+    #[test]
     fn pool_capacity_refusal_is_typed_and_preserves_root_and_usage() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
