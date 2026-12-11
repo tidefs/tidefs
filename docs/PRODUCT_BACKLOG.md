@@ -33889,14 +33889,33 @@ blocks exactly. OpenZFS did not reach timing in that run; no parity claim.
 | Dispatch model (`coqc` and `coqchk`) | `e5cb3c36f28de42144191e7ba38c6717fd7e63a295038b9997d8d6ade5120493` |
 | Independent digest comparison | `de09a47a88d6e1373caf48b3fddcc4354594bdedc9e72a22e836f493dbba3e24` |
 
-**Taken — session b851, M3 ordinary native block steady-state parity.**
-Compare the ordinary native writer and an OpenZFS zvol under identical
-synced 4 KiB overwrites, including native span turnover before the final
-acknowledgment. Alternate at least three runs on the same Linux kernel,
-backing device class and capacity. Report throughput, p95, and cold
-whole-volume readback after each VM cut. Scope: the ordinary native
-block benchmark in `validation/ublk-to-native`; no new storage feature
-and no replayable-native or mounted filesystem performance claim.
+**M3 ordinary native block steady-state parity: not met.**
+The Ubuntu `7.0.0-44-generic` comparison at `tidefs/tidefs@363d7d837`
+alternated three native and three OpenZFS runs. Each used a fresh 128 MiB
+virtio-backed member or partition, an 8 MiB data volume, and 12,288 direct
+4 KiB overwrites, each followed by `fdatasync`. Native reached span
+selector generation 8 each time; all six cold boots verified all 2,048
+blocks after QEMU SIGKILL. This workload touches one block repeatedly; it
+is not a physical-power test.
+
+| Arm | Elapsed per trial (s) | p95 per trial (ms) | Median MiB/s | Median p95 (ms) |
+| --- | --- | --- | ---: | ---: |
+| Native | 13.141, 13.714, 14.016 | 0.985, 1.060, 1.074 | 3.500 | 1.060 |
+| OpenZFS | 4.177, 4.229, 4.231 | 0.386, 0.384, 0.386 | 11.351 | 0.386 |
+
+Native throughput spread was 6.52% and p95 spread 8.41%, above the 5%
+noise cap. OpenZFS spread was 1.28% and 0.65%. Comparison manifest:
+`8398f0fbee14ceb6ccefdbc0c6da2701a53fe985af4c6122b40989707bc003db`.
+The exact published stack-fix package also passed all ten pinned-kernel
+checks. Manifest:
+`9878392bebf1424d96e8900a0cb40f6ca0531d6374213943316cdeebb5fc5190`.
+
+**Taken — session b851, M3 ordinary native block write attribution.**
+Measure lower I/O and barrier costs for the ordinary raw-member writer
+through span rollover. Separate normal writes, checkpoint work, and cold
+recovery. Scope: a diagnostic run on installed native block; do not
+remove barriers or change recovery semantics without a separate model
+and cut checks.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

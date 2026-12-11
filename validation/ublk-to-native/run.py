@@ -31,7 +31,7 @@ def stage(opts, dst):
                  (opts.module, 'block.ko'), (HERE / 'init', 'init')]
         if opts.ublk is not None:
             files.append((opts.ublk, 'ublk.ko'))
-        if opts.compare_zvol:
+        if opts.compare_zvol or opts.compare_ordinary_zvol:
             files.extend(((opts.spl, 'spl.ko'), (opts.zfs, 'zfs.ko')))
             (out / 'etc/mtab').symlink_to('/proc/self/mounts')
             for name in ('zpool', 'zfs'):
@@ -109,6 +109,7 @@ def main():
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='tcg')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--compare-zvol', action='store_true', help='alternate native and OpenZFS VM cuts')
+    mode.add_argument('--compare-ordinary-zvol', action='store_true', help='alternate sustained ordinary native and raw zvol VM cuts')
     p.add_argument('--replayable', action='store_true',
                    help='use a replayable member in the native arm (requires --compare-zvol)')
     p.add_argument('--checkpoint-after-ack', action='store_true',
@@ -139,8 +140,8 @@ def main():
     opts = p.parse_args()
     if opts.height_recut and (not opts.profile or set(opts.profile) - set(PENDING_HEIGHT_CUTS)):
         p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
-    if opts.compare_zvol and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
-        p.error('--compare-zvol needs KVM, --spl, --zfs and --zfs-userspace')
+    if (opts.compare_zvol or opts.compare_ordinary_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
+        p.error('zvol comparisons need KVM, --spl, --zfs and --zfs-userspace')
     if opts.replayable and not opts.compare_zvol:
         p.error('--replayable requires --compare-zvol')
     if opts.checkpoint_after_ack and not opts.compare_zvol:
@@ -177,6 +178,9 @@ def main():
     dst.mkdir(mode=0o700)
     stage(opts, dst)
     opts.boot_image = dst / 'boot.cpio.gz'
+    if opts.compare_ordinary_zvol:
+        compare_ordinary_zvol(opts, dst)
+        return
     if opts.compare_zvol:
         compare_zvol(opts, dst)
         return
@@ -234,6 +238,29 @@ def compare_zvol(opts, dst):
                 for name, spans in zip(('command', 'backing sync'), zip(*parts[arm])):
                     print(f'{arm}: median checkpoint {name} {statistics.median(spans):.3f} ms, trials {list(spans)}')
 
+
+
+def compare_ordinary_zvol(opts, dst):
+    samples = {'native': [], 'zvol': []}
+    for trial in range(1, 4):
+        for arm, profile in (('native', 'ordinary-native-reuse-cut'), ('zvol', 'steady-zvol-cut')):
+            out = dst / f'{trial}-{arm}'
+            out.mkdir()
+            exercise(opts, out, profile)
+            log = (out / f'{profile}.console').read_text()
+            times = re.findall(r'^M3B:ordinary-timing operations=12288 elapsed_ns=([1-9]\d*) p95_ns=([1-9]\d*)$',
+                               log, re.M)
+            if len(times) != 1:
+                raise SystemExit(f'missing ordinary write timings; see {out}')
+            elapsed, p95 = map(int, times[0])
+            print(f'{trial}-{arm}: elapsed={elapsed} ns, p95={p95} ns')
+            samples[arm].append((12288 * 4096 * 1e9 / (elapsed * 2**20), p95 / 1e6))
+    for arm, trials in samples.items():
+        rate, p95 = map(statistics.median, zip(*trials))
+        rates, tails = zip(*trials)
+        print(f'{arm}: median {rate:.4f} MiB/s, p95 {p95:.3f} ms, trials {trials}')
+        print(f'{arm}: throughput spread {(max(rates) - min(rates)) / rate:.2%}, '
+              f'p95 spread {(max(tails) - min(tails)) / p95:.2%}')
 
 
 def measure_indexed(opts, dst):
@@ -472,15 +499,26 @@ def exercise(opts, dst, profile):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
         disk_mib = 768
+    if opts.compare_ordinary_zvol:
+        disk_mib = 128
     with disk.open('xb') as image:
         image.truncate(disk_mib * 1024 * 1024)
+    if profile == 'steady-zvol-cut':
+        # Present a 128 MiB explicit partition to avoid the ZFS whole-disk
+        # label/udev path in the initramfs. The other arm uses a raw member.
+        with disk.open('r+b') as image:
+            image.truncate(130 * 1024 * 1024)
+        sp.run(['sfdisk', '--quiet', '--no-reread', '--no-tell-kernel', disk], check=True,
+               text=True, input='label: gpt\nunit: sectors\n\nstart=2048, size=262144\n')
     if profile == 'ordinary-native-write-error':
         return ordinary_witness_error(opts, dst, disk)
     if profile in ('ordinary-native-rollover-fault', 'ordinary-native-retained-fault'):
         return ordinary_rollover_fault(opts, dst, disk, profile == 'ordinary-native-retained-fault')
-    if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-ext4-cut'):
+    if profile not in ('ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
         sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     root = boot(opts, dst, disk, profile)
+    if profile == 'steady-zvol-cut':
+        boot(opts, dst, disk, 'steady-zvol-recovery')
     if profile == 'ordinary-native-refusal':
         boot(opts, dst, disk, 'ordinary-custody-unfenced')
         ordinary_receipt_arms(opts, dst, disk)
@@ -529,7 +567,7 @@ def exercise(opts, dst, profile):
                     image.seek(size + 16 + 112, os.SEEK_CUR)
             born = writes * 11
             minimum = writes * 4096 + born * (96 + 16 + 112)
-            if last_birth is None or last_birth <= born or minimum <= disk.stat().st_size:
+            if last_birth is None or last_birth <= born or (not opts.compare_ordinary_zvol and minimum <= disk.stat().st_size):
                 raise SystemExit('reuse workload did not exceed the member with unique v3 births')
             print(f'M3B-host: minimum append bytes={minimum}, member bytes={disk.stat().st_size}, final birth={last_birth}')
         boot(opts, dst, disk, 'ordinary-native-rollover-reopen', ordinary_acked=writes)
@@ -618,6 +656,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             'ordinary-native-rollover-fault-cut': b'M3B:ordinary-rollover-selector-error-fenced',
             'ordinary-native-write-error-cut': b'M3B:ordinary-native-witness-error-fenced',
             'compare-zvol-cut': b'M3B:zvol-write-flush-acked',
+            'steady-zvol-cut': b'M3B:steady-zvol-live-exact',
             'native-ext4-cut': b'M3B:native-ext4-rename-synced',
             'ordinary-ext4-cut': b'M3B:native-ext4-rename-synced',
             'native-zero-cut': b'M3B:native-zero-final-flush-acked',
@@ -688,7 +727,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'native-rw':
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B:ublk-reopened-native-write', 'M3B:exit=0']
-    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut'):
+    if profile.endswith('-cut') and profile not in ('ordinary-native-write-cut', 'ordinary-native-write-error-cut', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-rollover-fault-cut', 'ordinary-ext4-cut', 'steady-zvol-cut'):
         markers = ['M3B:native-writer-excludes-alternate-name', 'M3B:native-write-flush-acked',
                    'M3B-host: SIGKILL QEMU after block flush']
         if cut and any(line.startswith('M3B:exit=') for line in lines):
@@ -860,6 +899,11 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         markers.append('M3B:native-replayable-volume')
     if profile == 'compare-zvol-cut':
         markers = ['M3B:zvol-write-flush-acked', 'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'steady-zvol-cut':
+        markers = ['M3B:ordinary-reuse-acked=12288', 'M3B:ordinary-exact blocks=2048',
+                   'M3B:steady-zvol-live-exact', 'M3B-host: SIGKILL QEMU after block flush']
+    if profile == 'steady-zvol-recovery':
+        markers = ['M3B:ordinary-exact blocks=2048', 'M3B:steady-zvol-recovered-after-cut', 'M3B:exit=0']
     if profile == 'compare-zvol-recovery':
         markers = ['M3B:zvol-recovered-after-cut', 'M3B:write-cost-exact seeds=240 blocks=2048', 'M3B:exit=0']
     if profile == 'indexed':
@@ -884,7 +928,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         inputs = [opts.cli, opts.kernel, opts.module, console]
         if opts.ublk is not None:
             inputs.append(opts.ublk)
-        if opts.compare_zvol:
+        if opts.compare_zvol or opts.compare_ordinary_zvol:
             inputs.extend((opts.spl, opts.zfs, opts.zfs_userspace / 'sbin/zpool', opts.zfs_userspace / 'sbin/zfs'))
         if profile in ('native-flush-error', 'native-checkpoint-error-cut'):
             inputs.append(opts.dmsetup)

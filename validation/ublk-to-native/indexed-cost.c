@@ -221,7 +221,10 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
         if (fdatasync(fd)) fail("ordinary fdatasync");
     } else if (reuse || rollover || rollover_fault) {
         const unsigned limit = reuse ? ORDINARY_REUSE_WRITES : ORDINARY_ROLLOVER_WRITES;
+        static uint64_t latency[ORDINARY_REUSE_WRITES];
+        uint64_t begin = stamp();
         for (unsigned i = 1; i <= limit; i++) {
+            uint64_t before = reuse ? stamp() : 0;
             memset(expected, ordinary_fill_value(i), BLOCK);
             ssize_t n = pwrite(fd, expected, BLOCK, (off_t)ORDINARY_FILL_BLOCK * BLOCK);
             if (rollover_fault && i > 1 && n == -1 && errno == EIO) {
@@ -230,10 +233,17 @@ static int ordinary(const char *mode, const char *path, unsigned acknowledged)
             }
             if (n != BLOCK) fail("ordinary rollover write");
             if (fdatasync(fd)) fail("ordinary rollover sync");
+            if (reuse) latency[i - 1] = stamp() - before;
         }
         if (rollover_fault) {
             fputs("ordinary rollover selector fault did not occur\n", stderr);
             return 1;
+        }
+        if (reuse) {
+            uint64_t elapsed = stamp() - begin;
+            qsort(latency, limit, sizeof(*latency), cmp);
+            printf("M3B:ordinary-timing operations=%u elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+                   limit, elapsed, latency[(95 * limit + 99) / 100 - 1]);
         }
         printf("M3B:ordinary-%s-acked=%u\n", reuse ? "reuse" : "rollover", limit);
     } else if (fill || retry) {

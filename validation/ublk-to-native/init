@@ -98,6 +98,41 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
+steady-zvol-cut|steady-zvol-recovery)
+    $bb insmod /spl.ko
+    $bb insmod /zfs.ko
+    [ -c /dev/zfs ]
+    zfs --version
+    zp=tidefsbench
+    vdev=/dev/vda1
+    [ -b "$vdev" ] && [ "$($bb cat /sys/class/block/vda1/size)" = 262144 ]
+    if [ "$mode" = steady-zvol-cut ]; then
+        zpool create -f -m none -o cachefile=none -o ashift=12 "$zp" "$vdev"
+        zfs create -s -V 8M -b 4K -o compression=off -o dedup=off -o sync=standard "$zp/data"
+        for setting in volsize:8388608 volblocksize:4096 sync:standard compression:off dedup:off; do
+            [ "$(zfs get -Hp -o value "${setting%:*}" "$zp/data")" = "${setting#*:}" ]
+        done
+    else
+        zpool import -d "$vdev" -N "$zp"
+    fi
+    set -- /sys/block/zd*
+    [ "$#" -eq 1 ] && [ -f "$1/size" ] && [ "$($bb cat "$1/size")" = 16384 ]
+    zvol=/dev/${1##*/}
+    [ -b "$zvol" ]
+    if [ "$mode" = steady-zvol-recovery ]; then
+        indexed-cost ordinary-verify-full "$zvol" 12288
+        echo M3B:steady-zvol-recovered-after-cut
+        zpool export "$zp"
+        exit 0
+    fi
+    indexed-cost ordinary-seed "$zvol"
+    zpool sync "$zp"
+    indexed-cost ordinary-reuse "$zvol"
+    indexed-cost ordinary-verify-full "$zvol" 12288
+    echo M3B:steady-zvol-live-exact
+    while :; do $bb sleep 60; done;;
+esac
+case "$mode" in
 ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-retained-cut|ordinary-native-retained-seed|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-retained-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)

@@ -93,15 +93,31 @@ rejects backing writes during the explicit checkpoint, checks that the
 kernel writer fences, then kills QEMU. The unchanged pending prefix must
 replay through ublk on the next boot and verify the whole volume.
 
-## Ordinary native write saturation
+## Ordinary native writes across checkpoints
 
-`--profile ordinary-native-space-cut` reproduces the bounded writer's
-append limit on a 64 MiB raw member. The workload repeatedly overwrites
-one block through native block, flushing each successful write. After the
-first `ENOSPC`, it retries and compares the full member digest. It checks
-every block live, kills QEMU, and checks every block again through named
-ublk on the same member. The current write limit is a product gap, not an
-acceptance target or performance measurement.
+Use `--compare-ordinary-zvol` in place of `--compare-zvol` to compare the
+ordinary raw-member writer with an OpenZFS zvol. TideFS uses a fresh
+128 MiB raw virtio device; OpenZFS uses a 128 MiB partition on a fresh
+virtio device, prepared by host `sfdisk`. Each arm exposes an 8 MiB data
+volume. Both run the same
+12,288 direct 4 KiB overwrites, one `fdatasync` per operation. The native
+arm must cross span checkpoints during the timed run; both arms verify
+all 2,048 blocks after an unclean QEMU stop. The runner reports each of
+three alternating samples, the medians, and the spread. This workload
+isolates repeated overwrites of one block; it does not measure wider
+working sets, mixed traffic, or physical power loss.
+
+Use `--profile ordinary-native-retained-cut` for the separate 64 MiB
+reclaim check with a volume snapshot and clone. After the cut, ublk
+verifies the live volume, the original clone, and a fresh clone made
+from the retained snapshot. `--profile ordinary-native-retained-fault`
+repeats these recovery checks after failure to write each span selector.
+
+`--profile ordinary-native-space-cut` includes an ordinary filesystem
+root and tests the conservative retaining path. It expects two `ENOSPC`
+returns with the same full-member digest and verifies the live volume and
+clone after the cut. This limit remains a product gap, not an acceptance
+or performance target.
 
 ## Mounted ext4 on native block
 
