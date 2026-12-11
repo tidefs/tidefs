@@ -120,16 +120,20 @@ fn acknowledged_block_write() {
                     raw.read_exact_at(&mut row, end + at + (i as u64 + 1) * 4096).unwrap();
                     backup_complete &= hash(&row).as_slice() == expected;
                 }
-                assert!(observed.replace((desc.generation, exact)).is_none());
+                assert!(observed
+                    .replace((desc.generation, exact, arena_complete, backup_complete))
+                    .is_none());
                 println!("\nCOLD-PRIMARY-ORDER generation={} arena={arena_complete} backup={backup_complete}", desc.generation);
             }
-            let (generation, exact) = observed.expect("the submitted primary survived the cut");
+            let (generation, exact, arena_complete, backup_complete) =
+                observed.expect("the submitted primary survived the cut");
             if matches!(MemberReader::open(member, ID).unwrap().recover_root(0), Err(Error::InvalidRoot)) {
                 let before = fs::read(member).unwrap();
                 expect_refused(export_command(member, VOL, 0, None), "InvalidRoot");
                 assert!(fs::read(member).unwrap() == before);
                 panic!("the unacknowledged primary blocked the acknowledged prefix");
             }
+            assert!(arena_complete && backup_complete, "the prepare barrier must seal both bodies");
             let mut export = export_command(member, VOL, 0, None);
             export.args(["--expected-root-digest", &blake3::Hash::from_bytes(exact).to_hex()]);
             let (server, dev, _) = ublk::wait_for_export(Server(export.spawn().unwrap()));

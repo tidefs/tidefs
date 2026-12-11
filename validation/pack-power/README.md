@@ -70,6 +70,15 @@ the body, writable and read-only attachment must refuse without falling
 back to an older root, even without a minimum generation or exact digest.
 Exercise both an intact and a removed backup header.
 
+Pass `--replayable-primary-order` to cut during the checkpoint after a full
+acknowledged intent window. The fixture writes only the intercepted primary
+header through the disposable guest disk at its FIEMAP-verified offset,
+without flushing the member file, to simulate writeback reordering. Before
+attachment, the cold boot must see the exact candidate primary and verify
+both bodies. It then verifies the live volume, writes and syncs a new block,
+and checks all 64 KiB of both the live volume and snapshot after export.
+This forces one persistence order; it is not physical power-loss testing.
+
 Pass `--replayable-full-tail` to cut after staging the last append slots
 but before publishing a checkpoint. Cold attach must recover the exact
 prior live and snapshot bytes and accept a new write by reusing a slot
