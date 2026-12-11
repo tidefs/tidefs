@@ -345,6 +345,15 @@ The stopped pass intentionally leaves unprocessed files in place;
 detach does not scan or adopt them. Retired bytes count what was unlinked,
 not how much the filesystem has freed.
 
+Run `live-refusal-detach` to test a refusal that happens before shutdown.
+The test holds a live retirement header read until it can damage the
+header, then waits for the follow worker to exit. The old CLI at
+`tidefs/tidefs@fe20a3eca` still unlinked the later pack during detach.
+The fix tested at `tidefs/tidefs@1726f3f6e` leaves both inodes named and
+charged, completes the final member flush, and reopens both volumes with
+exact bytes. Retryable header I/O and directory sync failures do not set
+this stop state.
+
 ## Stop a stalled mirror transfer during clean ublk shutdown
 
 Run `mirror-stop-put` and `mirror-stop-get`. The loopback server holds the
