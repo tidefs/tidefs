@@ -4338,6 +4338,12 @@ Guarded reopen log SHA-256:
 Sparse recovery log SHA-256:
 `12ebeafd67fd76f8f89e34c2f5316ea5a2f10f10dad7b284dd52ca03e7bbcfb9`.
 
+**Taken — share the raw pin for the first FUSE predecessor manifest read (snajpagent):**
+let an already-open cold child reader finish while the primary writer's
+speculative predecessor manifest read is held. Check the existing two-pin
+cap, exact reopen and unchanged guarded fallback. No executor, ublk map or
+publication change.
+
 **Detached first FUSE manifest receipt verification:** on one raw member,
 pin the exact predecessor and receipt locations under the Pool owner and
 verify both outside it. Use the guarded read if the plan cannot prove the
