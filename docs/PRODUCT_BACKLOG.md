@@ -9410,9 +9410,15 @@ The trial passed on a regular-file member and a loop device. No runtime
 or mounted dispatcher changed. See the [validation and selection
 boundary](design/foreground-storage-redesign.md#recheck-prepared-semantic-evidence-at-the-pool-owner).
 
-**Taken — snajpagent, bounded signed dependency handoff.** Exercise the
-signed successor and inherited dependencies through the exact member
-reader and existing serial publisher. No mounted or async route change.
+**Bounded signed dependency handoff through the serial publisher.** The
+Linux acceptance test uses the same exact member reader for signed
+dependencies and final root verification. It refuses a grant one content
+byte short, a damaged inherited chunk, and a completed validation whose
+inherited directory was rewritten with identical bytes. Damage to the
+staged root after validation still fails the publisher's fresh read.
+With intact records and exact credit, the successor and retained snapshot
+reopened on file-backed and loop members. The validator is test-only;
+no mounted or async rebake path is enabled.
 
 **Serial rebake reserves the final typed-root read.** The publisher
 requires enough positioned reads and framed bytes for both receipts and
