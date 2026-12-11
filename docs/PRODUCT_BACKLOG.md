@@ -27939,11 +27939,31 @@ checks the refusal and the retained-window bound, not physical persistence.
 CLI SHA-256 `2df0605df1663b88f13a7e31458e976163465b3f4a277b1e03f46d936540b7c2`;
 console SHA-256 `6612c252152ebed62f0c469e7fbe2608e5ac20f66cf03a2f125710658a8d38e8`.
 
-**Taken — live-packs delivery agent, cold replayable ublk and expired redo body reads.**
-Check that a localized body `EIO` tied to an authenticated expired third
-redo slot does not deny recovery of a complete, linked retained pair.
-Keep errors in the retained window and unresolved header errors fail-closed.
-Scope: userspace cold redo selection and its Linux crash/fault lane.
+**Cold replayable ublk recovers past an unreadable expired redo body.**
+`0016232b2` defers a body `EIO` only when both authenticated headers name
+the same generation and batch. It can ignore the error only outside the
+two-root recovery window. The selected pair must still link and its graph
+must verify. A fault in either retained body without a good copy still
+refuses recovery. Header faults keep their prior handling.
+
+After a Linux `7.0.0-44-generic` QEMU guest kill at generation 10, the
+control `3d015cdaf` hit both injected reads at generation 8 and registered
+no read-only disk. The fixed build recovered all 64 KiB read-only without
+changing the member, reopened writable, synced a new block, then verified
+all live and snapshot bytes independently. Moving the same fault to the
+retained predecessor refused recovery without changing the member. All 11
+redo cases and seven separate replay cuts passed on `de870cacc7cb`, along
+with 95 member tests and the release all-targets check. The shipped code
+and recovery fixture match this tested tree. `RedoSeal` checks the retained
+window and the generated comparison, not kernel persistence. No format,
+write-path or throughput change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Tested source archive | `d1a8c9f1c0e2a1ab1ce89bcd099c0774c94c0150535c1fd7fd135e755a79d066` |
+| Release CLI | `7e0a7a0c9de31bb449a5113d6bf46d2c9f7de4c1a2f2471e7f2b3c7c5e146f63` |
+| Old refusal console | `b07cf495fb9076ff13b45d62d3cf1016827f2b982adaf4a247d71bb5e39a49a3` |
+| Integrated crash consoles manifest | `194a6eab66266523ec654ba28d7e07e4fbe69711b5424e2212dfff9d10a0674f` |
 
 **Replayable ublk can recover a full append tail with one missing redo header.**
 A Linux `7.0.0-44-generic` guest kill left 24 KiB of unsealed staging and
