@@ -33470,7 +33470,7 @@ files and the directory entries. Evidence manifest SHA-256:
 This covers VM interruption after acknowledgment, not physical power loss
 or sustained operation across append windows.
 
-**Taken — session b851, M3 ordinary native append-window saturation:**
+**Landed — M3 ordinary native append-window rollover.**
 Keep one ordinary named raw volume attached through native block and
 repeatedly replace a small fixed working set. Measure where the writer
 first refuses the next write, and verify all acknowledged data on cold
@@ -33515,6 +33515,11 @@ writes, then returned `ENOSPC` twice with no change to any member byte on
 retry. After the QEMU cut, cold ublk again matched every block. Extended
 fixture evidence SHA-256:
 `e751a4c2c7adeda63775b33e27ae7dbfa8c1cc8b9694cac399aba05eace8a14c`.
+The exact published `70f5439f6` package repeated these outcomes,
+including the 5,936-write refusal, both selector faults, independent
+cold native and ublk readback, and mounted ext4 journal recovery.
+Verified package manifest SHA-256:
+`450e625aa263a972772b1ddcfe10287097967512b9e0e8f3409edbce8d8585c0`.
 The rollover retains every represented birth. To sustain rewrites,
 native still needs a reclaim projection that protects current and
 predecessor reachability, including shared snapshot and clone data.
@@ -33523,18 +33528,33 @@ Neither the VM cut nor fault injection qualifies physical power loss.
 checked five closed native rollover theorems. That assumes verified
 selection and lower durability; it does not prove executable conformance.
 
-**Taken — session b851, M3 native named-volume checkpoint reclaim:**
-Use the 5,936-write saturation case to exercise genuine reuse of old
-member space while the same native writer remains attached. Start with
-one locally owned named volume. An obsolete record needs authenticated
-selected ancestry, a verified object and placement-receipt pair, and
-proof that no selected root or pending reclaim operation retains it.
-Keep the entire predecessor recoverable until both span selectors
-are durable. If the native scan cannot establish complete protection,
-keep the existing retaining rollover; do not treat an unscanned snapshot,
-clone, file dataset, or queued release as an absence. This claim covers
-native block custody and any shared pure helper needed for it, not
-mounted or standalone userspace checkpoint scheduling.
+**M3 native named-volume checkpoint reclaim — singleton carrier.**
+The native writer can reuse obsolete addresses when it holds one local
+named volume exclusively. It follows selected receipt ancestry, matches
+exact object and placement-receipt births, and protects the live volume
+and its immediate canonical predecessor. The new inventory and initial
+stop are staged outside predecessor data. Only after both span selectors
+are durable and verified can the native writer overwrite removed rows.
+If the catalog, reclaim state or scan exceeds this lane's bounds, the
+writer retains those rows rather than treating them as unreachable.
+
+The offline `a2dc86861` package completed 12,288 synced 4 KiB overwrites
+on one attachment and advanced from span generation 1 to 8. The final
+birth was 135,405; the writes needed at least 80,609,280 frame and data
+bytes on a 67,108,864-byte member. After SIGKILL of QEMU, separate native
+and ublk boots checked every one of the 2,048 blocks, including holes.
+Both selector-write faults fenced native I/O and cold ublk recovered all
+906 acknowledged writes. With a snapshot and clone present, the same
+workload instead reported `ENOSPC` twice at 5,935 synced writes. The
+retry changed no member bytes; cold ublk checked both the current volume
+and the retained clone independently. Mounted ext4 journal recovery and
+the existing clean-checkpoint handoff checks passed too. Package manifest
+SHA-256: `742f9f0ea25da81b15041c2f38d4908e30c042741ac0b1d1ac061f7debe7757a`.
+The five closed Coq checks in `NativeNamedRetirement.v` verify the pair
+omission guards, not the kernel implementation or lower-media durability.
+Sustained native writes with snapshots, clones or mixed datasets, wide
+working sets, native performance parity and physical power-cut acceptance
+remain unqualified.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader

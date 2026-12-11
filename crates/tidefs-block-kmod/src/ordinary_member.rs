@@ -33,6 +33,8 @@ mod ordinary_publish;
 mod ordinary_receipt;
 #[path = "ordinary_root.rs"]
 mod ordinary_root;
+#[path = "ordinary_retirement.rs"]
+mod ordinary_retirement;
 #[path = "ordinary_rollover.rs"]
 mod ordinary_rollover;
 #[path = "ordinary_volume.rs"]

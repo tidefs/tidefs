@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Bounded direct checkpoint; preserve the Store history and physical births.
+//! Bounded direct Store checkpoint under continuous exclusive custody.
 use super::{
     dirty, ordinary_checkpoint,
     ordinary_publish::verify_copy,
     ordinary_receipt::{read_selected_receipt, verify_record, WriteBase},
-    ordinary_volume::{sort, MAX_RECORDS},
+    ordinary_retirement,
+    ordinary_volume::{sort, Index, MAX_RECORDS},
     pool_keys_wire,
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},
@@ -72,6 +73,131 @@ fn plan(
         return None;
     }
     Some((descriptor, window))
+}
+
+/// Successor gaps can include old inventory rows and the predecessor's
+/// replay prefix. As with the retaining lane, both the descriptor and
+/// the first stop must be staged in predecessor-free space. Only that
+/// stop, not the rest of the successor window, is written before cutover.
+fn data_gaps(rows: &mut [Row], limit: u64) -> Result<KVVec<Range<u64>>> {
+    sort(rows, |a, b| a.start < b.start);
+    if rows.windows(2).any(|p| p[0].end > p[1].start) {
+        return Err(dirty());
+    }
+    let mut previous = DATA_START;
+    let mut gaps = KVVec::new();
+    for (start, end) in Iterator::chain(rows.iter().map(|r| (r.start, r.end)), [(limit, limit)]) {
+        let lo = previous.checked_next_multiple_of(ALIGN).ok_or_else(dirty)?;
+        let hi = start / ALIGN * ALIGN;
+        if raw_span_wire::valid_window(lo, hi, limit) {
+            gaps.push(lo..hi, GFP_KERNEL)?;
+        }
+        previous = end;
+    }
+    Ok(gaps)
+}
+
+fn exclude(mut gaps: KVVec<Range<u64>>, a: Range<u64>, b: Range<u64>) -> Result<KVVec<Range<u64>>> {
+    for fixed in [a, b] {
+        if fixed.is_empty() {
+            continue;
+        }
+        let mut next = KVVec::new();
+        let before = fixed.start / ALIGN * ALIGN;
+        let after = fixed
+            .end
+            .checked_next_multiple_of(ALIGN)
+            .ok_or_else(dirty)?;
+        for g in gaps {
+            let left = g.start..g.end.min(before);
+            let right = g.start.max(after)..g.end;
+            if left.start < left.end {
+                next.push(left, GFP_KERNEL)?;
+            }
+            if right.start < right.end {
+                next.push(right, GFP_KERNEL)?;
+            }
+        }
+        gaps = next;
+    }
+    Ok(gaps)
+}
+
+#[inline(never)]
+fn plan_reuse(
+    rows: &mut [Row],
+    keep: &mut [Row],
+    prefix: Range<u64>,
+    metadata: Range<u64>,
+    limit: u64,
+    bytes: u64,
+) -> Result<Option<(u64, Range<u64>)>> {
+    let staging = exclude(data_gaps(rows, limit)?, prefix, metadata)?;
+    let successor = data_gaps(keep, limit)?;
+    let mut starts = KVVec::new();
+    let mut right = 0;
+    for safe in staging.iter() {
+        while successor.get(right).is_some_and(|g| g.end <= safe.start) {
+            right += 1;
+        }
+        let g = successor
+            .get(right)
+            .filter(|g| g.start <= safe.start && safe.end <= g.end)
+            .ok_or_else(dirty)?;
+        // A successor gap has one earliest predecessor-free start and may
+        // have more immediately after the descriptor at alternative spots.
+        starts.push((safe.start, g.end), GFP_KERNEL)?;
+    }
+    let mut widest = [0..0, 0..0];
+    for &(start, end) in starts.iter() {
+        if end == widest[0].end {
+            continue;
+        }
+        if end - start > widest[0].end - widest[0].start {
+            widest = [start..end, widest[0].clone()];
+        } else if end != widest[1].end && end - start > widest[1].end - widest[1].start {
+            widest[1] = start..end;
+        }
+    }
+    let mut best: Option<(u64, Range<u64>)> = None;
+    let mut first = 0;
+    for (stage, &(start, end)) in staging.iter().zip(starts.iter()) {
+        while starts[first].1 < end {
+            first += 1;
+        }
+        let lo = starts[first].0;
+        let Some(last) = stage.end.checked_sub(bytes).filter(|&p| p >= start) else {
+            continue;
+        };
+        for descriptor in [start, last] {
+            let after = descriptor + bytes;
+            let mut candidates = [
+                lo..descriptor,
+                0..0,
+                widest[usize::from(widest[0].end == end)].clone(),
+            ];
+            if after < stage.end {
+                candidates[1] = after..end;
+            } else {
+                let j = starts.partition_point(|&(s, _)| s < after);
+                if let Some(&(s, e)) = starts.get(j).filter(|&&(_, e)| e == end) {
+                    candidates[1] = s..e;
+                }
+            }
+            for w in candidates {
+                if raw_span_wire::valid_window(w.start, w.end, limit)
+                    && raw_span_wire::data_append_credit(limit - DATA_START, w.end - w.start)
+                        >= MIN_NEW_DATA
+                    && best
+                        .as_ref()
+                        .is_none_or(|(_, old)| w.end - w.start > old.end - old.start)
+                {
+                    best = Some((descriptor, w));
+                }
+            }
+        }
+    }
+    Ok(best)
 }
 
 // Re-read the exact selected frontier and rebuild the ordinary inventory.
@@ -210,7 +336,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     ))
 }
 
-fn row_header(
+pub(super) fn row_header(
     member: &Member,
     row: Row,
     receipt: [u8; 32],
@@ -246,16 +372,45 @@ fn verify_span(member: &Member, at: u64, expected: &[u8; SELECTOR_LEN]) -> Resul
 pub(super) fn rotate(member: &mut Member, base: &mut WriteBase, started: &mut bool) -> Result<()> {
     let (mut rows, prefix, metadata) = inventory(member, base).inspect_err(|_| *started = true)?;
     let layout = Layout::for_member(base.member_end);
-    let len = HEADER + layout.row_bytes() * rows.len();
+    let encoded_len = |n: usize| HEADER + layout.row_bytes() * n;
+    let mut projected = ordinary_retirement::project(member, base, rows.as_slice())
+        .inspect_err(|_| *started = true)?;
+    let mut index = None;
+    let mut placement = None;
+    if let Some(keep) = &mut projected {
+        let bytes =
+            raw_span_wire::inventory_end(0, encoded_len(keep.len()) as u64).ok_or(code::ENOSPC)?;
+        placement = plan_reuse(
+            rows.as_mut_slice(),
+            keep.as_mut_slice(),
+            prefix.clone(),
+            metadata.clone(),
+            base.member_end,
+            bytes,
+        )?;
+        if placement.is_some() {
+            let mut next_index = Index::new();
+            for row in keep.iter().filter(|r| r.kind == Kind::Current) {
+                next_index.push_current(row)?;
+            }
+            next_index.seal();
+            index = Some(next_index);
+            rows = projected.take().ok_or_else(dirty)?;
+        }
+    }
+    let len = encoded_len(rows.len());
     let metadata_bytes = raw_span_wire::inventory_end(0, len as u64).ok_or(code::ENOSPC)?;
-    let (descriptor, window) = plan(
-        rows.as_mut_slice(),
-        prefix,
-        metadata,
-        base.member_end,
-        metadata_bytes,
-    )
-    .ok_or(code::ENOSPC)?;
+    let (descriptor, window) = placement
+        .or_else(|| {
+            plan(
+                rows.as_mut_slice(),
+                prefix,
+                metadata,
+                base.member_end,
+                metadata_bytes,
+            )
+        })
+        .ok_or(code::ENOSPC)?;
     sort(rows.as_mut_slice(), |a, b| {
         (&a.key, a.sequence) < (&b.key, b.sequence)
     });
@@ -322,6 +477,9 @@ pub(super) fn rotate(member: &mut Member, base: &mut WriteBase, started: &mut bo
         .end
         .min(window.start.saturating_add(2 * raw_span_wire::TARGET));
     base.records = rows.len();
+    if let Some(index) = index {
+        base.index = index;
+    }
     Ok(())
 }
 

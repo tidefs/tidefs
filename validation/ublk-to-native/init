@@ -98,7 +98,7 @@ ordinary-receipt-*)
     exit 0;;
 esac
 case "$mode" in
-ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
+ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-write-cut|ordinary-native-write-reopen|ordinary-native-write-repeat-cut|ordinary-native-write-repeat-reopen|ordinary-native-space-cut|ordinary-native-rollover-cut|ordinary-native-reuse-cut|ordinary-native-rollover-fault-cut|ordinary-native-rollover-reopen|ordinary-native-space-reopen|ordinary-native-pins-reopen|ordinary-native-write-error-*|ordinary-write-prefix-*)
     export HOME=/root
     export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064d' 1)
     target=ordinary/volume
@@ -150,6 +150,12 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     }
     case "$mode" in
     ordinary-native-space-reopen) ublk_check ordinary_full_recover; exit 0;;
+    ordinary-native-pins-reopen)
+        ublk_check ordinary_full_recover
+        target=ordinary/retained
+        ublk_check ordinary-verify
+        echo M3B:ordinary-retained-clone-exact
+        exit 0;;
     ordinary-ext4-recovery) ublk_check ext4_recover; exit 0;;
     ordinary-ext4-cut)
         tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
@@ -193,7 +199,8 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         exec 9</dev/vda
         $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target" ordinary_write=1
         exec 9<&-
-        indexed-cost ordinary-verify-full /dev/tidefs 4096
+        acknowledged=$($bb sed -n 's/.* tidefs_m3b_ordinary_acked=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+        indexed-cost ordinary-verify-full /dev/tidefs "$acknowledged"
         $bb rmmod tidefs_block_kmod
         [ "$($bb sha256sum /dev/vda)" = "$before" ]
         echo M3B:ordinary-rollover-cold-native-exact
@@ -246,6 +253,11 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
     tidefsctl pool create --no-mount --zero ordinary --devices /dev/vda --json
     tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
     ublk_check ordinary-seed ordinary-verify
+    if [ "$mode" = ordinary-native-space-cut ]; then
+        tidefsctl snapshot create "$target@retained" --devices /dev/vda
+        tidefsctl snapshot clone create ordinary/retained "$target@retained" --devices /dev/vda
+        echo M3B:ordinary-snapshot-and-clone-created
+    fi
     echo M3B:ordinary-write-predecessor-exported
     if [ "$mode" = ordinary-native-write-error-seed ]; then exit 0; fi
     if [ -n "$ordinary_write_refusal" ]; then
@@ -291,6 +303,12 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         echo M3B:ordinary-native-write-refused-read-only
     else
         [ "$($bb cat /sys/class/block/tidefs/ro)" = 0 ]
+        if [ "$mode" = ordinary-native-reuse-cut ]; then
+            indexed-cost ordinary-reuse /dev/tidefs
+            indexed-cost ordinary-verify-full /dev/tidefs 12288
+            echo M3B:ordinary-reuse-live-exact
+            while :; do $bb sleep 60; done
+        fi
         if [ "$mode" = ordinary-native-rollover-cut ]; then
             indexed-cost ordinary-rollover /dev/tidefs
             indexed-cost ordinary-verify-full /dev/tidefs 4096
