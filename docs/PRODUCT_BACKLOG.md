@@ -11928,10 +11928,16 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, price exact reads before optional rebake staging.**
-Use the selected raw index for vacancy and exact receipt reuse. Debit
-member reads before issuance and refuse a shadowed input without a
-history search. Keep ordinary publication and mounted dispatch unchanged.
+**Optional rebake staging funds exact input reads.**
+The Pool charges the selector, canonical pair, and receipt-generation
+marker before reading them. The settled singleton index establishes
+vacancy. Reuse requires the exact live pair; an ambiguous or shadowed
+record never triggers a history search. Mixed batches fund their reused
+input rereads before any append. A grant one read short issued no I/O on
+a Linux loop member. The fresh append, tail check, barrier, and readback
+still need a separate charge. Mounted dispatch remains disabled.
+Tested at `tidefs/tidefs@f0c8e4ad2`; refusal trace SHA-256:
+`b4304188f0094ea33b8d200522184b48a9f003bd8dc3c73577dd27bea0a51de2`.
 
 **Optional rebake staging stays within existing receipt and append windows.**
 The Pool counts only new records and defers the whole batch if it needs
