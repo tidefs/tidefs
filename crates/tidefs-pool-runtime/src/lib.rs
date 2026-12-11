@@ -4114,6 +4114,11 @@ impl PreparedCommittedVolumeRead {
 
 impl VolumeReadPlan {
     fn read(self) -> Result<Option<Vec<u8>>> {
+        if self.first.start != 0 && self.second.is_none() {
+            return self.plan.read_interior(self.first)
+                .map(|rows| rows.into_iter().next().expect("first prepared volume allocation"))
+                .transpose().map_err(Into::into);
+        }
         let Some(rows) = self.plan.read(None) else {
             return Ok(None);
         };

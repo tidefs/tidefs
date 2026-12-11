@@ -824,6 +824,18 @@ pub(crate) struct RawCanonicalReceiptChoice {
     pub roster_prepared: bool,
 }
 
+const MEMO_RAW_PAYLOAD_BYTES: usize = 64 * 1024;
+const MEMO_RAW_TAIL_BYTES: usize = MEMO_RAW_PAYLOAD_BYTES + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
+
+// Two preallocated tails let a miss move the verified input into the
+// memo without copying the allocation. A competing reader need not wait.
+#[derive(Debug)]
+struct RawFrameMemo {
+    tails: Box<[u8]>,
+    previous: Option<(ObjectLocation, [u8; RECORD_HEADER_LEN], usize)>,
+    saved_in_first: bool,
+}
+
 /// One borrowed raw member interval set. It cannot change index or placement,
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
@@ -832,6 +844,7 @@ pub(crate) struct RawReadLease {
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
+    frame_memo: Option<Arc<Mutex<RawFrameMemo>>>,
     units: u64,
     held: bool,
 }
@@ -845,6 +858,7 @@ pub(crate) struct RawReadSource {
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
+    frame_memo: Option<Arc<Mutex<RawFrameMemo>>>,
 }
 
 impl RawReadSource {
@@ -863,6 +877,7 @@ impl RawReadSource {
             data_end: self.data_end,
             generation: Arc::clone(&self.generation),
             expected: self.expected,
+            frame_memo: self.frame_memo.clone(),
             units,
             held: false,
         };
@@ -978,17 +993,61 @@ impl RawReadLease {
         if compression != 0 {
             return Ok(None);
         }
+        Self::verify_read_checksum(record, &payload)?;
+        Ok(Some(payload))
+    }
+
+    /// None means the bounded memo path was not available. Once the media
+    /// read starts, report its result rather than hiding it as a memo miss.
+    pub(crate) fn read_with_frame_memo<T>(
+        &self, record: &LeasedRawRecord, consume: impl FnOnce(&[u8]) -> T,
+    ) -> Option<Result<Option<T>>> {
+        assert!(self.held, "raw member read requires a held generation");
+        let location = record.location;
+        if location.payload_len > MEMO_RAW_PAYLOAD_BYTES as u64
+            || location.payload_len <= LocalObjectStore::SMALL_RAW_FRAME_BYTES as u64
+        {
+            return None;
+        }
+        let mut memo = self.frame_memo.as_ref()?.try_lock().ok()?;
+        let RawFrameMemo { tails, previous, saved_in_first } = &mut *memo;
+        let (first, second) = tails.split_at_mut(MEMO_RAW_TAIL_BYTES);
+        let (saved, scratch) = if *saved_in_first { (first, second) } else { (second, first) };
+        Some((|| {
+            let frame = LocalObjectStore::read_raw_record_tail_in(
+                &self.current_file, &self.path, self.data_end, location, RawPositionedIo::Recovery,
+                |len| &mut scratch[..len],
+            )?;
+            let bytes: &[u8] = frame.bytes.as_ref();
+            let same = previous.as_ref().is_some_and(|(at, header, len)| {
+                *at == location && *header == frame.header_bytes && &saved[..*len] == bytes
+            });
+            if !same {
+                frame.verify(&self.path, location)?;
+                *previous = Some((location, frame.header_bytes, bytes.len()));
+                *saved_in_first = !*saved_in_first;
+            }
+            if frame.header.compression_algorithm != 0 {
+                return Ok(None);
+            }
+            let payload = &bytes[..location.payload_len as usize];
+            Self::verify_read_checksum(record, payload)?;
+            Ok(Some(consume(payload)))
+        })())
+    }
+
+    fn verify_read_checksum(record: &LeasedRawRecord, payload: &[u8]) -> Result<()> {
         if let Some(expected) = &record.checksum {
             let domain = DomainTag::ReadVerify.derive_key();
-            if !expected.verify(&payload, &domain) {
+            if !expected.verify(payload, &domain) {
                 return Err(StoreError::ObjectChecksumMismatch {
                     key: record.location.key,
                     expected: *expected,
-                    actual: ObjectDigest::compute(&payload, &domain),
+                    actual: ObjectDigest::compute(payload, &domain),
                 });
             }
         }
-        Ok(Some(payload))
+        Ok(())
     }
 }
 
@@ -1164,6 +1223,7 @@ pub struct LocalObjectStore {
     raw_span_transition_uncertain: bool,
     raw_checkpoint_attempt: Option<RawCheckpointAttempts>,
     raw_read_generation: Arc<AtomicU64>,
+    raw_frame_memo: Option<Arc<Mutex<RawFrameMemo>>>,
 }
 pub trait ObjectStore {
     type Scan: Iterator<Item = ObjectKey>;
@@ -3262,6 +3322,11 @@ impl LocalObjectStore {
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
+            raw_frame_memo: (expected_identity.is_some() && mode.is_writable()).then(|| Arc::new(Mutex::new(RawFrameMemo {
+                tails: vec![0; 2 * MEMO_RAW_TAIL_BYTES].into_boxed_slice(),
+                previous: None,
+                saved_in_first: true,
+            }))),
         };
 
         // Block/regular-file devices persist reclaim authority as named
@@ -3633,6 +3698,7 @@ impl LocalObjectStore {
             raw_span_transition_uncertain: false,
             raw_checkpoint_attempt: None,
             raw_read_generation: Arc::new(AtomicU64::new(0)),
+            raw_frame_memo: None,
         };
         if let Some(payload) = store.get(physical_lifetime_sequence_high_water_key())? {
             if payload.len() != 8 {
@@ -10059,6 +10125,7 @@ impl LocalObjectStore {
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
             expected,
+            frame_memo: self.raw_frame_memo.clone(),
         }))
     }
 
@@ -12453,7 +12520,18 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
         read: RawPositionedIo,
-    ) -> Result<RawRecordTail> {
+    ) -> Result<RawRecordTail<Vec<u8>>> {
+        Self::read_raw_record_tail_in(file, path, data_end, location, read, |len| vec![0; len])
+    }
+
+    fn read_raw_record_tail_in<B: AsMut<[u8]>>(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+        read: RawPositionedIo,
+        buffer: impl FnOnce(usize) -> B,
+    ) -> Result<RawRecordTail<B>> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
         read.read_at(file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
@@ -12481,8 +12559,8 @@ impl LocalObjectStore {
                     max: usize::MAX as u64,
                 }
             })?;
-        let mut tail = vec![0_u8; tail_len];
-        read.read_at(file, &mut tail, range.payload_offset)
+        let mut tail = buffer(tail_len);
+        read.read_at(file, tail.as_mut(), range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
         Ok(RawRecordTail {
             header: record,
@@ -13409,14 +13487,14 @@ impl InventoryInstall {
 }
 
 // Own the exact positioned read, not a second copy of its payload.
-struct RawRecordTail {
+struct RawRecordTail<B> {
     header: RecordHeader,
     header_bytes: [u8; RECORD_HEADER_LEN],
     range: CheckedRecordRange,
-    bytes: Vec<u8>,
+    bytes: B,
 }
 
-impl RawRecordTail {
+impl RawRecordTail<Vec<u8>> {
     fn into_verified_record(
         mut self,
         path: &Path,
@@ -13430,7 +13508,9 @@ impl RawRecordTail {
             payload: self.bytes,
         })
     }
+}
 
+impl<B: AsRef<[u8]>> RawRecordTail<B> {
     fn verify(
         &self,
         path: &Path,
@@ -13438,7 +13518,7 @@ impl RawRecordTail {
     ) -> Result<(&[u8], Option<ProductionIntegrityDigest>)> {
         // The entire range already fit in usize and was read exactly.
         let len = (self.range.payload_end_offset - self.range.payload_offset) as usize;
-        let (payload, mut framing) = self.bytes.split_at(len);
+        let (payload, mut framing) = self.bytes.as_ref().split_at(len);
         let digest = verify_stored_record_tail(
             &mut framing,
             path,

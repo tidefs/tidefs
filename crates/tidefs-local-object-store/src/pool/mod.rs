@@ -2431,11 +2431,27 @@ impl PreparedMemberReads {
         self.read_map(workers, |_, payload, _| payload)
     }
 
+    /// For an interior slice of a single plain allocation, the result copy
+    /// can come directly from the fresh member read instead of moving a
+    /// suffix of an owned full allocation into place.
+    pub fn read_interior(self, range: std::ops::Range<usize>) -> Option<Vec<Result<Vec<u8>>>> {
+        self.read_map_with_range(None, Some(range), |_, payload, _| payload)
+    }
+
     /// Check exact member bytes, then evaluate one independent consumer
     /// operation per verified position. No consumer runs for a failed read.
     pub fn read_map<T: Send>(
         self,
         workers: Option<&rayon::ThreadPool>,
+        consume: impl Fn(usize, Vec<u8>, &PlacementReceipt) -> T + Sync,
+    ) -> Option<Vec<Result<T>>> {
+        self.read_map_with_range(workers, None, consume)
+    }
+
+    fn read_map_with_range<T: Send>(
+        self,
+        workers: Option<&rayon::ThreadPool>,
+        interior: Option<std::ops::Range<usize>>,
         consume: impl Fn(usize, Vec<u8>, &PlacementReceipt) -> T + Sync,
     ) -> Option<Vec<Result<T>>> {
         use rayon::prelude::*;
@@ -2485,7 +2501,20 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            if let Some(range) = interior.as_ref().filter(|_| {
+                matches!(plan.receipt, PreparedReadReceipt::PublishedDigest { .. })
+            }) {
+                if let Some(read) = self.lease.read_with_frame_memo(&plan.payload, |payload| -> Result<_> {
+                    verify_detached_payload(payload, receipt)?;
+                    Ok(payload.get(range.clone()).map(<[u8]>::to_vec))
+                }) {
+                    return match self.accounting.observe(read)? {
+                        Some(slice) => Ok(slice?.map(|bytes| consume(index, bytes, receipt))),
+                        None => Ok(None),
+                    };
+                }
+            }
+            let Some(mut payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;
@@ -2496,6 +2525,11 @@ impl PreparedMemberReads {
                         reason: "detached read placement receipt copy changed",
                     });
                 }
+            }
+            if let Some(range) = &interior {
+                if range.end > payload.len() { return Ok(None); }
+                payload.truncate(range.end);
+                payload.drain(..range.start);
             }
             Ok(Some(consume(index, payload, receipt)))
         };
