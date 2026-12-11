@@ -32650,6 +32650,17 @@ files and the directory entries. Evidence manifest SHA-256:
 This covers VM interruption after acknowledgment, not physical power loss
 or sustained operation across append windows.
 
+**Taken — session b851, M3 ordinary native append-window saturation:**
+Keep one ordinary named raw volume attached through native block and
+repeatedly replace a small fixed working set. Measure where the writer
+first refuses the next write, and verify all acknowledged data on cold
+ublk handback. Determine what prevents the same native owner from
+continuing through an ordinary Store checkpoint. Keep the existing
+receipt selection and space-reserve rules; no special media format or
+userspace-assisted native I/O. Scope: the ordinary native writer and its
+ublk-to-native workload. Standalone ublk and mounted FUSE reclaim are
+separate backlog work.
+
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
 checks the selected descriptor and inventory before applying the bounded
