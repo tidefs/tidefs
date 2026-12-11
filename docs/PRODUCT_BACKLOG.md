@@ -29677,10 +29677,18 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — Pool cache delivery:** time warm directory open and enumeration
-on the experimental clustered mount with and without host RAM policy.
-Use the same consumer on a disposable OpenZFS mirror as a local reference;
-keep quorum and persistence differences explicit. Validation only.
+**Clustered directory timing against a local reference.** In three
+rotated rounds with `tidefs/tidefs@489eca4ac` on
+`experiment/quorum-fuse-directory-timing`, the median was 212.254
+operations/s at 6.249 ms p95 with the host policy and 221.903 at
+5.985 ms without it. A disposable three-way local OpenZFS mirror ran
+the same consumer at 40,878.983 operations/s and 0.035720 ms p95.
+All nine runs verified exact directory entries. The clustered arms
+also passed minority refusal, all-voter restart, and authenticated
+handback. The local mirror does not provide equivalent quorum semantics;
+the difference does not isolate cache cost. The policy arms traded
+places across rounds. No matched release gate passed and no runtime
+change landed on `master`.
 
 **Clustered FUSE capture limit under pressure.** The fixture on
 `experiment/quorum-fuse-directory-capacity` (`tidefs/tidefs@bc1937d08`)
@@ -29706,7 +29714,7 @@ listings and file bytes were exact. The last directory close freed the
 cell before unmount or writer-grant return, and the same mount could
 reacquire it. The no-policy regression and cluster-delegation checks
 passed. The separate pressure test above exhausts the capture limit.
-The matched OpenZFS performance gate is still open.
+The OpenZFS reference above does not close the performance gate.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
