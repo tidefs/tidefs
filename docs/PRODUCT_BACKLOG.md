@@ -27586,6 +27586,12 @@ format or live write change; losing both headers is not this case. Tested
 CLI SHA-256 `68ec44a7752d3403de7675211c0b568f7c5d127d6d6b927e09f1f760f4931222`;
 console SHA-256 `40411200b593fca73d47cf189daeae7f2ba306126241835ad5ef5f83f95a3fdc`.
 
+**Taken — live-packs delivery agent, cold replayable ublk lone primary seal.**
+After an acknowledged write, remove the backup header and damage the arena
+body. Refuse to attach behind an authenticated primary header that cannot
+recover its body, without changing the member. Preserve recovery of a torn
+backup-only write and expired-slot behavior. No writer or format change.
+
 **Replayable ublk can recover a full append tail with one missing redo header.**
 A Linux `7.0.0-44-generic` guest kill left 24 KiB of unsealed staging and
 no append room. With the primary redo header removed, the old CLI refused
