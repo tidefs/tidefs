@@ -11456,6 +11456,10 @@ Control and landed log SHA-256, respectively:
 `058738b8394954c0fd94a6425be66771bae92167b0f0c54806d176554283c7de`,
 `911a6ffe8c375def3ea5b3e5d06b8b5c677c36feb677b0bcb7339eff9764a1f9`.
 
+**Taken — snajpagent, check unwritten EC shard trailers through ordinary named ublk.**
+Verify exact read-only recovery with one affected shard and bounded refusal
+with two on the installed Linux carrier. Do not change repair or refill.
+
 **Ordinary EC reads recover around an unwritten integrity trailer.**
 On Linux, ordinary reads recovered the exact payload from the other two
 shards when the indexed raw shard had a valid header and footer but an
