@@ -3886,6 +3886,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
+**Taken — short-tail FUSE growth into two new chunks (snajpagent):**
+use the paired lease for the earlier partial chunk and the old tail,
+including an untouched tail, without raising the 512 KiB cap. Check exact
+sparse reopen and the at-cap fallback.
+
 **Aligned FUSE growth with two old and two new chunks:** one lease reads
 both old chunks, and preparation walks only the touched new chunks. On
 Linux, root fsync finished during the held manifest read with both adjacent
