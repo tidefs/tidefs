@@ -499,6 +499,32 @@ owner, or lost provider cannot certify prepared data or acknowledge the
 sync. An independent request must reach the same mount during either
 hold; verify media progress separately from a buffered write reply.
 
+For standalone named volume lookups, detach the map read before considering
+map caching. Holding the exact map delayed a sibling even when the primary
+request was for a hole. Both warm populated and sparse reads refused the
+damaged map. A decoded-node cache keyed by root, receipt and birth still
+cannot see damage at the same address unless the read checks the bytes.
+Do not use cached absence to turn an unreadable map into zeros.
+
+Start with a clean standalone export and one small level-zero node. Under
+the owner, bind the exact export view and select a shared pin for the node
+and receipt locations. Verify those frames and the node's digest and
+geometry outside the owner. Re-enter only for admission of the next
+exact dependency, or to confirm that the verified absence still answers
+the admitted view. Refusal drops the pin before taking the guarded path.
+Do not give a task a live allocator, wait for a pin while holding the
+owner, or trust an index identity as evidence of readable bytes. Leave
+multi-level walks on the existing path until the same per-step rules and
+an end-to-end wait budget are verified.
+
+**Is this good enough?** This can preserve sibling progress without a
+memory cache or extra worker on a small host. It still pays for each map
+frame and can add an owner handoff on a populated read. Measure both the
+uncontended path and sibling progress under mixed I/O before extending it.
+At scale, bound work by path depth and charge live read pins to reclaim;
+do not expand the budget just to detach deeper walks. The measured zvol
+gap rules out calling a lock handoff a parity result.
+
 Order overlapping writes, EOF/append, namespace mutations, snapshot cuts,
 allocation reuse, and root succession where those dependencies actually
 exist. Keep same-directory operations under bounded conflict admission;

@@ -37,6 +37,21 @@ verify the restored bytes on the same descriptor and after reopen.
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 
+## Hold the volume map
+
+Use `--hold-volume-map --primary-blocks 8` to hold the map for a populated
+32 KiB request. Use `--hold-volume-map --absent-leaf` for a 4 KiB read of
+a hole in the next leaf. The fixture follows the seeded allocation's key
+back through its leaf to the exact primary map. On the integrated CLI
+below, both runs wait for the primary before the sibling can complete;
+run without `--require-overlap`. The receipt and payload controls still
+allow overlap. Each map run also warms both paths, damages the primary
+map, and requires both reads to fail without touching the read buffer.
+Both must return exact bytes or zeros again after restoring the map.
+
+Map-hold log SHA-256:
+`b85c466af249634f8b1777e0dc8dc60a96f139ca16dbb7a63aa2007ba9768b6d`.
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read

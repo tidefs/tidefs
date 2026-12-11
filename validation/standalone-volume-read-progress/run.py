@@ -21,6 +21,7 @@ import time
 BLOCK = 4096
 ALLOCATION = 64 << 10
 OFFSET = 2 * BLOCK
+ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
 
 
@@ -28,15 +29,16 @@ def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
-def actor(label, path, length):
+def actor(label, path, length, offset):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
         print("open", flush=True)
         assert sys.stdin.buffer.read(1) == b"g"
         with mmap.mmap(-1, length) as buf:
             print("issuing", flush=True)
-            assert os.preadv(fd, [buf], OFFSET) == length
-            assert buf[:] == payload(label)[OFFSET:OFFSET + length]
+            assert os.preadv(fd, [buf], offset) == length
+            expected = bytes(length) if offset == ABSENT_LEAF else payload(label)[offset:offset + length]
+            assert buf[:] == expected
         print("verified", flush=True)
     finally:
         os.close(fd)
@@ -117,7 +119,58 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt):
+def map_position(image, allocation):
+    # The fixture has one leaf of one span and a level-zero map of one child.
+    # Walk back from the seeded allocation's key, not from either map's size
+    # or append order. The sibling volume has a different allocation.
+    with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        def parent(prefix):
+            at = media.find(prefix)
+            assert at >= 96 and media.find(prefix, at + 1) == -1, at
+            assert media[at - 96:at - 88] == b'VLOSREC1'
+            return at, media[at - 40:at - 8]
+
+        key = media[allocation - 40:allocation - 8]
+        # One span at block zero, with all 16 blocks of the allocation.
+        _, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
+        at, _ = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
+        return at
+
+
+def check_warmed_map(member, disk, at):
+    # Warm both paths on the same attachment before damaging the map.
+    checks = ((OFFSET, payload('primary')[OFFSET:OFFSET + BLOCK]), (ABSENT_LEAF, bytes(BLOCK)))
+    fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
+    try:
+        with Path(member).open('r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
+            for offset, expected in checks:
+                assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+            assert os.pread(backing.fileno(), 8, at) == b'TFSVMAP1'
+            child = at + 14
+            old = os.pread(backing.fileno(), 1, child)
+            sentinel = b'\xa7' * BLOCK
+            try:
+                assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
+                os.fsync(backing.fileno())
+                for offset, _ in checks:
+                    page[:] = sentinel
+                    try:
+                        os.preadv(fd, [page], offset)
+                    except OSError as error:
+                        assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                    else:
+                        raise AssertionError('warm read returned bytes under a damaged map')
+            finally:
+                assert os.pwrite(backing.fileno(), old, child) == 1
+                os.fsync(backing.fileno())
+            for offset, expected in checks:
+                assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
+    finally:
+        os.close(fd)
+    print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
+
+
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, sparse):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -208,9 +261,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not any(path.exists() for path in devices.values())
         owner = sibling = None
 
-    def start_actor(label, path, blocks):
+    def start_actor(label, path, blocks, offset=OFFSET):
         process = sp.Popen([
-            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK),
+            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset),
         ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
@@ -240,7 +293,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
-        if hold_receipt or check_receipt:
+        if hold_receipt or check_receipt or hold_map:
             allocation, receipt = allocation_positions(image, payload('primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -248,8 +301,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
+        if hold_map:
+            node = map_position(image, allocation)
+            map_offset = row / 'map-offset'
+            map_offset.write_text(str(node))
+            probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-map',
+                              TIDEFS_TEST_STALL_MAP_OFFSET=str(map_offset))
+            held_read = 'volume map'
         devices = attach(probed_env, "probe")
-        first = start_actor("primary", devices["primary"], primary_blocks)
+        first = start_actor("primary", devices["primary"], primary_blocks,
+                            ABSENT_LEAF if sparse else OFFSET)
         second = start_actor("sibling", devices["sibling"], 1)
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
@@ -282,6 +343,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
+        if hold_map:
+            check_warmed_map(member, devices['primary'], node)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -309,19 +372,26 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    if len(sys.argv) == 6 and sys.argv[1] == "actor":
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
-        parser.add_argument("--hold-allocation-receipt", action="store_true",
+        hold = parser.add_mutually_exclusive_group()
+        hold.add_argument("--hold-volume-map", action="store_true",
+                          help="hold the first read of the primary volume map")
+        hold.add_argument("--hold-allocation-receipt", action="store_true",
                             help="hold the first read of the primary allocation's exact receipt")
         parser.add_argument("--check-range-fallback", action="store_true",
                             help="check the guarded range with an unreadable receipt and damaged data")
+        parser.add_argument("--absent-leaf", action="store_true",
+                            help="read a sparse range that requires the map but no leaf")
         args = parser.parse_args()
+        if args.absent_leaf and not args.hold_volume_map:
+            parser.error('--absent-leaf requires --hold-volume-map')
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
-            args.check_range_fallback)
+            args.check_range_fallback, args.hold_volume_map, args.absent_leaf)
