@@ -25075,12 +25075,25 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
-**Taken — live-packs delivery, cancel S3 work for a supplanted local cut.**
-Hold a signed canonical ublk `--pack-follow` PUT or GET while the original
-descriptor syncs an overwrite. Check whether the obsolete transfer pins
-its old pack and stalls the local replacement at an unchanged ext4 quota.
-Test exact replacement and cold recovery; do not change remote authority,
-foreground range reads, or one-shot mirror completion.
+**A stalled S3 request no longer delays replacement after its local cut changes.**
+Canonical ublk `--pack-follow` abandons the old curl child when it observes
+that its installed local map no longer matches the current root. The
+worker does not try to undo a conditional PUT the server already received.
+One-shot copy, foreground range reads, and member authority are unchanged.
+
+The Linux controls synced and read back an overwrite while the obsolete
+PUT or GET stayed blocked past three seconds. Installed `6e69ae0b072d`
+reaped the obsolete request, replaced the pack at the unchanged 16 KiB
+ext4 project quota, and verified the signed replacement in 1.523 seconds
+(PUT) and 1.510 seconds (GET) from the start of the overwrite. The original
+ublk descriptor read the replacement before the old response was released.
+Separate attaches recovered exact live and snapshot bytes; a sibling stayed
+open. Signed retry, quota, and local-only regressions also passed. This is
+local reuse with an auxiliary mirror, not remote reclamation.
+
+CLI SHA-256: `a6d5b39006e339a2251566096f1d442047860a6673d19d75c02ef596909aaf92`.
+Stale PUT log: `a75a2099234bcb89d84a6d370c44e09d9205d94c8c07e78bd9cfcd70d98aed3b`.
+Stale GET log: `d2160e16d917c17a5bd78c4542839d4613bb9c6d7196961795b2d94edde502c6`.
 
 **Local ublk packs are readable during a stalled S3 mirror.** Canonical
 `--pack-follow` installs the complete verified local map before attempting
