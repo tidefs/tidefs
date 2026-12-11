@@ -1044,3 +1044,19 @@ Theorem contiguous_overwrite_middle_needs_no_seed
   middle_start <= i < middle_end ->
   partial_chunk_byte old patch start len i = patch (i - start).
 Proof. exact (fully_covered_side_uses_only_patch old patch start len middle_start middle_end i). Qed.
+
+(* Disjoint end writes cannot change an explicitly supplied middle;
+   its encoding is independent of every byte in the predecessor. *)
+Theorem separated_overwrite_middle_uses_only_patch
+    i left left_len middle middle_len right right_len old a b c :
+  left + left_len <= middle -> middle + middle_len <= right ->
+  middle <= i < middle + middle_len ->
+  partial_chunk_byte
+    (partial_chunk_byte (partial_chunk_byte old a left left_len) b middle middle_len)
+    c right right_len i = b (i - middle).
+Proof.
+  intros _ Ordered Inside.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  now apply (fully_covered_side_uses_only_patch
+    (partial_chunk_byte old a left left_len) b middle middle_len middle (middle + middle_len) i).
+Qed.

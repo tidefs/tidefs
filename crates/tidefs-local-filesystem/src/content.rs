@@ -4054,47 +4054,45 @@ pub(crate) fn partial_existing_chunk(
     (touched != 2).then_some((seed?, bytes))
 }
 
-// Two existing chunks with at least one partial side, optionally with a
-// fully supplied middle chunk in a single contiguous extent.
+// Two touched chunks with at least one partial side, or two partial ends
+// with a fully supplied chunk between them.
 pub(crate) fn partial_chunk_pair(
-    grain: u32, eof: u64, next: u64, mut extents: impl Iterator<Item = (u64, usize)>,
+    grain: u32, eof: u64, next: u64, extents: impl Iterator<Item = (u64, usize)>,
 ) -> Option<(u64, u64, u64)> {
     if eof != next {
         return None;
     }
     let stride = u64::from(grain);
-    let mut left = None;
-    let mut right = None;
-    let mut end = None;
-    let mut full = 0;
+    let mut chunks = [(0, false); 3];
+    let mut count = 0;
+    let mut previous_end = None;
     let chunk_bytes = |index: u64| (eof - index * stride).min(stride);
-    while let Some((start, len)) = extents.next() {
-        let stop = start.checked_add(len as u64)?;
-        if len == 0 || stop > eof || end.is_some_and(|end| start <= end) {
+    for (start, len) in extents {
+        let end = start.checked_add(len as u64)?;
+        if len == 0 || end > eof || previous_end.is_some_and(|stop| start <= stop) {
             return None;
         }
-        let first = start / stride;
-        let last = (stop - 1) / stride;
-        if last - first > 1 {
-            if last - first == 2 && end.is_none() && extents.next().is_none()
-                && !patch_covers_chunk(grain, eof, first, start, len)
-                && !patch_covers_chunk(grain, eof, last, start, len)
-            {
-                return Some((first, last, 2 * stride + chunk_bytes(last)));
+        for index in start / stride..=(end - 1) / stride {
+            if count > 0 && chunks[count - 1].0 == index {
+                // A separated later extent cannot fill the gap it leaves.
+                continue;
             }
-            return None;
+            *chunks.get_mut(count)? = (index, patch_covers_chunk(grain, eof, index, start, len));
+            count += 1;
         }
-        for index in first..=last {
-            let first = *left.get_or_insert(index);
-            if index != first && *right.get_or_insert(index) != index {
-                return None;
-            }
-            full += usize::from(patch_covers_chunk(grain, eof, index, start, len));
-        }
-        end = Some(stop);
+        previous_end = Some(end);
     }
-    let (left, right) = (left?, right?);
-    (full < 2).then_some((left, right, chunk_bytes(left) + chunk_bytes(right)))
+    match &chunks[..count] {
+        &[(left, full_left), (right, full_right)] if !full_left || !full_right => {
+            Some((left, right, chunk_bytes(left) + chunk_bytes(right)))
+        }
+        &[(left, false), (middle, true), (right, false)]
+            if middle == left + 1 && right == middle + 1 =>
+        {
+            Some((left, right, chunk_bytes(left) + chunk_bytes(middle) + chunk_bytes(right)))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn patch_covers_chunk(grain: u32, size: u64, index: u64, start: u64, len: usize) -> bool {
