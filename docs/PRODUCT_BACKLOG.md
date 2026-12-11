@@ -22037,6 +22037,23 @@ OpenZFS.** Test the private verified-release turnover candidate's usable
 common workload. Alternate on the same VM and loop media with the same
 copy order and explicit sync boundaries; verify final data and metadata
 through read-only reopen. No archive, xfstests, or mounted admission claim.
+**Mounted retry must start before write acknowledgement.** On the private
+bounded-turnover layout, retrying at signed root publication did not help the
+first direct write after donor truncate: the buffered payload claim had already
+refused it. Retrying once at that claim with its framed demand and all existing
+holds allowed the 128 KiB replacement in both Linux loop FUSE profiles. The
+133,135-byte claim selected a wider replay window without changing the next
+birth or receipt generation. After `fsync` and owner loss, the writable and
+read-only imports both recovered the bytes, metadata, ACLs and guard xattr.
+The ordinary retry still made the actual admission decision.
+
+Do not ship the trial as a fix: without the extra donor truncate, the second
+near-full copy still left 11 files short in each profile. The claim quote
+prices inline payloads, not an actual detached placement or the following
+selector. Preserve the earlier retry boundary, but fund the actual body and
+signed publication against a successor that also leaves a separate following
+inventory and append. Run the pinned `generic/077` only as the final real-mount
+qualification, not as a substitute for these missing checks.
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
