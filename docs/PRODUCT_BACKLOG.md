@@ -18275,6 +18275,10 @@ This isolates a placement effect in one serial guest workload, not its
 mechanism, concurrency behavior, or parity with OpenZFS. No runtime or
 pinning policy changed.
 
+**Taken — Pool cache delivery:** compare a paced canonical ublk reader
+alone and alongside a busy independent reader, with the same guest CPU
+placement and an OpenZFS zvol control. No admission or scheduler change.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
