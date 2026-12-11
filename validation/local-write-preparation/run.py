@@ -51,7 +51,7 @@ APPENDS = ("append-aligned", "append-unaligned", "append-unaligned-crossing", "a
            "append-unaligned-over-limit", *SPARSE_APPENDS)
 APPEND_BYTES = CHILD[:64 << 10]
 DISJOINT_EXTENSIONS = ("extend-disjoint", "extend-disjoint-partial")
-MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
+MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial", "extend-mixed-two-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
@@ -185,7 +185,8 @@ def extension(shape):
         return [(start, CHILD[start:]), tail]
     if shape in MIXED_EXTENSIONS:
         start = (128 if shape == "extend-mixed" else 160) << 10
-        return [(start, CHILD[start:256 << 10]), tail]
+        earlier = [(32 << 10, CHILD[32 << 10:64 << 10])] if shape == "extend-mixed-two-partial" else []
+        return [*earlier, (start, CHILD[start:256 << 10]), tail]
     if shape in DISJOINT_EXTENSIONS:
         length = (128 if shape == "extend-disjoint" else 64) << 10
         return [(1 << 20, CHILD[:length]), tail]
@@ -733,7 +734,7 @@ if __name__ == "__main__":
             if not args.member_read_gate or args.mode not in ("serial", "overlap") or args.extents not in (
                 *INTERIOR_OVERWRITES, *INTERIOR_HOLES, *MANIFEST_OVERWRITES,
                 "overwrite-chunk", "overwrite-disjoint", *REGROWTH,
-                *APPENDS, *SHORT_TAIL_GROWTH, "extend-sparse", "extend-suffix-over-limit",
+                *APPENDS, *SHORT_TAIL_GROWTH, *MIXED_EXTENSIONS, "extend-sparse", "extend-suffix-over-limit",
             ):
                 parser.error("--manifest-gate requires --member-read-gate, serial or overlap, and a supported write shape")
         elif args.member_read_gate and (args.mode not in ("serial", "overlap")

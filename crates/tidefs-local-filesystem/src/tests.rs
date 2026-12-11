@@ -667,6 +667,18 @@ fn detached_tail_growth_charges_each_new_chunk_once() {
     assert_eq!(short_tail_growth(grain, eof, next + remote, four.into_iter()), Some((2, 2 * g + next - base)));
 }
 
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn detached_aligned_growth_refuses_a_stale_image() {
+    let g = content_chunk_size() as usize;
+    let old = (g + g / 4, g / 4);
+    let new = (16 * g, g / 2);
+    check_detached_overwrite_is_rejected_after_an_overlapping_write(3 * g, &[old, new]);
+    let extents = [old, (g / 4, g / 4), new].map(|(start, len)| (start as u64, len));
+    assert!(aligned_growth_with_old_patch(g as u32, (3 * g) as u64,
+        (new.0 + new.1) as u64, extents.into_iter()).is_none());
+}
+
 fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, extents: &[(usize, usize)]) {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
@@ -692,7 +704,9 @@ fn check_detached_overwrite_is_rejected_after_an_overlapping_write(size: usize, 
     let grain = content_chunk_size();
     let patches = || extents.iter().map(|&(start, len)| (start as u64, len));
     let chunk_bytes = |index| u64::from(grain).min(size as u64 - index * u64::from(grain));
-    let prepared_bytes = if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
+    let prepared_bytes = if let Some((_, charge)) = aligned_growth_with_old_patch(grain, size as u64, bytes.len() as u64, patches()) {
+        charge
+    } else if let Some((left, right)) = partial_chunk_pair(grain, size as u64, size as u64, patches()) {
         chunk_bytes(left) + chunk_bytes(right)
     } else if let Some(index) = partial_existing_chunk(grain, size as u64, size as u64, patches()) {
         chunk_bytes(index)
