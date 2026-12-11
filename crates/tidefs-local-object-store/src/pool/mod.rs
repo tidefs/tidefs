@@ -32863,6 +32863,9 @@ mod tests {
             writes: 100, write_bytes: 100_000, data_barriers: 100,
         };
         let mut started = false;
+        // Creating a root can already leave the member quiet. Deliberately
+        // leave a real prepublication batch with an unresolved tail.
+        pool.devices[0].begin_prepublication_append_batch();
         let mut dirty = wide;
         assert_eq!(pool.replace_canonical_root_with_credit(&prior, next.len(), 0, &mut dirty,
             &mut started, |_| panic!("a dirty owner must not encode")).unwrap(),
@@ -32870,6 +32873,7 @@ mod tests {
         assert_eq!(dirty, wide);
         assert!(!started);
         assert_eq!(pool.raw_member_next_records(), before);
+        pool.devices[0].finish_prepublication_append_batch().unwrap();
         pool.sync_all().unwrap();
         let before = pool.raw_member_next_records();
         let generation = pool.next_placement_receipt_generation;
