@@ -64,11 +64,13 @@ fn acknowledged_block_write() {
             | "replayable-before"
             | "replayable-partial"
             | "replayable-store-error"
+            | "replayable-prefix"
             | "replayable-checkpoint"
             | "replayable-wide-checkpoint"
             | "replayable-checkpoint-error"
     ));
     let store_error = point == "replayable-store-error";
+    let prefix = point == "replayable-prefix";
     let native = point == "replayable-native";
     let wide = point == "replayable-wide-checkpoint";
     let seal_error = point == "replayable-checkpoint-error";
@@ -184,7 +186,7 @@ fn acknowledged_block_write() {
             io.read_exact_at(&mut output.0, 8192).unwrap();
             assert_eq!(output.0, [0; 4096]);
         }
-        if wide || store_error {
+        if wide || store_error || prefix {
             io.read_exact_at(&mut output.0, 4096).unwrap();
             assert_eq!(output.0, [0; 4096]);
         }
@@ -402,6 +404,38 @@ fn acknowledged_block_write() {
     let dev = direct(&dev);
     let base = exact(generation, 0);
     assert_eq!(dev.write_at(&Page(new).0, 0).unwrap(), new.len());
+    if prefix {
+        // Lose the primary redo copy while keeping the exact backup for
+        // independent recovery after the guest is killed.
+        let at = tidefs_canonical_frame::intent_wire::position(generation, 0);
+        let raw = OpenOptions::new().write(true).open(member).unwrap();
+        let before = fs::read(member).unwrap();
+        let i = at as usize;
+        let mate = (MEMBER_BYTES - LABEL_AREA_BYTES + at) as usize;
+        assert_eq!(&before[i..i + 8], b"TIDEVINT");
+        assert_eq!(before[i..i + 8192], before[mate..mate + 8192]);
+        raw.write_all_at(&[0; 8192], at).unwrap();
+        raw.sync_all().unwrap();
+        let damaged = fs::read(member).unwrap();
+        assert_eq!(
+            dev.write_at(&Page([0xef; 4096]).0, 4096)
+                .expect_err("new write acknowledged past a damaged intent mirror")
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert_eq!(
+            dev.write_at(&Page([0xee; 4096]).0, 8192)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert_eq!(fs::read(member).unwrap(), damaged);
+        println!("LIVE-INTENT-PREFIX-FENCED");
+        println!("POWER-CUT {point} {base}");
+        loop {
+            thread::park();
+        }
+    }
     dev.sync_all().unwrap();
     assert_eq!(flushes(&sys), counter);
     let mut page = Page([0; 4096]);

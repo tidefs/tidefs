@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, replayable_media, reuse):
+def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_budget, native_replay_write, replayable_media, replayable_prefix, reuse):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     points = (
@@ -22,6 +22,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
     if replayable_media:
         points = tuple(f"replayable-media-{side}" for side in (
             "primary", "backup", "both", "permanent", "vacant"))
+    if replayable_prefix:
+        points = ("replayable-prefix",)
     if replayable_native:
         points = ("replayable-native",)
     if native_budget:
@@ -75,6 +77,10 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_native, native_bu
                                 if text.count("\nINJECTED-PRIMARY-REDO-EIO\n") != 1 or "\nLIVE-CHECKPOINT-FENCED\n" not in text:
                                     raise RuntimeError("primary redo error or live writer fence not observed")
                                 print("LIVE-CHECKPOINT-FENCED", flush=True)
+                            if replayable_prefix:
+                                if "\nLIVE-INTENT-PREFIX-FENCED\n" not in text:
+                                    raise RuntimeError("no unchanged member after intent prefix damage")
+                                print("LIVE-INTENT-PREFIX-FENCED", flush=True)
                             digest = match[1]; proc.kill()
                             if proc.wait(10) != -9:
                                 raise RuntimeError("VM was not killed")
@@ -108,6 +114,7 @@ if __name__ == "__main__":
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
+    profiles.add_argument("--replayable-prefix", action="store_true", help="lose a live intent mirror before another write, then cut and cold-recover")
     profiles.add_argument("--replayable-native", action="store_true", help="native refusal, ublk replay, then exact native read on the same member")
     profiles.add_argument("--replayable", action="store_true", help="cut before and during intent publication, after acknowledgment, and during checkpoint")
     profiles.add_argument("--native-budget", action="store_true", help="verify exact native indexed reservation, then cut and cold-reopen")
