@@ -766,6 +766,13 @@ impl InitialPatchManifestRead {
         };
         Ok(Some((self.manifest.verify_layout(&bytes)?, receipt)))
     }
+
+    pub(crate) fn read_for_direct_io(self) -> Result<Option<RetainedPatchManifest>> {
+        let Some((bytes, _)) = self.read.read_with_receipt_confirmation()? else {
+            return Ok(None);
+        };
+        Ok(Some(self.manifest.verify_layout(&bytes)?))
+    }
 }
 
 impl PatchManifestRead {
@@ -808,6 +815,10 @@ impl MountedPatchPredecessor {
 
     pub(crate) fn layout(&self) -> &ContentLayout {
         &self.layout
+    }
+
+    pub(crate) fn into_layout(self) -> ContentLayout {
+        self.layout
     }
 
     pub(crate) fn is_implicit_empty(&self) -> bool {

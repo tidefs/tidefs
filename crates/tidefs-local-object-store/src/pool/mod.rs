@@ -2363,6 +2363,15 @@ pub struct PreparedMemberMetadata {
 
 impl PreparedMemberMetadata {
     pub fn read(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        self.read_inner(false)
+    }
+
+    /// Strict callers confirm the receipt again after the payload read.
+    pub fn read_with_receipt_confirmation(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        self.read_inner(true)
+    }
+
+    fn read_inner(self, confirm_receipt: bool) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
         let Some(raw) = self.accounting.observe(self.lease.read(&self.copy))? else {
             return Ok(None);
         };
@@ -2379,6 +2388,14 @@ impl PreparedMemberMetadata {
             return Ok(None);
         };
         verify_detached_payload(&bytes, &receipt)?;
+        if confirm_receipt {
+            let Some(current) = self.accounting.observe(self.lease.read(&self.copy))? else {
+                return Ok(None);
+            };
+            if current != raw && decode_strict_receipt(&current, self.key)? != receipt {
+                return Ok(None);
+            }
+        }
         Ok(Some((bytes, receipt)))
     }
 }

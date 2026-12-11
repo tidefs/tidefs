@@ -3079,18 +3079,41 @@ impl SharedPoolDatasetOwner {
             return self.borrow().read_file_range_by_inode(inode_id, offset, len);
         }
         let prepared = {
-            let owner = self.borrow();
-            let Some(record) = Self::member_read_record(&owner, inode_id)? else {
+            let mut owner = self.borrow();
+            let Some(mut record) = Self::member_read_record(&owner, inode_id)? else {
                 return owner.read_file_range_by_inode(inode_id, offset, len);
+            };
+            let retained = if !self.attached && record.size.saturating_sub(offset) >= 256 * 1024
+                && !owner.inode_has_pending_sync_work(inode_id)
+            {
+                if let Ok(Some(read)) = owner.mounted_content_reader().prepare_initial_patch_manifest(&record) {
+                    drop(owner);
+                    let result = read.read_for_direct_io().ok().flatten();
+                    owner = self.borrow();
+                    let Some(live) = Self::member_read_record(&owner, inode_id)? else {
+                        return owner.read_file_range_by_inode(inode_id, offset, len);
+                    };
+                    record = live;
+                    result.filter(|_| !owner.inode_has_pending_sync_work(inode_id))
+                } else {
+                    None
+                }
+            } else {
+                None
             };
             let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
             if clipped < 256 * 1024 {
                 return owner.read_file_range_by_inode(inode_id, offset, len);
             }
             let reader = owner.mounted_content_reader();
-            let layout = reader.read_layout(inode_id, &record)?;
+            let retained = retained.and_then(|m| reader.reuse_patch_predecessor(inode_id, &record, m));
+            let (layout, speculative) = match retained {
+                Some(verified) => (verified.into_layout(), true),
+                None => (reader.read_layout(inode_id, &record)?, false),
+            };
             match MemberReadPlan::prepare(&reader, &layout, inode_id, &record, offset, len)? {
                 Some(plan) => plan,
+                None if speculative => return owner.read_file_range_by_inode(inode_id, offset, len),
                 // The exact committed layout and the clean inode were checked
                 // under this guard. Do not retain them across an unlock.
                 None if offset == 0 && len as u64 >= record.size => {
