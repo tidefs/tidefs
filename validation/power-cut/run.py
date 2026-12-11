@@ -45,7 +45,8 @@ def mixed_guest(opts):
     return (opts.mixed_mirror or opts.ordinary_ublk_prefix or opts.mixed_export
             or opts.mixed_pressure or opts.mixed_resize_pressure or opts.mixed_hold_pressure
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
-            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained)
+            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
+            or opts.mixed_release_cursor)
 
 
 def stage(opts, dst):
@@ -67,6 +68,8 @@ def stage(opts, dst):
             if not (opts.mixed_mirror or opts.mixed_pressure_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
+            if opts.mixed_release_cursor:
+                files.append((here / 'release-cursor', 'release-cursor'))
             if opts.mixed_resize_pressure or opts.mixed_hold_pressure in ('catalog', 'property', 'destroy', 'volume-destroy', 'create', 'snapshot', 'volume', 'clone', 'resize', 'filesystem-snapshot'):
                 files.append((here / 'catalog-pressure', 'catalog-pressure'))
             (out / 'test-key').write_text(os.urandom(32).hex())
@@ -164,6 +167,8 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         seconds = 420 if opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
         if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
             seconds = 220
+        if mode.startswith('mixed-release-'):
+            seconds = 90
         if mode.startswith("mixed-sustained-write:"):
             seconds = 1200
         deadline = time.monotonic() + seconds
@@ -902,6 +907,8 @@ def main():
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
     modes.add_argument('--ordinary-ublk-prefix', action='store_true',
                        help='cut named singleton ublk after its shared dependency prepare')
+    modes.add_argument('--mixed-release-cursor', action='store_true',
+                       help='drain a deferred volume release with FUSE and ublk held open')
     modes.add_argument('--mixed-sustained', choices=('short', 'long'),
                        help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
@@ -1054,6 +1061,17 @@ def main():
                 if isinstance(path, Path):
                     with path.open('rb') as f:
                         print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
+        return
+    if opts.mixed_release_cursor:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'mixed-release-live:volume-first', disk,
+             cut_when=('M2:mixed-release-live-exact',),
+             expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
+                     'M2:mixed-release-drained '))
+        boot(opts, 'mixed-release-cold:volume-first', disk,
+             expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_sustained:
         mixed_sustained(opts)

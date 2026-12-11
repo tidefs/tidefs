@@ -7423,7 +7423,8 @@ impl PoolDatasetOwner {
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
             && (self.reclaim_queue_depth() != 0
-                || self.store.pool().has_raw_online_checkpoint_work())
+                || self.store.pool().has_raw_online_checkpoint_work()
+                || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
                 .pool()
@@ -7459,6 +7460,26 @@ impl PoolDatasetOwner {
     ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work() {
             return Ok(IdleReclaimSlice::default());
+        }
+        if self.store.has_mounted_volume_reclaim_work() {
+            let operation = "resume mounted volume release";
+            self.ensure_mutation_allowed(operation)?;
+            before_mutation();
+            match self.store.resume_mounted_volume_reclaim(max_items) {
+                Ok(entries_drained) if entries_drained != 0 => {
+                    return Ok(IdleReclaimSlice { entries_drained, ..IdleReclaimSlice::default() });
+                }
+                Ok(_) => {}
+                Err(error) if self.store.publication_requires_reopen() => {
+                    eprintln!("background-reclaim: mounted volume release requires reopen: {error}");
+                    self.filesystem.idle_reclaim_error = Some(error.into());
+                    self.arm_mutation_reopen_fence();
+                    return Err(FileSystemError::MutationRequiresReopen { operation });
+                }
+                Err(error) => {
+                    eprintln!("background-reclaim: keeping mounted volume release pending: {error}");
+                }
+            }
         }
         // A compatibility root ring has independent publication authority.
         // Leave those durable obligations to the existing synchronous path
