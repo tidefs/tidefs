@@ -16904,7 +16904,7 @@ impl PoolDatasetOwner {
     }
 
     fn finish_mounted_sync(&mut self) -> Result<()> {
-        if let Err(error) = self.store.finish_mounted_carrier_sync() {
+        if let Err(error) = self.store.finish_local_carrier_sync() {
             // Commit may already have cleared dirty tracking. An uncertain
             // final barrier cannot be retried through the clean shortcut.
             self.arm_mutation_reopen_fence();
