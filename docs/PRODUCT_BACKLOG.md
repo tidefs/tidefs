@@ -20530,6 +20530,28 @@ funded detached selector and needed 50,701 append bytes, 72 added rows and a
 131,340-byte body. Session five will check the remaining complete publication
 charge; session three retains raw placement. No runtime variant landed.
 
+**Mounted publication cost and an unsafe inventory-only fallback.**
+At one Strict refusal, 2,163 of 2,168 successor manifest rows matched their
+peers in the authenticated predecessor. Four newly written manifest pages
+still cost 28,064 bytes out of 50,657 append bytes. The private page writer
+can cut early and keep an exact predecessor page without changing signed
+bytes or the page reader. Rocq checks the bounded cut and exact stream;
+the Rust tests exercised a shifted boundary and rejected an inexact old
+page. On fresh 256 MiB Linux FUSE members the variant still left 23 Strict
+and 24 Writeback files short in pass 2. It did not qualify for delivery.
+
+A separate Writeback run selected the experimental inventory-only fallback
+and left just 4,000 append bytes. The live funded search then refused despite
+a detached body slot being available. The next truncate could not publish
+its metadata, so subsequent writes could not use that file's old space.
+The same diagnostic binary with only this fallback disabled completed the
+pass-2 metadata checks, but still left 17 Strict and 20 Writeback files
+short. Do not select the 4 KiB append window based on a simulated successor
+alone. Session five will keep that fallback out of mounted admission; any
+future raw replacement belongs with session three's placement work. Recheck
+with the shipped member-sized inventory before importing more private code.
+
+
 **Private paired refill — keep exact byte gaps in the initial search.**
 `3d2db7b31` supplies the exact predecessor-free bytes to the copy packer
 at both placements. The append candidates and inventory banks still use
