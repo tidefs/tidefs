@@ -35,6 +35,8 @@ pub enum EngineError {
     StoreError(Box<dyn Error + Send + Sync>),
     /// Execution was asked to use a synthetic source placement receipt.
     SyntheticReceiptRef { object_id: u64 },
+    /// A whole-replica transfer cannot verify or restore a stripe.
+    ErasureRequiresShardRebuild { object_id: u64 },
     /// The receipt source could not fetch bytes from the selected member.
     ReceiptSourceError {
         source_member: MemberId,
@@ -89,6 +91,10 @@ impl fmt::Display for EngineError {
             Self::SyntheticReceiptRef { object_id } => write!(
                 f,
                 "rebuild task for object {object_id} requires a durable source placement receipt"
+            ),
+            Self::ErasureRequiresShardRebuild { object_id } => write!(
+                f,
+                "object {object_id} has an erasure receipt; replica rebuild cannot reconstruct shards"
             ),
             Self::ReceiptSourceError {
                 source_member,
@@ -250,21 +256,7 @@ impl<S: ObjectStore> DataMovementEngine<S> {
         target_store: &mut S,
         progress: &mut BackfillProgress,
     ) -> Result<(), EngineError> {
-        if task.placement_receipt_ref.is_synthetic() {
-            return Err(EngineError::SyntheticReceiptRef {
-                object_id: task.placement_receipt_ref.object_id,
-            });
-        }
-        if task.payload_len != task.placement_receipt_ref.payload_len {
-            return Err(EngineError::ReceiptTaskLengthMismatch {
-                object_id: task.placement_receipt_ref.object_id,
-                task_len: task.payload_len,
-                receipt_len: task.placement_receipt_ref.payload_len,
-            });
-        }
-        if task.payload_len == 0 {
-            return Err(EngineError::EmptyPayload);
-        }
+        Self::validate_copy_task(task)?;
 
         let key = task_object_key(task);
 
@@ -296,21 +288,7 @@ impl<S: ObjectStore> DataMovementEngine<S> {
     where
         R: ReceiptSegmentSource,
     {
-        if task.placement_receipt_ref.is_synthetic() {
-            return Err(EngineError::SyntheticReceiptRef {
-                object_id: task.placement_receipt_ref.object_id,
-            });
-        }
-        if task.payload_len != task.placement_receipt_ref.payload_len {
-            return Err(EngineError::ReceiptTaskLengthMismatch {
-                object_id: task.placement_receipt_ref.object_id,
-                task_len: task.payload_len,
-                receipt_len: task.placement_receipt_ref.payload_len,
-            });
-        }
-        if task.payload_len == 0 {
-            return Err(EngineError::EmptyPayload);
-        }
+        Self::validate_copy_task(task)?;
 
         let object_data = source
             .fetch_segment_by_receipt(
@@ -329,6 +307,30 @@ impl<S: ObjectStore> DataMovementEngine<S> {
 
         let key = task_object_key(task);
         self.write_target_and_complete(key, object_data, target_store, progress)
+    }
+
+    fn validate_copy_task(task: &BackfillTask) -> Result<(), EngineError> {
+        if task.placement_receipt_ref.is_synthetic() {
+            return Err(EngineError::SyntheticReceiptRef {
+                object_id: task.placement_receipt_ref.object_id,
+            });
+        }
+        if crate::is_erasure_receipt(task.placement_receipt_ref) {
+            return Err(EngineError::ErasureRequiresShardRebuild {
+                object_id: task.placement_receipt_ref.object_id,
+            });
+        }
+        if task.payload_len != task.placement_receipt_ref.payload_len {
+            return Err(EngineError::ReceiptTaskLengthMismatch {
+                object_id: task.placement_receipt_ref.object_id,
+                task_len: task.payload_len,
+                receipt_len: task.placement_receipt_ref.payload_len,
+            });
+        }
+        if task.payload_len == 0 {
+            return Err(EngineError::EmptyPayload);
+        }
+        Ok(())
     }
 
     fn verify_receipt_payload(

@@ -319,42 +319,11 @@ fn plan_reconstruction_plan_sealed_roundtrip() {
 }
 
 #[test]
-fn plan_reconstruction_erasure_layout() {
-    let layout = DurabilityLayoutV1::erasure(4, 2).unwrap(); // k=4 data, m=2 parity
-    let mut input = make_input(layout);
-
-    for i in 1..=6 {
-        input
-            .member_health
-            .insert(MemberId(i), HealthClass::Healthy);
-    }
-    // Node 7, 8 failed
-    input.member_health.insert(MemberId(7), HealthClass::Down);
-    input.member_health.insert(MemberId(8), HealthClass::Down);
-    input.failed_nodes.insert(MemberId(7));
-    input.failed_nodes.insert(MemberId(8));
-
-    // Object 100: held by nodes 1,2,3,4,7,8 (4 healthy out of needed 4 -> OK)
-    // Actually: 4 data shards needed, 2 parity. Total 6.
-    // 4 healthy out of 6 -> meets minimum of 4 data shards. No rebuild needed.
+fn plan_reconstruction_refuses_erasure_layout() {
+    let mut input = make_input(DurabilityLayoutV1::erasure(4, 2).unwrap());
     insert_placement(&mut input, 100, &[1, 2, 3, 4, 7, 8]);
-
-    // Object 200: held by nodes 7,8 only (0 healthy, need 4 data shards -> rebuild)
-    insert_placement(&mut input, 200, &[7, 8]);
-
-    for i in 1..=8 {
-        input.failure_domains.insert(MemberId(i), DomainId::new(i));
-    }
-
-    let plan = plan_reconstruction(&input).unwrap();
-    assert_eq!(plan.task_count(), 1, "only object 200 needs reconstruction");
-    let task = &plan.tasks[0];
-    assert_eq!(task.object_id(), 200);
-    assert!(
-        task.source_nodes.is_empty(),
-        "no healthy sources for object 200"
-    );
-    assert_eq!(task.priority, 0);
+    assert!(matches!(plan_reconstruction(&input),
+        Err(ReconstructionPlanningError::ErasureLayoutRequiresShardRebuild)));
 }
 
 #[test]

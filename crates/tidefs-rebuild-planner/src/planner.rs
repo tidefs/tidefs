@@ -47,6 +47,7 @@ impl ReceiptBackedObjectPlacement {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReconstructionPlanningError {
+    ErasureLayoutRequiresShardRebuild,
     ReceiptObjectIdMismatch {
         object_id: u64,
         receipt_object_id: u64,
@@ -99,6 +100,9 @@ pub struct ReconstructionInput {
 pub fn plan_reconstruction(
     input: &ReconstructionInput,
 ) -> Result<RebuildPlan, ReconstructionPlanningError> {
+    if !matches!(input.layout.policy, DurabilityPolicy::Mirror { .. }) {
+        return Err(ReconstructionPlanningError::ErasureLayoutRequiresShardRebuild);
+    }
     let min_replicas = minimum_replicas(&input.layout);
     let mut tasks: Vec<ReconstructionTask> = Vec::new();
 

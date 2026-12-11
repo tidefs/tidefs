@@ -1915,6 +1915,10 @@ fn receipt_ingestion_error_json(error: ReceiptIngestionError) -> serde_json::Val
             "class": "malformed-receipt-policy",
             "object_id": object_id,
         }),
+        ReceiptIngestionError::ErasureRequiresShardRebuild { object_id } => serde_json::json!({
+            "class": "erasure-requires-shard-rebuild",
+            "object_id": object_id,
+        }),
         ReceiptIngestionError::InsufficientReceiptTargets {
             object_id,
             required,
@@ -1939,6 +1943,10 @@ fn placement_receipt_error_json(
         }),
         ReconstructionTaskReceiptError::MalformedRedundancyPolicy => serde_json::json!({
             "class": "malformed-receipt-policy",
+            "object_id": object_id,
+        }),
+        ReconstructionTaskReceiptError::ErasureRequiresShardRebuild => serde_json::json!({
+            "class": "erasure-requires-shard-rebuild",
             "object_id": object_id,
         }),
         ReconstructionTaskReceiptError::UnderWidthReceipt {
@@ -1973,6 +1981,9 @@ fn placement_receipt_error_json(
 
 fn reconstruction_planning_error_json(error: ReconstructionPlanningError) -> serde_json::Value {
     match error {
+        ReconstructionPlanningError::ErasureLayoutRequiresShardRebuild => serde_json::json!({
+            "class": "erasure-requires-shard-rebuild",
+        }),
         ReconstructionPlanningError::ReceiptObjectIdMismatch {
             object_id,
             receipt_object_id,
@@ -9070,6 +9081,41 @@ mod cluster_pool_handler_tests {
             source_receipt,
             "does not match updated copy",
         );
+    }
+
+    #[test]
+    fn replica_rebuild_previews_refuse_a_durable_erasure_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (imported, lock_dir, _) = imported_regular_file_pool(
+            &dir,
+            &["dev0.img", "dev1.img", "dev2.img"],
+            RedundancyPolicy::erasure(2, 1),
+        );
+        let mut pool = open_imported_pool_backend(&imported, &lock_dir).unwrap();
+        let key = ObjectKey::from_name(b"erasure rebuild preview");
+        let payload = b"one logical payload, three physical shards";
+        let (_, receipt) = pool.put_with_receipt(ObjectIoClass::Data, key, payload).unwrap();
+        let object_id = receipt.shared_receipt_ref().unwrap().object_id;
+        let frontier = pool.raw_member_next_records();
+        let backend = StoreBackend::PoolBacked(Box::new(pool));
+        let config = config_with_rebuild_peer();
+        let admission = receipt_backed_rebuild_admission_json(&config, &backend);
+        let planner = receipt_backed_rebuild_planner_json(&config, &backend);
+        let execution = receipt_backed_rebuild_execution_candidates_json(&config, &backend);
+        for (result, count) in [(&admission, "scheduled_task_count"), (&planner, "task_count"),
+            (&execution, "execution_candidate_count")] {
+            assert_eq!(result["available"], false);
+            assert_eq!(result["receipt_ref_count"], 1);
+            assert_eq!(result[count], 0);
+        }
+        let reason = serde_json::json!({"class": "erasure-requires-shard-rebuild", "object_id": object_id});
+        assert_eq!(admission["receipt_ingestion_error"], reason);
+        assert_eq!(planner["planner_error"], reason);
+        assert_eq!(execution["admission"]["receipt_ingestion_error"], reason);
+        let StoreBackend::PoolBacked(pool) = backend else { unreachable!() };
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.get_with_current_receipt(ObjectIoClass::Data, key).unwrap(),
+                   Some((payload.to_vec(), receipt)));
     }
 
     #[test]

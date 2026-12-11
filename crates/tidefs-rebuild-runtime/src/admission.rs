@@ -100,6 +100,8 @@ pub enum ReceiptIngestionError {
     /// The receipt carries a redundancy policy that cannot describe legal
     /// placement.
     MalformedReceiptPolicy { object_id: u64 },
+    /// A compact erasure receipt cannot authorize a whole-replica copy.
+    ErasureRequiresShardRebuild { object_id: u64 },
     /// The receipt records fewer physical targets than its redundancy policy
     /// requires.
     InsufficientReceiptTargets {
@@ -119,6 +121,10 @@ impl fmt::Display for ReceiptIngestionError {
             Self::MalformedReceiptPolicy { object_id } => write!(
                 f,
                 "source placement receipt for object {object_id} has malformed redundancy policy"
+            ),
+            Self::ErasureRequiresShardRebuild { object_id } => write!(
+                f,
+                "object {object_id} has an erasure receipt; replica rebuild cannot reconstruct shards"
             ),
             Self::InsufficientReceiptTargets {
                 object_id,
@@ -161,6 +167,11 @@ impl AffectedSubject {
                 object_id: placement_receipt_ref.object_id,
             });
         }
+        if crate::is_erasure_receipt(placement_receipt_ref) {
+            return Err(ReceiptIngestionError::ErasureRequiresShardRebuild {
+                object_id: placement_receipt_ref.object_id,
+            });
+        }
         let required = placement_receipt_ref.redundancy_policy.target_width();
         if placement_receipt_ref.target_count < required {
             return Err(ReceiptIngestionError::InsufficientReceiptTargets {
@@ -186,9 +197,7 @@ impl LossRecord {
     ///
     /// `placement_receipt_refs` is intentionally the same compact model
     /// returned by `tidefs_local_object_store::Pool::placement_receipt_refs`.
-    /// Synthetic receipt refs are rejected here so rebuild admission cannot
-    /// accidentally treat receiptless task identifiers as durable source
-    /// placement authority.
+    /// Synthetic and erasure receipt refs cannot authorize replica moves.
     pub fn from_placement_receipt_refs(
         lost_members: Vec<MemberId>,
         healthy_sources: Vec<MemberId>,
@@ -242,6 +251,8 @@ pub enum AdmissionRefusalReason {
     NoHealthySources,
     /// No affected subjects were found for this member.
     NoAffectedSubjects,
+    /// At least one affected subject needs shard-aware reconstruction.
+    ErasureRequiresShardRebuild,
     /// Rebuild has already completed for this member.
     AlreadyCompleted,
 }
@@ -349,6 +360,12 @@ impl RebuildAdmission {
                 continue;
             }
 
+            if member_subjects.iter().any(|subject| crate::is_erasure_receipt(subject.placement_receipt_ref)) {
+                refused.push((lost_member, AdmissionRefusalReason::ErasureRequiresShardRebuild));
+                self.member_status.insert(lost_member, RebuildAdmissionStatus::Refused);
+                continue;
+            }
+
             for subject in &member_subjects {
                 let report = DegradedReplicaReport {
                     subject_ref: subject.subject_ref,
@@ -386,7 +403,7 @@ impl RebuildAdmission {
         let mut intents = Vec::new();
 
         for subject in &loss.affected_subjects {
-            if loss.healthy_sources.is_empty() {
+            if loss.healthy_sources.is_empty() || crate::is_erasure_receipt(subject.placement_receipt_ref) {
                 continue;
             }
 
@@ -546,6 +563,32 @@ mod tests {
             payload.len() as u64,
             payload_digest,
         )
+    }
+
+    #[test]
+    fn member_admission_refuses_mixed_replica_and_erasure_subjects() {
+        let class = ReplicaMovementClass::RebuildLostOrSuspectCopy;
+        let replica = make_subject(1, class, vec![10]);
+        let mut stripe = make_subject(2, class, vec![10]);
+        let receipt = &mut stripe.placement_receipt_ref;
+        receipt.redundancy_policy = tidefs_replication_model::ReceiptRedundancyPolicy::Erasure {
+            data_shards: 2, parity_shards: 1,
+        };
+        receipt.target_count = 3;
+        let mut admission = RebuildAdmission::with_epoch(1);
+        let mut scheduler = BackfillScheduler::new();
+        let loss = make_loss(&[10], &[20], vec![replica, stripe.clone()]);
+        let outcome = admission.admit(&loss, &mut scheduler);
+        assert!(outcome.admitted.is_empty());
+        assert_eq!(outcome.refused, vec![(MemberId::new(10), AdmissionRefusalReason::ErasureRequiresShardRebuild)]);
+        assert_eq!(outcome.report_count, 0);
+        assert!(scheduler.is_idle());
+        assert!(admission.generate_intents(&loss).is_empty());
+
+        let loss = make_loss(&[10], &[20], vec![make_subject(1, class, vec![10])]);
+        assert_eq!(admission.admit(&loss, &mut scheduler).admitted, vec![MemberId::new(10)]);
+        // A caller cannot use this valid admission to generate a stripe copy.
+        assert!(admission.generate_intents(&make_loss(&[10], &[20], vec![stripe])).is_empty());
     }
 
     #[test]
