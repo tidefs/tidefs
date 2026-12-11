@@ -18735,10 +18735,13 @@ most matched trials, but tails varied sharply and the zvol reference
 exceeded the 5% noise allowance. This does not qualify a default queue
 depth change or a new cache tier. Runtime behavior is unchanged.
 
-**Taken — Pool cache delivery:** trial the authenticated ublk read reply
-without the intermediate userspace copy. Preserve kernel slot byte-count
-checks, request ordering and drain. Compare the same-device packed and
-member read arms before considering a runtime change.
+The [owned ublk reply trial](../validation/auxiliary-pack-zvol/README.md#send-the-verified-read-payload-without-staging)
+removed the intermediate userspace copy, not the kernel slot transfer.
+Both builds rejected damaged binding metadata and reopened with exact
+bytes. Serial packed 4 KiB reads worsened, the small 128 KiB improvement
+did not close the gap to the zvol, and the same-device busy-peer results
+varied widely. Keep `experiment/ublk-owned-read-payload` unmerged. No
+verification, queue, or cache policy changed on `master`.
 
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
