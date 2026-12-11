@@ -989,7 +989,17 @@ impl<'a> MountedContentReadAuthority<'a> {
         record: &InodeRecord,
         retained: RetainedPatchManifest,
     ) -> Option<MountedPatchPredecessor> {
-        let predecessor = retained.predecessor;
+        self.current_patch_layout(inode, record, &retained)?;
+        Some(retained.predecessor)
+    }
+
+    pub(crate) fn current_patch_layout<'manifest>(
+        &self,
+        inode: InodeId,
+        record: &InodeRecord,
+        retained: &'manifest RetainedPatchManifest,
+    ) -> Option<&'manifest ContentLayout> {
+        let predecessor = &retained.predecessor;
         if predecessor.keyspace != self.keyspace || predecessor.inode_id != inode
             || predecessor.data_version != record.data_version || predecessor.file_size != record.size
         {
@@ -997,7 +1007,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
         let key = self.keyspace.scope(content_object_key_for_version(inode, record.data_version));
         (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(retained.birth))
-            .then_some(predecessor)
+            .then_some(&predecessor.layout)
     }
 
     pub(crate) fn prepare_initial_patch_manifest(

@@ -34,6 +34,16 @@ Section Write.
     seal_predecessor current_image version birth checked loaded fresh = fresh.
   Proof. destruct current_image, version, birth, checked; cbn; auto. Qed.
 
+  (* Speculation supplies only the manifest. Dirty ranges and available space
+     are inputs from the owner after any admission commit, never from capture. *)
+  Theorem overwrite_admission_uses_live_ranges_and_space
+      (admit : Layout -> nat -> nat -> bool) live_ranges live_space
+      current_image version birth checked loaded fresh :
+    (current_image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    admit (seal_predecessor current_image version birth checked loaded fresh) live_ranges live_space =
+    admit fresh live_ranges live_space.
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   Theorem retired_write_layout_takes_guarded_read image version checked loaded fresh :
     seal_predecessor image version false checked loaded fresh = fresh.
   Proof. destruct image, version; reflexivity. Qed.

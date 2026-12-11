@@ -162,13 +162,21 @@ impl PoolDatasetOwner {
         size: u64,
         base: &InodeRecord,
         converted: u64,
+        selected_layout: Option<&ContentLayout>,
     ) -> Result<()> {
         let held = self.filesystem.buffered_space.get(&id);
-        let mut layout = None;
+        let mut layout = selected_layout;
+        let initial_layout;
         let (mut next, chunk_size) = if let Some(held) = held {
             (held.claim.reserved_bytes(), held.grain)
         } else {
-            let base_layout = self.read_committed_content_layout(id, base)?;
+            let base_layout = match layout {
+                Some(layout) => layout,
+                None => {
+                    initial_layout = self.read_committed_content_layout(id, base)?;
+                    &initial_layout
+                }
+            };
             let chunk_size = if converted != 0 {
                 base_layout.grant_write_grain()
             } else {
@@ -188,21 +196,25 @@ impl PoolDatasetOwner {
         let after = self.uncovered_tail(id, base.size, size, Some((offset, end)), grain);
         // Healthy steady writes away from the boundary need no layout read.
         if next == 0 || before != after {
+            let tail_layout;
             let layout = match layout {
                 Some(layout) => layout,
-                None => self.read_committed_content_layout(id, base)?,
+                None => {
+                    tail_layout = self.read_committed_content_layout(id, base)?;
+                    &tail_layout
+                }
             };
             if next == 0 {
-                next = self.buffered_base_cost(&layout)?;
+                next = self.buffered_base_cost(layout)?;
             }
             if before != after {
                 next = next
-                    .checked_sub(self.retained_tail_cost(&layout, before)?)
+                    .checked_sub(self.retained_tail_cost(layout, before)?)
                     .ok_or(FileSystemError::CorruptState {
                         reason: "pending file claim omits its retained tail",
                     })?;
                 next = next
-                    .checked_add(self.retained_tail_cost(&layout, after)?)
+                    .checked_add(self.retained_tail_cost(layout, after)?)
                     .ok_or(FileSystemError::SizeOverflow { requested: size })?;
             }
         }

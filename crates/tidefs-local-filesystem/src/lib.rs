@@ -2936,6 +2936,28 @@ impl SharedPoolDatasetOwner {
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
+        let prepared = if self.attached && !append && (4096..=128 * 1024).contains(&bytes.len())
+            && !owner.inode_has_pending_sync_work(inode)
+        {
+            Self::member_read_record(&owner, inode).ok().flatten()
+                .filter(|record| offset.checked_add(bytes.len() as u64).is_some_and(|end| end <= record.size))
+                .and_then(|record| owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten())
+        } else {
+            None
+        };
+        let retained = if let Some(read) = prepared {
+            // This read does not reserve dirty space or select a write base.
+            // If it fails, ordinary guarded admission reports the live error.
+            drop(owner);
+            let result = read.read_for_direct_io().ok().flatten();
+            owner = SharedPoolOwnerGuard {
+                owner: self.lock_selected(),
+                open_reads: &self.open_file_reads,
+            };
+            result
+        } else {
+            None
+        };
         self.scoped_file_change_locked(owner.owner, Some(inode), false, false, |owner| {
             // Select EOF and admit the write under the same owner guard.
             if append {
@@ -2944,7 +2966,11 @@ impl SharedPoolDatasetOwner {
                     .ok_or_else(|| FileSystemError::NotFound { path: format!("inode:{}", inode.get()) })?
                     .size;
             }
-            owner.write_file_by_inode(inode, *offset, bytes)?;
+            if let Some(retained) = retained {
+                owner.write_file_by_inode_with_manifest(inode, *offset, bytes, Some(retained))?;
+            } else {
+                owner.write_file_by_inode(inode, *offset, bytes)?;
+            }
             if !bytes.is_empty() {
                 let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
             }
@@ -9300,8 +9326,12 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         record: &InodeRecord,
         ranges: &[(u64, u64)],
+        selected_layout: Option<&ContentLayout>,
     ) -> Result<u64> {
-        let materialized = self.materialized_content_bytes_in_ranges(inode_id, record, ranges)?;
+        let materialized = match selected_layout {
+            Some(layout) => Self::materialized_layout_bytes_in_ranges(layout, record.size, ranges)?,
+            None => self.materialized_content_bytes_in_ranges(inode_id, record, ranges)?,
+        };
         let reserved = ranges.iter().try_fold(0_u64, |total, &(offset, length)| {
             total
                 .checked_add(self.accounted_extent_bytes(inode_id, offset, length).1)
@@ -12543,7 +12573,7 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None)
     }
 
     pub(crate) fn write_file_by_inode(
@@ -12552,6 +12582,16 @@ impl PoolDatasetOwner {
         offset: u64,
         bytes: &[u8],
     ) -> Result<InodeRecord> {
+        self.write_file_by_inode_with_manifest(inode_id, offset, bytes, None)
+    }
+
+    fn write_file_by_inode_with_manifest(
+        &mut self,
+        inode_id: InodeId,
+        offset: u64,
+        bytes: &[u8],
+        retained: Option<RetainedPatchManifest>,
+    ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.write_file_by_inode_with_ancestors(
             inode_id,
@@ -12559,6 +12599,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             bytes,
+            retained,
         )
     }
 
@@ -12569,6 +12610,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         bytes: &[u8],
+        retained: Option<RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("write mounted file by inode")?;
         let initial_record = self.inode(inode_id)?.clone();
@@ -12609,6 +12651,7 @@ impl PoolDatasetOwner {
             replacement_credit_bytes,
             write_space_delta,
             dirty_ops,
+            selected_layout,
         ) = loop {
             let record = self.inode(inode_id)?.clone();
             let new_size = record.size.max(end);
@@ -12654,10 +12697,19 @@ impl PoolDatasetOwner {
                 }
             }
             let committed_record = self.committed_inode_record(inode_id)?;
+            // The admission loop can commit already accepted work. Never
+            // carry a selection across that commit or trust captured ranges.
+            let selected_layout = retained.as_ref().and_then(|manifest| {
+                if new_size != record.size || self.inode_has_pending_sync_work(inode_id) {
+                    return None;
+                }
+                self.mounted_content_reader().current_patch_layout(inode_id, &committed_record, manifest)
+            });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
                 inode_id,
                 &committed_record,
                 &dirty_charge_ranges,
+                selected_layout,
             )?;
             let write_space_delta =
                 self.data_write_space_delta(inode_id, &[(offset, bytes_len)])?;
@@ -12677,6 +12729,7 @@ impl PoolDatasetOwner {
                 replacement_credit_bytes,
                 write_space_delta,
                 dirty_ops,
+                selected_layout,
             );
         };
         let capacity_admit_bytes = physical_admit_bytes.saturating_sub(replacement_credit_bytes);
@@ -12769,6 +12822,7 @@ impl PoolDatasetOwner {
             .map(|c| (c.claim.reserved_bytes(), c.grain));
         let admitted = self.reserve_buffered_write(
             inode_id, offset, end, new_size, &committed_record, write_space_delta.reserved_delta.unsigned_abs(),
+            selected_layout,
         );
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
@@ -13017,6 +13071,7 @@ impl PoolDatasetOwner {
             inode_id,
             &base_record,
             &materialization_charge_ranges,
+            None,
         )?;
         let capacity_admit_bytes = physical_admit_bytes.saturating_sub(replacement_credit_bytes);
         let write_space_delta = self.data_write_space_delta(inode_id, &written_ranges)?;
