@@ -4991,17 +4991,17 @@ impl FuseVfsAdapter {
             .unwrap()
             .observe_entry(parent, name);
 
-        // Check daemon-side negative cache before hitting the engine.
-        let now_ns = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        if self
-            .negative_cache
-            .lock()
-            .unwrap()
-            .check(parent, name, now_ns)
-        {
+        // A zero negative TTL bypasses the daemon cache as well as the
+        // kernel reply cache. Other profiles keep their daemon expiry.
+        let negative_now = (!self.dentry_policy.negative_reply_ttl().is_zero()).then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0)
+        });
+        if negative_now.is_some_and(|now| {
+            self.negative_cache.lock().unwrap().check(parent, name, now)
+        }) {
             return Err(Errno::ENOENT);
         }
 
@@ -5032,11 +5032,11 @@ impl FuseVfsAdapter {
         }
 
         // Cache negative results for the configured TTL.
-        if let Err(Errno::ENOENT) = &result {
+        if let (Err(Errno::ENOENT), Some(now)) = (&result, negative_now) {
             self.negative_cache
                 .lock()
                 .unwrap()
-                .insert(parent, name, now_ns);
+                .insert(parent, name, now);
         }
 
         result

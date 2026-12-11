@@ -196,3 +196,13 @@ Proof.
 Qed.
 Print Assumptions refused_refill_keeps_weight.
 Print Assumptions refill_reservation_bounds_residency.
+
+(* A disabled negative reply cache supplies no hit and may not acquire
+   inode credit. The backing lookup still supplies the result. *)
+Definition negative_lookup_cache ttl hit missing :=
+  if ttl =? 0 then (false, false) else (hit, andb (negb hit) missing).
+
+Theorem zero_negative_ttl_neither_hits_nor_charges hit missing :
+  negative_lookup_cache 0 hit missing = (false, false).
+Proof. reflexivity. Qed.
+Print Assumptions zero_negative_ttl_neither_hits_nor_charges.

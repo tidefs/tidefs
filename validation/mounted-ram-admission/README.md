@@ -99,6 +99,11 @@ that the denied mount retains no charged inode state, a rename over a
 negative lookup leaves an open file readable, and the renamed file
 remains readable after export and reopen.
 
+Add `--strict-negative` to verify that repeated lookups of missing names
+do not add inode weight in strict mode. The same Pool must still charge
+negative replies in writeback mode. The runner also checks exact file
+contents after renaming over a missing name and after reopening the Pool.
+
 Add `--expired-names` to check that a fresh lookup returns the charge
 for expired positive names without looking up those names again. The
 test keeps the original lookup references open, checks a neighboring

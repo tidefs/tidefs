@@ -361,6 +361,48 @@ def name_budget(cli, scratch):
             'name replies did not charge their retained inode weight', before, positive, both)
 
 
+def strict_negative_names(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-strict-negative-', dir=scratch))
+    missing = [f'missing-{i:02}-' + 'x' * 180 for i in range(24)]
+    new = missing[-1]
+    with ExitStack() as stack:
+        pool = Pool(cli, work / 'pool', b's')
+        stack.callback(pool.close)
+        pool.seed()
+        policy = configure('one')
+
+        def weight():
+            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            assert status['mounted_cache_host_admission'] == 'reserved', status
+            data = status['mounted_inode_cache']
+            assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
+            return data['retained_bytes']
+
+        for profile in ('strict', 'writeback'):
+            pool.mount(profile, '--coherency', profile, '--options', 'noatime')
+            assert pool.file.stat().st_size == len(pool.payload)
+            before = weight()
+            for name in missing:
+                assert not (pool.mnt / name).exists()
+                assert not (pool.mnt / name).exists()
+            after = weight()
+            assert_locked(policy / 'slot-0', True)
+            print(json.dumps(dict(profile=profile, before=before, after=after)), flush=True)
+            if profile == 'strict':
+                assert after == before, ('strict daemon retained negative names', before, after)
+                os.rename(pool.file, pool.mnt / new)
+                assert (pool.mnt / new).read_bytes() == pool.payload
+                assert not pool.file.exists()
+                os.rename(pool.mnt / new, pool.file)
+            else:
+                assert after >= before + len(missing[-1]), ('writeback did not charge a miss', before, after)
+            pool.export()
+            assert_locked(policy / 'slot-0', False)
+        pool.mount('reopen', '--read-only')
+        assert pool.file.read_bytes() == pool.payload and not (pool.mnt / new).exists()
+        pool.export()
+
+
 def expired_name_budget(cli, scratch):
     work = Path(tempfile.mkdtemp(prefix='mounted-expired-names-', dir=scratch))
     names = [f'old-{i:02}-' + 'x' * 180 for i in range(32)]
@@ -695,7 +737,8 @@ def sibling_inode_budget(cli, scratch):
 
 
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
-         sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False):
+         sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
+         strict_negative=False):
     require_private_runtime()
     if pool_payload or refused_refill:
         pool_payload_budget(cli, scratch, refused_refill)
@@ -708,6 +751,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         return
     if names:
         name_budget(cli, scratch)
+        return
+    if strict_negative:
+        strict_negative_names(cli, scratch)
         return
     if expired_names:
         expired_name_budget(cli, scratch)
@@ -880,6 +926,8 @@ if __name__ == '__main__':
                       help='verify that expiring attribute replies releases their inode weight')
     mode.add_argument('--names', action='store_true',
                       help='verify positive and negative name accounting, bypass, and rename')
+    mode.add_argument('--strict-negative', action='store_true',
+                      help='verify strict missing names reserve no inode weight')
     mode.add_argument('--expired-names', action='store_true',
                       help='release expired positive name charges on an unrelated fill')
     mode.add_argument('--siblings', action='store_true',
@@ -893,4 +941,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
-         args.pool_payload, args.refused_refill, args.expired_names)
+         args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative)
