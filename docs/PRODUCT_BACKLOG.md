@@ -18158,6 +18158,10 @@ It did not produce a repeatable throughput gain against the matched
 control; the runtime patch stays on `experiment/canonical-root-topology-once`.
 Do not repeat this change as a standalone performance fix.
 
+**Taken — Pool cache delivery:** measure the cost of the full-frame checks
+against the warm canonical ublk read gap. Keep the product verifier enabled
+and do not add a resident payload tier to obtain this comparison.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
