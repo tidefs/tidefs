@@ -365,6 +365,12 @@ charged, completes the final member flush, and reopens both volumes with
 exact bytes. Retryable header I/O and directory sync failures do not set
 this stop state.
 
+Run `unlink-refusal-detach` to queue two installed packs with one synced
+write. The fixture marks the first pack immutable so ext4 refuses its
+unlink without changing its contents. Detach must leave both pack inodes
+named and charged, flush the member, and preserve exact bytes on the
+other live attachment and on both read-only reopens.
+
 ## Stop a stalled mirror transfer during clean ublk shutdown
 
 Run `mirror-stop-put` and `mirror-stop-get`. The loopback server holds the

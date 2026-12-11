@@ -113,6 +113,16 @@ Proof. reflexivity. Qed.
 Print Assumptions retirement_refusal_survives_detach.
 Print Assumptions stopped_retirement_cannot_resume.
 
+(* A failed pop restores the exact head ahead of any new candidates.
+   Detach inspects only the head before it may advance. *)
+Definition retirement_queue (head : nat) (tail : list nat) (confirmed : bool) :=
+  if confirmed then tail else head :: tail.
+
+Theorem failed_retirement_is_first_on_detach head tail newly_queued :
+  hd_error (retirement_queue head (tail ++ newly_queued) false) = Some head.
+Proof. reflexivity. Qed.
+Print Assumptions failed_retirement_is_first_on_detach.
+
 (* Successful create/link establishes cleanup custody before directory sync
    and readback. A failed prepare cannot issue a read receipt. *)
 Definition prepare_end (owned synced checked : bool) : option life :=
