@@ -26373,14 +26373,47 @@ Rust refinement or real I/O. Paired and cut evidence archive
 `linux-fuse-snapshot-shared-prepare.tar.gz`, SHA-256
 `8e9add8fcdb476d19800e48b7da08e3f8fc638385ca2942b0b235bea7f1dbeda`.
 
-**Taken — session six, combined FUSE checkpoint on a complete raw mirror.**
-Try the existing bounded shared dependency and root prepare for an ordinary
-mounted filesystem on two healthy direct replica members. Price each copy,
-keep the selected queue and unchanged snapshots exact, and preserve the
-existing mirror handoff, final barrier and clean fallback. Check exact
-FUSE/ublk recovery on both sides of selection and matched synced overwrite
-cost. This does not claim singleton queue inheritance, grant admission,
-mirrored retirement, snapshot edits or a new format.
+**Keep the split FUSE checkpoint publisher on direct raw mirrors.** The
+unmerged `session6/fuse-mirror-combined` trial used the existing shared prepare
+with held Data credit checked on both members. It retained the existing
+selection and handoff. On Linux `7.0.0-44-generic`, receipt cuts confirmed a
+filesystem transaction superblock and receipt in both prepared appends. A cut
+before selection recovered the predecessor; a cut after the first selector
+recovered the successor. With the peer prepare damaged, read-only import
+refused without changing either image. Both FUSE-first and ublk-first arms
+advanced both carriers after recovery and matched every byte after export and
+reopen. Rocq checked the per-member credit and acknowledgement predicates,
+not the Rust implementation or the device barriers.
+
+Three rotating rounds used two 1 GiB virtio members per guest, 512 aligned
+128 KiB overwrites at queue depth one, `fdatasync` after each write, and a
+retained snapshot. TideFS used Strict FUSE; OpenZFS 2.4.1 used `sync=standard`,
+128 KiB records, checksums on, compression and dedup off. All nine arms
+verified the live file, untouched guard, and exact snapshot after export
+and reopen. Each row lists write-plus-sync operations/s and p95 milliseconds.
+
+| Installed arm | Run 1 | Run 2 | Run 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS `0cf699c76` | 6.054 / 234.822 | 5.833 / 252.808 | 5.884 / 246.502 | 5.884 / 246.502 |
+| Trial `20b6caae5` | 6.380 / 231.297 | 6.729 / 219.596 | 6.127 / 246.066 | 6.380 / 231.297 |
+| OpenZFS | 212.563 / 5.031 | 221.626 / 4.861 | 212.486 / 5.070 | 212.563 / 5.031 |
+
+The trial saved about 12% of the member flush requests but reached only 3.0%
+of OpenZFS throughput at about 46× its p95 latency. An earlier diagnostic
+pair also reopened exactly but regressed from 5.332 to 3.376 operations/s
+and from 308.170 to 977.486 ms p95. That diagnostic had no valid OpenZFS
+snapshot readback; it is not part of the three-round comparison. Keep the
+prototype off `master`: removing the separate metadata prepare does not
+address the dominant overwrite cost. This is not a physical power-loss check.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed control CLI | `db6195e31f45846f7a0871cb55618a7ad17297d1ec60cd4606b02a70ef24b564` |
+| Installed trial CLI | `5d9156c5a0fc862fc458a6555950394eadeb086fefbe71219acc9ab48047f183` |
+| Prepare cut log (`a484492cf` fixture) | `353d1975001bca4689cf1b916edaf6c3a2104a05804e73d14085fd3473264941` |
+| Selection cut log | `9fe89bcc3f023fcff8c9629ca1dd12c0b1bde507067de3009b057b520e185b07` |
+| Three-round timing log | `ac89d6e4bf33364baf981c84ae71822b4e6d167b8e3f953f0df4c0700f73b907` |
+| Earlier diagnostic log | `4580a86e0e80bfaf785a2c1f3e8a91fb5ec8583b5837d6b483800323fa09c1d1` |
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
