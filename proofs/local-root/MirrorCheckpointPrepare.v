@@ -353,3 +353,32 @@ Proof. destruct selected, bl, br, el, er; simpl; intuition discriminate. Qed.
 Print Assumptions unsealed_handoff_preserves_selection_or_refuses.
 Print Assumptions pending_or_unverified_handoff_never_reclaims.
 Print Assumptions two_existing_full_barriers_and_readbacks_required.
+
+(* The bounded shared writer can leave canonical history with the raw
+   inventories instead of writing new reclaim handoffs. The selected pair
+   and every held birth remain mandatory; publishing a new root changes
+   neither member's inventory. Other Store work keeps the full Pool drain. *)
+Definition covered_mirror_completion direct roster left_exact right_exact left_quiet right_quiet :=
+  direct && roster && left_exact && right_exact && left_quiet && right_quiet.
+
+Theorem mirror_coverage_requires_two_exact_quiet_members direct roster a b quiet_a quiet_b :
+  covered_mirror_completion direct roster a b quiet_a quiet_b = true ->
+  direct = true /\ roster = true /\ a = true /\ b = true /\
+  quiet_a = true /\ quiet_b = true.
+Proof.
+  unfold covered_mirror_completion. repeat rewrite andb_true_iff. tauto.
+Qed.
+
+Theorem quiet_mirror_coverage_uses_both_verified_selector_pairs worker joined lr rr left right qa qb :
+  may_consume_joins worker joined lr rr &&
+  covered_mirror_completion true true (exact_pair left) (exact_pair right) qa qb = true ->
+  (worker = true -> joined = true) /\ left = PairVerified /\ right = PairVerified.
+Proof.
+  intros E. apply andb_true_iff in E as [J C].
+  apply parallel_prepare_never_selects_with_unjoined_or_failed_work in J.
+  apply mirror_coverage_requires_two_exact_quiet_members in C.
+  destruct left, right; simpl in *; intuition discriminate.
+Qed.
+
+Print Assumptions mirror_coverage_requires_two_exact_quiet_members.
+Print Assumptions quiet_mirror_coverage_uses_both_verified_selector_pairs.
