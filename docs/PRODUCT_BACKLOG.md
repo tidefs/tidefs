@@ -26833,3 +26833,11 @@ Coq 8.20.1 rechecked `AuthenticatedExtentRead.v:a_digest_mismatch_refuses`
 of existing behavior, not a product-code change or physical power-loss
 result. M2 still needs the approved scratch NVMe, independent console and
 controller that can cut power to both the test machine and the device.
+
+### M6: reject older Join sessions across clean slot handoffs
+
+**Taken — release integration agent:** Exercise and fix the synchronous Join
+slot's arm guard: after clean releases of A and B, a delayed arm for A must
+not reset queue positions or admit its old work. Scope is the existing RTL
+slot, a checked session model and the real file-backed RTL replay, not a
+board driver, DMA reset containment or a new format.
