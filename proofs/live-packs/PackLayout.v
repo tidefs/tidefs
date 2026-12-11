@@ -200,6 +200,30 @@ Print Assumptions readonly_retry_requires_follow_before_creation.
 Print Assumptions deferred_copy_never_resumes_stale.
 Print Assumptions deferred_restage_requires_exact_cut_and_deadline.
 
+(* The create-time pin enters the retire queue when a linked seal fails.
+   A retry must pass the existing exact retirement gate first. An integrity
+   mismatch is not a storage EIO and does not qualify. *)
+Inductive linked_result := VerifiedSeal | StorageEio | IntegrityMismatch.
+Inductive seal_action := AcceptSeal | WaitForRetirement | StopSeal.
+Definition linked_seal_action follow result :=
+  match result with
+  | VerifiedSeal => AcceptSeal
+  | StorageEio => if follow then WaitForRetirement else StopSeal
+  | IntegrityMismatch => StopSeal
+  end.
+
+Theorem only_linked_eio_defers_seal follow result :
+  linked_seal_action follow result = WaitForRetirement <->
+  follow = true /\ result = StorageEio.
+Proof. destruct follow, result; simpl; intuition discriminate. Qed.
+
+Theorem failed_readback_does_not_supply_a_receipt follow :
+  linked_seal_action follow StorageEio <> AcceptSeal.
+Proof. destruct follow; discriminate. Qed.
+
+Print Assumptions only_linked_eio_defers_seal.
+Print Assumptions failed_readback_does_not_supply_a_receipt.
+
 Local Open Scope string_scope.
 Definition rustcheck c := match c with Owner=>"same"|Root=>"exact"|Volume=>"self.id == v.id" end.
 Definition cut_guard := concat " && " (map rustcheck required).

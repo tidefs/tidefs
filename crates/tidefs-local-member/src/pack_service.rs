@@ -41,6 +41,7 @@ pub struct PackProgress {
     pub space_bypasses: u64,
     pub readonly_bypasses: u64,
     pub link_sync_failures: u64,
+    pub link_readback_failures: u64,
     pub detach_retirement_error: Option<String>,
     pub stale_passes: u64,
     pub installed: bool,
@@ -358,9 +359,9 @@ impl CopyService {
                     r.bytes_consumed = (3 * count + 2) * BLOCK;
                     return Ok(r);
                 }
-                Err(error @ Error::LinkedPackSync(_))
+                Err(error @ (Error::LinkedPackSync(_) | Error::LinkedPackReadback(_)))
                     if cfg!(target_os = "linux") && self.follow
-                        && matches!(&error, Error::LinkedPackSync(e)
+                        && matches!(&error, Error::LinkedPackSync(e) | Error::LinkedPackReadback(e)
                             if e.raw_os_error() == Some(libc::EIO)) =>
                 {
                     let refused = plan.stamp();
@@ -372,7 +373,11 @@ impl CopyService {
                     // must confirm retirement before staging any more packs.
                     self.plan = None;
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                    p.link_sync_failures += 1;
+                    if matches!(&error, Error::LinkedPackSync(_)) {
+                        p.link_sync_failures = p.link_sync_failures.saturating_add(1);
+                    } else {
+                        p.link_readback_failures = p.link_readback_failures.saturating_add(1);
+                    }
                     p.error = Some(error.to_string());
                     r.items_consumed = count;
                     r.bytes_consumed = (3 * count + 2) * BLOCK;

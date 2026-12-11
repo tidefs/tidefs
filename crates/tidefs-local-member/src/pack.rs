@@ -85,6 +85,13 @@ fn prepare_error(error: io::Error) -> Error {
     }
     error.into()
 }
+fn linked_readback_error(error: Error) -> Error {
+    match error {
+        Error::Io(error) => Error::LinkedPackReadback(error),
+        error => error,
+    }
+}
+
 /// Keep one verified pack header and descriptor for the current range.
 /// The receipt pin remains live until the descriptor is dropped.
 pub(super) struct PackRead<'a> {
@@ -328,7 +335,7 @@ impl PackDirectory {
         self.dir.sync_all().map_err(Error::LinkedPackSync)?;
         // Reopen the object by its final identity. A successful write is not a
         // verified copy. No receipt is returned on partial or uncertain I/O.
-        let (f, actual) = self.checked(id, &pin)?;
+        let (f, actual) = self.checked(id, &pin).map_err(linked_readback_error)?;
         if count != actual {
             return Err(Error::InvalidPack);
         }
@@ -342,7 +349,7 @@ impl PackDirectory {
                 slot,
                 frame: *expected,
             };
-            let b = Self::raw(&f, count, &place)?;
+            let b = Self::raw(&f, count, &place).map_err(linked_readback_error)?;
             observed.update(&b);
             receipts.push(place);
         }
