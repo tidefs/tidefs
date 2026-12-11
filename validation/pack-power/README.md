@@ -139,6 +139,13 @@ fault injection. After the cut, native admission must refuse the pending
 prefix; ublk must replay both writes and accept another synced write. The
 reopened native read-only device must return all 128 sectors exactly.
 
+Use `--native-replay-flush` for the same two-write prefix with `fsync`
+on the original native descriptor after the damage. Either damaged copy
+must make that flush return `EIO` and fence even disjoint reads. A healthy
+flush succeeds without changing the member or folding the intents. The
+cold boot checks native refusal, then ublk replay and exact native
+read-only handoff, as in the read cases.
+
 ## Rehearse loss of an auxiliary NVMe tier
 
 If the guest kernel builds NVMe as a module, set
