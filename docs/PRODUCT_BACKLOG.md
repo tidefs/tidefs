@@ -10881,6 +10881,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, bound soft foreground reclaim protection.**
+Check whether the ordinary raw-singleton FUSE sync can defer partial
+protection work without deleting objects or changing hard-pressure reclaim.
+
 **Foreground reclaim accounts for the singleton sync step-up.**
 Three instrumented runs from `tidefs/tidefs@461e903a9` repeated the
 96-overwrite fixture below. Each reopened read-only and verified all
