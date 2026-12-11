@@ -26320,6 +26320,13 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
+**Taken — live-packs delivery, read-only canonical ublk custody.**
+After the writable attachment moves a frame to an authoritative local
+pack and the member slot has been reused, reopen the exact cold root
+read-only on Linux ublk. Hold the existing shared member and pack custody;
+refuse missing or stale authority without repair or serving a device.
+No change to live cleaning, S3, native admission, or durable write timing.
+
 **Local authoritative packs survive a guest cut after exact source reuse.**
 The `validation/pack-power/run.py --reuse` cases keep the original ublk
 file descriptor and disk sequence open on a 48-frame member arena. In
