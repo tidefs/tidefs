@@ -20636,6 +20636,16 @@ not the mounted refill gate or physical power loss. Session five retains
 the sustained and pinned-copy trials. Delivery log SHA-256:
 `4f113838815f4fc41efb66fc74026a5af428453f9184cb8ede2be4548b179596`.
 
+**Taken — session three, raw refusal on the shipped mounted refill path.**
+On `7d9531a46`, fresh 256 MiB Linux loop members in Strict and Writeback
+both copied 257,687,552 bytes and 61 full files before reaching capacity.
+After a successful truncate both refused the first aligned direct 128 KiB
+write. In separate six-pass attempts, copy two returned 56 write `ENOSPC`
+and 16 unlink `EIO` errors in each mode; neither reached recovery checks.
+Trace the raw disposition at both boundaries. This does not claim changes
+to the mounted retry, queue comparison, or complete publication charge
+owned by sessions five and eight.
+
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
 historical nominations. The private mounted variant also tries the existing
