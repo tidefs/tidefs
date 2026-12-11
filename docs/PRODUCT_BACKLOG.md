@@ -2081,10 +2081,16 @@ Control and fixed log SHA-256:
 `9b14e550bde6b69bae08ad61d31a4a75536603dc18e83f5f2beace7a323d6d73` and
 `d178f1fc0c6e531e3816b7447017aebc12f42502f5be418078e0135e925bd312`.
 
-**Taken — Pool cache delivery:** on an anonymous pack quota refusal after
-one block write removes and adds disjoint ranges, prefer withdrawing a
-whole obsolete pack over dropping unchanged placements. Keep retirement
-and actual quota release separate; validate on Linux ublk with ext4.
+**Follow keeps unchanged packs when a write removes a cached range.**
+On Linux ublk at a fixed 28 KiB ext4 project limit, the old worker
+withdrew both installed packs after one synced write removed the first
+pack's ranges and added a new range. The fixed worker withdrew only the
+wholly removed pack. A held descriptor kept the unlinked inode charged
+through a second `EDQUOT`; the unchanged pack kept serving from the same
+inode. After close, the original attachment cached the new range without
+another write. The sibling, both reopens, and the growth and overwrite
+controls returned exact bytes. This uses the existing kernel quota; it
+does not qualify physical NVMe, mirrored recovery, or cluster-wide limits.
 
 **Mirrored follow preserves unchanged local packs under quota pressure.**
 On a 28 KiB ext4 project, the old Linux ublk worker withdrew an unchanged
