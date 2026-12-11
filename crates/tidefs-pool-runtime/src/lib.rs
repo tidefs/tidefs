@@ -3133,6 +3133,19 @@ impl PoolRuntime {
         self.held_payload_with_grants(self.root.file_reservations.total)
     }
 
+    /// Only a locally selected file grant may request one bounded relocation.
+    /// Moving retained bytes gives no credit until the real claim is rechecked.
+    pub fn make_file_grant_room(&mut self, id: DatasetId, demand: u64) -> Result<bool> {
+        if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
+            || self.pending_payload.total() != 0 || self.root.file_reservations.total == 0
+            || self.root.file_reservations.total != self.filesystem_reserved_bytes(id)
+        {
+            return Ok(false);
+        }
+        self.ensure_writable_owner("prepare file grant conversion")?;
+        Ok(self.pool.make_raw_grant_append_room(demand)?)
+    }
+
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {
         Ok(self.pending_payload.total()
             .checked_add(self.file_append_floor(floor)?)

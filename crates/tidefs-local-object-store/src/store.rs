@@ -10206,7 +10206,7 @@ impl LocalObjectStore {
         retire_store_usage: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_with_omissions(protected_exact_locations, online, latest,
-            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone())
+            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone(), None)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -10239,6 +10239,7 @@ impl LocalObjectStore {
         verified_ceiling: Option<ObjectLocation>,
         retire_store_usage: bool,
         mut mirror_omissions: RawMirrorOmissions,
+        grant_demand: Option<u64>,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -10372,8 +10373,14 @@ impl LocalObjectStore {
             self.raw_checkpoint_locations(&projected)?,
         );
         let direct = placement.as_ref().map_or(0, |(_, window)| window.end - window.start);
+        let required = grant_demand.map(|bytes| {
+            let capacity = limit.saturating_sub(Self::block_device_data_start());
+            (limit - data_append_credit(capacity, limit))
+                .saturating_add(RECORD_HEADER_LEN_U64).saturating_add(bytes)
+        });
         let mut copies = Vec::new();
-        if online {
+        // A direct successor that pays this write needs no live record copies.
+        if online && required.is_none_or(|width| direct < width || direct <= minimum) {
             let retained = projected.iter().flat_map(|(key, records)| {
                 let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
                 let exact = &exact;
@@ -10382,7 +10389,9 @@ impl LocalObjectStore {
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
             }).collect();
-            let pressure_floor = if !omitted_keys.is_empty() && self.initial_raw_append_exhausted() {
+            let pressure_floor = if let Some(width) = required {
+                Some(width)
+            } else if !omitted_keys.is_empty() && self.initial_raw_append_exhausted() {
                 let capacity = limit.saturating_sub(Self::block_device_data_start());
                 let credit = |width: u64| {
                     data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
@@ -10398,7 +10407,7 @@ impl LocalObjectStore {
             };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
                 raw_span::plan_relocation(
-                    limit, &staging, retained, bytes, minimum, direct, empty, pressure_floor,
+                    limit, &staging, retained, bytes, minimum, direct, empty, pressure_floor, required.is_some(),
                 )
             });
             if let Some(pack) = pack {
@@ -10441,6 +10450,9 @@ impl LocalObjectStore {
             return Ok(None);
         };
         let successor = window.end - window.start;
+        if required.is_some_and(|width| successor < width || successor <= minimum) {
+            return Ok(None);
+        }
         if online && (successor < minimum || (empty && successor == minimum)) {
             return Ok(None);
         }

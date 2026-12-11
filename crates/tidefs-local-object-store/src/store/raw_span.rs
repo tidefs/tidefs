@@ -520,6 +520,7 @@ pub(super) fn plan_relocation(
     direct: u64,
     empty: bool,
     pressure_floor: Option<u64>,
+    for_grant: bool,
 ) -> Option<RelocationPlan> {
     let movable = retained
         .iter()
@@ -530,7 +531,7 @@ pub(super) fn plan_relocation(
     // immediate gain is smaller than the copy cost. In this case the window
     // must strictly grow, and an entire surviving movable set costs at most
     // TARGET. Do not waive that cost for a substantially retained member.
-    if !empty && movable <= TARGET && direct >= previous {
+    if !for_grant && !empty && movable <= TARGET && direct >= previous {
         // Publish the retirement first. A later pass may repack survivors
         // without spending today's staging on records about to be retired.
         return None;
@@ -587,8 +588,11 @@ pub(super) fn plan_relocation(
                     best = Some(plan());
                 }
                 if pressure_floor.is_some_and(|floor| window >= floor) {
-                    let rank = (bytes, std::cmp::Reverse(window));
-                    if pressure.as_ref().is_none_or(|(current, _)| rank < *current) {
+                    // A blocked grant needs durable progress, not the cheapest
+                    // first activation. Prefer headroom for the following write.
+                    let cheaper = u64::MAX - bytes;
+                    let rank = if for_grant { (window, cheaper) } else { (cheaper, window) };
+                    if pressure.as_ref().is_none_or(|(current, _)| rank > *current) {
                         pressure = Some((rank, plan()));
                     }
                 }
@@ -603,7 +607,7 @@ pub(super) fn plan_relocation(
     // Keep an ordinary relocation if it already restores the same floor.
     // Otherwise activation may pay the existing bounded copy budget once.
     if let Some((_, plan)) = pressure {
-        if best.as_ref().is_none_or(|best| {
+        if for_grant || best.as_ref().is_none_or(|best| {
             pressure_floor.is_some_and(|floor| best.window.end - best.window.start < floor)
         }) {
             return Some(plan);

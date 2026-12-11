@@ -16476,6 +16476,34 @@ impl Pool {
         Some(RawProtectionIdentity::Mirror(Box::new([member(0)?, member(1)?])))
     }
 
+    /// Reopen append space for a refused claim. This nominates no semantic
+    /// retirements and grants no admission: the caller must retry the claim.
+    pub fn make_raw_grant_append_room(&mut self, demand: u64) -> Result<bool> {
+        if !self.has_single_raw_checkpoint_inventory() || !self.has_raw_checkpoint_work_for_files()
+            || self.mutation_requires_reopen() || self.properties.low_watermark_bytes != 0
+            || self.pool_stats().available_bytes < demand
+            || self.raw_data_append_credit()?.is_none_or(|credit| credit >= demand)
+        {
+            return Ok(false);
+        }
+        let receipt = self.placement_receipt_record_bytes()?;
+        let extends = self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
+        let store = self.devices[0].store_mut();
+        let marker = if extends {
+            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
+        } else { 0 };
+        let Some(bytes) = demand.checked_add(receipt).and_then(|n| n.checked_add(marker)) else {
+            return Ok(false);
+        };
+        let key = blake3::derive_key("TideFS grant append demand v1", &demand.to_le_bytes());
+        let Some(attempt) = store.begin_raw_online_checkpoint(Some(key)) else { return Ok(false) };
+        let plan = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
+            store.raw_mirror_omissions().clone(), Some(bytes))?;
+        let Some(plan) = plan else { return Ok(false) };
+        let (installed, _) = store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
+        Ok(installed != 0)
+    }
+
     pub fn checkpoint_one_raw_member_online(&mut self) -> Result<u64> {
         self.checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| true)
             .map(|report| report.0)
@@ -16779,7 +16807,7 @@ impl Pool {
             canonical.older_replacements = replacements;
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
-                &candidates, store.location_of(ceiling), false, omissions)? else { continue; };
+                &candidates, store.location_of(ceiling), false, omissions, None)? else { continue; };
             if !named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok()) {
                 continue;
             }
@@ -24807,7 +24835,7 @@ mod tests {
         let pair = [(obsolete, placement_receipt_object_key(obsolete))];
         let witness = BTreeMap::from([(obsolete, digest32(&receipt.encode().unwrap()))]);
         let plan = store.plan_raw_checkpoint_with_omissions(&[], false, &[canonical], &pair,
-            None, false, witness).unwrap().unwrap();
+            None, false, witness, None).unwrap().unwrap();
         store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
         drop(pool);
 
