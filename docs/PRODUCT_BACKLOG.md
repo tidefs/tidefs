@@ -18037,6 +18037,11 @@ the packed arm also hashed three pack headers. Both recomputed the same
 separate candidate from changing how fresh sectors or frames are verified.
 No runtime change or timing claim.
 
+**Taken — Pool cache delivery:** derive the topology digest once per
+append-only member root scan. Check that the Linux ublk carrier still
+reads and verifies every sector and refuses an altered topology field.
+This does not change replay, the kernel reader, or cache policy.
+
 An auxiliary pack reopen must match the inode held by the live receipt,
 including when the worker is preparing a mirror upload. One metadata check
 provides identity, type and length; header and frame verification are
