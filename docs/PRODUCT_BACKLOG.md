@@ -10173,6 +10173,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, bound the first authority check in serial rebake selection.**
+Read the exact live generation marker and selected predecessor without
+searching history. Keep later publication checks and ordinary recovery.
+
 **Serial rebake selection uses an already reserved receipt generation.**
 After writable reopen burns the old reservation, an exact restage can reuse
 all records without reserving any new generations. In that case the Pool
