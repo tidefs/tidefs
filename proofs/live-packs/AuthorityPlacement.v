@@ -190,21 +190,29 @@ Definition stage_fact_name c :=
 Redirect "authority_stage_obsolete" Eval vm_compute in (concat " || " (map stage_fact_name stage_checks)).
 
 (* The ordered search may pass a vacant ordinal obstructed by a different
-   inherited stage. A matching header is only eligibility for full sealing;
-   this search never confers cleanup, read or publication authority. *)
-Inductive stage_candidate_fact := OwnStage | AbsentStage | ExactHeader.
-Definition stage_candidate_checks := [OwnStage; AbsentStage; ExactHeader].
-Definition stage_candidate owned absent exact_header := existsb (fun c =>
-  match c with OwnStage => owned | AbsentStage => absent | ExactHeader => exact_header end)
+   inherited stage. A completed match of metadata, header and payload is
+   only eligibility for full sealing; no cleanup or publication authority. *)
+Inductive stage_candidate_fact := OwnStage | AbsentStage | ExactStage.
+Definition stage_candidate_checks := [OwnStage; AbsentStage; ExactStage].
+Definition stage_candidate owned absent exact_stage := existsb (fun c =>
+  match c with OwnStage => owned | AbsentStage => absent | ExactStage => exact_stage end)
   stage_candidate_checks.
 Definition stage_candidate_name c :=
-  match c with OwnStage => "owned" | AbsentStage => "absent" | ExactHeader => "exact_header" end.
+  match c with OwnStage => "owned" | AbsentStage => "absent" | ExactStage => "exact_stage" end.
 Redirect "authority_stage_candidate" Eval vm_compute in (concat " || " (map stage_candidate_name stage_candidate_checks)).
 
-Theorem next_vacancy_after_inherited_mismatch A (blocked next : A) rest :
-  find snd ((blocked, stage_candidate false false false) ::
+Definition stage_matches exact_meta exact_header exact_body :=
+  exact_meta && exact_header && exact_body.
+
+Theorem next_vacancy_after_inherited_mismatch A (blocked next : A) rest meta header :
+  find snd ((blocked, stage_candidate false false (stage_matches meta header false)) ::
             (next, stage_candidate false true false) :: rest) = Some (next, true).
-Proof. reflexivity. Qed.
+Proof. destruct meta, header; reflexivity. Qed.
+
+Theorem inherited_stage_needs_exact_bytes meta header body :
+  stage_candidate false false (stage_matches meta header body) = true ->
+  meta = true /\ header = true /\ body = true.
+Proof. destruct meta, header, body; cbn; intuition congruence. Qed.
 
 Theorem matching_inherited_stage_is_eligible : stage_candidate false false true = true.
 Proof. reflexivity. Qed.
@@ -234,6 +242,7 @@ Proof. unfold clear_stage. destruct (_ && _ && local); reflexivity. Qed.
 
 Print Assumptions next_vacancy_after_inherited_mismatch.
 Print Assumptions matching_inherited_stage_is_eligible.
+Print Assumptions inherited_stage_needs_exact_bytes.
 Print Assumptions same_cut_new_group_is_obsolete.
 Print Assumptions unchanged_linked_stage_is_retryable.
 Print Assumptions new_group_cannot_clear_a_marked_slot.
