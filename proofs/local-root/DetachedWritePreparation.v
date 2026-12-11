@@ -989,3 +989,19 @@ Proof.
   symmetry.
   now apply (fully_covered_side_uses_only_patch old patch start len begin stop i).
 Qed.
+
+(* One write may fully supply an earlier chunk and end partway through
+   the growing tail; old bytes after the write still come from the seed. *)
+Theorem short_tail_growth_full_prefix_keeps_old_suffix
+    start len i eof old captured patch verified live_birth :
+  start + len <= i < eof ->
+  (verified && live_birth)%bool = true ->
+  (verified = true -> live_birth = true -> captured i = old i) ->
+  partial_chunk_byte (mixed_growth_base eof captured) patch start len i = old i.
+Proof.
+  intros [Past BeforeEof] Live Exact.
+  apply andb_true_iff in Live as [Read Birth].
+  unfold partial_chunk_byte, mixed_growth_base.
+  now rewrite (proj2 (Nat.ltb_ge _ _) Past), andb_false_r,
+    (proj2 (Nat.ltb_lt _ _) BeforeEof), (Exact Read Birth).
+Qed.

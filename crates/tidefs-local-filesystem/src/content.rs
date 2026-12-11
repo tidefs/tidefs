@@ -3937,18 +3937,20 @@ pub(crate) fn short_tail_growth(
         }
         // A patch covering the entire growing tail takes the replacement
         // path and must not require reading the old tail.
-        if start == tail_start && end >= tail_end {
+        if start <= tail_start && end >= tail_end {
             return None;
         }
         let chunk_start = start - start % grain;
         let chunk_end = end.saturating_add((grain - end % grain) % grain).min(next);
         if start < tail_start {
-            // Earlier extents need no read only if they fully replace existing chunks.
-            if start != chunk_start || end != chunk_end || end > tail_start {
+            // Before the captured tail, each touched chunk must be supplied in full.
+            let prefix_end = end.min(tail_start);
+            if start != chunk_start || prefix_end % grain != 0 {
                 return None;
             }
-            charge = charge.checked_add(end - start)?;
-        } else if chunk_end > charged_end {
+            charge = charge.checked_add(prefix_end - start)?;
+        }
+        if chunk_end > charged_end {
             charge = charge.checked_add(chunk_end - chunk_start.max(charged_end))?;
             charged_end = chunk_end;
         }
