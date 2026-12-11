@@ -26,7 +26,8 @@ before replying.
 This path still selects and revalidates metadata under the Pool owner.
 It covers one plain chunk per read on a named development singleton;
 it does not qualify compressed or EC data, reusable group buffers,
-or ordinary append-write routing. The [hung-provider follow-up](MOUNTED-PROVIDER-READ-SHUTDOWN.md)
+or general append-write routing. A separate [mounted write trial](MOUNTED-ORDINARY-APPEND-WRITE.md)
+checks one ordinary append prefix. The [hung-provider follow-up](MOUNTED-PROVIDER-READ-SHUTDOWN.md)
 checks bounded owner exit after the FUSE connection is aborted. The [checkpoint-pressure follow-up](MOUNTED-APPEND-PIN-CHECKPOINT.md)
 checks allocator pressure during a pinned read. The [same-inode overwrite follow-up](MOUNTED-APPEND-STALE-READ.md)
 checks completion revalidation. These tests do not force allocator
