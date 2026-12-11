@@ -11435,10 +11435,27 @@ impl Pool {
             && self.allocation_fenced_device_guid.is_none()
             && self.devices.len() == self.expected_device_count as usize
             && (single_member || read_only_erasure || writable_erasure);
-        let (receipt, exact_targets) = map_strict_read_object_io(
-            self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
-            "strict read could not inspect every placement receipt copy",
-        )?;
+        let singleton_receipt_key =
+            (single_member && reuse_target_reads && self.devices[0].has_single_raw_receipt_slot())
+                .then(|| placement_receipt_object_key(key));
+        let (receipt, exact_targets, first_wire) = if let Some(receipt_key) = singleton_receipt_key
+        {
+            let wire = map_strict_read_object_io(
+                self.devices[0].get(receipt_key),
+                "strict read could not inspect every placement receipt copy",
+            )?;
+            let receipt = wire
+                .as_deref()
+                .map(|bytes| decode_strict_receipt(bytes, key))
+                .transpose()?;
+            (receipt, u64::from(wire.is_some()), wire)
+        } else {
+            let (receipt, exact_targets) = map_strict_read_object_io(
+                self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
+                "strict read could not inspect every placement receipt copy",
+            )?;
+            (receipt, exact_targets, None)
+        };
         let Some(receipt) = receipt else {
             if self.pending_deletion_hides_generation(class, key, None)
                 || self.has_unselected_canonical_genesis(class, key, indices)
@@ -11475,18 +11492,49 @@ impl Pool {
                 reason: "strict read payload length does not match placement receipt",
             });
         }
-        let (current, exact_targets) = map_strict_read_object_io(
-            self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
-            "strict read could not inspect every placement receipt copy",
-        )?;
-        if current.as_ref() != Some(&receipt) {
-            return Err(StoreError::InvalidOptions {
-                reason: "placement receipt changed during strict read",
-            });
-        }
+        let exact_targets =
+            if let Some((receipt_key, first_wire)) = singleton_receipt_key.zip(first_wire) {
+                self.verify_strict_single_raw_receipt_reread(receipt_key, &first_wire, &receipt)?;
+                1
+            } else {
+                let (current, exact_targets) = map_strict_read_object_io(
+                    self.observe_current_placement_receipt_strict(indices, key, reuse_target_reads),
+                    "strict read could not inspect every placement receipt copy",
+                )?;
+                if current.as_ref() != Some(&receipt) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "placement receipt changed during strict read",
+                    });
+                }
+                exact_targets
+            };
         self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
 
         Ok(Some((payload, receipt)))
+    }
+
+    // Called only for a complete, unfenced raw singleton. The first wire
+    // bytes have already passed strict validation for this immutable receipt.
+    fn verify_strict_single_raw_receipt_reread(
+        &self,
+        receipt_key: ObjectKey,
+        first_wire: &[u8],
+        receipt: &PlacementReceipt,
+    ) -> Result<()> {
+        let wire = map_strict_read_object_io(
+            self.devices[0].get(receipt_key),
+            "strict read could not inspect every placement receipt copy",
+        )?;
+        if let Some(wire) = wire {
+            // Store verification ran again. Only the pure decode, replay
+            // and structure checks can be reused for identical wire bytes.
+            if wire == first_wire || decode_strict_receipt(&wire, receipt.object_key)? == *receipt {
+                return Ok(());
+            }
+        }
+        Err(StoreError::InvalidOptions {
+            reason: "placement receipt changed during strict read",
+        })
     }
 
     fn get_with_receipt(&self, receipt: &PlacementReceipt) -> Result<Option<Vec<u8>>> {
@@ -21467,6 +21515,73 @@ mod tests {
             pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key),
             "receiptless raw payload",
         );
+    }
+
+    #[test]
+    fn strict_single_raw_receipt_reread_preserves_current_wire_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let member = config.devices[0].path.clone();
+        let mut pool =
+            Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let class = IoClass::Data;
+        let key = ObjectKey::from_name(b"strict singleton receipt reread");
+        let receipt_key = placement_receipt_object_key(key);
+        let (_, receipt) = pool.put_with_receipt(class, key, b"first bytes").unwrap();
+        assert!(pool.devices[0].has_single_raw_receipt_slot());
+        let wire = pool.devices[0].get(receipt_key).unwrap().unwrap();
+        assert_eq!(decode_strict_receipt(&wire, key).unwrap(), receipt);
+        let reread = |pool: &Pool| {
+            pool.verify_strict_single_raw_receipt_reread(receipt_key, &wire, &receipt)
+        };
+        reread(&pool).unwrap();
+        assert_eq!(
+            pool.get_with_current_receipt(class, key).unwrap(),
+            Some((b"first bytes".to_vec(), receipt.clone()))
+        );
+
+        pool.put_with_receipt(class, key, b"successor bytes")
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            reread(&pool),
+            "placement receipt changed during strict read",
+        );
+        pool.devices[0].delete_pool_internal(receipt_key).unwrap();
+        assert_invalid_options_reason_contains(
+            reread(&pool),
+            "placement receipt changed during strict read",
+        );
+        pool.devices[0]
+            .put_pool_internal(receipt_key, b"invalid receipt bytes")
+            .unwrap();
+        assert_invalid_options_reason_contains(
+            reread(&pool),
+            "corrupt or unverifiable placement receipt",
+        );
+
+        // The carried wire bytes do not bypass Store verification. Damage
+        // the selected raw record without changing its in-memory locator.
+        pool.devices[0]
+            .put_pool_internal(receipt_key, &wire)
+            .unwrap();
+        pool.sync_all().unwrap();
+        let offset = pool
+            .raw_primary_store()
+            .location_of(receipt_key)
+            .unwrap()
+            .payload_offset;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(member)
+            .unwrap();
+        file.write_all_at(&[wire[0] ^ 0x80], offset).unwrap();
+        file.sync_all().unwrap();
+        let expected = map_strict_read_object_io(
+            pool.devices[0].get(receipt_key),
+            "strict read could not inspect every placement receipt copy",
+        )
+        .unwrap_err();
+        assert_eq!(reread(&pool).unwrap_err().to_string(), expected.to_string());
     }
 
     #[test]

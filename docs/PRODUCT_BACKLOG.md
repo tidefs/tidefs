@@ -5773,15 +5773,22 @@ full-archive gate stays closed. Mounted and instruction log SHA-256:
 `b300f61d130b4938a2c484384fdd93512726c72715ec1ab5e05d58e71fad22ce` and
 `98cf0b3078d2032e82d8f0f52cc19add537a4e2deb36c66b3433fd7db9936b61`.
 
-**Taken — session eight, reuse validation of exact reread singleton receipt
-bytes.** In the strict current-read path of the ordinary one-member raw
-Pool, keep both fresh on-member receipt observations and all payload,
-target, and roster checks. Reuse an in-memory receipt validation only
-when the same member's second verified read returns the identical bytes.
-Different, missing, or unreadable bytes retain existing refusal and error
-precedence. Verify the default mounted Linux source prefix and the exact
-Pool path. This does not claim changes to erasure reads, Pool selection,
-Store trailer verification, or retirement and refill.
+**Reuse validation of an exact singleton receipt reread.** After verifying
+payload and target authority, the ordinary raw singleton still reads and
+verifies the receipt again on the member. It skips only the second decode
+and its replay checks when the bytes match the previously verified receipt.
+Different bytes go through the ordinary decoder. Missing, invalid, and
+unreadable copies keep the existing errors. The model checks equivalent
+outcomes for reused validation, not the Store reader or media.
+
+The tested candidate and `tidefs/tidefs@b5fe6c45` each ran three
+interleaved default FUSE trials with the first 1,024 Linux 7.0 files.
+Median time through the last file and directory sync was 42.91 s versus
+47.89 s. Each run killed the owner immediately after those syncs, then
+verified all 1,064 paths, attributes, 6,195,882 bytes and the symlink
+target on both passes after a fresh mount. This is a prefix comparison,
+not a whole archive or an OpenZFS parity result. Mounted log SHA-256:
+`7353a6769fba911fff8444b938b99d97c938e139f2a4ee695ec68f6518f838f3`.
 
 **Mounted filesystem commits retain unchanged extent maps.** A new root
 can carry the preceding authenticated reference only when the dataset,

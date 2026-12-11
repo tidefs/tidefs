@@ -237,3 +237,39 @@ End CurrentReadRouting.
 Print Assumptions unfenced_filter_preserves_order.
 Print Assumptions borrowed_route_preserves_results.
 Print Assumptions fenced_strict_errors_do_not_start_fallback.
+
+(* The reread is a fresh Store result, including read and integrity errors.
+   On different bytes re-run validation: a false equality alone does not
+   distinguish changed, corrupt, and differently encoded equal receipts. *)
+Section FreshReread.
+  Context {wire receipt fault : Type}.
+  Variable wire_eq : forall a b : wire, {a = b} + {a <> b}.
+  Variable validate : wire -> fault + receipt.
+
+  Definition validated_reread (read : fault + option wire) : fault + option receipt :=
+    match read with
+    | inl failure => inl failure
+    | inr None => inr None
+    | inr (Some bytes) =>
+        match validate bytes with
+        | inl failure => inl failure
+        | inr parsed => inr (Some parsed)
+        end
+    end.
+
+  Definition reuse_validated_reread first known (read : fault + option wire) :=
+    match read with
+    | inr (Some bytes) =>
+        if wire_eq bytes first then inr (Some known) else validated_reread read
+    | _ => validated_reread read
+    end.
+
+  Theorem exact_reread_keeps_verified_result first known read :
+    validate first = inr known ->
+    reuse_validated_reread first known read = validated_reread read.
+  Proof.
+    intros Valid. destruct read as [error|[bytes|]]; try reflexivity.
+    unfold reuse_validated_reread. destruct (wire_eq bytes first);
+      [subst; cbn; now rewrite Valid | reflexivity].
+  Qed.
+End FreshReread.
