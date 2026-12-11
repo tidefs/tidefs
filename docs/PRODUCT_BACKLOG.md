@@ -24422,6 +24422,14 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
+**Taken — live-packs delivery, reachable mounted release behind an oversized plan.**
+Reproduce a deferred, out-of-budget plan stranding a later bounded release on
+the live singleton owner. Let the existing idle turn choose a later eligible
+plan using only selected cursor metadata, without touching or rewriting the
+oversized plan or changing publication geometry. Prove plan ownership and
+validate on the mixed mounted FUSE/ublk carrier. This does not claim larger
+plan scans, other causes of parking, raw body placement, or the sync path.
+
 **A mounted named-volume release funds a new allocation on a full member.**
 On installed `75880e274702` in Linux `7.0.0-44-generic` KVM, a 16 MiB singleton
 with the victim retained refused the next direct 64 KiB write at `ENOSPC`.
