@@ -24175,6 +24175,21 @@ projection as reusable space or reduce the reserve. Use both captured
 cuts to check that disjoint recovery and ordinary append ranges fund a
 fresh complete quote after verified selection, then run the six-copy gate.
 
+The private Store test recovered one separately protected maintenance
+range through two successive ordinary windows on a 64 MiB Linux loop
+member. For each transition it cut after the first verified selector
+write, checked the old writer was fenced, reopened read-only, then
+reopened writable and synced into the new window. The same 3 MiB range
+remained byte-for-byte unchanged and outside checkpoint staging. Both
+new writes and the predecessor guard reopened exactly. The focused case
+and 40 raw checkpoint tests passed. Rocq checked interval protection and
+reserve arithmetic, not the Rust or I/O. There is no admission change
+in this trial and it did not enter or replenish the maintenance run.
+Keep the descriptor layout private. Coordinate shared wire and recovery
+with the native checkpoint reader owner; do not extend its support as
+part of this test. Handoff: `linux-protected-maintenance-range.tar.gz`,
+SHA-256 `4c1c00fd3a1306d773379fec51e201aed05c6c2e27900cbca4c1239fa786a93a`.
+
 **Not shipped — reconstruct inventory rows from retained record headers.**
 The private `53b8ddf6d` trial stores each retained address and row flags,
 plus a digest of the complete ordered inventory rows. The reader fills in
