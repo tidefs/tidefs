@@ -21285,6 +21285,25 @@ arms recovered the exact zero-length target, other files and metadata after
 scan to make up for it. The next selection still needs a placement that
 funds the mounted write, mandatory publication and a further handoff.
 
+**The late cut needs more than a wider search.** After 3 MiB was synced,
+an offline scan of the captured retained ranges allowed any aligned
+window and ignored conflicts with copy staging. With the current copy
+charge, the best window width minus twice the bytes copied was 8,352,436
+bytes, below the 8,353,869-byte threshold in both profiles. Among windows
+large enough for the next Data claim, the upper bound was 8,114,786 bytes.
+This rules out a broader search under the same charge on that cut, not
+other layouts or earlier selection.
+
+For a comparison including the observed publication suffix and the same
+reserve, a separate scan found 13 placements using disjoint staging gaps.
+The cheapest copied 8,183,421 bytes across 431 records. None could stage
+another same-sized inventory outside the proposed append window using the
+same predecessor-free space. The scan did not account for addresses that
+would become reusable after selection. These were checked address layouts,
+not installed selections, a continuation quote, or a recovery proof. Use
+the earlier selection boundary for the joint raw and mounted test rather
+than repeatedly copying 8 MiB to admit one 128 KiB write at the late cut.
+
 The mounted handoff is not missing a scheduler turn. On a private build
 with the accounting budget, both loop profiles synced the empty file and
 then refused the first 128 KiB write before placement: it needed 132,642
