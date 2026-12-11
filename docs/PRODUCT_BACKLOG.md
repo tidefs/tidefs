@@ -26061,7 +26061,33 @@ running code still relies on receipt verification and durable barriers.
 This does not qualify throughput, p95, timed xfstests, or physical power
 loss.
 
-**Taken — session six, ordinary mounted mirror reuse with FUSE and named ublk.**
+**Verified — sustained ordinary mounted mirror reuse with FUSE and named ublk.**
+The exact Nix install from `83f6647cb91ade90bcd8f55301b63000254c6ec7` on
+Linux `7.0.0-44-generic` acknowledged 12,288 synced block overwrites and
+1,536 interleaved FUSE syncs on two 16 MiB virtio block members. Both members
+selected inventory epoch 52. With the file, volume, and clone descriptors
+still open, the runner killed the VM. A fresh guest checked all live bytes,
+the retained file snapshot and clone, clean export, and exact volume snapshot
+restore, including the original hole. Run `validation/power-cut/run.py`
+with `--mixed-sustained short --mixed-sustained-mirror`.
+
+The shared mounted owner nominates filesystem and volume predecessors. It
+keeps the filesystem queue entry until both selected member inventories
+prove absence. The focused split-selection test reopened with one exact peer
+copy still present and completed the entry only after the second selection.
+`PoolCheckpointRetention.v` checks this rule and the guard against switching
+windows under a held append claim. It does not prove code or media behavior.
+No per-flush barrier was removed. The same installed package passed the
+clean and injected-final-sync `EIO` arms of `--joined-root-close`, including
+exact cold reopen and clean export. These are Linux/KVM observations, not
+physical power-loss qualification or OpenZFS-class performance.
+
+CLI SHA-256 `48084e8c744fdf68eab54d5b901e8e5c00f65ba508661913a3664db46fbd3d2f`;
+source archive `46d526871002fd32e47a0617f7ac7c82e3f14c1902f7d95ece08f63a049b17d4`;
+run logs: sustained `56dd0518812b8fbcfb2cbd2cd8455007a79a0b2f1e8ca23927ed67d7e90d9285`,
+joined close `972db2fee252e17ad07443ab8eff78127f822b88ace9b74ae0bc2e2253a9cd69`.
+
+**Controls.**
 On installed `6931c1731`, two 16 MiB virtio block members ran out of Data
 append space between 960 and 1,024 overwrites of a fixed 32-page named
 volume, with a synced FUSE page every eight volume writes. The file and
@@ -26082,15 +26108,6 @@ records and 5,019 placement receipt records. This shows volume-only
 retirement can work while filesystem history still accumulates; it does
 not show that the remaining records are safe to delete. Foreground trial
 console SHA-256 `7c94ce7fc3a2c88c3ffa9f58f4932014f8239c8f80804aa3993803b5715933c0`.
-
-Coordinate with the mounted reclaim protection and raw recovery-space
-owners above. The next candidate must retire exact unprotected FUSE
-history as well as obsolete volume state, without consuming another
-owner's queue, claim, retained snapshot/clone, or detached read. Require
-12,288 synced block overwrites, 1,536 interleaved FUSE syncs, both inventory
-selections, an abrupt cut while all descriptors are open, exact cold
-recovery and clean export. No per-flush barrier was removed. Neither trial
-passed the gate; OpenZFS-class performance remains a separate open gate.
 
 **Ordinary named-volume overwrites and Pool-owned retirement.** Keep the live map, snapshots, clones,
 and outstanding handles readable; bound the work and keep it outside the
