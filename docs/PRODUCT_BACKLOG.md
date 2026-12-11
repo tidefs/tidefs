@@ -12101,6 +12101,10 @@ capacity shortfall above. The refusal now reports the available bytes from the
 Pool admission check, after subtracting the child grant. Previously the
 filesystem replaced that figure with a fresh query that included the grant.
 
+**Taken — Pool cache delivery:** skip retaining lookup history and scanning
+prune candidates when the Linux FUSE adapter cannot notify the kernel. Keep
+lookup references, reclaim decisions, and the unavailable metric unchanged.
+
 **Verified — FUSE bounds the observation history used for live rollback.**
 Each mount tracks at most 4,096 names and inodes combined. A duplicate
 uses no extra slot. If a new observation cannot fit, that mount refuses
