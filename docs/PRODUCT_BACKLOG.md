@@ -11721,9 +11721,13 @@ a smaller entry released only the difference. Creation invalidated the
 cached miss, and the mounted name-budget check passed rename and cold
 reopen. No change to TTLs or memory limits, and no latency claim.
 
-**Taken — Pool cache delivery:** return expired positive FUSE name reply
-charges when another name fills the same mounted dataset's cache. Keep
-live replies, lookup authority and kernel TTLs unchanged.
+**Positive FUSE name fills release expired name charges.** A bounded
+sweep on fills releases only the cache's expired entries. In the
+[Linux FUSE regression](../validation/mounted-ram-admission/README.md#verify-on-linux-fuse),
+an unrelated lookup reduced the charged inode weight from 19,886 to
+746 bytes; the old build increased it to 20,120 bytes. Both volumes
+reopened with exact data. Live replies, lookup authority, kernel TTLs,
+and the configured node and dataset limits are unchanged.
 
 **A denied positive FUSE name replacement preserves the existing entry.**
 At the entry limit, the daemon funds only the added weight before evicting
