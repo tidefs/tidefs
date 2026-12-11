@@ -2933,6 +2933,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — all-hole cold reads on attached FUSE (snajpagent):**
+serve bounded zero-only windows from an authenticated manifest, without
+acquiring the Pool owner to rediscover their holes. Verify exact zeros,
+unchanged sparse geometry, and withdrawal after a same-file rewrite.
+
 **One-payload sparse cold reads on attached FUSE:** a bounded sparse read
 with one live chunk uses the leased path without parallel workers. Linux
 overlapped the unrelated member barrier in both stall orders; `962e01ad6`
