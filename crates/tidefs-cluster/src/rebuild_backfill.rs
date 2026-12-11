@@ -49,7 +49,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tidefs_membership_epoch::EpochId;
-use tidefs_replication_model::PlacementReceiptRef;
+use tidefs_replication_model::{PlacementReceiptRef, ReceiptRedundancyPolicy};
 
 use crate::types::{DataPathCarrier, LeaseState};
 
@@ -438,6 +438,8 @@ pub enum BackfillError {
     SyntheticReceiptRef { object_id: u64 },
     #[error("object {object_id} has a malformed placement receipt policy")]
     MalformedReceiptPolicy { object_id: u64 },
+    #[error("object {object_id} has an erasure receipt; replica-copy backfill cannot reconstruct shards")]
+    ErasureRequiresShardRebuild { object_id: u64 },
     #[error("object {object_id} receipt target count {actual} is below required width {required}")]
     InsufficientReceiptTargets {
         object_id: u64,
@@ -574,8 +576,6 @@ impl RebuildBackfillInitiator {
             return Err(BackfillError::EmptyPlan);
         }
 
-        Self::validate_plan_receipts(&plan)?;
-
         let batches =
             Self::partition_plan(&plan, epoch, self.default_max_chunk_bytes, self.carrier)?;
 
@@ -613,6 +613,11 @@ impl RebuildBackfillInitiator {
                     object_id: task.object_id,
                 });
             }
+            if matches!(receipt.redundancy_policy, ReceiptRedundancyPolicy::Erasure { .. }) {
+                return Err(BackfillError::ErasureRequiresShardRebuild {
+                    object_id: task.object_id,
+                });
+            }
             let required = receipt.redundancy_policy.target_width();
             if receipt.target_count < required {
                 return Err(BackfillError::InsufficientReceiptTargets {
@@ -636,18 +641,15 @@ impl RebuildBackfillInitiator {
         max_chunk_bytes: u64,
         carrier: DataPathCarrier,
     ) -> Result<Vec<BackfillBatch>, BackfillError> {
+        Self::validate_plan_receipts(plan)?;
         // Build: target_node -> { (source_node, receipt_ref) -> [object_ids] }
         let mut target_map: BTreeMap<u64, BTreeMap<(u64, PlacementReceiptRef), Vec<u64>>> =
             BTreeMap::new();
 
         for task in &plan.tasks {
-            if task.source_nodes.is_empty() {
-                return Err(BackfillError::NoViableSource(task.object_id));
-            }
             for &target in &task.target_nodes {
                 let source_buckets = target_map.entry(target).or_default();
-                // Use the first source; multi-source tasks can be serviced
-                // by any viable source
+                // Every source in a replica-copy task holds a full copy.
                 let source = task.source_nodes[0];
                 source_buckets
                     .entry((source, task.placement_receipt_ref))

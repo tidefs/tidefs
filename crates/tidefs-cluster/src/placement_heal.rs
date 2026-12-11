@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tidefs_membership_epoch::{EpochId, HealthClass};
 use tidefs_replication_model::{
     FlowCommitClass, FlowCommitResult, FlowState, PlacementReceiptRef, ReplicaCopyClass,
-    ReplicatedSubjectId,
+    ReceiptRedundancyPolicy, ReplicatedSubjectId,
 };
 
 use crate::pool_config::{ClusterPlacementPolicy, FailureDomain};
@@ -929,6 +929,20 @@ impl PlacementHealCoordinator {
                 continue; // wholly lost
             }
 
+            let receipt = self.placement.placement_receipt_ref(object_id);
+            if matches!(self.placement_policy, ClusterPlacementPolicy::ErasureCoded { .. })
+                || receipt.is_some_and(|receipt| {
+                    matches!(receipt.redundancy_policy, ReceiptRedundancyPolicy::Erasure { .. })
+                })
+            {
+                // The placement map lists members, not surviving shard indices.
+                // This carrier sends a whole-object copy from one source.
+                tracing::warn!(object_id, "cluster EC heal requires a shard-aware rebuild carrier");
+                self.node_rebuild_load.clear();
+                self.state = HealState::Aborted;
+                return None;
+            }
+
             // Current surviving replica count for this object.
             let surviving_replica_count = sources.len();
             if surviving_replica_count >= desired_replicas {
@@ -938,8 +952,7 @@ impl PlacementHealCoordinator {
             // How many additional replicas we need to restore.
             let needed = desired_replicas.saturating_sub(surviving_replica_count);
 
-            let Some(placement_receipt_ref) = self.placement.placement_receipt_ref(object_id)
-            else {
+            let Some(placement_receipt_ref) = receipt else {
                 self.node_rebuild_load.clear();
                 self.state = HealState::Aborted;
                 self.stats.backfill_id = None;
@@ -2515,46 +2528,6 @@ fn rebuild_load_is_distributed_evenly() {
     }
     assert_eq!(count_30, 2, "member 30 should get 2 objects");
     assert_eq!(count_40, 2, "member 40 should get 2 objects");
-}
-
-/// ErasureCoded policy (4+2) should rebuild to restore 6 replicas.
-#[test]
-fn erasure_policy_restores_full_width() {
-    let mut coord = PlacementHealCoordinator::new(1, None)
-        .with_placement_policy(ClusterPlacementPolicy::ErasureCoded { data: 4, parity: 2 });
-    insert_test_object_with_receipt(coord.placement_mut(), 1, &[10, 20, 30, 40, 50, 60]);
-
-    let mut lost = BTreeSet::new();
-    lost.insert(10);
-    lost.insert(20);
-    let mut available = BTreeMap::new();
-    for m in 30..=70u64 {
-        available.insert(m, HealthClass::Healthy);
-    }
-
-    coord.detect_loss(LossEvent {
-        lost_members: lost,
-        epoch: 1,
-        detected_at_ns: 1_000_000_000,
-        available_members: available,
-    });
-    assert_eq!(coord.state(), HealState::Assessing);
-
-    let plan = coord.build_rebuild_plan(1, 1_000_000_001).unwrap();
-    // Object 1 had 6 replicas on {10, 20, 30, 40, 50, 60}.
-    // Lost 10, 20. Surviving: 30, 40, 50, 60 (4 replicas).
-    // Desired: 6 (data+parity). Need: 2 more.
-    assert_eq!(plan.tasks.len(), 1);
-    assert_eq!(plan.tasks[0].target_nodes.len(), 2);
-    // Targets must not be among the existing replica set.
-    let existing: BTreeSet<u64> = [30, 40, 50, 60].into();
-    for t in &plan.tasks[0].target_nodes {
-        assert!(
-            !existing.contains(t),
-            "target {} already holds the object",
-            t
-        );
-    }
 }
 
 // ── Placement-heal scenario tests ────────────────────────────────────
