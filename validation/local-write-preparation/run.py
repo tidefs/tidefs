@@ -51,6 +51,7 @@ MIXED_EXTENSIONS = ("extend-mixed", "extend-mixed-partial")
 TAIL_EXTENSIONS = ("extend-tail", "extend-tail-partial")
 SHORT_TAIL_GROWTH = ("extend-tail-gap", "extend-tail-gap-next-chunk",
                      "extend-tail-gap-skip-chunk", "extend-tail-gap-skip-two",
+                     "extend-tail-gap-skip-far", "extend-tail-gap-skip-far-wide",
                      "extend-tail-overlap", "extend-tail-overlap-earlier")
 SUFFIX_EXTENSIONS = ("extend-suffix", "extend-suffix-over-limit")
 EXTENSIONS = ("extend-sparse", "extend-sparse-unaligned", *DISJOINT_EXTENSIONS,
@@ -120,8 +121,9 @@ def extension(shape):
     if shape in SHORT_TAIL_GROWTH:
         start = {"extend-tail-gap": 352, "extend-tail-gap-next-chunk": 400,
                  "extend-tail-gap-skip-chunk": 528, "extend-tail-gap-skip-two": 656,
+                 "extend-tail-gap-skip-far": 8208, "extend-tail-gap-skip-far-wide": 8208,
                  "extend-tail-overlap": 288, "extend-tail-overlap-earlier": 224}[shape] << 10
-        length = (96 if shape.startswith("extend-tail-gap-skip-") else 224) << 10
+        length = (256 if shape.endswith("far-wide") else 96 if shape.startswith("extend-tail-gap-skip-") else 224) << 10
         return [(start, CHILD[:length])]
     if shape == "extend-shared-chunk":
         return [(EXTENSION_START + (16 << 10), CHILD[:32 << 10]),

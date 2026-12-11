@@ -3122,7 +3122,7 @@ impl PreparedFileChunks {
             // Keep only the bytes preceding the write, or zero-fill to its start.
             bytes.resize(start, 0);
             bytes.extend_from_slice(fill);
-        } else if matches!(write_index.checked_sub(index), Some(1 | 2)) {
+        } else if write_index > index {
             // The old tail changes length even though the patch never touches it.
             bytes.resize(grain, 0);
             let mut prefix = Vec::with_capacity(start + fill.len());
@@ -3975,16 +3975,20 @@ pub(crate) fn detached_replacement_bytes(
     (tail_supplied && reaches_eof && total != 0).then_some(total)
 }
 
-// One extent must end at the new EOF. At most three chunks may lie between
-// the old short tail and the new EOF, including any intervening hole.
-pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<u64> {
+// One extent must end at the new EOF. Bound the work to three prepared
+// chunks: the old short tail, and any touched chunks after it.
+pub(crate) fn short_tail_growth(grain: u32, eof: u64, next: u64, start: u64, len: usize) -> Option<(u64, u64)> {
     let grain = u64::from(grain);
     let index = eof / grain;
     let tail_start = index * grain;
-    let offset = start.checked_sub(tail_start)?;
-    (eof % grain != 0 && next > eof && offset != 0
-        && len != 0 && next - tail_start <= 3 * grain
-        && start.checked_add(len as u64) == Some(next)).then_some(index)
+    if eof % grain == 0 || next <= eof || start <= tail_start
+        || len == 0 || start.checked_add(len as u64) != Some(next)
+    {
+        return None;
+    }
+    let write_start = start - start % grain;
+    let charge = (next - write_start).checked_add(if write_start == tail_start { 0 } else { grain })?;
+    (charge <= 3 * grain).then_some((index, charge))
 }
 
 // Match a proper subrange of one existing chunk, including either edge.
@@ -4043,7 +4047,8 @@ pub(crate) fn write_mounted_content_with_patch_batch(
             let size = request.new_record.size;
             let grain_bytes = u64::from(grain);
             let tail_growth = match request.patches {
-                [patch] => short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len()),
+                [patch] => short_tail_growth(grain, predecessor.file_size, size, patch.offset, patch.bytes.len())
+                    .map(|(index, _)| index),
                 _ => None,
             };
             // Growth replaces the short tail even when the dirty range
