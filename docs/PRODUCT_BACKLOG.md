@@ -10508,6 +10508,10 @@ With intact records and exact credit, the successor and retained snapshot
 reopened on file-backed and loop members. The validator is test-only;
 no mounted or async rebake path is enabled.
 
+**Taken — snajpagent, bound the prepared-witness record flush and seal.**
+Validate the staged raw prefix before writing the witness and stop on a
+short append or tail read. Leave ordinary Store batches unchanged.
+
 **Prepared receipt selector writes stop on short transfer.** The Store
 issues one positioned write for the witness and for each normal copy.
 Linux loop-device fault injection shortened each of the three writes in
