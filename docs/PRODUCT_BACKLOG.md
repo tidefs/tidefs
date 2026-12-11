@@ -20801,6 +20801,20 @@ Do not treat accounting as optional, hide actual I/O uncertainty, or use
 the harness's zero exit as a passing copy. Session three retains the raw
 refill placement and the first direct data-write refusal.
 
+The mounted handoff is not missing a scheduler turn. On a private build
+with the accounting budget, both loop profiles synced the empty file and
+then refused the first 128 KiB write before placement: it needed 132,642
+bytes of append credit, with zero held by other writers and zero available.
+The ordinary drain reported 33 exact retirements out of 34 nominated file
+objects without gaining append credit. Giving the checked checkpoint those
+same 34 nominations before the ordinary drain still selected nothing. Both
+profiles recovered the exact empty file and surrounding data and metadata
+on a read-only mount after owner loss. This does not show writable reuse.
+Session three's raw placement trace can use this earlier cut; removing or
+reordering the mounted drain alone is not a fix. Strict and Writeback owner
+log SHA-256: `ad5c4c993a21b5213d92604816dfe866b03fbfc065c3b4547707cb01788fb59b`
+and `cf6623e26b3f8c9177665402a11f9262ce21a61bb4433fcf557b9a4a07e4d3db`.
+
 **Mounted refill with authenticated Pool metadata retirement.**
 The file-only funded selector verifies the current Pool root but keeps its
 historical nominations. The private mounted variant also tries the existing
