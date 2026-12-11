@@ -1568,12 +1568,39 @@ A valid retry recovered the same disk and all 64 MiB, then exported cleanly.
 | Writable startup recovery | `ef7022497dd178ec241b3ab7fc5e4c3bc60e5554e27bc45d540a73fdf7ebec0b` |
 | Exact-disk mirror retry | `263f79d2c86a7ffd43db69e2f2db6a6cd7400ec542d5f875dc1cf434b8adf4b7` |
 
-**Taken — session six, ordinary named ublk allocation refusal:** keep a
-refusal before fresh slot allocation, or a confirmed deletion after a slot
-pin failure, out of the Pool's failed drain result. Exercise real contention
-on the allocation lock with a live FUSE owner, a successful retry, and exact
-reopen after export. An uncertain ADD or deletion still fails closed. This
-is not standalone takeover, redo replay, or physical reclaim.
+### A refused named ublk allocation does not fail Pool export
+
+The installed `bd8f3be99` control classified real `/dev/ublk-control`
+allocation lock contention as a failed drain. It also did so after an
+injected slot-pin error followed by successful deletion. Neither refusal
+left a disk; a valid retry synced and detached, but clean Pool export
+was withheld. `0b104b184` preserves the attach error without recording a
+failed drain when the transport proves it did not submit ADD or when it
+confirmed deletion of the exact slot before START. Unknown ADD outcomes,
+failed deletion, attempted START and retained-disk takeover fail closed.
+`PoolUblkRecovery.v` checks the classification, not the kernel outcomes.
+
+The default Nix install from `6649670b183731ee0bea8486266274a1c61c33f9`
+reported the allocation lock contention and the injected pin `EIO` on
+Linux `7.0.0-44-generic` in KVM. Then a valid attach synced replacement
+pages and detached. Export succeeded; standalone ublk and a fresh FUSE
+owner read the exact synced data. The existing queue-open refusal and
+interrupted standalone startup controls passed. An actual sibling final
+flush failure still reached both callers and left the label `ACTIVE`;
+a new guest recovered both volumes exactly. No durability or performance
+rule changed.
+
+| Evidence | Identity |
+| --- | --- |
+| Landed archive SHA-256 | `7d6a9df4a73b5d0a873993f637baf07a335766df5209a55282053a339a2e355f` |
+| Landed CLI SHA-256 | `e6fcf64a23bfa7a5553dfe4a4e9e05d7ac8f138963092742d8fe13c903314621` |
+| Landed NAR | `sha256-YlYfuzWfRsRkgwZn/CAGuV2HzeaEWd1v3phKiN35JGg=` |
+| Control refusal console SHA-256 | `2eb50b0129ec3a4873675af25c1cf38fa56f0d2b7a4b4241c3adf724a2c1f599` |
+| Allocation and exact reopen SHA-256 | `69225a36d4232b25c59ec35c1684afec25c04820200f859331e18b8209403dc2` |
+| Queue-open refusal SHA-256 | `22816dba064849c739f474cdd2ca33943d84992242d1581ff09d719586e73239` |
+| Interrupted startup SHA-256 | `d177af9747fc025a2bcdeea990b59724cc393679190d6619c20ea5b2c18aac7e` |
+| Actual drain failure SHA-256 | `e4bb6fcc1ff0a8667a57c4afc6d9866a9c6258111508443a1494c20eaabe41e2` |
+| Cold recovery after drain failure SHA-256 | `613e031703335215b0b853bc9c7348f22f5782e41e6fd65a6794e332e14679f9` |
 
 ### A removed unstarted ublk slot does not fail Pool export
 

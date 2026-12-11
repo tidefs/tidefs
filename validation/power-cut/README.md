@@ -713,6 +713,13 @@ syncs and reopens exact data; the first refusal must not prevent a clean
 Pool export. The retained-startup and standalone sibling close-error gates
 still cover uncertain recovery and a failed final barrier separately.
 
+Use `--ordinary-ublk-startup allocation-refused` to hold the real
+allocation lock across a failed attach and then inject `EIO` while
+pinning a newly allocated slot. The first refusal must leave no slot;
+the second must remove the unstarted slot. Check both original error
+messages, a successful retry and clean export, then exact block pages
+and file contents through fresh owners.
+
 ## Standalone named ublk siblings
 
 ```sh
