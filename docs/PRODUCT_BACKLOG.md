@@ -24831,6 +24831,14 @@ CLI SHA-256: `7ce413a2f555b8af3ec23cb0f7fc06d5a1600e00b6facd23d07416b2a7013c7c`.
 Inventory-cut log: `a0d2416d50be27ec3165dbc0468fe20f219d2d42a6b4e9611800b9e7e5942750`.
 Live-reuse log: `ae49edca1ca656c6d1104f6e5c09a13542d6b35fcc707e7497232571d7f371c3`.
 
+**Taken — live-packs delivery, local pack visibility before S3 readback.**
+Use a held signed upload or GET to check whether the canonical Linux ublk
+follow worker delays installing its already-verified local map. If so,
+install the complete local view first and hand remote work to the same
+bounded, exact-cut worker. Preserve conditional upload, exact readback,
+retry, local-only behavior and shutdown. Scope excludes auxiliary unlink
+custody and authoritative remote placement.
+
 **Mounted release progresses behind a scrub pin.** On Linux KVM the
 predecessor parked a 22-object plan on an actual scrub pin and stranded a
 second 22-object plan after the primary ublk sync. Installed `dfbc1c6e3986`
