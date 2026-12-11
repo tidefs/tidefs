@@ -34,6 +34,7 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
 LINK_READBACK = sys.argv[4:] == ['link-readback-s3']
@@ -56,7 +57,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, SHARED, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE))
+                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, MIRROR_OVERFLOW))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -94,7 +95,8 @@ class Volume:
         self.target = self.pool + '/' + '04' * 16
         self.common = ['--canonical-member', '08' * 16, '--devices', self.image]
         self.offline('pool', 'create', self.pool, '--file-devices', '--member-bytes', '16777216')
-        self.floor = self.offline('volume', 'create', self.target, '--size', '16384')['generation']
+        size = '45056' if MIRROR_OVERFLOW and dataset == 'a' else '16384'
+        self.floor = self.offline('volume', 'create', self.target, '--size', size)['generation']
 
     def offline(self, *args):
         return json.loads(sp.check_output([CLI, *args, '--json', *self.common], timeout=30))
@@ -1186,7 +1188,7 @@ def retry_retirement_sync(left, right):
 
 
 @contextlib.contextmanager
-def versity_gateway(enabled):
+def versity_gateway(enabled, *, deferred=False):
     if not enabled:
         yield (), None
         return
@@ -1203,11 +1205,16 @@ def versity_gateway(enabled):
             listener.bind(('127.0.0.1', 0))
             address = listener.getsockname()
         endpoint = f'{address[0]}:{address[1]}'
-        child = sp.Popen([os.environ['TIDEFS_TEST_VERSITYGW'], '--port', endpoint, 'posix', gateway],
-                         cwd=ROOT, env={'HOME': str(ROOT), 'ROOT_ACCESS_KEY_ID': login,
-                                        'ROOT_SECRET_ACCESS_KEY': password}, stdin=sp.DEVNULL,
-                         stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        try:
+        child = None
+
+        def start():
+            nonlocal child
+            assert child is None
+            child = sp.Popen([os.environ['TIDEFS_TEST_VERSITYGW'], '--port', endpoint, 'posix', gateway],
+                             cwd=ROOT, env={'HOME': str(ROOT), 'ROOT_ACCESS_KEY_ID': login,
+                                            'ROOT_SECRET_ACCESS_KEY': password}, stdin=sp.DEVNULL,
+                             stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
             def ready():
                 assert child.poll() is None, 'VersityGW exited'
                 try:
@@ -1216,11 +1223,68 @@ def versity_gateway(enabled):
                 except ConnectionRefusedError:
                     return False
             until(ready, lambda: 'VersityGW did not start')
-            yield ('--s3-region', 'us-east-1', '--s3-mirror',
-                   f'http://{endpoint}/{bucket.name}/node', '--s3-netrc', netrc), bucket / 'node'
+
+        try:
+            if not deferred:
+                start()
+            config = ('--s3-region', 'us-east-1', '--s3-mirror',
+                      f'http://{endpoint}/{bucket.name}/node', '--s3-netrc', netrc)
+            if deferred:
+                yield config, bucket / 'node', start
+            else:
+                yield config, bucket / 'node'
         finally:
-            child.kill()
-            child.wait(timeout=10)
+            if child is not None:
+                child.kill()
+                child.wait(timeout=10)
+
+
+def mirror_overflow(left, right):
+    # 11 4 KiB sectors cover 12 canonical 4032-byte chunks. One chunk per pack.
+    values = range(0x21, 0x21 + 11)
+    with left.attached('overflow-seed') as (a, _):
+        for i, value in enumerate(values):
+            write(a, value, i * BLOCK)
+    snapshot = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
+    with left.attached('overflow-overwrite') as (a, _):
+        write(a, 0x66)
+    set_limit(left.project, 100)
+    with right.attached('overflow-sibling', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with versity_gateway(True, deferred=True) as (mirror, remote, start), left.attached(
+            'overflow', follow=True, crash=True, mirror=mirror, pack_bytes=8192,
+        ) as (a, log):
+            seq_a = left.diskseq
+            packs = until(lambda: left.packs() if len(left.packs()) == 12 else None,
+                          log.read_text)
+            first, = [p for p in packs if p.read_bytes()[-256:] == bytes([0x66]) * 256]
+            # Actual foreground pack reads require the complete installed map.
+            assert_pack_reads(first, a, 0x66)
+            assert not remote.exists()
+            assert quota(left.project) == 25 * BLOCK
+            expected = {p.name: p.read_bytes() for p in packs}
+            start()
+            until(lambda: {p.name for p in remote.glob('*.tpack')} == expected.keys(),
+                  lambda: f'only {len(list(remote.glob("*.tpack")))} of {len(expected)} packs mirrored without a new write')
+            for name, body in expected.items():
+                mirrored_bytes(remote / name, body)
+            assert left.packs() == packs and quota(left.project) == 25 * BLOCK
+            assert (left.diskseq, right.diskseq) == (seq_a, seq_b)
+            for i, value in enumerate(values):
+                exact(a, 0x66 if i == 0 else value, i * BLOCK)
+            assert_pack_reads(sibling, b, 0x32)
+        with left.attached('overflow-cold', readonly=True) as (a, _):
+            for i, value in enumerate(values):
+                exact(a, 0x66 if i == 0 else value, i * BLOCK)
+        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
+        with left.attached('overflow-snapshot', readonly=True) as (a, _):
+            for i, value in enumerate(values):
+                exact(a, value, i * BLOCK)
+        assert right.diskseq == seq_b
+        assert_pack_reads(sibling, b, 0x32)
+    print('PASS: all twelve packs mirrored after outage without new writes; cold bytes exact', flush=True)
 
 
 def canonical_slot_reuse(left, right):
@@ -1528,6 +1592,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if MIRROR_OVERFLOW:
+    mirror_overflow(left, right)
     sys.exit(0)
 
 if MIRROR_PAYLOAD:

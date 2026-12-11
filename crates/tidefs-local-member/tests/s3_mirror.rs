@@ -162,7 +162,6 @@ fn a_lost_put_receipt_requires_complete_exact_get_not_just_success() {
 #[ignore = "requires /usr/bin/curl with SigV4 and a local TCP listener"]
 fn mirror_outage_bounds_retries_without_blocking_local_pack_install() {
     const PACKS: usize = 11;
-    const RETRIES: usize = 8;
     let d = tempfile::Builder::new()
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir()
@@ -180,7 +179,7 @@ fn mirror_outage_bounds_retries_without_blocking_local_pack_install() {
             initial.push(put);
             stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         }
-        for expected in &initial[..RETRIES] {
+        for expected in &initial {
             let (put, conditional, body, mut stream) = request(&l);
             assert!(conditional && &put == expected && body.len() == 8192);
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
@@ -214,13 +213,14 @@ fn mirror_outage_bounds_retries_without_blocking_local_pack_install() {
     let st = wait(&w, |p| p.installed);
     assert_eq!(st.sealed_packs, PACKS as u64);
     assert_eq!(st.remote_failures, PACKS as u64);
-    assert_eq!(st.remote_retries_omitted, (PACKS - RETRIES) as u64);
+    assert_eq!(st.remote_retry_pending, PACKS);
     assert_eq!(v.lock().unwrap().mapped_pack_frames(), PACKS);
     assert_eq!(fs::read_dir(local).unwrap().count(), PACKS);
     assert_eq!(AttachedVolume::read_shared(&v, 0, data.len()).unwrap(), data);
     v.lock().unwrap().flush().unwrap();
-    let st = wait(&w, |p| p.remote_verified_bytes == RETRIES as u64 * 8192);
-    assert_eq!(st.remote_retries, RETRIES as u64);
+    let st = wait(&w, |p| p.remote_verified_bytes == PACKS as u64 * 8192);
+    assert_eq!(st.remote_retries, PACKS as u64);
+    assert_eq!(st.remote_retry_pending, 0);
     w.finish().unwrap();
     proxy.join().unwrap();
     drop(v);
