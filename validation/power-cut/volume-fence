@@ -748,17 +748,26 @@ startup-queue-refused)
     tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
     echo M2:ublk-invalid-queue-left-pool-unchanged
 
-    mount_pool
-    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
-    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
     # The fixture has two CPUs. Linux grants two queues for this valid
     # request of eight, which TideFS must refuse instead of serving.
     [ "$($bb grep -c '^processor' /proc/cpuinfo)" = 2 ]
-    rc=0
-    $bb timeout 12 tidefsctl volume attach "$volume" --nr-hw-queues 8 --queue-depth 8 >/retry.log 2>&1 || rc=$?
-    [ "$rc" = 1 ]
-    $bb grep -F 'requested 8 queues of depth 8, kernel granted 2 queues of depth 8; refusing to start' /retry.log
-    [ ! -e /dev/ublkb0 ]; [ ! -e /dev/ublkc0 ]
+    refuse_kernel_shape() {
+        rc=0
+        $bb timeout 12 "$@" --nr-hw-queues 8 --queue-depth 8 >/retry.log 2>&1 || rc=$?
+        cat /retry.log
+        [ "$rc" = 1 ]
+        $bb grep -F 'requested 8 queues of depth 8, kernel granted 2 queues of depth 8; refusing to start' /retry.log
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+    }
+    refuse_kernel_shape tidefsctl block attach "$volume" --devices /dev/vda
+    [ ! -e "$claim" ] && [ ! -e "$1/ublk-disk" ]
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-standalone-kernel-shape-released
+
+    mount_pool
+    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --nr-hw-queues 0
+    refuse_invalid_queue 2 tidefsctl volume attach "$volume" --queue-depth 65535
+    refuse_kernel_shape tidefsctl volume attach "$volume"
     echo M2:ublk-mounted-kernel-shape-refused-and-removed
     tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
     tries=0
