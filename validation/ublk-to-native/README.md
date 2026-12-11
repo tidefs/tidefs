@@ -155,6 +155,20 @@ receipt paired with the intact newer root. The raw adapter must still
 refuse to export the Pool member or either individual surviving label.
 The profile does not cover ordinary native writes or checkpoint recovery.
 
+Run `--profile ordinary-native-write` for the bounded write handback. The
+fixture seeds a named 8 MiB ublk volume on a blank 64 MiB block member. It
+requires native takeover to refuse an existing lower writer, then loads
+with `ordinary_write=1` and drops the caller's member FD. The driver takes
+a restricted Linux whole-device writer claim. Verify one aligned 4 KiB
+overwrite and `fdatasync`, all 2,048 pages on live native block, and all
+2,048 pages through ublk in a fresh boot. Use `--profile
+ordinary-native-write-cut` for the same write but have the host kill QEMU
+immediately after the flush marker, before unload. Both profiles use the
+same ordinary member and format. `--expect-ordinary-native-write-refusal`
+is a negative control for the non-writable path; it requires unchanged
+member bytes and recovery of the predecessor. No arm demonstrates a
+physical power cut or sustained native writes.
+
 To reproduce the native indexed-height refusal, run `--profile
 native-height-refusal`. It seeds a shallow index through ublk, attempts
 an in-capacity write past the old index span through the native block

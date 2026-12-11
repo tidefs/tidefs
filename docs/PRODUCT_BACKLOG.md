@@ -32175,7 +32175,27 @@ library tests passed. Coq checked five closed properties in
 at each barrier. Evidence manifests (SHA-256): baseline
 `b5f9d4b4fa16ef396da97425dee49186289e1ede6aad030f3486d7d907411723`;
 encoding candidate `e87b1c45b0918c57e1976ac9824feb1344275303b83b5bb00d1f3a0f585a107c`.
-The positive handback gate still fails: the installed native lane is read-only.
+**Verified increment — one ordinary native overwrite and cold handback.**
+Offline-installed `690d09220` on Linux 7.0 KVM refused active competing
+write custody. With the test member held exclusively, native block wrote
+and flushed one 4 KiB page through the ordinary Store. A separate boot
+opened the same member through named ublk and matched all 2,048 pages,
+including the retained parts of the old span and holes. The same check
+passed after the host sent QEMU `SIGKILL` at the flush acknowledgment,
+without module unload or a clean shutdown. The default read-only, damaged
+member, clean checkpoint, and separate canonical write controls passed.
+Eight `NativeOrdinaryWrite` properties checked without axioms. The model
+assumes the carrier's byte and durable-barrier observations. Manifests
+(SHA-256): package
+`d487a17aefd6596f19856dd6afadd2468172b4a3fa254ddab78e6b7f0798cc0f`;
+formal `91250d756c7bc6d7a9dc77ac1afc495726612eccfdc5186f17d6105f71bca23d`.
+
+The next ordinary native gate is interrupted publication before the
+acknowledgment: verify the exact selected predecessor or successor and
+that ambiguous authority cannot start another write. The writer is still
+restricted to one aligned write per clean takeover; sustained writes,
+retirement and space reuse, full property/shape coverage, physical power
+loss and performance have not passed this gate.
 
 **Landed — native read-only block after a clean ordinary checkpoint.**
 The native module and Store share the inventory decoder. The native reader
