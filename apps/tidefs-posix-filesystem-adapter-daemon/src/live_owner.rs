@@ -30,7 +30,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
-    AttachedUblkError, StandaloneExportRequest,
+    NamedUblkError, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
@@ -2202,10 +2202,10 @@ fn block_attach(
             "block export stopped: {}/{}",
             manifest.pool_name, volume
         ))),
-        Err(AttachedUblkError::QueueShapeRefused(error)) => (None, LivePoolAdminResponse::error(
+        Err(NamedUblkError::QueueShapeRefused(error)) => (None, LivePoolAdminResponse::error(
             1, format!("block attach for {}/{}: {error}", manifest.pool_name, volume),
         )),
-        Err(AttachedUblkError::Carrier(error)) => {
+        Err(NamedUblkError::Carrier(error)) => {
             let message = format!("block export failed for {}/{}: {error}", manifest.pool_name, volume);
             (Some(Err(message.clone())), LivePoolAdminResponse::error(1, message))
         }
