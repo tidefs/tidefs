@@ -223,3 +223,24 @@ done
 contention and starts workers only after the first owner's slots are
 returned. `zero`, `invalid`, and `missing` verify that both owners stay
 inline. All five verify committed bytes after reopen.
+
+
+## Cancel a signed rebake at the member read boundary
+
+Run `signed_serial_rebake_cancelled_worker_holds_slot_until_collected`
+from the Linux `tidefs-local-filesystem` test binary on a disposable 64 MiB
+loop member. Set `TIDEFS_TEST_SIGNED_REBAKE_MEMBER` and
+`TIDEFS_TEST_STALL_MEMBER` to that device. Preload `stall.so`, built from
+`stall.c` as in the other holds. Point `TIDEFS_TEST_STALL_EXACT_READ_OFFSET`,
+`TIDEFS_TEST_STALL_ARM`, and `TIDEFS_TEST_STALL_READY` at three unused
+paths in one private scratch directory. Set `TIDEFS_TEST_STALL_RELEASE`
+to a FIFO in that directory. The fixture writes the exact staged frame
+position and releases the hold after checking pin custody.
+
+Tested on Linux `7.0.0-44-generic` at `tidefs/tidefs@b1c8c04d0`. Each
+member trace saw three reads (1,402 bytes) from validation start through
+refusal, with no writes or barriers. The hold was before `pread64`, not
+inside the kernel. The signed test binary SHA-256 was
+`5373f3dc5a59057d97831cff1e6972f80ce5fcdedcd153c6aaba87bdab4e270a`.
+The run log SHA-256 was
+`e6cd02da674d900d0119fac06e9e93fcc6f2573a5d761459f89a389fa1e11e5f`.

@@ -11456,10 +11456,16 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, signed rebake cancellation during member I/O.**
-Hold a real positioned read in the signed validation fixture, cancel while
-its raw pin is live, and check worker and publication custody through join.
-Do not enable mounted dispatch.
+**Signed rebake cancellation keeps the live pin through member read completion.**
+In two Linux loop-device runs, the signed validation worker held the
+exact staged-root read at the positioned I/O boundary. Cancellation did
+not free its pin or worker slot. After release, the worker finished that
+pair: three reads and 1,402 member bytes in total, with no second pair,
+publication write, or barrier. The worker slot stayed occupied until
+collection, which returned no selection evidence. Read-only reopen
+verified the unchanged child and retained snapshot. The test pauses
+before the syscall; it does not cancel a syscall already inside the
+kernel or enable mounted rebake.
 
 **One signed rebake validation holds its worker slot through collection.**
 The acceptance path refuses a second walk while the first is running or
@@ -11470,8 +11476,8 @@ write and `fsync` advanced the Pool generation while validation was
 paused. The finished walk was rejected as stale without member I/O or
 debiting either publication reserve. Read-only reopen recovered the
 foreground bytes, the unchanged child root and its retained snapshot.
-This does not test cancellation of an in-flight syscall or enable
-mounted dispatch.
+This test cancels between verified pairs and does not enable mounted
+rebake.
 
 **Signed rebake validation can release the Pool owner.** In two Linux
 loop-device acceptance runs, one admitted worker issued 35 positioned
