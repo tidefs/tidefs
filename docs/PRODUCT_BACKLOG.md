@@ -9786,6 +9786,19 @@ Log SHA-256 (bounded OpenZFS, bounded TideFS, mounted profile):
 `c7f6745c10b026c79bd9af791d9d945517274fa3384d60ac5b4a8198e7547375`,
 `2e9460ee920f37a22066cfce4d52dfe03ce2e3b3d7ee637567a51938c220ce35`.
 
+**OpenZFS completed the whole Linux 7.0 archive in 738.63 seconds.**
+The separate measurement run allowed up to 1,200 seconds and preserved
+the storage and durability settings of the earlier bounded run. File
+extraction and sync took 680.96 s and the final directory syncs 57.67 s.
+The guest kill completed 42.55 ms after the acknowledgement marker. After
+fresh boot and mount, both passes checked all 99,132 paths and attributes,
+all 85 symlink targets, and all 1,568,394,719 file bytes. The two passes
+spent 47.51/13.55 s listing, 7.25/6.01 s checking attributes, and
+219.19/74.28 s reading. Carrier CPU steal was 5.08% for extraction and
+9.53% for verification. This is a single measured baseline, not a timing
+envelope or a completed TideFS comparison. Log SHA-256:
+`c6e7f9282bfcb019294bdb36c9c9f35d9442e3a78eca35e25aeca945a75ccb1f`.
+
 **Taken — session eight, bound foreground filesystem manifest updates.**
 Start with filesystem-owned manifest state for ordinary mounted file and
 parent-directory updates. Compare a bounded authenticated update against
