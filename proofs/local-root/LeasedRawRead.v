@@ -107,6 +107,18 @@ Proof.
     pose proof (Nat.div_mod offset grain ltac:(lia)). nia.
 Qed.
 
+(* Clipping the request keeps all returned offsets inside the same bounded
+   window and never selects a byte at or beyond the authenticated EOF. *)
+Theorem clipped_short_read_stays_inside_eof grain start eof requested i :
+  0 < grain -> requested <= grain -> i < Nat.min (eof - start) requested ->
+  start + i < eof /\ start / grain <= (start + i) / grain <= S (start / grain).
+Proof.
+  intros G W I.
+  pose proof (Nat.le_min_l (eof - start) requested).
+  pose proof (Nat.le_min_r (eof - start) requested).
+  split; [lia|]. apply short_read_touches_at_most_two_chunks with (width := requested); lia.
+Qed.
+
 (* One atomic word selects the pin state and the physical generation. An
    owner-selected lease is exclusive; detached readers share at most two
    slots. A reuse step requires an empty pin state. *)

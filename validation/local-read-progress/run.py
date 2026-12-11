@@ -23,6 +23,7 @@ SECOND_PAYLOAD = hashlib.shake_256(b"other child committed bytes").digest(1 << 2
 SECOND_FILE = hashlib.shake_256(b"second inode on the first child").digest(1 << 20)
 HOLE = bytes(len(UPDATE))
 CHUNK = 128 << 10
+EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -42,11 +43,11 @@ def punch(fd, offset, length):
 
 
 def actor(kind, path, offset, keep_open, read_len):
-    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", "read-short-eof"):
+    if kind in ("read", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", *EOF_TAILS):
         expected = {"read": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
                     "read-punched": HOLE, "read-second-file": SECOND_FILE,
                     "read-sparse": SPARSE_PAYLOAD, "read-hole": HOLE,
-                    "read-short-eof": PAYLOAD[:CHUNK // 2]}[kind][:read_len]
+                    **{name: PAYLOAD[:length] for name, length in EOF_TAILS.items()}}[kind][:read_len]
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         with mmap.mmap(-1, read_len) as buf:
             print("open", flush=True)
@@ -176,7 +177,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if sibling_writer:
             ok("dataset", "create", "filesystem", name + "/sibling")
             assert os.path.ismount(write_dir)
-        window = (PAYLOAD[:CHUNK // 2] if short_read == "eof"
+        window = (PAYLOAD[:EOF_TAILS[short_read]] if short_read in EOF_TAILS
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
@@ -237,7 +238,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             writer = start("append" if append_writer else "write", writer_path)
         read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
-                     else "read-short-eof" if short_read == "eof"
+                     else short_read if short_read in EOF_TAILS
                      else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
         reader = start("write-B" if placement else read_kind, second_path, keep_open=bool(second_file))
         for process in (writer, reader):
@@ -566,7 +567,7 @@ if __name__ == "__main__":
                               help="read one materialized chunk between holes in a cold child window")
         geometry.add_argument("--sparse-all-hole", dest="sparse", action="store_const", const="empty",
                               help="read a cold child window containing only holes")
-        parser.add_argument("--short-read", choices=("aligned", "crossing", "eof"),
+        parser.add_argument("--short-read", choices=("aligned", "crossing", *EOF_TAILS),
                             help="read one chunk's worth at a nonzero offset")
         args = parser.parse_args()
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
@@ -613,8 +614,8 @@ if __name__ == "__main__":
         if args.short_read and (args.mode != "child" or not args.nonzero_offset or args.sparse
                                  or args.punch or args.second_child or args.active_worker_limit is not None):
             parser.error("--short-read requires a single child --nonzero-offset without sparse, punch or worker-limit options")
-        if args.short_read == "eof" and (args.read_first or args.replace_child_before_write):
-            parser.error("--short-read eof is a writer-first refusal control")
+        if args.short_read in EOF_TAILS and (args.read_first or args.replace_child_before_write):
+            parser.error("EOF rows require writer-first without a same-file rewrite")
         if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read)
                                  or args.require_overlap):
             parser.error("--expect-wait requires --file-sync, --punch writer, a sparse window or --short-read, without --require-overlap")
