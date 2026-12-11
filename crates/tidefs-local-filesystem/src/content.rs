@@ -3138,14 +3138,20 @@ impl PreparedFileChunks {
             retained_manifest: None,
         };
         let grain = content_chunk_size();
-        // Merge fully supplied overwrite rows with the two captured rows.
+        // Merge fully supplied old rows with the two captured rows.
         // Growth handles its new chunks separately, in dirty extent order.
         let pair = [left.index(), right.index()];
         let growing = record.size > base_size;
         let stride = u64::from(grain);
-        let mut replacements = extents.clone().filter(|_| !growing).flat_map(|(start, bytes)| {
+        let mut replacements = extents.clone().flat_map(|(start, bytes)| {
             let end = start + bytes.len() as u64;
-            let full_end = if end == record.size { end.div_ceil(stride) } else { end / stride };
+            let full_end = if growing {
+                end.min(base_size) / stride
+            } else if end == record.size {
+                end.div_ceil(stride)
+            } else {
+                end / stride
+            };
             start.div_ceil(stride)..full_end
         }).filter(|index| !pair.contains(index)).peekable();
         let mut encode = |chunk| prepared.push_partial_chunk(record, chunk, extents.clone(), policy);
@@ -3158,6 +3164,11 @@ impl PreparedFileChunks {
             }
             *proof = encode(captured)?;
             if proof.is_none() {
+                return Ok(None);
+            }
+        }
+        for index in replacements {
+            if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
                 return Ok(None);
             }
         }
@@ -3177,12 +3188,6 @@ impl PreparedFileChunks {
                     }
                 }
                 first_new = first_new.max(end);
-            }
-        } else {
-            for index in replacements {
-                if encode(CapturedChunkPredecessor::Replaced { index })?.is_none() {
-                    return Ok(None);
-                }
             }
         }
         let [Some(left), Some(right)] = proofs else { return Ok(None); };
@@ -4161,6 +4166,14 @@ pub(crate) fn partial_chunk_pair(
                     && chunk_bytes(last) < stride =>
             {
                 Some((left, right, 3 * stride + chunk_bytes(last)))
+            }
+            &[(full, true), (left, false), (right, false), (new, _)]
+            | &[(left, false), (full, true), (right, false), (new, _)]
+            | &[(left, false), (right, false), (full, true), (new, _)]
+                if !short_tail && right.max(full) < tail && new >= tail
+                    && chunk_bytes(new) < stride =>
+            {
+                Some((left, right, 3 * stride + chunk_bytes(new)))
             }
             _ => None,
         };

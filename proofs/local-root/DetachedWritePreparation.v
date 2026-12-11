@@ -1222,3 +1222,17 @@ Proof.
   rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (destruct Disjoint; [right | left]; lia).
   now apply (fully_covered_side_uses_only_patch prior new full len full (full + len) i).
 Qed.
+
+(* Merging a fully supplied old row with the leased rows does not change
+   the zero base of the new chunk, including its unwritten prefix. *)
+Theorem aligned_growth_full_old_row_leaves_new_prefix_zero
+    i eof full len start new_len old replacement patch :
+  full + len <= eof -> eof <= i < start ->
+  partial_chunk_byte (partial_chunk_byte (mixed_growth_base eof old)
+    replacement full len) patch start new_len i = 0.
+Proof.
+  intros Full Gap.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (right; lia).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_ge i eof)) by lia.
+Qed.
