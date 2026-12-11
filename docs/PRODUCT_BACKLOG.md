@@ -1593,17 +1593,36 @@ Control and fixed log SHA-256:
 `922929eda026a773d3f3908ccdf80bb9d8150735c6407f31d92226bc41ad6724` and
 `984364d02004e5c860239e3a2f605afe33725965313adf0a5443ca6cac98ef18`.
 
-**Taken — live-packs delivery agent, a partially staged read-only follow plan.**
-After one sealed pack, make the auxiliary ext4 tier read-only before the
-next create. Follow must preserve the exact prefix and complete the same
-view after write access returns, without publishing or uploading a partial
-view. Cover local and signed S3 on the original ublk attachment. No change
-to quota-driven withdrawal, unlink retry, or mirror authority.
+**Follow keeps a verified prefix when a later pack create returns `EROFS`.**
+The old worker stopped if any pack had already been staged. Follow now
+backs off on the refused create, preserving the prefix for the same
+confirmed root. A new root invalidates the plan through the existing cut
+check and queues the old local inodes for guarded retirement. The worker
+still installs or mirrors only a complete view. One-shot copy still
+stops on the create refusal. Rocq checked retry eligibility and the
+root/deadline decision in `PackLayout`.
+
+On Linux `7.0.0-44-generic`, a 28 KiB ext4 project fit exactly two packs.
+The fixture synced the first linked pack, remounted only the auxiliary
+tier read-only, and observed real `openat` refusals from the next create.
+The fixed local-only and signed VersityGW runs kept the first inode and
+finished the same copy without another client write. A separate write
+advanced the root during backoff; the old prefix was never uploaded,
+and the replacement view fit after that inode retired. The original
+ublk and sibling attachments stayed open. Separate recovery after
+owner `SIGKILL`, with the gateway stopped, checked live and snapshot
+bytes. This does not change remote custody or the ublk durability path.
+
+Optimized source `7bfb4251e190`; CLI SHA-256
+`190be9ef175c839cf4054d0b919f2af894142c1dd321de4e9b094b0708020b36`.
+Old and fixed log SHA-256:
+`b744af5f0e36457eb1b958e98396e74ad4c9bb311d7208398beb55b3d98605ac` and
+`196bccaee2680d676b092ca1b8cb06a92572b752227e94e019346b27f05a0a17`.
 
 **Mirrored follow resumes after a read-only auxiliary tier.**
 The old ublk worker stopped after its first unnamed pack create failed
-with `EROFS`. The new worker backs off and retries only in follow mode
-with no staged rows. The live member keeps serving I/O, and the mirror
+with `EROFS`. In follow mode the worker backs off and retries. The live
+member keeps serving I/O, and the mirror
 still needs a complete verified local view. A one-shot copy still stops
 after the refusal, with or without a mirror.
 

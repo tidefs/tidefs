@@ -183,6 +183,20 @@ the project limit until closed. The same ublk descriptor then reads from
 a replacement pack without another write. Separate cold attaches verify
 live and snapshot data with the gateway stopped.
 
+## Resume a partially staged copy
+
+Run `readonly-prefix`, `readonly-prefix-s3`, or
+`readonly-prefix-stale-s3` with tracefs mounted. The S3 modes also
+require `TIDEFS_TEST_VERSITYGW`. The fixture pauses the worker after the
+first linked pack's directory sync, remounts only the auxiliary tier
+read-only, and observes real `EROFS` returns from the next creates.
+While the view is incomplete, the carrier still serves exact bytes and
+the mirror contains no objects. The same-root cases keep the first
+inode and complete the view after restoring write access. In the
+stale-root case, a flushed write invalidates the waiting plan; the
+worker retires the old inode and mirrors only the replacement view.
+Separate cold attaches check live and snapshot bytes.
+
 ## Interrupt the live ublk queue wait
 
 Run `wait-interrupt` or `wait-interrupt-s3` with tracefs mounted. The S3
