@@ -19415,8 +19415,9 @@ OpenZFS. Even the fastest TideFS arm was more than 26× slower than the
 slowest OpenZFS arm. This is a fixed-slice diagnosis, not a causal speedup,
 a full-tree pass, or a power-loss check. The TideFS harness mounted a private
 `/run/tidefs` on a different mount from `/run`. The owner logged `EXDEV`
-and disabled mounted read-cache retention. The read timings are therefore
-for cache bypass, not for a normal installation with retention enabled.
+and disabled mounted read-cache retention. Explicit `--coherency strict`
+also forces direct I/O, so fixing the mount topology alone does not make
+these timings representative of the normal buffered mount.
 
 A separate run of the same installed binary recorded 4,864 `FUSE_FLUSH`
 requests from tar totaling 15.338 s during 23.596 s of extraction. Writes
@@ -19431,6 +19432,38 @@ CLI SHA-256: `598cb0c60e44aef64c5c878afb025ee229e3ac21845742a49b2a5b5798d74d9c`.
 Series and trace summary SHA-256: `d31ab2d0944a8a596dd09e53151b23dbb933ecede01a9b4fd03b067fd3898f7a` and
 `41a4bb2896793757ab6b2444b1200a054b2e7fb9352c23550cafa5f4d1f11653`.
 Same-thread sync attribution SHA-256: `26f579b543efdc798e79489bf2809e84193d2ec88e6e64e8c4f6f7ef4df0a7c1`.
+
+**Buffered mount and cache admission control.** The same installed binary
+and oracle passed both exact reads in each of 18 additional trials. Each
+series rotated three matched runs of TideFS with cache admission bypassed,
+TideFS with the default host allowance, and OpenZFS. The eligible arms
+used a private `/run` with `/run/tidefs` on the same mount and no host
+policy. Strict retained no file data in either arm. With the coherency
+option omitted (default buffered profile, kernel writeback cache still
+off), all three eligible arms reported 953,382 retained payload bytes
+after verification; the bypass arms reported zero.
+
+| Buffered mount, median seconds | TideFS bypassed | TideFS default allowance | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Extract | 23.285 | 23.240 | 0.618 |
+| Explicit file and directory sync | 2.902 | 2.895 | 0.253 |
+| Extract and sync | 26.525 | 26.458 | 1.201 |
+| First exact content read after reopen | 3.299 | 3.262 | 1.268 |
+| Second exact content read | 3.370 | 3.405 | 0.665 |
+
+Default buffered readback was faster than Strict (9.096 and 9.130 s in
+the eligible Strict arm). Enabling the owner-local cache did not show a
+meaningful improvement in the buffered warm pass. Extract plus sync on
+buffered TideFS still took about 22 times as long as on OpenZFS. The
+OpenZFS spread exceeded 5% for both that total and the warm pass; this is
+not a precise throughput ratio, a latency qualification, or a full-tree pass.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Strict series log | `7622c774105bad0cea8201b6615d6ebad9a04316aa2054d25d76a2d4fbe4744a` |
+| Strict checked summary | `6aa87427898c6944ba1828e255f131f4e937b898a4fbd819c5d9f709d155db2e` |
+| Buffered series log | `c80f7f6ee081b44ba0f5008ab1f2b3773bd58bcc10e7ea04a3e3f185c60a287c` |
+| Buffered checked summary | `1e8c25af6b8f473654d4e09f363dba46f5660a6a638653653d5b8d28b6205ea2` |
 
 On `7201beb`, the installed Linux FUSE CLI recovered four changed pages
 byte for byte after `MAP_SHARED` plus `MS_SYNC` and `SIGKILL` of the FUSE
