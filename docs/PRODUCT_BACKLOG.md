@@ -2536,9 +2536,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Taken — bounded multi-page FUSE predecessor manifests (snajpagent):**
-allow verified predecessor manifests up to 8 KiB through the existing
-detached write leases. Leave chunk credits and guarded fallback unchanged.
+**Bounded multi-page FUSE predecessor manifests:** existing detached write
+leases admit manifest payloads up to 8 KiB, with the same receipt cap and
+chunk-data budget. On Linux, root fsync completed during the second held
+receipt read for a 5 KiB predecessor manifest. The `0fdb79c9d` baseline and
+an over-8-KiB manifest stayed guarded. All three cases reopened with exact
+bytes.
 
 **Detached two-chunk overwrite with one full side:** a bounded FUSE overwrite
 reads only the partially covered predecessor chunk and the manifest. The
