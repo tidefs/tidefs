@@ -528,12 +528,6 @@ fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
     pool.has_single_raw_checkpoint_inventory() && !has_raw_reclaim_fallback_roots(pool)
 }
 
-// Nominations travel with the successor on both raw carriers. The
-// singleton-only append and queue shortcuts remain independently gated.
-fn queue_predecessors_with_selected_root(pool: &Pool) -> bool {
-    canonical_reclaim_evidence_enabled(pool)
-}
-
 fn canonical_reclaim_evidence_enabled(pool: &Pool) -> bool {
     (pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror())
         && !has_raw_reclaim_fallback_roots(pool)
@@ -7472,7 +7466,9 @@ impl PoolDatasetOwner {
         max_check_time: Duration,
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
-        if max_items == 0 || !self.has_idle_reclaim_work() {
+        if max_items == 0 || !self.has_idle_reclaim_work()
+            || self.store.raw_mirror_checkpoint_waits_for_payload_claims()
+        {
             return Ok(IdleReclaimSlice::default());
         }
         if self.store.has_mounted_volume_reclaim_work() {
@@ -7729,7 +7725,7 @@ impl PoolDatasetOwner {
             let retained = self.canonical_reclaim_roots()?;
             // PoolRuntime owns these references, including snapshot sources;
             // the filesystem walks their signed manifest descendants below.
-            let keys = if queue_predecessors_with_selected_root(self.store.pool()) {
+            let keys = if canonical_reclaim_evidence_enabled(self.store.pool()) {
                 self.store.filesystem_semantic_root_keys(self.object_keyspace().dataset_id())?
                     .into_iter().collect()
             } else {
@@ -16195,7 +16191,7 @@ impl PoolDatasetOwner {
         record: InodeRecord,
         trim: RewriteTrimPlan,
     ) -> Result<InodeRecord> {
-        if queue_predecessors_with_selected_root(self.store.pool()) {
+        if canonical_reclaim_evidence_enabled(self.store.pool()) {
             // Persist the nominations with the successor. The mutation delta
             // rolls them back on refusal; selected manifests still protect
             // any old chunks if the auxiliary queue reaches media first.
@@ -17532,7 +17528,7 @@ impl PoolDatasetOwner {
         }
         if must_persist {
             self.sync_extent_allocator_to_state()?;
-            let queue_with_root = queue_predecessors_with_selected_root(self.store.pool());
+            let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
             if !queue_with_root && !protect_snapshot_append {
                 // Keep the existing order on paths that cannot couple preflight.

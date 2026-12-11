@@ -139,6 +139,9 @@ pub(super) fn checkpoint(
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }
+    if runtime.raw_mirror_checkpoint_waits_for_payload_claims() {
+        return Ok((0, Vec::new()));
+    }
     let named_mirror = runtime.pool.has_complete_raw_protection_mirror();
     if !runtime.pool.has_single_raw_checkpoint_inventory() && !named_mirror {
         return runtime.pool.checkpoint_one_raw_member_online_with_retirement(latest, files, permits_file_payload).map_err(Into::into);

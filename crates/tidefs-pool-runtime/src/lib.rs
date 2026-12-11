@@ -2787,6 +2787,11 @@ impl PoolRuntime {
         volume_retirement::resume_mounted_release(self, limit)
     }
 
+    /// A mirror inventory or reclaim turn must leave held append credit alone.
+    pub fn raw_mirror_checkpoint_waits_for_payload_claims(&self) -> bool {
+        self.pending_payload.total() != 0 && self.pool.has_complete_raw_protection_mirror()
+    }
+
     /// Nominate obsolete Pool-owned graph objects from verified superseded
     /// roots and select the existing raw inventory under this same owner.
     /// A complete scan is required before spending its nomination history.
