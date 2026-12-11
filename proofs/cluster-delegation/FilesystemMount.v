@@ -49,3 +49,39 @@ Proof.
   - intro H. now apply andb_true_iff in E.
   - rewrite andb_false_r. discriminate.
 Qed.
+
+(* The holder retains exactly the checked encoding. Encoding injectivity
+   represents the fixed length prefix, inode and name bytes of each row. *)
+From Stdlib Require Import Arith List Lia.
+Section PackedCapture.
+Context {Row Byte : Type}.
+Variable encode : list Row -> list Byte.
+Hypothesis exact_encoding : forall old fresh, encode old = encode fresh -> old = fresh.
+
+Theorem equal_capture_uses_exact_rows old fresh :
+  encode old = encode fresh -> old = fresh.
+Proof. apply exact_encoding. Qed.
+
+Theorem packed_page_keeps_row_at_cookie s majority (rows reply : list Row) cookie :
+  directory_rows s majority rows = Some reply ->
+  nth_error reply cookie = nth_error rows cookie.
+Proof.
+  intro admitted. now destruct (directory_reply_is_captured _ _ _ _ admitted) as [_ [_ ->]].
+Qed.
+
+Definition retained_bytes (captures : list (list Byte)) :=
+  fold_right (fun b total => length b + total) 0 captures.
+
+Theorem packed_captures_bound max_capture max_handles captures :
+  length captures <= max_handles ->
+  Forall (fun b => length b <= max_capture) captures ->
+  retained_bytes captures <= max_handles * max_capture.
+Proof.
+  intros H B. apply Nat.le_trans with (length captures * max_capture).
+  - induction B; simpl in *; lia.
+  - now apply Nat.mul_le_mono_r.
+Qed.
+End PackedCapture.
+Print Assumptions equal_capture_uses_exact_rows.
+Print Assumptions packed_page_keeps_row_at_cookie.
+Print Assumptions packed_captures_bound.

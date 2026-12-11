@@ -20,6 +20,7 @@ from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
 ADDRS = [f'127.0.0.1:{port}' for port in (17651, 17652, 17653)]
+LONG_DIRECTORY_GUARDS = [f'g{i:02d}-' + 'x' * 251 for i in range(13)]
 
 
 def wait_for(test, reason, seconds=12):
@@ -53,6 +54,7 @@ def main():
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
+    p.add_argument('--long-directories', action='store_true', help='fill those directory captures with long names')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -87,6 +89,8 @@ def main():
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
+    if args.long_directories and (not args.shared_directories or args.rename_preflight):
+        p.error('--long-directories requires --shared-directories without --rename-preflight')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
@@ -121,6 +125,9 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
+            if args.long_directories:
+                for name in LONG_DIRECTORY_GUARDS:
+                    durable(mount / name, b'')
             if args.rename_preflight:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
@@ -629,15 +636,25 @@ def main():
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)
             return
-        guards = ['alias', 'occupied'] if args.rename_preflight else []
+        guards = LONG_DIRECTORY_GUARDS if args.long_directories else ['alias', 'occupied'] if args.rename_preflight else []
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
+        successor_capture = None
+        def exact_rows(fd):
+            os.lseek(fd, 0, os.SEEK_SET)
+            with os.scandir(fd) as entries:
+                return [(entry.name, entry.inode()) for entry in entries]
         if not (args.overwrite or args.resize):
             require(os.listdir(mount) == initial, 'wrong initial directory')
             captured = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             directory.callback(os.close, captured)
             require(os.listdir(captured) == initial, 'wrong initial open capture')
+            if args.long_directories:
+                initial_rows = [(name, (mount / name).stat().st_ino) for name in initial]
+                renamed_rows = sorted(('destination' if name == 'source' else name, ino)
+                                      for name, ino in initial_rows)
+                require(exact_rows(captured) == initial_rows, 'wrong long-name capture rows')
             if args.shared_directories:
                 # Leave one handle free for fresh listings after the rename.
                 for _ in range(63):
@@ -802,6 +819,10 @@ def main():
                 os.fsync(captured)
                 require(os.listdir(mount) == renamed, 'fresh directory missed rename')
                 require(os.listdir(captured) == initial, 'open directory changed its capture')
+                if args.long_directories:
+                    successor_capture = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                    directory.callback(os.close, successor_capture)
+                    require(exact_rows(successor_capture) == renamed_rows, 'wrong successor capture rows')
             if not writable:
                 require(not (mount / 'source').exists(), 'old clustered name still visible')
             require((mount / dest).stat().st_ino == ino, 'mutation changed inode identity')
@@ -828,6 +849,8 @@ def main():
                 fail_with(errno.EIO, lambda: os.fsync(captured), 'minority acknowledged directory fsync')
                 fail_with(errno.EIO, lambda: os.listdir(captured), 'minority served a retained directory')
                 fail_with(errno.EIO, lambda: os.listdir(mount), 'minority served a new directory')
+                if successor_capture is not None:
+                    fail_with(errno.EIO, lambda: exact_rows(successor_capture), 'minority served the renamed capture')
         # Preserve the mounted client across a full process restart; do not
         # acquire a fresh grant until an authenticated return has committed.
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
@@ -838,6 +861,11 @@ def main():
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
         if captured is not None:
             os.fsync(captured)
+            if successor_capture is not None:
+                require(exact_rows(captured) == initial_rows and exact_rows(successor_capture) == renamed_rows,
+                        'cold recovery changed captured long names or inode numbers')
+                os.close(extra_directories.pop())  # Leave room for a fresh open while both captures stay live.
+                print('cluster FUSE kept both long-name captures exact across minority and restart', flush=True)
             require(os.listdir(captured) == initial and os.listdir(mount) == renamed,
                     'directory capture and fresh listing did not resume after cold restart')
             if args.shared_directories:

@@ -11,12 +11,11 @@ use std::{
     num::NonZeroU64 as Nz,
     os::unix::{ffi::OsStrExt, fs::FileTypeExt},
     path::Path,
-    sync::Arc,
     time::Duration,
 };
-use tidefs_local_member::{DirectoryEntries, NamedFile};
+use tidefs_local_member::NamedFile;
 use tidefs_pool_log::write_rpc::{
-    FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
+    DirectoryCapture, FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
 };
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
@@ -27,7 +26,7 @@ struct Adapter<'q, 'h> {
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
-    directories: BTreeMap<u64, Arc<DirectoryEntries>>,
+    directories: BTreeMap<u64, DirectoryCapture>,
     last: u64,
     atomic_trunc: bool,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
@@ -40,13 +39,15 @@ struct Adapter<'q, 'h> {
 // observation, including names, order and inode numbers. At most 64 handles
 // participate, and no capture outlives its last handle.
 fn share_directory(
-    directories: &BTreeMap<u64, Arc<DirectoryEntries>>,
-    rows: DirectoryEntries,
-) -> Arc<DirectoryEntries> {
-    match directories.values().rev().find(|prior| prior.as_ref() == &rows) {
-        Some(prior) => Arc::clone(prior),
-        None => Arc::new(rows),
-    }
+    directories: &BTreeMap<u64, DirectoryCapture>,
+    rows: DirectoryCapture,
+) -> DirectoryCapture {
+    directories
+        .values()
+        .rev()
+        .find(|prior| **prior == rows)
+        .cloned()
+        .unwrap_or(rows)
 }
 
 impl Adapter<'_, '_> {
@@ -359,11 +360,7 @@ impl Filesystem for Adapter<'_, '_> {
             // Names come from one fresh verified root, not an open directory
             // capture. No other attachment can mutate between this check and
             // the edit, which still checks the exact predecessor at the voter.
-            let lookup = |name| {
-                rows.binary_search_by(|(row, _)| row.as_slice().cmp(name))
-                    .ok()
-                    .map(|i| rows[i].1)
-            };
+            let lookup = |name| rows.entries().find_map(|(row, ino)| (row == name).then_some(ino));
             let Some(source) = lookup(from) else {
                 return reply.error(libc::ENOENT);
             };
@@ -415,7 +412,14 @@ impl Filesystem for Adapter<'_, '_> {
         if let Err(e) = self.barrier() {
             return reply.error(e);
         }
-        super::canonical_mount::directory_page(&self.directories[&fh], offset, reply);
+        // The wire decoder bounds the entry count to one Names frame.
+        // Borrow names onto the stack and use the same cookie walker as before.
+        let mut rows = [(b"".as_slice(), Nz::MIN); DirectoryCapture::MAX_ENTRIES];
+        let count = self.directories[&fh].entries().enumerate().fold(0, |_, (i, row)| {
+            rows[i] = row;
+            i + 1
+        });
+        super::canonical_mount::directory_page(&rows[..count], offset, reply);
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
         if node != ROOT || self.directories.remove(&fh).is_none() {
@@ -491,32 +495,4 @@ pub fn run_quorum_mount(
             MountOption::FSName("tidefs-cluster".into()),
         ],
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn directory_storage_shares_exact_rows_and_drops_after_last_close() {
-        let entries = |name: u8, inode| vec![(vec![name], Nz::new(inode).unwrap())];
-        let mut handles = BTreeMap::new();
-        for id in 0..64 {
-            let rows = share_directory(&handles, entries(b'a', 2));
-            handles.insert(id, rows);
-        }
-        let first = &handles[&0];
-        assert!(handles.values().all(|other| Arc::ptr_eq(first, other)));
-        let renamed = share_directory(&handles, entries(b'b', 2));
-        let replaced = share_directory(&handles, entries(b'a', 3));
-        assert!(!Arc::ptr_eq(first, &renamed));
-        assert!(!Arc::ptr_eq(first, &replaced));
-        let old = Arc::downgrade(first);
-        handles.pop_first();
-        assert!(old.upgrade().is_some());
-        handles.clear();
-        assert!(old.upgrade().is_none());
-        assert_eq!(*renamed, entries(b'b', 2));
-        assert_eq!(*replaced, entries(b'a', 3));
-    }
 }

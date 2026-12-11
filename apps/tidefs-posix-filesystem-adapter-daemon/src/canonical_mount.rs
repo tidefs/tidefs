@@ -118,8 +118,8 @@ mod linux {
     ) -> Result<(u64, T), i32> {
         include!("canonical_mount/open_issue.inc")
     }
-    pub(crate) fn directory_page(
-        names: &[(Vec<u8>, NonZeroU64)],
+    pub(crate) fn directory_page<N: AsRef<[u8]>>(
+        names: &[(N, NonZeroU64)],
         offset: i64,
         mut r: ReplyDirectory,
     ) {
@@ -143,7 +143,7 @@ mod linux {
         // capacity passed to the FUSE reply builder. One dot record is 32B.
         let capture = fuser::CapturingSender::new();
         let page = |off, size| {
-            directory_page(&[], off, ReplyDirectory::new(1, capture.clone(), size));
+            directory_page::<&[u8]>(&[], off, ReplyDirectory::new(1, capture.clone(), size));
             let buf = capture.take_data();
             let errno = i32::from_ne_bytes(buf[4..8].try_into().unwrap());
             (errno, buf[16..].to_vec())

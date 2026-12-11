@@ -3,7 +3,7 @@ use super::{
     wire::{bad, header, n, nz, server_id, HEADER},
     *,
 };
-use tidefs_canonical_frame::{namespace_wire::valid_name, MAX_PAYLOAD};
+use tidefs_canonical_frame::{leaf_wire::Tree, namespace_wire::valid_name, MAX_PAYLOAD};
 use tidefs_delegation_rpc::{Access, Holder};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -64,10 +64,31 @@ pub enum FilesystemObservation<'a> {
     Inode { inode: Nz, offset: u64, size: u32 },
 }
 
-pub enum FilesystemResult {
+pub enum FilesystemResult<D = DirectoryCapture> {
     Absent,
     File(NamedFile, Vec<u8>),
-    Directory(DirectoryEntries),
+    Directory(D),
+}
+
+/// Ordered names and inode numbers from one checked directory observation.
+/// Holding or sharing these bytes does not authorize another reply.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryCapture(Arc<[u8]>);
+
+impl DirectoryCapture {
+    pub const MAX_ENTRIES: usize = Tree::Names.limit();
+
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8], Nz)> {
+        let mut bytes = self.0.as_ref();
+        std::iter::from_fn(move || {
+            if bytes.is_empty() {
+                return None;
+            }
+            let (row, rest) = directory_row(bytes).expect("validated capture");
+            bytes = rest;
+            Some(row)
+        })
+    }
 }
 
 // A Format-1 Names frame uses 272 bytes per row. The compact wire
@@ -87,28 +108,35 @@ fn directory_bytes(rows: DirectoryEntries, out: &mut Vec<u8>) -> io::Result<()> 
     Ok(())
 }
 
-fn decode_directory(mut data: &[u8]) -> io::Result<DirectoryEntries> {
-    let mut rows: DirectoryEntries = Vec::new();
+type DirectoryRow<'a> = (&'a [u8], Nz);
+
+fn directory_row(data: &[u8]) -> io::Result<(DirectoryRow<'_>, &[u8])> {
+    let len = 9 + usize::from(*data.first().ok_or_else(bad)?);
+    let (row, rest) = data.split_at_checked(len).ok_or_else(bad)?;
+    Ok(((&row[9..], nz(row, 1)?), rest))
+}
+
+fn decode_directory(bytes: &[u8]) -> io::Result<DirectoryCapture> {
+    if bytes.len() > MAX_PAYLOAD {
+        return Err(bad());
+    }
+    let mut data = bytes;
+    let mut previous = None;
+    let mut count = 0;
     while !data.is_empty() {
-        let len = 9 + data[0] as usize;
-        if data.len() < len {
-            return Err(bad());
-        }
-        let (row, rest) = data.split_at(len);
-        let inode = nz(row, 1)?;
-        let name = &row[9..];
+        let ((name, inode), rest) = directory_row(data)?;
+        count += 1;
         if valid_name(name).is_err()
             || inode == Nz::MIN
-            || rows
-                .last()
-                .is_some_and(|(previous, _)| previous.as_slice() >= name)
+            || previous.is_some_and(|old| old >= name)
+            || count > DirectoryCapture::MAX_ENTRIES
         {
             return Err(bad());
         }
-        rows.push((name.to_vec(), inode));
+        previous = Some(name);
         data = rest;
     }
-    Ok(rows)
+    Ok(DirectoryCapture(Arc::from(bytes)))
 }
 
 impl<'a> FilesystemObservation<'a> {
@@ -245,7 +273,7 @@ impl Server {
             return Err(bad());
         }
         let request = FilesystemObservation::decode(b[104], &b[PREFIX..])?;
-        let selected = v
+        let selected: FilesystemResult<DirectoryEntries> = v
             .filesystem_read(
                 scope,
                 nz(&b, 32)?,
@@ -517,7 +545,10 @@ mod directory_wire_tests {
         let mut bytes = vec![0; RESULT];
         directory_bytes(list.clone(), &mut bytes).unwrap();
         let wire = &bytes[RESULT..];
-        assert_eq!(decode_directory(wire).unwrap(), list);
+        assert!(decode_directory(wire)
+            .unwrap()
+            .entries()
+            .eq(list.iter().map(|(name, ino)| (name.as_slice(), *ino))));
         assert!(decode_directory(&wire[..wire.len() - 1]).is_err());
         let mut dup = wire[..12].to_vec();
         dup.extend(&wire[..12]);
@@ -525,6 +556,39 @@ mod directory_wire_tests {
         let mut root = wire.to_vec();
         root[1..9].copy_from_slice(&1u64.to_le_bytes());
         assert!(decode_directory(&root).is_err());
-        assert!(decode_directory(&[]).unwrap().is_empty());
+        assert!(decode_directory(&[]).unwrap().entries().next().is_none());
     }
+
+    #[test]
+    fn packed_directory_keeps_one_exact_slice_until_last_handle() {
+        let rows: DirectoryEntries = (0..DirectoryCapture::MAX_ENTRIES)
+            .map(|i| (vec![b'a' + i as u8; 255], Nz::new(i as u64 + 2).unwrap()))
+            .collect();
+        let mut encoded = vec![0; RESULT];
+        directory_bytes(rows.clone(), &mut encoded).unwrap();
+        let wire = &encoded[RESULT..];
+        let captured = decode_directory(wire).unwrap();
+        assert_eq!(&*captured.0, wire);
+        assert_eq!(captured.0.len(), 264 * DirectoryCapture::MAX_ENTRIES);
+        let previous_heap = rows.capacity() * std::mem::size_of::<(Vec<u8>, Nz)>()
+            + rows.iter().map(|(name, _)| name.capacity()).sum::<usize>()
+            + std::mem::size_of::<DirectoryEntries>();
+        eprintln!("max-length capture backing: {previous_heap} -> {} bytes before Arc header", captured.0.len());
+        assert!(captured.0.len() < previous_heap);
+        let handles = vec![captured.clone(); 64];
+        assert!(handles.iter().all(|other| Arc::ptr_eq(&captured.0, &other.0)));
+        let weak = Arc::downgrade(&captured.0);
+        drop(captured);
+        assert!(weak.upgrade().is_some());
+        drop(handles);
+        assert!(weak.upgrade().is_none());
+        let mut changed = wire.to_vec();
+        changed[1..9].copy_from_slice(&99u64.to_le_bytes());
+        assert_ne!(decode_directory(wire).unwrap(), decode_directory(&changed).unwrap());
+        let mut too_many = vec![0; RESULT];
+        directory_bytes((0..=DirectoryCapture::MAX_ENTRIES)
+            .map(|i| (vec![b'a' + i as u8], Nz::new(2).unwrap())).collect(), &mut too_many).unwrap();
+        assert!(decode_directory(&too_many[RESULT..]).is_err());
+    }
+
 }

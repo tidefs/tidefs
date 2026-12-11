@@ -137,7 +137,10 @@ impl<'h> FileNamespace for Namespace<'_, 'h> {
     }
     fn entries(&mut self) -> Result<DirectoryEntries, Error> {
         match self.observed(Observe::Directory)? {
-            Seen::Directory(rows) => Ok(rows),
+            Seen::Directory(rows) => Ok(rows
+                .entries()
+                .map(|(name, ino)| (name.to_vec(), ino))
+                .collect()),
             _ => Err(Error::InvalidNamespace),
         }
     }
