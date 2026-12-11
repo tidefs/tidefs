@@ -22124,13 +22124,30 @@ signed publication against a successor that also leaves a separate following
 inventory and append. Run the pinned `generic/077` only as the final real-mount
 qualification, not as a substitute for these missing checks.
 
-**Taken — session three, fresh raw body write cost.** Attribute the
-first-copy gap in the 104 MiB comparison to the Store's ordinary and
-private detached body paths. Compare the number of transfers and
-barriers and, if transfers dominate, combine only adjacent frames
-under the same existing publication barrier. Preserve dependency
-selection, post-barrier verification, and mounted admission. This is
-not session four's clone path or session six's ublk flush work.
+**Not shipped — coalescing detached readback did not speed up the first
+copy.** A separate syscall trace on the 104 MiB Strict loop workload
+counted 832 detached frames written and two reads of each body before
+`cp` returned. The ordinary inline control transferred its large
+records in 26 writes and 26 reads. On the detached arm the measured
+member syscalls during `cp` added up to about 0.21 s of 1.78 s elapsed;
+that trace charges instrumentation overhead and cannot explain the
+remaining time or identify a CPU hot spot.
+
+The private candidate at `6619f1497` grouped only adjacent frame reads
+within each of the two durability phases. It did not reuse the earlier
+observation or move a barrier. All three alternating 104 MiB pairs
+passed six durable copies and recovered data, ACLs and guard metadata
+through owner loss and read-only reopen. First-copy median was
+1.358 s control vs. 1.377 s candidate; overall throughput was 66.496
+vs. 66.265 MiB/s, and median pass p95 was 1.861 vs. 1.870 s.
+Retain the simpler path. Rocq checked slice equivalence and preserved
+later observation, not Rust, I/O, or recovery. Measure checksum and
+preparation work separately from transfer syscalls before changing
+publication boundaries.
+
+Patch, commands and Linux results:
+`~/tidefs-session-handoffs/raw-first-transfer-20261211/linux-raw-first-transfer.tar.gz`
+(SHA-256 `d27c135d4a5245d0b2b3865f20256407a9d7b6229e144713dd0e9b976d41ee25`).
 
 **The late cut needs more than a wider search.** After 3 MiB was synced,
 an offline scan of the captured retained ranges allowed any aligned
