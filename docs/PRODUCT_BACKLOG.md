@@ -9903,10 +9903,14 @@ replica-copy executor also refused before fetching source bytes or writing
 the target, even when the source held the exact logical payload. This does
 not implement distributed shard reconstruction.
 
-**Taken — snajpagent, test damage at the erasure refill readback.**
-Use the raw `2+1` trial to distinguish an absent shard from an indexed
-corrupt shard, and test a write whose new record is damaged before reread.
-Keep production repair unchanged.
+**The erasure refill trial refuses a damaged record.** On a raw Linux
+`2+1` Pool, a readable shard with the wrong receipt digest was still
+resident. The trial refused to replace it without appending anything.
+For a genuinely missing shard, damage injected after the flush but before
+the fresh readback made the refill fail. Read-only reopen kept the original
+receipt and survivor locations. A degraded read recovered the exact
+payload; a strict read refused the damaged shard. Restoring just the changed
+byte made the same record pass. Production repair is unchanged.
 
 **One missing shard can avoid a full-stripe rewrite in a Pool trial.**
 On Linux `7.0.0-44-generic`, a test-only raw `2+1` refill wrote one
