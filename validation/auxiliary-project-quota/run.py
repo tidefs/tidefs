@@ -39,6 +39,7 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_READBACK = sys.argv[4:] == ['mirror-readback']
 MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
 MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
 MIRROR_STOP = MIRROR_STOP_PUT or MIRROR_STALE or sys.argv[4:] == ['mirror-stop-get']
@@ -79,7 +80,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -124,6 +125,8 @@ class Volume:
         self.common = ['--canonical-member', '08' * 16, '--devices', self.image]
         self.offline('pool', 'create', self.pool, '--file-devices', '--member-bytes', '16777216')
         size = '45056' if MIRROR_OVERFLOW and dataset == 'a' else '16384'
+        if MIRROR_READBACK and dataset == 'a':
+            size = '524288'
         if REMOVED_PACK and dataset == 'a':
             size = '24576'
         self.floor = self.offline('volume', 'create', self.target, '--size', size)['generation']
@@ -139,7 +142,7 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None, alloc_probe=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -201,6 +204,10 @@ class Volume:
         if interrupt_wait:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'wait-signal.so'))
+        if alloc_probe is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'readback-alloc.so'),
+                       TIDEFS_FRAME_ALLOC_LOG=str(alloc_probe))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -2298,6 +2305,120 @@ def mirror_stop(left, right):
     print(f'PASS: held {phase} abandoned; local shutdown and cold live and snapshot exact', flush=True)
 
 
+def mirror_readback(left, right):
+    size = 128 * BLOCK
+    pattern = b''.join(bytes([i]) * BLOCK for i in range(size // BLOCK))
+    with left.attached('readback-seed') as (disk, _), mmap.mmap(-1, size) as page:
+        page[:] = pattern
+        assert os.pwritev(disk, [page], 0) == size
+        os.fsync(disk)
+
+    saved = {}
+    gets = []
+    lock = threading.Lock()
+    final = threading.Event()
+    release = threading.Event()
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def headers_for(self, status, size):
+            self.send_response(status)
+            self.send_header('Content-Length', str(size))
+            self.end_headers()
+
+        def do_PUT(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers['If-None-Match'] == '*'
+            length = int(self.headers['Content-Length'])
+            assert 0 < length < 2 * size
+            body = self.rfile.read(length)
+            assert len(body) == length
+            assert self.headers['x-amz-content-sha256'] == hashlib.sha256(body).hexdigest()
+            with lock:
+                code = 412 if self.path in saved else 200
+                assert saved.setdefault(self.path, body) == body and len(saved) == 1
+            self.headers_for(code, 0)
+
+        def do_GET(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers.get('Range') is None
+            with lock:
+                body = saved[self.path]
+                gets.append(self.path)
+                attempt = len(gets)
+            if attempt == 1:
+                # Clean exit and 200, but short; the status is not a body suffix.
+                self.headers_for(200, len(body) - 1)
+                self.wfile.write(body[:-1])
+            elif attempt == 2:
+                self.headers_for(200, len(body))
+                self.wfile.write(body[:-1] + bytes([body[-1] ^ 1]))
+            elif attempt == 3:
+                self.headers_for(200, len(body))
+                self.wfile.write(body[:-1])
+            elif attempt == 4:
+                self.headers_for(206, len(body))
+                self.wfile.write(body)
+            else:
+                final.set()
+                if release.wait(8):
+                    self.headers_for(200, len(body))
+                    for i in range(0, len(body), 8191):
+                        self.wfile.write(body[i:i + 8191])
+
+    stats = ROOT / 'readback-allocations'
+    with tempfile.TemporaryDirectory(prefix='tidefs-mirror-readback-') as credentials, \
+            ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
+        netrc = Path(credentials) / 'netrc'
+        netrc.write_text(f'machine 127.0.0.1 login {secrets.token_hex(16)} password {secrets.token_hex(16)}\n')
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            port = server.server_address[1]
+            mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
+                      '--s3-netrc', netrc]
+            with right.attached('readback-sibling', follow=True) as (b, _):
+                sibling = installed(right, b, 0x32)
+                with left.attached('readback', follow=True, mirror=mirror, pack_bytes=2 * size,
+                                   alloc_probe=stats) as (a, log):
+                    assert final.wait(15), log.read_text()
+                    (path, body), = saved.items()
+                    (local,) = left.packs()
+                    assert body == local.read_bytes() and path == f'/bucket/{local.name}'
+                    assert_pack_reads(local, a, 64, offset=64 * BLOCK)
+                    before = time.time_ns()
+                    release.set()
+                    # Wait for the upload worker to settle before shutting it down.
+                    # Successful reaping follows body EOF; wait below for CLI credit.
+                    def no_curl():
+                        return not any((task / 'children').read_text() for task in
+                                       Path(f'/proc/{left.pid}/task').iterdir())
+                    until(no_curl, log.read_text)
+                    exact(a, 127, 127 * BLOCK)
+                    assert_pack_reads(sibling, b, 0x32)
+                assert len(gets) == 5, gets
+                report = log.read_text()
+                expected = f' remote_verified_bytes={len(body) // 1024} KiB remote_failures=4 '
+                assert expected in report, report
+                with left.attached('readback-cold', readonly=True) as (a, _), mmap.mmap(-1, size) as page:
+                    assert os.preadv(a, [page], 0) == size and page[:] == pattern
+            stamps = [stamp for stamp, in struct.iter_unpack('=Q', stats.read_bytes())]
+            large = sum(stamp >= before for stamp in stamps)
+            print(f'exact {len(body)}-byte mirror once after four refusals; '
+                  f'allocations >= {size} bytes during final GET: {large}', flush=True)
+            if os.environ.get('TIDEFS_TEST_BUFFERED_READBACK') == '1':
+                assert large > 0, 'control never allocated a receive buffer'
+            else:
+                assert large == 0, 'mirror readback allocated a pack-sized buffer'
+            print('PASS: observed the expected readback allocation behavior', flush=True)
+        finally:
+            release.set()
+            server.shutdown()
+            t.join()
+
+
 def mirror_overflow(left, right):
     # 11 4 KiB sectors cover 12 canonical 4032-byte chunks. One chunk per pack.
     values = range(0x21, 0x21 + 11)
@@ -2714,6 +2835,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if MIRROR_READBACK:
+    mirror_readback(left, right)
     sys.exit(0)
 
 if MIRROR_STOP:
