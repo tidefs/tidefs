@@ -1076,8 +1076,10 @@ def scenario(cli, work, mode):
                 print('offline inspection left the member unchanged; mounted reopen exact', flush=True)
                 return
             for volume in volumes:
-                deep_edit = mode in ('plan-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-serial')
+                deep_edit = mode.startswith(('plan-committed-leaf-deep-', 'plan-wide-committed-leaf-deep-'))
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
+                if mode == 'plan-committed-leaf-three-level-serial':
+                    size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -1623,7 +1625,8 @@ if __name__ == '__main__':
                                              'plan-empty-serial', 'plan-empty-overlap', 'plan-empty-plain',
                                              'plan-committed-serial', 'plan-committed-overlap', 'plan-committed-plain',
                                              'plan-committed-leaf-serial', 'plan-committed-leaf-overlap',
-                                             'plan-committed-leaf-deep-serial',
+                                             'plan-committed-leaf-deep-serial', 'plan-committed-leaf-deep-overlap',
+                                             'plan-committed-leaf-three-level-serial',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
