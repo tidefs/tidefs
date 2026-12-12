@@ -44,8 +44,8 @@ writes and syncs a file, and the runner checks the actual member offset and birt
 
 Both recovered the unrelated sibling unchanged. Each run checked both current
 files after another clean remount. These are Linux process cuts on file-backed
-media, not power-loss tests. Independent reader lifetime, full scrub, host-wide
-capacity and matched performance remain unverified.
+media, not power-loss tests. Independent reader lifetime, host-wide capacity,
+and matched performance remain unverified.
 
 | Artifact | Revision or SHA-256 |
 | --- | --- |
@@ -53,3 +53,25 @@ capacity and matched performance remain unverified.
 | Linux CLI | `1ca31608a23f6421d0c4194b849a0b0cbda8b73d9bd70a7881a680130890362c` |
 | Selector interposer | `4550e765abc202a2c51ecbf0f1762a465939498de0629397d04b6ab7c754009f` |
 | Cut runner | `975ca1d0c15f2b52289ebef41677e4ef596c282c533cf570019485844f3b5123` |
+
+
+## Mounted scrub detects damaged bodies
+
+Run the same fixture with `--scrub`. The runner flips one byte in the selected
+body on its disposable test image, then puts the byte back. No repair is
+requested or attempted.
+
+- `snapshot scrub` passed on the retained birth, reported the checksum error
+  after the byte changed, and passed again after restoration.
+- `pool scrub` checked four blocks after reusing the slot. It reported one
+  unreadable content chunk when that new birth was damaged. The sibling file
+  returned its exact bytes. All four blocks passed after fixture restoration.
+
+The live scrub diagnostic correctly reports the checksum error, but its
+placement field still says `receipt-missing` for a detached birth. That label
+should distinguish a damaged body from a missing allocation reference.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Scrub runner | `f2d1b4cf9fa096b49c09662142c50c109b4e17a6b1ae4f481e8da838b292b48d` |
+| Linux scrub run | `7a2bd73c09cc8c5c4d59652c6c3a655555f87d75f44f9b3ac00dd1610c56b8d5` |

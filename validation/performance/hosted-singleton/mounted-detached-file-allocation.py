@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import argparse
 import hashlib
+import json
 import mmap
 import os
 from pathlib import Path
@@ -13,7 +14,9 @@ import time
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
 parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
-parser.add_argument('--cut', choices=['cut-first', 'cut-second'])
+cases = parser.add_mutually_exclusive_group()
+cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
+cases.add_argument('--scrub', action='store_true')
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
@@ -90,6 +93,32 @@ def locations(data):
                     candidates.append((start, birth))
     return candidates
 
+def scrub(*command, clean):
+    p = sp.run([cli, *command, '--json'], env=env, stdin=sp.DEVNULL,
+               capture_output=True, timeout=15)
+    report = json.loads(p.stdout)
+    assert p.returncode == (0 if clean else 1), (report, p.stderr)
+    assert report['pass'] == clean and report['state_source'] == 'live-owner', report
+    assert report['repair_attempted'] is False, report
+    print('scrub', command, report, flush=True)
+    return report
+
+
+def corrupt_and_restore(record, check):
+    # Damage one byte in the body, not the selector, parent or sibling.
+    offset = record + 96 + 44 + 17
+    with member.open('r+b', buffering=0) as f:
+        original = os.pread(f.fileno(), 1, offset)
+        assert len(original) == 1
+        assert os.pwrite(f.fileno(), bytes([original[0] ^ 1]), offset) == 1
+        os.fsync(f.fileno())
+        try:
+            check()
+        finally:
+            assert os.pwrite(f.fileno(), original, offset) == 1
+            os.fsync(f.fileno())
+
+
 A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]
 print('fixture', root, name, flush=True)
 try:
@@ -114,6 +143,15 @@ try:
     mount('retained-reopen', inject=bool(args.cut))
     assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
     assert (point / 'other').read_bytes() == B
+    if args.scrub:
+        target = ('snapshot', 'scrub', name + '@hold')
+        scrub(*target, clean=True)
+        def damaged_snapshot():
+            report = scrub(*target, clean=False)
+            assert report.get('scan_error'), report
+            assert (point / 'other').read_bytes() == B
+        corrupt_and_restore(first, damaged_snapshot)
+        scrub(*target, clean=True)
     preserved = args.cut == 'cut-first'
     if args.cut:
         (root / 'arm').touch(exist_ok=False)
@@ -145,6 +183,17 @@ try:
     if preserved:
         assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
     print('reused', now, birth, 'retained sibling', held[0], flush=True)
+    if args.scrub:
+        target = ('pool', 'scrub', name)
+        clean = scrub(*target, clean=True)
+        assert clean['blocks_clean'] >= 4, clean
+        def damaged_live_file():
+            report = scrub(*target, clean=False)
+            assert report['blocks_unreadable'] + report['blocks_corrupt'] == 1, report
+            assert report['findings'][0]['block_id']['kind'] == 'content-chunk', report
+            assert (point / 'other').read_bytes() == B
+        corrupt_and_restore(now, damaged_live_file)
+        scrub(*target, clean=True)
     export()
     mount('released-reopen')
     assert (point / 'file').read_bytes() == C and (point / 'other').read_bytes() == B
