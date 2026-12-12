@@ -157,6 +157,12 @@ shrink to a nonzero chunk boundary; no chunk needs rewriting. Use
 `shrink-aligned-cold-seal --expect-wait` leaves the larger file cold. Both
 check exact EOF and bytes after reopen and zeros after regrowth.
 
+`shrink-zero-warm-seal` holds the second manifest read during clean
+`ftruncate(0)` after warming the allocation cache. Use `--expect-wait` on
+the baseline and `--require-overlap` on the candidate. The larger
+`shrink-zero-cold-seal` control still uses `--expect-wait`. Both check
+that the reopened file is empty and regrows as zeros.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle

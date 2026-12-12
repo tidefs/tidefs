@@ -4855,10 +4855,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detach warm clean FUSE `ftruncate(0)` confirmation (snajpagent):**
-keep acknowledged-prefix drain guarded and discard prepared confirmation
-if that drain is needed. Verify held-read overlap, exact empty reopen and
-zero regrowth. Do not change buffered or open-with-truncate paths.
+**Warm clean FUSE `ftruncate(0)` confirms the manifest outside the Pool
+lock.** On primary and attached mounts, an unrelated writer synced during
+the held second read. Both baselines and the larger cold control waited.
+The file reopened empty and regrew as zeros. If a pending mutation group
+appears during the read, the writer discards the detached result and keeps
+the acknowledged-prefix drain on the guarded path. Open-with-truncate and
+buffered zero truncate are unchanged.
 
 **Warm FUSE shrink to a nonzero chunk boundary confirms the manifest
 outside the Pool lock.** On primary and attached mounts, an unrelated
