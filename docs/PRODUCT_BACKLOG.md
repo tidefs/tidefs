@@ -445,6 +445,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, resume an unselected authoritative coalesce.**
+Fault the final directory sync after rename, then retry with no vacant bank
+slot. The existing Pool owner must confirm the exact whole destination before
+selection and preserve both source inodes and the snapshot. No new format,
+foreground write barrier, standalone map-verification or remote claim.
+
 **Coalesce live authoritative packs on a standalone canonical ublk writer.**
 With at least three bank slots, run `tidefsctl block reclaim coalesce
 --socket PATH --instance ID --pack-frames N` against the live writer's job
