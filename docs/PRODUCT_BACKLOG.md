@@ -12905,10 +12905,14 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, exercise rack and shared-feed shard losses on raw EC.**
-Use an exact `4+2` receipt and Linux loop members. Contrast two unavailable
-shards from one declared rack with three from a shared feed. Do not change
-placement or use body reconstruction to qualify degraded import.
+**Raw `4+2` body reads distinguish rack pairs from a shared feed.**
+On six Linux loop members, the ordinary Pool read reconstructed the
+exact object for each two-shard rack case. It returned an integrity
+error when the declared feed damaged three shards, one per rack.
+Strict reads did not certify the damaged stripe in either case. The
+receipt and raw frontiers stayed unchanged. [The fixture](../validation/performance/hosted-singleton/EC-RACK-FEED.md)
+retained all six members and damaged only shard bodies. This does not
+qualify degraded import, physical topology, or repair.
 
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving

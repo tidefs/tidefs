@@ -3702,6 +3702,13 @@ serving authority separately. Also check that all affected stripes can be
 restored together; the survival test supplies neither capacity nor a
 repair deadline.
 
+The [raw `4+2` loop fixture](../../validation/performance/hosted-singleton/EC-RACK-FEED.md)
+checked this distinction using each receipt's actual shard assignment.
+Ordinary reads reconstructed with four verified bodies but returned no
+payload with three. All member labels and receipt frames remained present;
+this is evidence for body reconstruction, not degraded import or a
+higher-level placement guarantee.
+
 Start with a bounded direct check of the named cases and no extra work on
 healthy reads. For larger layouts, compile loss masks at the policy or
 topology change and verify coverage before reusing them. Cap mask size,
