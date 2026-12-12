@@ -192,7 +192,9 @@ fn verify_root_once(
             } else if next.next_inode == root.next_inode
                 && next.inode_count.checked_add(1) == Some(root.inode_count)
             {
-                unlink::recover(&held, row, reference, &root, &next, &state, key, started)?;
+                if !rename::recover(&held, row, reference, &root, &next, &state, key, started)? {
+                    unlink::recover(&held, row, reference, &root, &next, &state, key, started)?;
+                }
             } else {
                 create::recover(&held, row, reference, &root, &next, &state, key, started)?;
             }
@@ -359,6 +361,40 @@ impl Live {
             target: name,
             key: [0; 32],
         })
+    }
+
+    #[inline(never)]
+    fn prepare_detach(
+        &self,
+        namespace: &namespace::Namespace,
+        child: u64,
+        stamp: i64,
+    ) -> Result<(RBTreeNode<u64, Detached>, usize, namespace::Attr)> {
+        let (mut attr, _, file) = namespace.unlink_base(child)?;
+        attr.detach(stamp);
+        let charge = file.iter().try_fold(256usize, |n, e| {
+            n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
+                .ok_or(code::EOVERFLOW)
+        })?;
+        let total = self
+            .detached_bytes
+            .checked_add(charge)
+            .filter(|&n| n <= content::RESIDENT_BUDGET)
+            .ok_or(code::ENOMEM)?;
+        if self.detached.get(&child).is_some() {
+            return Err(ordinary::dirty());
+        }
+        // Reserve storage before publication. The admitted data need no copy.
+        let pin = RBTreeNode::new(
+            child,
+            Detached {
+                attr,
+                file: file.clone(),
+                charge,
+            },
+            GFP_KERNEL,
+        )?;
+        Ok((pin, total, attr))
     }
 
     #[inline(never)]
@@ -653,6 +689,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
     mount: *const c_void,
     parent: u64,
     child: u64,
+    victim: u64,
     from: *const u8,
     from_len: usize,
     to: *const u8,
@@ -660,6 +697,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
     stamp: i64,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
+    victim_attr: *mut namespace::Attr,
 ) -> i32 {
     // C owns both dentries and holds the mount I/O mutex during publication.
     let result: Result<()> = unsafe {
@@ -674,10 +712,20 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let request = rename::Rename {
                 parent,
                 child,
+                victim,
                 from: slice::from_raw_parts(from, from_len),
                 to: slice::from_raw_parts(to, to_len),
                 stamp,
             };
+            let detached = (victim != 0)
+                .then(|| {
+                    live.prepare_detach(
+                        live.current.as_ref().unwrap_or(&state.namespace),
+                        victim,
+                        stamp,
+                    )
+                })
+                .transpose()?;
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
@@ -714,6 +762,14 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                 }
                 *child_attr = ns.attr(child)?;
                 *parent_attr = ns.attr(parent)?;
+                if let Some((pin, total, attr)) = detached {
+                    if ns.attr(victim).is_ok() {
+                        return Err(ordinary::dirty());
+                    }
+                    *victim_attr = attr;
+                    live.detached.insert(pin);
+                    live.detached_bytes = total;
+                }
                 live.current = Some(ns);
                 live.writer = writer;
                 Ok(())
@@ -746,30 +802,10 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             if live.writer.is_fenced() {
                 return Err(code::EIO);
             }
-            let before = live.current.as_ref().unwrap_or(&state.namespace);
-            let (mut attr, _, file) = before.unlink_base(child)?;
-            attr.detach(stamp);
-            let charge = file.iter().try_fold(256usize, |n, e| {
-                n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
-                    .ok_or(code::EOVERFLOW)
-            })?;
-            let total = live
-                .detached_bytes
-                .checked_add(charge)
-                .filter(|&n| n <= content::RESIDENT_BUDGET)
-                .ok_or(code::ENOMEM)?;
-            if live.detached.get(&child).is_some() {
-                return Err(ordinary::dirty());
-            }
-            // Reserve storage before publication. The admitted data need no copy.
-            let pin = RBTreeNode::new(
+            let (pin, total, attr) = live.prepare_detach(
+                live.current.as_ref().unwrap_or(&state.namespace),
                 child,
-                Detached {
-                    attr,
-                    file: file.clone(),
-                    charge,
-                },
-                GFP_KERNEL,
+                stamp,
             )?;
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;

@@ -6874,13 +6874,22 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
-**Taken — session b851, M3 native same-directory replacement rename.**
-Fix the first remaining `generic/001` failure: replace one last-link regular
-file with another in the same parent, preserving any open reader of the
-displaced file. Scope: the ordinary singleton native VFS writer, exact
-prepared recovery, and cold native and FUSE readback. This does not overlap
-mirrored FUSE replacement work. Leave cross-parent rename, open writers on
-the destination, hard-link variants, directory removal and exchange out.
+**M3 native VFS replaces a last-link regular file in the same directory.**
+One durable publication changes the destination binding, deletes the old
+source name, and retires the displaced inode's selected content edges.
+An open destination reader keeps its bytes and sees link count zero;
+`RENAME_NOREPLACE` and an open destination writer still refuse. Prepared
+recovery rebuilds the exact successor before changing the selector. The
+change does not reclaim raw records or support cross-parent operations,
+additional target links, directory replacement, or exchange.
+
+`NativeReplace.v` checked the atomic binding and pin rules. With the rebuilt
+module and prior packaged CLI, 59 focused Linux 7.3.8 KVM boots passed for
+inline and indexed replacement, vacant rename and unlink. They covered
+read-only predecessor visibility, selector repair, refusal of damaged staged
+media, and cold native and FUSE readback. Evidence:
+`3a729fc7e7335805935e0476bf142e2169e611ac2bf0b75d0d6076b5f5eca1c0`.
+The unchanged `generic/001` rerun is pending; this is not gate acceptance.
 
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in

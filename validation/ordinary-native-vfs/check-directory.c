@@ -158,6 +158,77 @@ static int check_unlink(int fd, const char *phase, int fill)
     return 0;
 }
 
+static const char replaced_path[] = "subdir/replace-new";
+
+static void check_displaced(int fd)
+{
+    char data[8192];
+    CHECK(pread(fd, data, sizeof(data), 0) == sizeof(data));
+    for (size_t i = 0; i < sizeof(data); ++i)
+        CHECK(data[i] == 'V');
+}
+
+static int check_replace(int fd, const char *phase, int fill)
+{
+    const char *from = "subdir/ordinary";
+    struct stat s, source_before, victim_before, parent;
+    int fault = !strcmp(phase, "dirfault");
+    int old = !strcmp(phase, "dirold");
+    int live = fault || !strcmp(phase, "dircreate");
+    int victim = -1, source = -1;
+
+    if (live || old) {
+        source = openat(fd, from, O_RDONLY);
+        victim = openat(fd, replaced_path, O_RDONLY);
+        CHECK(source >= 0 && victim >= 0);
+        CHECK(fstat(source, &source_before) == 0 && fstat(victim, &victim_before) == 0);
+        CHECK(source_before.st_ino != victim_before.st_ino && victim_before.st_nlink == 1);
+        read_moved(source);
+        check_displaced(victim);
+        if (old) {
+            printf("M3:ordinary-old-inode=%llu\n", (unsigned long long)source_before.st_ino);
+            return 0;
+        }
+        parent = attr(fd, "subdir");
+        CHECK(parent.st_size == 2 + fill);
+        CHECK(renameat2(fd, from, fd, replaced_path, RENAME_NOREPLACE) == -1 && errno == EEXIST);
+        int writer = openat(fd, replaced_path, O_WRONLY);
+        CHECK(writer >= 0 && renameat(fd, from, fd, replaced_path) == -1 && errno == EOPNOTSUPP);
+        CHECK(close(writer) == 0 && attr(fd, replaced_path).st_ino == victim_before.st_ino);
+        if (fault) {
+            CHECK(renameat(fd, from, fd, replaced_path) == -1 && errno == EIO);
+            CHECK(fstat(victim, &s) == -1 && errno == EIO);
+            CHECK(fstat(source, &s) == -1 && errno == EIO);
+            return 0;
+        }
+        CHECK(renameat(fd, from, fd, replaced_path) == 0);
+        CHECK(fstat(victim, &s) == 0 && s.st_ino == victim_before.st_ino && s.st_nlink == 0);
+        CHECK(s.st_size == victim_before.st_size && later(s.st_ctim, victim_before.st_ctim));
+        check_displaced(victim);
+        CHECK(fsync(victim) == 0 && close(victim) == 0);
+        s = attr(fd, "subdir");
+        CHECK(s.st_size == 1 + fill && s.st_nlink == parent.st_nlink);
+        CHECK(later(s.st_mtim, parent.st_mtim) && later(s.st_ctim, parent.st_ctim));
+        CHECK(fstat(source, &s) == 0 && s.st_ino == source_before.st_ino && s.st_nlink == 1);
+        CHECK(later(s.st_ctim, source_before.st_ctim));
+        read_moved(source);
+        CHECK(close(source) == 0);
+    }
+    CHECK(openat(fd, from, O_RDONLY) == -1 && errno == ENOENT);
+    s = attr(fd, replaced_path);
+    CHECK(s.st_nlink == 1 && (s.st_mode & 0777) == 0640);
+    if (live)
+        CHECK(s.st_ino == source_before.st_ino);
+    source = openat(fd, replaced_path, O_RDONLY);
+    CHECK(source >= 0);
+    read_moved(source);
+    CHECK(close(source) == 0);
+    if (strcmp(phase, "dirfuse"))
+        CHECK(attr(fd, "subdir").st_size == 1 + fill);
+    printf("M3:ordinary-created-inode=%llu\n", (unsigned long long)s.st_ino);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat s, old, sibling;
@@ -173,17 +244,27 @@ int main(int argc, char **argv)
     regular = !strcmp(argv[3], "regular");
     int rename = !strcmp(argv[3], "rename");
     int unlink = !strcmp(argv[3], "unlink");
-    CHECK(regular || rename || unlink || !strcmp(argv[3], "directory"));
+    int replace = !strcmp(argv[3], "replace");
+    CHECK(regular || rename || unlink || replace || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";
     path = regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
     CHECK(fd >= 0);
     if (!strcmp(argv[1], "dirseed")) {
         seeded_files(fd, fill, 1);
-        CHECK(attr(fd, "subdir").st_size == 1 + fill);
+        if (replace) {
+            char data[8192];
+            memset(data, 'V', sizeof(data));
+            int victim = openat(fd, replaced_path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+            CHECK(victim >= 0 && write(victim, data, sizeof(data)) == sizeof(data));
+            CHECK(fsync(victim) == 0 && close(victim) == 0);
+        }
+        CHECK(attr(fd, "subdir").st_size == 1 + fill + replace);
         return 0;
     }
     seeded_files(fd, fill, 0);
+    if (replace)
+        return check_replace(fd, argv[1], fill);
     if (unlink)
         return check_unlink(fd, argv[1], fill);
     if (rename)

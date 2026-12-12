@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One durable same-parent move of a regular inode to a vacant name.
+//! One durable same-parent move of a regular inode, optionally replacing its last-link destination.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
     fold::{alloc, push, replace_edge, set64, successor, verify_prepared_graph},
     namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
+    unlink::{self, Retirement},
     wire, write,
 };
 use crate::{
@@ -27,6 +28,7 @@ const ROW: usize = wire::MANIFEST_ROW_BYTES;
 pub(super) struct Rename<'a> {
     pub(super) parent: u64,
     pub(super) child: u64,
+    pub(super) victim: u64,
     pub(super) from: &'a [u8],
     pub(super) to: &'a [u8],
     pub(super) stamp: i64,
@@ -58,8 +60,11 @@ pub(super) fn plan(
     if state.namespace.lookup(r.parent, r.from)? != r.child {
         return Err(code::ENOENT);
     }
-    if state.namespace.lookup(r.parent, r.to)? != 0 {
-        return Err(code::EEXIST);
+    if r.victim == r.child || r.victim == r.parent {
+        return Err(unsupported());
+    }
+    if state.namespace.lookup(r.parent, r.to)? != r.victim {
+        return Err(if r.victim == 0 { code::EEXIST } else { dirty() });
     }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
@@ -109,35 +114,46 @@ pub(super) fn plan(
     }
     let [pkey, ikey, dkey, skey, mkey] = chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
-    let mut manifest = alloc(&state.manifest)?;
     let mut sb = alloc(&state.superblock)?;
-    let mut parents = None;
-    let mut sources = None;
-    let mut table = None;
-    let mut control = false;
-    set64(&mut sb, 20, generation);
-    for (i, row) in manifest[wire::MANIFEST_HEADER..]
-        .chunks_exact_mut(ROW)
-        .enumerate()
-    {
-        match row[0] {
-            1 => {
-                replace_edge(row, skey, &sb);
-                control = true;
+    let mut retirement = (r.victim != 0)
+        .then(|| Retirement::new(held, id, r.victim, state))
+        .transpose()?;
+    let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
+    let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
+    let mut parent = None;
+    let mut source = None;
+    let mut directory = None;
+    let mut sb_index = None;
+    let mut removed = false;
+    while !rows.is_empty() {
+        let (row, rest) = rows.split_at(ROW);
+        rows = rest;
+        let at = manifest.len();
+        if let Some(retirement) = retirement.as_mut() {
+            if retirement.drop_edge(&objects, row, id, selected.transaction)? {
+                continue;
             }
-            2 if parents.is_none() || sources.is_none() => {
+        }
+        match row[0] {
+            1 => sb_index = Some(at),
+            2 if parent.is_none() || source.is_none() || (r.victim != 0 && !removed) => {
                 let bytes = read_edge(&objects, row, 128 * 1024)?;
-                match u64_at(&bytes, 12)? {
-                    n if n == r.parent => parents = Some((i, bytes)),
-                    n if n == r.child => sources = Some((i, bytes)),
-                    _ => (),
+                if bytes.starts_with(&wire::INODE_MAGIC) {
+                    match u64_at(&bytes, 12)? {
+                        n if n == r.parent => parent = Some((at, bytes)),
+                        n if n == r.child => source = Some((at, bytes)),
+                        n if n == r.victim => {
+                            removed = true;
+                            continue;
+                        }
+                        _ => (),
+                    }
                 }
             }
-            3 if table.is_none() => {
+            3 if directory.is_none() => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 if u64_at(&old, 12)? == r.parent {
-                    let start = wire::MANIFEST_HEADER + (i + 1) * ROW;
-                    let prior = directory_edit::page_edges(&state.manifest[start..]);
+                    let prior = directory_edit::page_edges(rows);
                     let edit = directory_edit::rename(
                         &old,
                         prior,
@@ -149,23 +165,35 @@ pub(super) fn plan(
                         r.from,
                         r.to,
                         r.child,
+                        r.victim,
                         vacant,
                     )?;
-                    replace_edge(row, dkey, &edit.root);
-                    table = Some((start, prior.len(), edit));
+                    let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
+                    replace_edge(&mut edge, dkey, &edit.root);
+                    manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                    manifest.extend_from_slice(&edit.edges, GFP_KERNEL)?;
+                    rows = &rows[prior.len()..];
+                    directory = Some(edit);
+                    continue;
                 }
             }
             6 => return Err(unsupported()),
             _ => (),
         }
+        manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
-    let (parent_idx, mut parent) = parents.ok_or_else(dirty)?;
-    let (source_idx, mut source) = sources.ok_or_else(dirty)?;
-    if !control
-        || u32_at(&parent, 28)? != 1
-        || u32_at(&source, 28)? != 2
-        || u32_at(&source, 44)? != 1
-    {
+    if let Some(retirement) = retirement {
+        if !removed {
+            return Err(unsupported()); // a packed victim is outside this lane
+        }
+        retirement.remove_inode(&mut sb, selected.inode_count)?;
+    }
+    set64(&mut sb, 20, generation);
+    let at = sb_index.ok_or_else(dirty)?;
+    replace_edge(&mut manifest[at..at + ROW], skey, &sb);
+    let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
+    let (source_idx, mut source) = source.ok_or_else(unsupported)?;
+    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || u32_at(&source, 44)? != 1 {
         return Err(unsupported());
     }
     let changed = r
@@ -184,26 +212,22 @@ pub(super) fn plan(
         if i == parent_idx {
             set64(bytes, 60, generation);
             set64(bytes, MTIME_OFFSET, changed);
+            if r.victim != 0 {
+                let count = u64_at(bytes, 52)?.checked_sub(1).ok_or_else(dirty)?;
+                set64(bytes, 52, count);
+            }
         }
-        let at = wire::MANIFEST_HEADER + i * ROW;
-        replace_edge(&mut manifest[at..at + ROW], k, bytes);
+        replace_edge(&mut manifest[i..i + ROW], k, bytes);
     }
-    let (start, removed, edit) = table.ok_or_else(dirty)?;
-    let count = selected
-        .manifest_entries
-        .checked_sub((removed / ROW) as u64)
-        .and_then(|n| n.checked_add((edit.edges.len() / ROW) as u64))
-        .ok_or_else(dirty)?;
+    let edit = directory.ok_or_else(dirty)?;
+    if manifest.len() > wire::MANIFEST_INLINE_BYTES {
+        return Err(unsupported());
+    }
+    let count = ((manifest.len() - wire::MANIFEST_HEADER) / ROW) as u64;
     for (at, v) in [(12, tx), (20, generation), (28, count)] {
         set64(&mut manifest, at, v);
     }
-    let mut ordered = alloc(&manifest[..start])?;
-    ordered.extend_from_slice(&edit.edges, GFP_KERNEL)?;
-    ordered.extend_from_slice(&manifest[start + removed..], GFP_KERNEL)?;
-    if ordered.len() > wire::MANIFEST_INLINE_BYTES {
-        return Err(unsupported());
-    }
-    let signed = successor(tx, generation, &sb, &ordered, key)?;
+    let signed = successor(tx, generation, &sb, &manifest, key)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let root_key = volume_keys_wire::semantic(&id, 1, generation, &digest, name_key);
     let mut graph = edit.pages;
@@ -212,7 +236,7 @@ pub(super) fn plan(
         (source, ikey),
         (edit.root, dkey),
         (sb, skey),
-        (ordered, mkey),
+        (manifest, mkey),
         (signed, root_key),
     ] {
         push(&mut graph, bytes, k)?;
@@ -220,8 +244,8 @@ pub(super) fn plan(
     Ok(graph)
 }
 
-// A rename with unchanged inode counts differs from growth by staging a
-// parent table in the fixed suffix. Presence only classifies the witness;
+// Two new inode rows and a parent table distinguish rename from growth and
+// unlink. The distinctive suffix only classifies the witness;
 // it cannot authorize its publication without the exact old-state plan.
 #[inline(never)]
 pub(super) fn recover(
@@ -250,9 +274,11 @@ pub(super) fn recover(
     }
     let mut table = None;
     let mut child = None;
+    let mut parent_key = None;
     for (i, edge) in rows.chunks_exact(ROW).enumerate() {
         let k: Key = edge[4..36].try_into().map_err(|_| dirty())?;
         match (edge[0], held.index.sequence(k)) {
+            (2, Some(seq)) if seq == suffix => parent_key = Some(k),
             (3, Some(seq)) if seq == suffix + 4 => {
                 table = Some((
                     read_edge(&objects, edge, wire::DIRECTORY_PAGE_MAX)?,
@@ -269,6 +295,9 @@ pub(super) fn recover(
     let source = read_edge(&objects, child.ok_or_else(dirty)?, 144)?;
     let child = u64_at(&source, 12)?;
     let parent = u64_at(&table, 12)?;
+    if parent_key != Some(metadata_key(id, &wire::inode_name(new.transaction, parent))) {
+        return Ok(false);
+    }
     let mut prior = None;
     for i in 0.. {
         let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else {
@@ -287,9 +316,20 @@ pub(super) fn recover(
         child,
     )?;
     let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
+    let victim = state.namespace.lookup(parent, &to)?;
+    if new.inode_count != old.inode_count {
+        if victim == 0
+            || unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim
+        {
+            return Err(dirty());
+        }
+    } else if victim != 0 {
+        return Err(dirty());
+    }
     let r = Rename {
         parent,
         child,
+        victim,
         from: prior.ok_or_else(dirty)?,
         to: &to,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,

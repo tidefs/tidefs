@@ -16,17 +16,19 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
-    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'NativeRename', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'LastLink', 'EmitLastLink', 'HardLink', 'PinSweep', 'HandleSerial',
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'NativeRename', 'NativeReplace', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'LastLink', 'EmitLastLink', 'HardLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
                  'PinBinding', 'EmitPinBinding', 'PinAdvance', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'NativeRename', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'EmitLastLink', 'HardLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'PinAdvance', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'NativeRename', 'NativeReplace', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'EmitLastLink', 'HardLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'PinAdvance', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'NativeRename.unpublished_keeps_projection', 'NativeRename.replace_preserves_held_binding',
                 'NativeRename.detached_cannot_publish',
+                'NativeReplace.replace_exact', 'NativeReplace.only_displaced_inode_retires',
+                'NativeReplace.unsealed_never_changes_names_or_inode_set', 'NativeReplace.open_pin_outlives_replacement',
                 'NativeResidentChunk.no_witness_from_cold_or_prepare', 'NativeResidentChunk.a_different_record_cannot_hit',
                 'NativeResidentChunk.equal_verified_record_returns_equal_bytes', 'NativeResidentChunk.shared_extent_still_consumes_graph_budget',
                 'MountedReplacement.matches_exact', 'MountedReplacement.redo_exact',
@@ -60,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
                 'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
                 'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeReplace NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

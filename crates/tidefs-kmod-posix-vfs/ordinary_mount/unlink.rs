@@ -75,6 +75,100 @@ fn dropped_content(
     Ok(keys)
 }
 
+// A last-link retirement removes only the admitted file's owned edges.
+// Publication never retires the underlying raw records here.
+pub(super) struct Retirement<'a> {
+    inode: u64,
+    file: &'a super::content::File,
+    size: u64,
+    keys: RBTree<Key, u16>,
+    dropped: usize,
+    has_map: bool,
+    accounted: u64,
+}
+
+impl<'a> Retirement<'a> {
+    #[inline(never)]
+    pub(super) fn new(
+        held: &VerifiedPoolRoot<'_>,
+        id: [u8; 16],
+        inode: u64,
+        state: &'a envelope::Verified,
+    ) -> Result<Self> {
+        let (attr, version, file) = state.namespace.unlink_base(inode)?;
+        Ok(Self {
+            inode,
+            file,
+            size: attr.size(),
+            keys: dropped_content(held, id, inode, version, attr.size(), &state.manifest)?,
+            dropped: 0,
+            has_map: false,
+            accounted: 0,
+        })
+    }
+
+    #[inline(never)]
+    pub(super) fn drop_edge(
+        &mut self,
+        objects: &crate::ordinary::object::Objects<'_>,
+        edge: &[u8],
+        id: [u8; 16],
+        tx: u64,
+    ) -> Result<bool> {
+        let key: Key = edge[4..36].try_into().map_err(|_| dirty())?;
+        if matches!(edge[0], 4 | 5) && self.keys.get(&key) == Some(&u16::from(edge[0])) {
+            self.dropped += 1;
+            return Ok(true);
+        }
+        if edge[0] != 7 {
+            return Ok(false);
+        }
+        let bytes = read_edge(objects, edge, super::growth_map::MAX_BYTES)?;
+        if u64_at(&bytes, 8)? != self.inode {
+            return Ok(false);
+        }
+        let map = Map::read(&bytes, tx)?;
+        if self.has_map || key != extent_key(id, &bytes) || map.count != self.file.len() {
+            return Err(unsupported());
+        }
+        for (n, extent) in self.file.iter().enumerate() {
+            let entry = map.entry(n);
+            let payload = &extent.bytes[extent.payload..];
+            let len = payload.len() as u64;
+            if u64_at(entry, 0)? != extent.start
+                || u64_at(entry, 8)? != len
+                || entry[26..58] != *blake3::hash(payload).as_bytes()
+            {
+                return Err(unsupported());
+            }
+            self.accounted = self.accounted.checked_add(len).ok_or(code::EOVERFLOW)?;
+        }
+        self.has_map = true;
+        Ok(true)
+    }
+
+    pub(super) fn remove_inode(self, sb: &mut [u8], count: u64) -> Result<()> {
+        if self.keys.iter().count() != self.dropped || (!self.has_map && self.size != 0) {
+            return Err(unsupported());
+        }
+        let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
+        if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
+            return Err(unsupported());
+        }
+        let bit = self.inode.checked_sub(1).ok_or_else(dirty)?;
+        let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
+        *byte &= !(1 << (bit % 8));
+        for at in [tail + 12, tail + 20] {
+            let used = u64_at(sb, at)?
+                .checked_sub(self.accounted)
+                .ok_or_else(unsupported)?;
+            set64(sb, at, used);
+        }
+        set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
+        Ok(())
+    }
+}
+
 #[inline(never)]
 pub(super) fn plan(
     held: &VerifiedPoolRoot<'_>,
@@ -91,7 +185,7 @@ pub(super) fn plan(
     if state.namespace.lookup(r.parent, r.name)? != r.child {
         return Err(code::ENOENT);
     }
-    let (attr, version, file) = state.namespace.unlink_base(r.child)?;
+    let mut retirement = Retirement::new(held, reference.id, r.child, state)?;
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if !state.inline
@@ -139,20 +233,18 @@ pub(super) fn plan(
     }
     let [pkey, dkey, skey, mkey] = chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
-    let keys = dropped_content(held, id, r.child, version, attr.size(), &state.manifest)?;
-    let mut dropped = 0;
     let mut removed = false;
-    let mut has_map = false;
     let mut parent = None;
     let mut directory = None;
     let mut sb_index = None;
     let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
     let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
-    let mut accounted = 0u64;
     while !rows.is_empty() {
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
-        let key: Key = row[4..36].try_into().map_err(|_| dirty())?;
+        if retirement.drop_edge(&objects, row, id, selected.transaction)? {
+            continue;
+        }
         match row[0] {
             1 => {
                 sb_index = Some(manifest.len());
@@ -218,64 +310,20 @@ pub(super) fn plan(
                     continue;
                 }
             }
-            4 | 5 if keys.get(&key) == Some(&u16::from(row[0])) => {
-                dropped += 1;
-                continue;
-            }
             6 => return Err(unsupported()), // external attributes
-            7 => {
-                let bytes = read_edge(&objects, row, super::growth_map::MAX_BYTES)?;
-                if u64_at(&bytes, 8)? == r.child {
-                    let map = Map::read(&bytes, selected.transaction)?;
-                    if has_map || key != extent_key(id, &bytes) || map.count != file.len() {
-                        return Err(unsupported());
-                    }
-                    for (n, extent) in file.iter().enumerate() {
-                        let entry = map.entry(n);
-                        let payload = &extent.bytes[extent.payload..];
-                        let len = payload.len() as u64;
-                        if u64_at(entry, 0)? != extent.start
-                            || u64_at(entry, 8)? != len
-                            || entry[26..58] != *blake3::hash(payload).as_bytes()
-                        {
-                            return Err(unsupported());
-                        }
-                        accounted = accounted.checked_add(len).ok_or(code::EOVERFLOW)?;
-                    }
-                    has_map = true;
-                    continue;
-                }
-            }
             _ => (),
         }
         manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
-    if !removed || keys.iter().count() != dropped || (!has_map && attr.size() != 0) {
+    if !removed {
         return Err(unsupported());
     }
     let parent = parent.ok_or_else(dirty)?;
     let dir = directory.ok_or_else(dirty)?;
     let sb_index = sb_index.ok_or_else(dirty)?;
     let mut sb = alloc(&state.superblock)?;
-    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
-    if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
-        return Err(unsupported());
-    }
-    let bit = r.child - 1;
-    let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
-    *byte &= !(1 << (bit % 8));
-    for at in [tail + 12, tail + 20] {
-        let count = u64_at(&sb, at)?
-            .checked_sub(accounted)
-            .ok_or_else(unsupported)?;
-        set64(&mut sb, at, count);
-    }
+    retirement.remove_inode(&mut sb, selected.inode_count)?;
     set64(&mut sb, 20, generation);
-    set64(
-        &mut sb,
-        28,
-        selected.inode_count.checked_sub(1).ok_or_else(dirty)?,
-    );
     replace_edge(&mut manifest[sb_index..sb_index + ROW], skey, &sb);
     let count = ((manifest.len() - wire::MANIFEST_HEADER) / ROW) as u64;
     for (at, v) in [(12, tx), (20, generation), (28, count)] {
@@ -299,6 +347,35 @@ pub(super) fn plan(
     Ok(graph)
 }
 
+pub(super) fn cleared_inode(
+    held: &VerifiedPoolRoot<'_>,
+    id: [u8; 16],
+    tx: u64,
+    previous: &[u8],
+) -> Result<u64> {
+    let objects = held.objects();
+    let sb =
+        objects.read_receipted(metadata_key(id, &wire::superblock_name(tx)), previous.len())?;
+    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
+    if sb.len() != previous.len() {
+        return Err(dirty());
+    }
+    let mut child = None;
+    for (i, (&before, &after)) in previous[44..tail].iter().zip(&sb[44..tail]).enumerate() {
+        let change = before ^ after;
+        if change != 0
+            && (change.count_ones() != 1
+                || after & change != 0
+                || child
+                    .replace((i as u64) * 8 + u64::from(change.trailing_zeros()) + 1)
+                    .is_some())
+        {
+            return Err(dirty());
+        }
+    }
+    child.ok_or_else(dirty)
+}
+
 #[inline(never)]
 pub(super) fn recover(
     held: &VerifiedPoolRoot<'_>,
@@ -317,32 +394,7 @@ pub(super) fn recover(
         .ok_or_else(dirty)?;
     let id = reference.id;
     let objects = held.objects();
-    let sb = objects.read_receipted(
-        metadata_key(id, &wire::superblock_name(new.transaction)),
-        state.superblock.len(),
-    )?;
-    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
-    if sb.len() != state.superblock.len() {
-        return Err(dirty());
-    }
-    let mut child = None;
-    for (i, (&before, &after)) in state.superblock[44..tail]
-        .iter()
-        .zip(&sb[44..tail])
-        .enumerate()
-    {
-        let change = before ^ after;
-        if change != 0
-            && (change.count_ones() != 1
-                || after & change != 0
-                || child
-                    .replace((i as u64) * 8 + u64::from(change.trailing_zeros()) + 1)
-                    .is_some())
-        {
-            return Err(dirty());
-        }
-    }
-    let child = child.ok_or_else(dirty)?;
+    let child = cleared_inode(held, id, new.transaction, &state.superblock)?;
     let manifest = objects.read_receipted(
         metadata_key(id, &wire::manifest_name(new.transaction)),
         wire::MANIFEST_INLINE_BYTES,

@@ -304,6 +304,9 @@ impl Tree {
                 remove_entry(body, entry, source)?,
                 data.rank.checked_sub(1).ok_or_else(dirty)?,
             ),
+            Mutation::Replace(victim, added) => {
+                (replace_entry(body, entry, victim, added)?, data.rank)
+            }
         };
         let mut next = if rows.is_empty() {
             if rank != 0 {
@@ -432,12 +435,30 @@ impl Tree {
 enum Mutation<'a> {
     Insert(&'a [u8]),
     Remove(u64),
+    Replace(u64, &'a [u8]),
 }
 
 pub(super) struct Edit {
     pub(super) root: KVVec<u8>,
     pub(super) edges: KVVec<u8>,
     pub(super) pages: KVVec<NewObject>,
+}
+
+// Replace the inode fields of an existing name without moving its key.
+fn replace_entry(old: &[u8], entry: &[u8], victim: u64, new: &[u8]) -> Result<KVVec<u8>> {
+    let mut tail = old;
+    while !tail.is_empty() {
+        let (at, rest) = name(tail)?;
+        let next = rest.get(20..).ok_or_else(dirty)?;
+        if at == entry && u64_at(rest, 0)? == victim {
+            let mut rows = alloc(&old[..old.len() - tail.len()])?;
+            rows.extend_from_slice(new, GFP_KERNEL)?;
+            rows.extend_from_slice(next, GFP_KERNEL)?;
+            return Ok(rows);
+        }
+        tail = next;
+    }
+    Err(dirty())
 }
 
 #[inline(never)]
@@ -518,10 +539,14 @@ pub(super) fn rename(
     from: &[u8],
     to: &[u8],
     child: u64,
+    victim: u64,
     vacant: impl Fn(Key) -> bool,
 ) -> Result<Edit> {
     let owner = u64_at(old, 12)?;
     let count = u64_at(old, 28)?;
+    let next = count
+        .checked_sub(u64::from(victim != 0))
+        .ok_or_else(dirty)?;
     let mut added = alloc(&(to.len() as u32).to_le_bytes())?;
     added.extend_from_slice(to, GFP_KERNEL)?;
     added.extend_from_slice(
@@ -540,33 +565,43 @@ pub(super) fn rename(
     let root = match u16_at(old, 10)? {
         wire::DIRECTORY_INLINE if prior.is_empty() => {
             let deleted = remove_entry(old.get(36..).ok_or_else(dirty)?, from, child)?;
-            let rows = insert_entry(&deleted, to, &added)?;
+            let rows = if victim == 0 {
+                insert_entry(&deleted, to, &added)?
+            } else {
+                replace_entry(&deleted, to, victim, &added)?
+            };
             if rows.len() <= wire::DIRECTORY_INLINE_MAX {
                 edit.root = alloc(&wire::directory_header(
                     wire::DIRECTORY_INLINE,
                     owner,
                     generation,
-                    count,
+                    next,
                 ))?;
                 edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
                 return Ok(edit);
             }
-            tree.new_leaf(&rows, count)?
+            tree.new_leaf(&rows, next)?
         }
         wire::DIRECTORY_INDEXED => {
             let at = tree.root(old, prior, objects, id, owner, base_tx, count)?;
+            let change = if victim == 0 {
+                Mutation::Insert(&added)
+            } else {
+                Mutation::Replace(victim, &added)
+            };
             let root = match tree.edit(at, prior, objects, from, Mutation::Remove(child))? {
                 Some(deleted) => tree
-                    .edit(deleted, prior, objects, to, Mutation::Insert(&added))?
+                    .edit(deleted, prior, objects, to, change)?
                     .ok_or_else(dirty)?,
-                None => tree.new_leaf(&added, count)?,
+                None if victim == 0 => tree.new_leaf(&added, next)?,
+                None => return Err(dirty()),
             };
             if let Some(rows) = tree.rows(root, prior, objects)? {
                 edit.root = alloc(&wire::directory_header(
                     wire::DIRECTORY_INLINE,
                     owner,
                     generation,
-                    count,
+                    next,
                 ))?;
                 edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
                 return Ok(edit);
@@ -580,7 +615,7 @@ pub(super) fn rename(
         wire::DIRECTORY_INDEXED,
         owner,
         generation,
-        count,
+        next,
     ))?;
     edit.root.extend_from_slice(&key, GFP_KERNEL)?;
     Ok(edit)
