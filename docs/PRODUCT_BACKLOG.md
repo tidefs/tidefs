@@ -35223,6 +35223,11 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
+**Taken — serial FLUSH packing during a held member sync (snajpagent).**
+Start bounded private packing for a serial-only standalone ublk FLUSH
+without waiting for a busy raw Pool owner. Check that the real member
+sync still gates selection and replies. Keep the ready-pair path unchanged.
+
 **Serial-only FLUSHes no longer take the ready-pair slot.** On Linux, two
 eligible FLUSHes still shared a publication when a wide edit queued between
 them. The candidate selected two generations per member; the singleton
