@@ -841,7 +841,7 @@ pub(crate) struct RawCanonicalReceiptChoice {
 /// and holds the member file description through completion.
 pub(crate) struct RawReadLease {
     current_file: Arc<File>,
-    path: PathBuf,
+    path: Arc<Path>,
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
@@ -854,7 +854,7 @@ pub(crate) struct RawReadLease {
 pub(crate) struct RawReadSource {
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
     file: Arc<File>,
-    path: PathBuf,
+    path: Arc<Path>,
     data_end: u64,
     generation: Arc<AtomicU64>,
     expected: u64,
@@ -872,7 +872,7 @@ impl RawReadSource {
     fn pin(&self, units: u64) -> Option<RawReadLease> {
         let mut lease = RawReadLease {
             current_file: Arc::clone(&self.file),
-            path: self.path.clone(),
+            path: Arc::clone(&self.path),
             data_end: self.data_end,
             generation: Arc::clone(&self.generation),
             expected: self.expected,
@@ -1013,14 +1013,14 @@ impl Drop for RawReadLease {
 
 #[derive(Debug)]
 pub struct LocalObjectStore {
-    root: PathBuf,
+    root: Arc<Path>,
     segments_dir: PathBuf,
     options: StoreOptions,
     pub(crate) read_only: bool,
     pub(crate) current_segment_id: u64,
     pub(crate) free_map: PoolAllocator,
     current_offset: u64,
-    current_file: File,
+    current_file: Arc<File>,
     /// Exact raw capacity captured from the retained byte-device handle at
     /// admission.  Keeping it here avoids seeking a duplicated descriptor:
     /// `File::try_clone` shares the open-file-description offset and would
@@ -3184,14 +3184,14 @@ impl LocalObjectStore {
         let free_map = PoolAllocator::new(fm);
 
         let mut store = Self {
-            root,
+            root: root.into(),
             segments_dir,
             options,
             read_only: !mode.is_writable(),
             current_segment_id: 0,
             free_map,
             current_offset,
-            current_file: file,
+            current_file: Arc::new(file),
             block_device_capacity: Some(capacity),
             segment_created_at: Instant::now(),
             segment_write_count: 0,
@@ -3552,7 +3552,7 @@ impl LocalObjectStore {
             build_receipt_bound_physical_lifetime_index(&history)?;
         let (stats_live_objects, stats_live_bytes) = stats_counted_index_totals(&index);
         let mut store = Self {
-            root,
+            root: root.into(),
             segments_dir,
             options,
             read_only: !mode.is_writable(),
@@ -3561,7 +3561,7 @@ impl LocalObjectStore {
             current_segment_id,
             free_map,
             current_offset,
-            current_file,
+            current_file: Arc::new(current_file),
             block_device_capacity: None,
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
@@ -4268,7 +4268,7 @@ impl LocalObjectStore {
     /// The open whole-member handle and its admitted size, including labels.
     pub(crate) fn retained_byte_member(&self) -> Option<(&File, u64)> {
         self.block_device_capacity
-            .map(|capacity| (&self.current_file, capacity))
+            .map(|capacity| (self.current_file.as_ref(), capacity))
     }
 
     /// Total raw storage capacity in bytes (segment_count * max_segment_bytes).
@@ -7195,7 +7195,7 @@ impl LocalObjectStore {
         if fi.should_fail_write(&mut rand::thread_rng()) {
             return Err(StoreError::Io {
                 source: std::io::Error::other("fault injection: write failure"),
-                path: self.root.clone(),
+                path: self.root.to_path_buf(),
                 operation: "fault_injection_write_failure",
             });
         }
@@ -8869,7 +8869,7 @@ impl LocalObjectStore {
         };
         let (file, path, data_end) = (
             &self.current_file,
-            self.root.as_path(),
+            self.root.as_ref(),
             capacity.saturating_sub(POOL_LABEL_SIZE as u64),
         );
         let mut wave = Vec::with_capacity(WAVE);
@@ -9350,7 +9350,7 @@ impl LocalObjectStore {
         let _ = fs::remove_file(self.segments_dir.join(INDEX_BASE_FILE_NAME));
         let _ = fs::remove_file(self.segments_dir.join(SPACEMAP_BASE_FILE_NAME));
 
-        let root = self.root.clone();
+        let root = self.root.to_path_buf();
         let options = self.options.clone();
         let replica_healthy = self.replica_healthy.clone();
         let pool_raw_mutation_allowed = self.pool_raw_mutation_allowed.clone();
@@ -10111,48 +10111,44 @@ impl LocalObjectStore {
         self.sync_all()
     }
 
-    pub(crate) fn raw_read_source(&self) -> Result<Option<RawReadSource>> {
+    pub(crate) fn raw_read_source(&self) -> Option<RawReadSource> {
         if !self.pool_bound_block_member
             || self.raw_span.is_none()
             || self.raw_span_transition_uncertain
             || !self.replicas.is_empty()
             || self.prepublication_append_start.is_some()
         {
-            return Ok(None);
+            return None;
         }
-        let Some(capacity) = self.block_device_capacity else {
-            return Ok(None);
-        };
+        let capacity = self.block_device_capacity?;
         let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK;
-        let current_file = self
-            .current_file
-            .try_clone()
-            .map_err(|error| io_error("retain raw member read handle", &self.root, error))?;
-        Ok(Some(RawReadSource {
+        // Leases issue only positioned reads. Keep the existing open member
+        // alive without allocating another descriptor or copying its path.
+        Some(RawReadSource {
             index: Arc::clone(&self.index),
-            file: Arc::new(current_file),
-            path: self.root.clone(),
+            file: Arc::clone(&self.current_file),
+            path: Arc::clone(&self.root),
             data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
             generation: Arc::clone(&self.raw_read_generation),
             expected,
-        }))
+        })
     }
 
-    pub(crate) fn borrow_checked_raw_read(&self) -> Result<Option<BorrowedRawRead<'_>>> {
+    pub(crate) fn borrow_checked_raw_read(&self) -> Option<BorrowedRawRead<'_>> {
         if self.options.replica_count() != 0 {
-            return Ok(None);
+            return None;
         }
-        let Some(raw) = self.raw_read_source()? else { return Ok(None); };
-        let Some(lease) = raw.pin_shared() else { return Ok(None); };
-        Ok(Some(BorrowedRawRead {
+        let raw = self.raw_read_source()?;
+        let lease = raw.pin_shared()?;
+        Some(BorrowedRawRead {
             raw,
             lease,
             checksums: self.options.verify_read_checksums.then_some(&self.checksums),
-        }))
+        })
     }
 
-    pub(crate) fn lease_raw_read(&self) -> Result<Option<RawReadLease>> {
-        Ok(self.raw_read_source()?.and_then(|source| source.pin_exclusive()))
+    pub(crate) fn lease_raw_read(&self) -> Option<RawReadLease> {
+        self.raw_read_source()?.pin_exclusive()
     }
 
     pub(crate) fn read_checksum_enabled(&self) -> bool {
@@ -10182,7 +10178,7 @@ impl LocalObjectStore {
         {
             return None;
         }
-        Some((self.lease_raw_read().ok()??, record))
+        Some((self.lease_raw_read()?, record))
     }
 
     fn raw_checkpoint_attempts(&self) -> Option<&RawCheckpointAttempts> {
@@ -10671,7 +10667,7 @@ impl LocalObjectStore {
             }
         }
         let checkpoint_bytes = transition.checkpoint_bytes();
-        let path = self.root.clone();
+        let path = Arc::clone(&self.root);
         let publication_io = if online && active.epoch() != 0 {
             RawPositionedIo::SingleAttempt
         } else {
@@ -11514,20 +11510,17 @@ impl LocalObjectStore {
                 })?;
             self.prepublication_append_bytes.resize(tail_end, 0);
         } else {
-            self.current_file
-                .seek(SeekFrom::Start(record_offset))
+            let mut file = self.current_file.as_ref();
+            file.seek(SeekFrom::Start(record_offset))
                 .map_err(|source| io_error("seek", &path, source))?;
-            self.current_file
+            self.current_file.as_ref()
                 .write_all(&frame.header)
                 .map_err(|source| io_error("write header", &path, source))?;
-            self.current_file
-                .write_all(frame.payload)
+            file.write_all(frame.payload)
                 .map_err(|source| io_error("write payload", &path, source))?;
-            self.current_file
-                .write_all(&frame.footer)
+            file.write_all(&frame.footer)
                 .map_err(|source| io_error("write footer", &path, source))?;
-            self.current_file
-                .write_all(&frame.trailer)
+            file.write_all(&frame.trailer)
                 .map_err(|source| io_error("write production integrity trailer", &path, source))?;
         }
         if self.block_device_mode {
@@ -11728,7 +11721,7 @@ impl LocalObjectStore {
             return Err(StoreError::NoSpace);
         }
 
-        self.current_file
+        self.current_file.as_ref()
             .seek(SeekFrom::Start(data_start))
             .map_err(|source| io_error("block_device_compact_seek_start", &self.root, source))?;
         self.current_offset = data_start;
@@ -12214,8 +12207,7 @@ impl LocalObjectStore {
     }
 
     fn block_device_usable_end(&mut self) -> Result<u64> {
-        let capacity = self
-            .current_file
+        let capacity = self.current_file.as_ref()
             .seek(SeekFrom::End(0))
             .map_err(|source| io_error("block_device_seek_end", &self.root, source))?;
         let end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
@@ -12249,10 +12241,10 @@ impl LocalObjectStore {
 
         let encoded = encode_segment_integrity_footer(&footer);
         let current_path = segment_path(&self.segments_dir, self.current_segment_id);
-        self.current_file
+        self.current_file.as_ref()
             .seek(SeekFrom::End(0))
             .map_err(|source| io_error("seek footer", &current_path, source))?;
-        self.current_file
+        self.current_file.as_ref()
             .write_all(&encoded)
             .map_err(|source| io_error("write footer", &current_path, source))?;
         self.current_file
@@ -12321,13 +12313,14 @@ impl LocalObjectStore {
         let new_path = segment_path(&self.segments_dir, self.current_segment_id);
         // Reclaim may hand back an existing segment id; after allocation the
         // file is the new active segment and must start empty.
-        self.current_file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(true)
             .open(&new_path)
             .map_err(|source| io_error("create segment", &new_path, source))?;
+        self.current_file = Arc::new(file);
         self.current_offset = 0;
         self.segment_created_at = Instant::now();
         self.segment_write_count = 0;
@@ -16160,8 +16153,8 @@ mod block_device_open_tests {
         let predecessor: Vec<_> = (0..8 * UNIT).map(|pos| (pos % 251) as u8).collect();
         owner.put(key, &predecessor).unwrap();
         owner.sync_data().unwrap();
-        let source = owner.raw_read_source().unwrap().unwrap();
-        let exclusive = owner.lease_raw_read().unwrap().unwrap();
+        let source = owner.raw_read_source().unwrap();
+        let exclusive = owner.lease_raw_read().unwrap();
         assert!(source.pin_shared().is_none());
         drop(exclusive);
         let lease = source.pin_shared().unwrap();
@@ -16187,7 +16180,7 @@ mod block_device_open_tests {
             lease.current_file.read_exact_at(&mut unit, location.payload_offset + UNIT as u64).unwrap();
             (blake3::hash(&unit) == expected_unit).then_some(unit)
         };
-        assert!(owner.lease_raw_read().unwrap().is_none());
+        assert!(owner.lease_raw_read().is_none());
         assert!(source.pin_shared().is_none());
 
         owner.put(key, b"successor").unwrap();
@@ -16494,7 +16487,7 @@ mod block_device_open_tests {
             }
             // Make the remaining anchor append fail after the (reused or
             // repeated) initial sync. Do not retry a partially drained owner.
-            store.current_file = File::open(&image).unwrap();
+            store.current_file = Arc::new(File::open(&image).unwrap());
             assert!(matches!(
                 store.sync_all_after_dependency_barrier(sealed),
                 Err(StoreError::Io { operation: "write header", .. })
@@ -16519,7 +16512,7 @@ mod block_device_open_tests {
         assert_eq!(store.get(committed_root_key()).unwrap(), None);
         // The pre-anchor member sync can still complete on this Linux file
         // descriptor; the following append cannot write a record header.
-        store.current_file = File::open(&image).unwrap();
+        store.current_file = Arc::new(File::open(&image).unwrap());
         assert!(matches!(
             store.sync_all(),
             Err(StoreError::Io {
@@ -16836,7 +16829,7 @@ mod block_device_open_tests {
         let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
         // Force the ordering where a detached read pins after the initial
         // eligibility check. It still owns the original record addresses.
-        let source = store.raw_read_source().unwrap().unwrap();
+        let source = store.raw_read_source().unwrap();
         let lease = source.pin_shared().unwrap();
         let record = source.record(guard).unwrap();
         let read_member = || {
@@ -19283,7 +19276,7 @@ mod block_device_open_tests {
             .put_prepublication_pool_internal(key, b"retry this exact batch")
             .expect("stage payload");
         let read_only = File::open(&image).expect("open read-only member descriptor");
-        let writable = std::mem::replace(&mut store.current_file, read_only);
+        let writable = std::mem::replace(&mut store.current_file, Arc::new(read_only));
         let verifications_before = store.block_device_tail_terminator_verifications;
         let writes_before = store.block_device_tail_terminator_writes;
         assert!(store.finish_prepublication_append_batch().is_err());

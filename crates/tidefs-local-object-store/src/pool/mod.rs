@@ -11557,7 +11557,7 @@ impl Pool {
         {
             return None;
         }
-        let read = device.store().borrow_checked_raw_read().ok()??;
+        let read = device.store().borrow_checked_raw_read()?;
         let accounting = device.read_accounting();
         let guid = self.device_guids[0];
         let epoch = self.placement_epoch;
@@ -11658,7 +11658,7 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(raw) = device.store().raw_read_source()? else { return Ok(None); };
+        let Some(raw) = device.store().raw_read_source() else { return Ok(None); };
         Ok(Some(DetachedMemberSource {
             raw,
             device_guid: self.device_guids[0],
@@ -11743,7 +11743,7 @@ impl Pool {
         }
         // raw_receipt_identity rejects unpublished positions, pending deletion,
         // and a receipt older than the payload. Pin before releasing the owner.
-        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        let Some(lease) = member.raw_read_source().and_then(|source| source.pin_shared()) else { return Ok(None); };
         Ok(Some(PreparedMemberReads {
             lease,
             accounting: single.read_accounting(),
@@ -11766,7 +11766,7 @@ impl Pool {
         }
         let [Device::Single(device)] = self.devices.as_slice() else { return Ok(None); };
         let member = self.raw_primary_store();
-        let Some(raw) = member.raw_read_source()? else { return Ok(None); };
+        let Some(raw) = member.raw_read_source() else { return Ok(None); };
         let Some(lease) = raw.pin_shared() else { return Ok(None); };
         Ok(Some(PreparedMemberNodeWalk {
             raw, lease, accounting: device.read_accounting(), root, digest,
@@ -11793,7 +11793,7 @@ impl Pool {
         {
             return Ok(None);
         }
-        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        let Some(lease) = member.raw_read_source().and_then(|source| source.pin_shared()) else { return Ok(None); };
         Ok(Some((birth, PreparedMemberMetadata {
             key, device_guid: self.device_guids[0], epoch: self.placement_epoch,
             lease, accounting: single.read_accounting(), payload, copy,
@@ -11822,8 +11822,8 @@ impl Pool {
         }
         let member = device.store();
         let lease = match pin {
-            MemberReadPin::Exclusive => member.lease_raw_read()?,
-            MemberReadPin::Shared => member.raw_read_source()?.and_then(|source| source.pin_shared()),
+            MemberReadPin::Exclusive => member.lease_raw_read(),
+            MemberReadPin::Shared => member.raw_read_source().and_then(|source| source.pin_shared()),
         };
         let Some(lease) = lease else {
             return Ok(None);
@@ -25444,7 +25444,7 @@ mod tests {
         pool.put(IoClass::Data, guard, b"needs separate handoff").unwrap();
         pool.put(IoClass::Data, canonical, b"root").unwrap();
         pool.sync_all().unwrap();
-        let source = pool.devices[1].store().raw_read_source().unwrap().unwrap();
+        let source = pool.devices[1].store().raw_read_source().unwrap();
         let lease = source.pin_shared().unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
@@ -34345,10 +34345,10 @@ mod tests {
         pool.put(IoClass::Data, ObjectKey::from_name(b"disjoint append"), b"new").unwrap();
         let rows = plan.read(None).unwrap().into_iter().collect::<Result<Vec<_>>>().unwrap();
         assert_eq!(rows, [bytes.clone(), adjacent]);
-        assert!(pool.raw_primary_store().lease_raw_read().unwrap().is_none());
+        assert!(pool.raw_primary_store().lease_raw_read().is_none());
         assert_eq!(reader.read_metadata(key).unwrap().unwrap(), bytes);
         drop(reader);
-        let exclusive = pool.raw_primary_store().lease_raw_read().unwrap().unwrap();
+        let exclusive = pool.raw_primary_store().lease_raw_read().unwrap();
         assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_none());
         drop(exclusive);
         assert!(pool.prepare_member_reads_by_digest(&[first]).unwrap().is_some());

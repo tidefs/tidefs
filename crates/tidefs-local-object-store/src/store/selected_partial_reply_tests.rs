@@ -45,7 +45,7 @@ impl AdmittedUnit {
             return None;
         }
         let key = ObjectKey::from_bytes32(bytes[24..56].try_into().unwrap());
-        let source = pool.raw_primary_store().raw_read_source().unwrap()?;
+        let source = pool.raw_primary_store().raw_read_source()?;
         let lease = source.pin_shared()?;
         let raw = source.record(key)?;
         let location = raw.location;
