@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -692,9 +692,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         time.sleep(.01)
                     queued_overlap = (encoding / 'held.queued').exists()
                     assert not select([queued.stdout], [], [], 0)[0], 'early queued reply'
-                    assert queued_overlap == (not require_overlap), 'unexpected early serial permit count'
+                    assert queued_overlap == (not (require_overlap or credit_miss_pack)), 'unexpected early serial permit count'
                     print('second serial FLUSH packing ' + ('overlapped the held sync' if queued_overlap else 'waited'), flush=True)
-                if overlap:
+                if overlap and not credit_miss_pack:
                     os.write(fd, b'g')
                 pending = (first, second, blocker, serial) if overflow_during_sync else (first, second, blocker)
                 assert not select([actor.stdout for actor in pending], [], [], .25)[0], 'early FLUSH reply'
@@ -715,8 +715,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         time.sleep(.01)
                     assert (encoding / 'held').exists(), 'pair did not encode after sync release'
                     os.write(fd, b'g')
-                os.close(fd)
-                extra_sync_gate = None
+                if not credit_miss_pack:
+                    os.close(fd)
+                    extra_sync_gate = None
                 stage = ('third FLUSH packing' if overflow_during_sync else
                          'first FLUSH encoding' if first_pair else 'mirror leader packing')
                 print(stage + (' overlapped the held member sync' if overlap else ' waited'), flush=True)
@@ -725,9 +726,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     while not (encoding / 'held.queued').exists() and time.monotonic() < deadline:
                         time.sleep(.01)
                     assert (encoding / 'held.queued').exists(), 'queued FLUSH never packed'
+                    if credit_miss_pack:
+                        # Keep the first permit occupied during the second hold.
+                        blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                        start(blocker)
+                        detached = bool(select([blocker.stdout], [], [], 1.5)[0])
+                        assert not select([serial.stdout, queued.stdout], [], [], 0)[0], 'serial FLUSH replied early'
+                        assert detached == (credit_miss_pack == 'detached'), 'wrong owner use after permit miss'
+                        print('packing after permit miss ' + ('released the owner' if detached else 'kept the owner'), flush=True)
                     os.write(queued_gate, b'g')
                     os.close(queued_gate)
                     queued_gate = None
+                    if credit_miss_pack:
+                        synced(blocker)
+                        os.write(fd, b'g')
+                        os.close(fd)
+                        extra_sync_gate = None
                 else:
                     assert overlap == require_overlap
             if hold_pair_map:
@@ -1236,6 +1250,8 @@ if __name__ == "__main__":
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
         parser.add_argument('--first-flush-pair', action='store_true',
                             help='start both participants without a committed map')
+        parser.add_argument('--credit-miss-pack', choices=('guarded', 'detached'),
+                            help='hold both serial preparations and check whether the second holds the owner')
         parser.add_argument('--serial-credit', action='store_true',
                             help='issue two serial FLUSHes with the mirror ready slot full')
         parser.add_argument('--overflow-during-sync', action='store_true',
@@ -1260,6 +1276,8 @@ if __name__ == "__main__":
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
+        if args.credit_miss_pack and not args.serial_credit:
+            parser.error('--credit-miss-pack needs --serial-credit')
         if args.serial_credit and not args.overflow_during_sync:
             parser.error('--serial-credit needs --overflow-during-sync')
         if args.overflow_during_sync and (args.flush_pair != 'success' or not args.pair_mirror
@@ -1376,4 +1394,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack)
