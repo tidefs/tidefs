@@ -950,6 +950,13 @@ This gate tests ordinary named attachment to a complete two-member mirror
 with an exact prior root on both members. It does not authorize reconstruction
 from missing or corrupt markers, or test host power loss.
 
+Use `--ordinary-ublk-siblings mirror-ceiling-readonly` to check a second,
+read-only volume before repairing the split. The guest reads the full image,
+checks write refusal and exports. The host checks both member images are
+unchanged before running the writable recovery and successor checks.
+`mirror-ceiling-readonly-refusal` tests an older CLI that cannot serve the
+read-only volume at this boundary.
+
 <a id="standalone-ublk-admin-close"></a>
 
 ### Keep the Pool claim until standalone admin I/O stops

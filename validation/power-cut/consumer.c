@@ -1419,6 +1419,15 @@ int main(int argc, char **argv)
     } else if (!strcmp(argv[1], "volume-dsync") && argc == 4) {
         CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
         volume_dsync(argv[2], !strcmp(argv[3], "fault"));
+    } else if (!strcmp(argv[1], "expect-readonly-block") && argc == 3) {
+        int fd = open(argv[2], O_RDWR | O_DIRECT | O_NOFOLLOW);
+        if (fd < 0) {
+            CHECK(errno == EROFS || errno == EPERM);
+        } else {
+            _Alignas(FRAME) unsigned char page[FRAME] = {0};
+            CHECK(pwrite(fd, page, sizeof page, 0) == -1 && (errno == EROFS || errno == EPERM));
+            CHECK(close(fd) == 0);
+        }
     } else if (!strcmp(argv[1], "volume-dsync-check") && argc == 4) {
         CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
         volume_check_sparse(argv[2], !strcmp(argv[3], "fault") ? 'G' : 'M', 'H');

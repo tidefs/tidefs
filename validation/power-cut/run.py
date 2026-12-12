@@ -1349,7 +1349,8 @@ def main():
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling'),
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling',
+                                'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal'),
                        help='check standalone sibling recovery, close error, sparse write admission, grouped FLUSH cut, admin custody at close, or synchronous writes')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
@@ -2155,14 +2156,36 @@ def main():
                             'M2:ublk-startup-recovered-after-start'))
         boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=markers)
         return
-    if opts.ordinary_ublk_siblings == 'mirror-ceiling':
+    if opts.ordinary_ublk_siblings in (
+            'mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal'):
         disk, peer = (dst / f'ceiling-{name}.raw' for name in ('left', 'right'))
         for path in (disk, peer):
             with path.open('xb') as image:
                 image.truncate(128 << 20)
-        boot(opts, 'volume-fence-siblings-ceiling-fault', disk, members=(peer,),
+        read_only_case = opts.ordinary_ublk_siblings != 'mirror-ceiling'
+        fault = 'fault-readonly' if read_only_case else 'fault'
+        boot(opts, f'volume-fence-siblings-ceiling-{fault}', disk, members=(peer,),
              expect=('M2:mirror-ceiling-second-append-held',),
              cut_when=('M2:ublk-dsync-write-eio',))
+        if read_only_case:
+            mode = opts.ordinary_ublk_siblings.removeprefix('mirror-ceiling-')
+            def digests():
+                result = []
+                for path in (disk, peer):
+                    with path.open('rb') as image:
+                        result.append(hashlib.file_digest(image, 'sha256').digest())
+                return result
+
+            before = digests()
+            mark = ('mirror-ceiling-readonly-refused' if mode.endswith('-refusal')
+                    else 'mirror-ceiling-readonly-exact-and-exported')
+            boot(opts, f'volume-fence-siblings-ceiling-{mode}', disk,
+                 members=(peer,), expect=(f'M2:{mark}',))
+            if before != digests():
+                raise SystemExit('read-only attach changed a mirror member')
+            print('both mirror member images unchanged', flush=True)
+            if mode.endswith('-refusal'):
+                return
         boot(opts, 'volume-fence-siblings-ceiling-repair-cut', disk, members=(peer,),
              cut_when=('M2:mirror-ceiling-repair-sync-held',))
         boot(opts, 'volume-fence-siblings-ceiling-reopen', disk, members=(peer,),

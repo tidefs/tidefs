@@ -1180,14 +1180,53 @@ siblings-ceiling-*)
     arm=${phase#siblings-ceiling-}
     scrub_peer=/dev/vdb
     [ -b "$scrub_peer" ]
-    if [ "$arm" = fault ]; then
+    if [ "$arm" = fault ] || [ "$arm" = fault-readonly ]; then
         tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda "$scrub_peer"
+        if [ "$arm" = fault-readonly ]; then
+            live=$volume
+            volume="$pool/readonly"
+            tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda "$scrub_peer"
+            attach
+            m2-consumer volume-sibling-write /dev/ublkb0 G
+            kill -TERM "$owner"; wait "$owner"
+            tidefsctl volume set "$volume" access.readonly=on --devices /dev/vda "$scrub_peer"
+            volume=$live
+            arm=fault
+        fi
         tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda "$scrub_peer"
         attach
         m2-consumer volume-sibling-write /dev/ublkb0 G
         kill -TERM "$owner"; wait "$owner"
     fi
     case "$arm" in
+        readonly|readonly-refusal)
+            volume="$pool/readonly"
+            if [ "$arm" = readonly-refusal ]; then
+                if tidefsctl block attach "$volume" --devices /dev/vda "$scrub_peer" --queue-depth 8 >/owner.log 2>&1; then
+                    exit 1
+                fi
+                $bb grep -F 'open canonical Pool runtime:' /owner.log
+                $bb grep -F 'high-water markers conflict' /owner.log
+                echo M2:mirror-ceiling-readonly-refused
+            else
+                attach
+                [ "$($bb cat /sys/class/block/ublkb0/ro)" = 1 ]
+                m2-consumer volume-dsync-check /dev/ublkb0 fault
+                m2-consumer expect-readonly-block /dev/ublkb0
+                set -- /run/tidefs/pools/*/owner.sock
+                [ "$#" = 1 ] && [ -S "$1" ]
+                socket=$1
+                set -- /run/tidefs/import/*
+                [ "$#" = 1 ] && [ -f "$1" ]
+                claim=$1
+                tidefsctl pool export "$pool"
+                wait "$owner"
+                [ ! -e "$claim" ] && [ ! -e "$socket" ]
+                echo M2:mirror-ceiling-readonly-exact-and-exported
+            fi
+            [ ! -e /dev/ublkb0 ]
+            exit 0
+            ;;
         fault|repair-cut)
             export TIDEFS_TEST_STALL_MEMBER=/dev/vdb TIDEFS_TEST_STALL_ARM=/stall-arm
             export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
