@@ -11323,6 +11323,10 @@ The peer read completed before the interrupted transfer resumed.
 returned exact bytes through the host workers while the hosted append
 was held. A rename stayed blocked; a second Pool synced independently.
 
+**Taken — shared execution redesign:** isolate first-read time from
+pathname open and close against matched OpenZFS, and use that result to
+scope the next private host read optimization.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
