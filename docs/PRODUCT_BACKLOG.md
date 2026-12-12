@@ -6004,15 +6004,29 @@ boundary, not a physical power cut. Signed offline manifest SHA-256:
 Qualification SHA-256:
 `bc4c5ed8ce04306e5da08484182a205f2581cea824eac3652746da690b7f6723`.
 
-**Taken — session b851, M3 native checkpoint at partial overwrite capacity.**
-After the verified 32-entry partial overwrite log fills on one existing,
-fully allocated inline file, a cold writable native mount must checkpoint the
-acknowledged bytes and allow a new write without handing the member to FUSE.
-Reuse the exact ordinary authenticated Pool publication and prepared recovery.
-Test overlapping and disjoint overwrites, a lower write failure, and native
-and FUSE cold reads of the successor. Leave shorter partial logs on their
-current replay path. Scope: the native VFS range fold, its proof and its
-ordinary VM fixture; no extent allocation, block writes, or FUSE changes.
+**Installed native checkpoint at partial overwrite capacity.** The offline
+package at `tidefs/tidefs@01f0c883b5fa1948eecdaf532e5a66aef634a56f`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. After 32 acknowledged overlapping and disjoint partial overwrites and
+a VM kill, a cold writable native mount checkpointed the exact overlay and
+accepted the next `O_DSYNC` write and `fdatasync` without handing off to FUSE.
+The selectors advanced from generation 8 (receipt birth 161) to 9 (birth 279).
+After a second VM kill, native VFS and then FUSE read the exact final bytes.
+
+An independent copy hit an injected lower write failure after preparation.
+The live owner refused remount. A cold read-only mount returned the 32 acknowledged
+writes without changing the member. A new writable mount recovered the witnessed
+checkpoint, accepted the next write, and passed the same cold native and FUSE checks.
+`NativePartialCheckpoint.v` checks that applying writes in chronological order
+gives the same bytes as reading the overlay newest first.
+
+This path covers one existing singly linked file with one fully allocated plain
+data chunk of at most 4 KiB. Shorter partial logs retain their replay path.
+Multi-chunk, multi-inode, and live-mount rollover are not covered. The VM trial is
+not a physical power-loss test. Evidence: authorized Proxmox guest
+`tidefs-dev-b851`, `m3-native-partial-checkpoint-master.QqzqTJ`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`4badf3cba24f9fb410a0c1ce7149873df7e7adbadb3174d442d252bca3656b7d`.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
