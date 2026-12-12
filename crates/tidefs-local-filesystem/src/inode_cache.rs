@@ -180,12 +180,22 @@ impl Residents {
         resident_backing_bytes(self.cells.capacity(), &self.index)
     }
 
-    fn prepare_refill(&self, current: usize, victims: usize, limit: usize) -> Option<ResidentRefill> {
+    fn prepare_refill(
+        &self,
+        current: usize,
+        victims: usize,
+        limit: usize,
+    ) -> Option<ResidentRefill> {
         let adds_cell = self.free.is_none() && victims == 0;
         let final_slots = self.cells.len() + usize::from(adds_cell);
         let cells = if self.cells.capacity() < final_slots {
             let mut cells = Vec::new();
-            let reserve = self.cells.len().saturating_mul(4).max(4).min(limit.max(final_slots));
+            let reserve = self
+                .cells
+                .len()
+                .saturating_mul(4)
+                .max(4)
+                .min(limit.max(final_slots));
             cells.try_reserve_exact(reserve).ok()?;
             Some(cells)
         } else {
@@ -196,7 +206,11 @@ impl Residents {
             // Tombstones may require rehashing even when a victim leaves.
             // A private replacement guarantees room without mutating either lane.
             let mut index = InodeIndex::with_hasher(self.index.hasher().clone());
-            let reserve = current.saturating_mul(4).max(24).min(limit).max(final_count);
+            let reserve = current
+                .saturating_mul(4)
+                .max(24)
+                .min(limit)
+                .max(final_count);
             index.try_reserve(reserve).ok()?;
             Some(index)
         } else {
@@ -206,7 +220,11 @@ impl Residents {
             cells.as_ref().unwrap_or(&self.cells).capacity(),
             index.as_ref().unwrap_or(&self.index),
         );
-        Some(ResidentRefill { cells, index, bytes })
+        Some(ResidentRefill {
+            cells,
+            index,
+            bytes,
+        })
     }
 
     fn install_refill(&mut self, refill: ResidentRefill) {
@@ -251,7 +269,10 @@ impl Residents {
             Slot::new(len + 1).expect("new slot is nonzero")
         };
         if self.index.capacity() != 0 {
-            assert!(self.index.len() < self.index.capacity(), "inode index not funded");
+            assert!(
+                self.index.len() < self.index.capacity(),
+                "inode index not funded"
+            );
             self.index.insert(inode, slot);
         }
         self.link_newest(slot, lane);
@@ -737,9 +758,10 @@ impl InodeCache {
             self.admission_bypasses = self.admission_bypasses.saturating_add(1);
             return;
         };
-        let Some(refill) = self.resident.prepare_refill(
-            self.total_resident(), victims, self.entry_capacity(),
-        ) else {
+        let Some(refill) =
+            self.resident
+                .prepare_refill(self.total_resident(), victims, self.entry_capacity())
+        else {
             self.admission_bypasses = self.admission_bypasses.saturating_add(1);
             return;
         };
@@ -753,7 +775,11 @@ impl InodeCache {
         }
         if victims != 0 {
             let evicted = self.refill_victims(entry_size, true);
-            assert_eq!(evicted, Some((victim_bytes, victims)), "funded ARC victims changed");
+            assert_eq!(
+                evicted,
+                Some((victim_bytes, victims)),
+                "funded ARC victims changed"
+            );
         }
         let expected = refill.bytes;
         self.resident.install_refill(refill);
@@ -1025,8 +1051,12 @@ mod tests {
         let cells = cache.resident.cells.capacity();
         let entry = approx_entry_size(&cached(9));
         let attributes = limit - before - entry;
-        governor.admit_for_partition(dataset, category, attributes).unwrap();
-        governor.admit_for_partition(sibling, category, limit).unwrap();
+        governor
+            .admit_for_partition(dataset, category, attributes)
+            .unwrap();
+        governor
+            .admit_for_partition(sibling, category, limit)
+            .unwrap();
 
         cache.insert(InodeId::new(9), cached(9));
         assert_eq!(cache.admission_rejected_budget, 1);
@@ -1034,7 +1064,10 @@ mod tests {
         assert_eq!(cache.resident.cells.capacity(), cells);
         assert_eq!(cache.resident.index.allocation_size(), 0);
         assert_eq!(cache.resident_charge(), before);
-        assert_eq!(governor.partition_used(dataset, category), before + attributes);
+        assert_eq!(
+            governor.partition_used(dataset, category),
+            before + attributes
+        );
         assert_eq!(governor.partition_used(sibling, category), limit);
         assert!(cache.resident.find(InodeId::new(9)).is_none());
         assert_eq!(cache.resident.ends(ResidentLane::T1).len, 7);
@@ -1043,7 +1076,10 @@ mod tests {
         governor.release_for_partition(dataset, category, attributes);
         cache.insert(InodeId::new(9), cached(9));
         assert!(cache.resident.index.allocation_size() > 0);
-        assert_eq!(governor.partition_used(dataset, category), cache.resident_charge());
+        assert_eq!(
+            governor.partition_used(dataset, category),
+            cache.resident_charge()
+        );
         assert_eq!(governor.partition_used(sibling, category), limit);
         assert_eq!(cache.lattice_report().total_bytes, cache.resident_charge());
         let backing = cache.resident.bytes();

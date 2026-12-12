@@ -3493,8 +3493,14 @@ mod prior_manifest_tests {
         assert!(resident_after < resident_before);
         let detached_weight = resident_before - resident_after;
         let after_unlink = inode_bytes(partition);
-        assert!(after_unlink < charged, "empty resident table must return its backing");
-        assert!(after_unlink >= detached_weight, "displaced inode must retain its charge");
+        assert!(
+            after_unlink < charged,
+            "empty resident table must return its backing"
+        );
+        assert!(
+            after_unlink >= detached_weight,
+            "displaced inode must retain its charge"
+        );
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         drop(displaced);
         assert_eq!(inode_bytes(partition), after_unlink - detached_weight);
