@@ -1500,3 +1500,51 @@ the transport on these observations alone.
 | Diagnostic worker | `a9e83a37917acc1dfe4d736e6b2404d5fe851ec168878d81ebfba9645b6d5c01` |
 | Joined trace archive | `1ba0bc885e8a26bffd0afff18ad603e76ee17d5211a862ce96faac5a9107a1cf` |
 | Validated summary | `7c5c514e46b7d3359605161316a08651b2f9c4622ae52355bd3eb03ad405647e` |
+
+## What the owner does before collection
+
+With preopened handles, the mean delay from the worker returning from
+its status send to the owner starting collection rose from 107 to 208
+µs at four clients. The owner spent 59 µs more finishing earlier
+successful reads, 26 µs more visiting other read slots, and 22 µs
+more dispatching kernel requests. Time inside `poll` fell by 8 µs.
+These disjoint wall-clock spans describe what the owner was doing, not
+how much CPU time it used. Scheduler delay within a span is possible.
+
+| Mean µs after status send | Open/close, 2 | Open/close, 4 | Preopened, 2 | Preopened, 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier successful reads, collection through reply | 54.3 | 39.1 | 49.1 | 108.0 |
+| Other time visiting read slots | 36.0 | 38.8 | 37.2 | 63.0 |
+| Kernel request dispatch | 2.0 | 13.1 | 6.1 | 28.5 |
+| Poll | 13.7 | 4.1 | 12.3 | 4.1 |
+| All other owner time | 1.7 | 4.0 | 2.3 | 3.9 |
+| **Total after status send** | **107.6** | **99.0** | **107.0** | **207.5** |
+
+With open and close included, the mean delay did not grow, but p95
+rose from 240 to 319 µs. With preopened handles, p95 rose from 297
+to 397 µs. The next comparison needs both workloads.
+
+The fixture joined 384 exact reads in 24 disposable Linux batches.
+The owner recorded timestamps in a bounded thread-local buffer and
+printed them only as the FUSE session exited. The analyzer intersected
+the owner's activity with each request's wait after the worker's
+status send returned. It matched the FUSE IDs to sealed transfers. The mounted fixture
+also checked every returned read and the files after read-only reopen. No throughput sample used this
+instrumentation.
+
+Start by separating the work inside an earlier successful completion.
+The previous trace places more time in collecting and verifying the
+sealed unit than in rechecking the handle or replying to FUSE. A
+scheduling-only change may redistribute waiting without removing that
+work. Test reductions on the existing shared worker boundary; do not
+trust an unverified worker result or move final publication authority
+out of the Pool owner. Keep timeout, worker-loss, reclaim, cross-Pool
+capacity, and clean OpenZFS comparisons as gates.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic fixture and analyzer | `9c986fece806decf3314beee89d2c0054728bf18` |
+| Diagnostic CLI | `2c0cc972002dfb6c3ceb18f406b88ac884c118feeb95a5b96f7de4532bc8636f` |
+| Diagnostic worker | `856fc87f7f2aaf0f1243cc409e1fdd1bebf3b570e8f3b175f8114d93d662ac4f` |
+| Joined owner-loop archive | `1f41b4273888c9a961c8ceece977461eec3159c47111ac75d26e93e7a8b282b9` |
+| Validated summary | `0783b6c87524df49b8ee3969fb243fb3c146240d10ef1679a2f863b6dfa9c892` |

@@ -11827,9 +11827,11 @@ more workers.
 placed the growth after the worker began sending status. Measure owner
 work and scheduling in that interval before changing transport.
 
-**Taken — shared execution redesign:** account for owner time after
-worker status at two and four clients. Separate earlier read replies,
-kernel dispatch, and waiting before testing a scheduling change.
+**Private trial — earlier replies account for most completion delay.**
+The [owner-loop trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#what-the-owner-does-before-collection)
+found that the owner spent most of the additional four-client wait
+finishing earlier reads. Time in `poll` did not grow. Test a shorter
+serial completion path before changing the socket transport.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
