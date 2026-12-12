@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -332,6 +332,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             f.truncate((16 if exhaust_while_pinned else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
+    wide_volume = 'serial' if flush_pair and wide_flush_map else 'primary'
+    if wide_volume == 'serial':
+        volumes += ('serial',)
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
     arm, held, release = (row / name for name in ("arm", "held", "release"))
     os.mkfifo(release, 0o600)
@@ -343,7 +346,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         "-o", interposer, Path(__file__).parents[1] / "local-read-progress/stall.c", "-ldl",
     ], check=True, timeout=30, env=clean_env)
     members = []
-    owner = first = second = blocker = None
+    owner = first = second = blocker = serial = None
     peers = []
 
     def ctl(*args):
@@ -430,6 +433,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert select([actor.stdout], [], [], 5)[0]
         assert actor.stdout.readline() == b'issuing\n'
 
+    def check_wide(path):
+        for at in wide_offsets:
+            expected = bytearray(payload(f'wide-{at}'))
+            expected[OFFSET:OFFSET + BLOCK] = payload(f'wide-overwrite-{at}')[:BLOCK]
+            direct_check(path, expected, at)
+            direct_check(path, bytes(BLOCK), at + ALLOCATION)
+
     def synced(actor):
         assert select([actor.stdout], [], [], 15)[0]
         assert actor.stdout.readline() == b'synced\n'
@@ -456,7 +466,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             raise AssertionError(created.stderr)
         for volume in volumes:
             level = (edit_map_level if volume == 'primary' else 0)
-            if pair_map_level and volume != 'guard':
+            if volume == 'serial':
+                level = 4
+            elif pair_map_level and volume != 'guard':
                 level = pair_map_level
             size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
@@ -465,7 +477,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         # descendants below the five-level root. Only four leaves are dirty.
         wide_offsets = [branch * PAIR_BOUNDARIES['outer'] for branch in range(1, 4)] if wide_flush_map else []
         for at in wide_offsets:
-            direct_write(devices['primary'], payload(f'wide-{at}'), at)
+            direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
         primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
         if pair_boundary:
@@ -630,6 +642,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 direct_write(devices['primary'], payload('primary-right-overwrite')[:BLOCK],
                              pair_map_split, sync=False)
             second = start_actor('sibling', devices['sibling'], 1, mode=mode)
+            if wide_offsets:
+                serial = start_actor('serial', devices['serial'], 1, mode='flush')
+                for at in wide_offsets:
+                    direct_write(devices['serial'], payload(f'wide-overwrite-{at}')[:BLOCK], at + OFFSET, sync=False)
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
             before = [max(pool_root_generations(path)) for path in images]
             assert len(set(before)) == 1, before
@@ -640,6 +656,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 time.sleep(.01)
             assert sync_held.exists(), 'clean guard FLUSH did not hold the owner'
             start(first)
+            if serial:
+                assert not select([first.stdout], [], [], .15)[0], 'early primary FLUSH reply'
+                start(serial)
+                assert not select([serial.stdout], [], [], .15)[0], 'early wide FLUSH reply'
             start(second)
             assert not select([first.stdout, second.stdout], [], [], .25)[0], 'early FLUSH reply'
             if hold_pair_encoding:
@@ -709,9 +729,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else:
                 for actor in (first, second):
                     synced(actor)
+                if serial:
+                    synced(serial)
             published = [sorted(n for n in pool_root_generations(path) if n > previous)
                          for path, previous in zip(images, before)]
-            print('Pool generations written by two ready FLUSHes, per member:', published, flush=True)
+            print('Pool generations written by ready requests, per member:', published, flush=True)
             stop(devices, status=int(fault))
             devices = attach(env, 'reopen')
             def check_pair(successor):
@@ -720,6 +742,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if volume != 'guard' and successor:
                         expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
                     direct_check(devices[volume], expected)
+                if serial:
+                    check_wide(devices['serial'])
                 if pair_map_split:
                     label = 'primary-right-overwrite' if successor else 'primary-right'
                     direct_check(devices['primary'], payload(label)[:BLOCK], pair_map_split)
@@ -737,6 +761,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else:
                 check_pair(not fault)
             stop(devices)
+            if serial:
+                print('all four named volumes reopened byte-exact', flush=True)
+                steps = expected_generations
+                assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
+                return
             print('all three named volumes reopened byte-exact', flush=True)
             assert published == [[previous + 1] for previous in before], 'both FLUSHes must share one Pool root'
             return
@@ -973,11 +1002,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             start = offset - primary_seed_at
             expected[start:start + length] = payload('primary-overwrite')[:length]
         direct_check(devices['primary'], expected, primary_seed_at)
-        for at in wide_offsets:
-            expected = bytearray(payload(f'wide-{at}'))
-            expected[OFFSET:OFFSET + BLOCK] = payload(f'wide-overwrite-{at}')[:BLOCK]
-            direct_check(devices['primary'], expected, at)
-            direct_check(devices['primary'], bytes(BLOCK), at + ALLOCATION)
+        check_wide(devices['primary'])
         if pair_boundary:
             direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
             direct_check(devices['primary'], bytes(BLOCK), pair_boundary + ALLOCATION)
@@ -1001,7 +1026,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             os.write(gate, b"g")
         except OSError:
             pass
-        for process in (first, second, blocker, owner, *peers):
+        for process in (first, second, blocker, serial, owner, *peers):
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -1037,6 +1062,8 @@ if __name__ == "__main__":
                           help='hold packing during a serial dirty FLUSH on an instrumented build')
         parser.add_argument('--short-flush-map', action='store_true',
                             help='shorten the first exact predecessor map read before the packing hold')
+        parser.add_argument('--expect-generations', type=int, choices=(2, 3),
+                            help='expected Pool generations from two narrow and one wide FLUSH')
         parser.add_argument('--wide-flush-map', action='store_true',
                             help='edit four sparse leaves across distinct 64 GiB branches')
         hold.add_argument("--hold-volume-map", action="store_true",
@@ -1179,7 +1206,13 @@ if __name__ == "__main__":
             parser.error('--fault-flush-map requires --flush-primary and a sibling read')
         if args.short_flush_map and (not args.hold_serial_pack or args.pair_mirror or args.flush_pair_boundary):
             parser.error('--short-flush-map requires a single-path singleton --hold-serial-pack probe')
-        if args.wide_flush_map and (not args.flush_primary or args.flush_map_level != 4
+        if bool(args.expect_generations) != bool(args.wide_flush_map and args.flush_pair):
+            parser.error('--expect-generations is required only with --wide-flush-map --flush-pair')
+        if args.wide_flush_map and args.flush_pair and (args.flush_pair != 'success' or args.first_flush_pair
+                                                       or args.hold_pair_encoding or args.hold_pair_map
+                                                       or args.pair_map_level or args.pair_map_split):
+            parser.error('--wide-flush-map needs a populated --flush-pair success without other holds')
+        if args.wide_flush_map and not args.flush_pair and (not args.flush_primary or args.flush_map_level != 4
                                    or args.flush_pair_boundary or args.fault_flush_map or args.short_flush_map
                                    or args.unseeded_primary or (args.hold_volume_map and args.pair_mirror)):
             parser.error('--wide-flush-map requires a populated five-level serial FLUSH probe')
@@ -1203,4 +1236,4 @@ if __name__ == "__main__":
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
-            args.hold_serial_pack, args.short_flush_map, args.wide_flush_map)
+            args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations)
