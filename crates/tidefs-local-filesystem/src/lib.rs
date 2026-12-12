@@ -3018,7 +3018,16 @@ impl SharedPoolDatasetOwner {
             if !Self::plain_member_file(&owner, &record) || size >= record.size {
                 return None;
             }
-            let base = owner.buffered_patch_base(&record)?;
+            let base = if owner.has_buffered_file_state(inode) {
+                owner.buffered_patch_base(&record)?
+            } else {
+                if owner.inode_has_pending_sync_work(inode) || record.nlink == 0
+                    || record.size < u64::from(content_chunk_size())
+                {
+                    return None;
+                }
+                &record
+            };
             if size >= base.size {
                 return None;
             }
@@ -13435,7 +13444,7 @@ impl PoolDatasetOwner {
         }
         let committed = self.committed_inode_record(inode_id)?;
         let new_size = committed.size.max(end);
-        let _ = self.rewrite_content_with_overlay(inode_id, committed, 0, &[], new_size, true)?;
+        let _ = self.rewrite_content_with_overlay(inode_id, committed, 0, &[], new_size, true, None)?;
         let result = self.committed_inode_record(inode_id)?;
         // Intent-log: record fallocate for crash-recovery replay.
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
@@ -13597,7 +13606,7 @@ impl PoolDatasetOwner {
         }
         let result = if reserve_bytes > 0 {
             let committed = self.committed_inode_record(inode_id)?;
-            self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true)?
+            self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true, None)?
         } else {
             record
         };
@@ -13780,7 +13789,7 @@ impl PoolDatasetOwner {
                 record
             }
         } else {
-            self.rewrite_content_with_overlay(inode_id, record, 0, &[], size, true)?
+            self.rewrite_content_with_overlay(inode_id, record, 0, &[], size, true, retained)?
         };
         if !has_pending_content {
             self.truncate_dirty_write_buffer_for_inode(inode_id, size);
@@ -16251,6 +16260,7 @@ impl PoolDatasetOwner {
         overlay_bytes: &[u8],
         new_size: u64,
         allow_holes: bool,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let old_record = record.clone();
         let planned_tick = next_generation_after(self.filesystem.state.generation);
@@ -16258,9 +16268,20 @@ impl PoolDatasetOwner {
         planned_record.size = new_size;
         planned_record.data_version = planned_tick;
         planned_record.metadata_version = planned_tick;
-        let old_layout = self.read_committed_content_layout(inode_id, &old_record)?;
+        // The detached layout is only a planning input. The writer still
+        // checks its predecessor while it owns the Pool.
+        let fresh;
+        let old_layout = match retained.and_then(|m| {
+            self.mounted_content_reader().current_patch_layout(inode_id, &old_record, m)
+        }) {
+            Some(layout @ ContentLayout::Chunked(_)) => layout,
+            _ => {
+                fresh = self.read_committed_content_layout(inode_id, &old_record)?;
+                &fresh
+            }
+        };
         let planned_entries = planned_chunk_allocation_entries_for_overlay_layout(
-            &old_layout,
+            old_layout,
             &old_record,
             &planned_record,
             overlay_offset,
@@ -16335,7 +16356,7 @@ impl PoolDatasetOwner {
         // plan is rollback-owned until the new inode selection is durable.
         // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
         let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, &old_layout, false, &record, &content_write)
+            .rewrite_side_state_after_content_write(inode_id, old_layout, false, &record, &content_write)
         {
             Ok(side_state) => side_state,
             Err(err) => {
