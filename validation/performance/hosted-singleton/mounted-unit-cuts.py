@@ -107,7 +107,7 @@ def scenario(cli, scratch, case):
             sync_directory(point)
             os.write(2, f'CUT-BEGIN {case}\n'.encode())
             actor = sp.Popen([sys.executable, __file__, 'writer', point / 'candidate'], cwd=root)
-            if case in ('after-leaf', 'after-mapping'):
+            if case in ('before-batch', 'after-batch'):
                 marker = f'content-unit-cut {case}\n'
                 end = time.monotonic() + 10
                 while marker not in log.read_text():
@@ -121,17 +121,17 @@ def scenario(cli, scratch, case):
                 kill_owner()
             with member.open('rb') as image:
                 raw = image.read(16 * MIB)
-            assert DATA[:64] in raw
+            assert (DATA[:64] in raw) == (case != "before-batch"), case
             has_mapping = False
             pos = -1
             while (pos := raw.find(b'VFSCMAN2', pos + 1)) != -1:
-                if raw[pos + 40:pos + 44] == b'NIT1':
+                if raw[pos + 40:pos + 44] == b'NIT2':
                     has_mapping = True
                     break
-            assert has_mapping == (case in ('after-mapping', 'after-fsync')), case
+            assert has_mapping == (case in ('after-batch', 'after-fsync')), case
             mount('reopen', readonly=True)
             assert 'ro' in command('findmnt', '-rn', '-M', point, '-o', 'OPTIONS').strip().split(',')
-            expected = b'' if case in ('after-leaf', 'after-mapping') else DATA
+            expected = b'' if case in ('before-batch', 'after-batch') else DATA
             assert (point / 'guard').read_bytes() == GUARD
             assert (point / 'candidate').read_bytes() == expected
             print(f'{case}: exact recovered candidate={len(expected)} mapping_on_media={int(has_mapping)}', flush=True)
@@ -189,7 +189,7 @@ def main():
     assert not any(Path('/run/tidefs').iterdir())
     cli = args.cli.resolve(strict=True)
     assert hashlib.sha256(cli.read_bytes()).hexdigest() == args.sha256
-    for case in ('strict', 'after-leaf', 'after-mapping', 'after-fsync'):
+    for case in ('strict', 'before-batch', 'after-batch', 'after-fsync'):
         scenario(cli, args.scratch.resolve(strict=True), case)
 
 

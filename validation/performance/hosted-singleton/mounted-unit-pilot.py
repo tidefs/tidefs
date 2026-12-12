@@ -91,7 +91,7 @@ def run(cli, scratch, grain, pilot):
                 start = 0
                 while (pos := stored.find(b'VFSCMAN2', start)) != -1:
                     start = pos + 8
-                    if stored[pos + 40:pos + 44] == b'NIT1':
+                    if stored[pos + 40:pos + 44] == b'NIT2':
                         hits.append(pos)
                 assert hits, 'the ordinary write did not publish an authenticated mapping'
                 print(f'PILOT manifest rows={len(hits)}', flush=True)

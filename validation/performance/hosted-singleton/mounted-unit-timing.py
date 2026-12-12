@@ -144,7 +144,7 @@ def run(cli, scratch, mode, round_no):
             pos = -1
             witnesses = 0
             while (pos := raw.find(b'VFSCMAN2', pos + 1)) != -1:
-                witnesses += raw[pos + 40:pos + 44] == b'NIT1'
+                witnesses += raw[pos + 40:pos + 44] == b'NIT2'
             assert witnesses == (FILES if mode == 'unit-large' else 0), (mode, witnesses)
             return dict(mode=mode, round=round_no, write_total_ns=write_total, write_ns=write,
                         reopen_ns=reopen, first_ns=first, mixed_ns=mixed, whole_ns=whole,
