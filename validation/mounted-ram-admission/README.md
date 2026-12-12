@@ -12,12 +12,16 @@ or its kernel TTL. A zero attribute TTL also skips attribute retention.
 A lookup discards its expired attribute reply, and later fills prune
 expired attribute entries.
 Managed Linux `block attach-reader` attachments use the same policy. An
-attachment reserves one 128 KiB subdivision, not a whole slot. A slot can
-hold a FUSE Pool or up to 320 peer readers, never both. On one host, at most
-one attachment can reserve peer payload for a given Pool and dataset.
+attachment reserves one 128 KiB subdivision for retained verified payloads
+and the cache entry table, not a whole slot. A slot can hold a FUSE Pool
+or up to 320 peer readers, never both. On one host, at most one attachment
+can reserve a peer cache for a given Pool and dataset. A peer cache holds at
+most 32 frames; long fragments may reach the byte limit sooner. The byte
+limit also applies when no host policy is configured.
+
 The host limit is the number of slots times 40 MiB, even when a reservation
-is only partly used. It does not account for process RSS,
-the kernel page cache, dirty data, transient replies, kernel lookup
+is only partly used. It does not bound process RSS, allocator overhead,
+the kernel page cache, dirty data, transient I/O buffers, kernel lookup
 references, or the live namespace.
 
 Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a

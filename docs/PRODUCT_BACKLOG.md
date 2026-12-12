@@ -17310,15 +17310,29 @@ comparison. Keep the candidate and runner at `c43a9885f` for reference. A
 future flash candidate needs a way to avoid displacing cheap warm reads
 and a qualified comparison on distinct cache and origin media.
 
-**Taken — Pool cache delivery:** bound managed ublk peer-cache resident
-payload and entry-table bytes together within the existing node cell. Test
-full-length partial blocks at the boundary, exact authenticated refill and
-minority refusal. No change to quorum, traffic authorization or slot count.
+**Managed Linux ublk counts payload and entry storage in its RAM cell.**
+The existing 128 KiB allowance now covers retained payload and the entry
+table together. The frame limit remains 32, but the byte limit can evict
+an entry sooner. In the [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-128-kib-peer-cache-cell),
+32 blocks each supplied a 4,032-byte fragment and a zero tail. The old
+reader hit on the oldest fragment; the fixed reader fetched it once while
+the newest stayed warm. Both returned exact bytes, required voter traffic
+for warm reads, and refused the same read with one voter left. The rebased
+build also passed last-cell admission, full-slot bypass, and two-frame
+refill through source return and writer handoff. This fixes cache accounting;
+it does not qualify performance, total RSS, or a cluster-wide budget.
+
+| Linux ublk/RXE evidence | SHA-256 |
+| --- | --- |
+| Original control log | `b9547d5d92e5e87e51d9ba19f49af6a974a44cfef9f63c8d9f81ae70bc3b3607` |
+| Original fixed log | `a6d84ea50416539cc9b791e5759220807f6fb57d95ab0788e443eefaf04bd87f` |
+| Rebased CLI (`tidefs/tidefs@5e28054f7`) | `f3a9773776d2a33ec91d92730d1398fe4753d0c6c8ba5df3c1cc28acb41c24e4` |
+| Rebased byte-limit log | `406e7a2e427045329989765ff9ad27f92d5da3a4ba314fb551dc306e7c9db22e` |
 
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
-128 KiB peer payload allowances. One exact Pool and volume identity can
+128 KiB peer-cache allowances. One exact Pool and volume identity can
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 

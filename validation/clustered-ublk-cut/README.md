@@ -959,6 +959,20 @@ voter response. The test then checks cold refusal after source return,
 an exact warm read, and a successor write. Use `--pair-refill fifo-control`
 with the old binary to require one peer fetch on each of the two rereads.
 
+### Check the 128 KiB peer-cache cell
+
+With `--rxe-root`, use `--blocks 32 --warm-minority-read --reader-host-ram
+free --peer-resident-bytes bounded`. Each test block has one nonzero
+4,032-byte fragment and a zero tail. The direct Linux sweep must fetch 32
+fragments. The newest block stays warm, rereading the oldest fetches its
+single nonzero fragment, and the newest stays warm again. Every probe
+requires fresh voter traffic; a final direct read must return `EIO` with
+one voter left, without fetching payload. Use `--peer-resident-bytes
+payload-control` with the old binary to reproduce the warm oldest block.
+This tests retention and authority, not latency or process RSS.
+
+### Cut and restore voter routes
+
 Add `--reader-control-cut` to the warm case to drop only the reader's TCP
 routes to the voters before the final kernel cut. The read must return
 EIO without payload, leaving the same managed socket, process, and Linux
