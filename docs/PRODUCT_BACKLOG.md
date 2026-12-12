@@ -10159,6 +10159,11 @@ The single-client trace puts the largest hosted cost in owner verification
 and decode, not in worker transfer. General routing, production
 backpressure, power-loss recovery and competitive throughput remain open.
 
+**Taken — snajpagent, price receipt generation authority for recovered ingest.**
+Specify the pre-acknowledgment proof for retrying the same completion
+without a fresh marker or an unproven receipt identity. No allocator,
+reserved geometry, or mounted publication change.
+
 **Open — per-dataset intent-log reservation and recovery.** A private
 [raw Store trial](../validation/performance/hosted-singleton/RESERVED-INTENT-GEOMETRY.md)
 excluded a fixed member tail from ordinary append, replay, and checkpoint
