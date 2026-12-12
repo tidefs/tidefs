@@ -1377,7 +1377,7 @@ fn flush_standalone_volume<'a>(
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
         let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
-        if pinned.is_some() || (volume.can_prepare_bounded_local_flush() && guard.can_protect_coupled_raw_root()) {
+        if pinned.is_some() || (volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root()) {
             drop(guard);
             if let Some(pinned) = pinned {
                 let read = pinned.read();
