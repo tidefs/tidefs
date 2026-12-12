@@ -13488,6 +13488,10 @@ showed one prefix write for fresh and mixed stages, and no write but one
 refused without writes or barriers. A scoped-read candidate must bind to
 all-new funded issue, leaving reuse serial. No runtime change.
 
+**Taken — snajpagent, exercise read-view refusal after an uncertain signed selector write.**
+Use an exact normal selector write on the disposable signed loop fixture.
+No Store publisher change or mounted rebake enablement.
+
 **The signed rebake fixture withdraws detached views Pool-wide before selection.**
 In [two Linux loop holds](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#close-new-detached-admission-at-the-final-staged-root-read),
 the final staged-root reread admitted no new pins on either dataset. An
