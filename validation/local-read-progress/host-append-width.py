@@ -78,7 +78,6 @@ def scenario(cli, provider_bin, scratch, width):
             process.stdin.flush()
             expect(process, b'issued\n')
 
-        staged = []
         try:
             for i, member in enumerate(members):
                 points[i].mkdir()
@@ -103,12 +102,13 @@ def scenario(cli, provider_bin, scratch, width):
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            for i in range(2):
-                staged.append((points[i] / 'payload').open('rb+', buffering=0))
-                assert staged[-1].write(PAYLOAD) == len(PAYLOAD)
+            guard = request(0, 'read')
             a = request(0, 'sync')
             b = request(1, 'sync')
-            guard = request(0, 'read')
+            for process in (a, b):
+                process.stdin.write(b'w')
+                process.stdin.flush()
+                expect(process, b'staged\n')
             start(a)
             until(held.is_file, a)
             start(guard)
@@ -126,8 +126,6 @@ def scenario(cli, provider_bin, scratch, width):
             expect(guard, b'exact\n')
             assert guard.wait(timeout=5) == 0
             print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard waited', flush=True)
-            for f in staged:
-                f.close()
             for i in range(2):
                 unmount(i, active[i])
                 owner = mount(i, 'reopen', readonly=True)
@@ -141,11 +139,6 @@ def scenario(cli, provider_bin, scratch, width):
                 if process is not None and process.poll() is None:
                     process.kill()
                     process.wait(timeout=8)
-            for f in staged:
-                try:
-                    f.close()
-                except OSError:
-                    pass
             for point in points:
                 if sp.run(['findmnt', '-rn', '-M', point], stdout=sp.DEVNULL, timeout=5).returncode == 0:
                     sp.run(['umount', point], check=True, timeout=10)
@@ -157,6 +150,10 @@ def actor(operation, path):
     fd = os.open(path, os.O_RDWR if operation == 'sync' else os.O_RDONLY | os.O_DIRECT)
     try:
         print('open', flush=True)
+        if operation == 'sync':
+            assert sys.stdin.buffer.read(1) == b'w'
+            assert os.write(fd, PAYLOAD) == len(PAYLOAD)
+            print('staged', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         print('issued', flush=True)
         if operation == 'sync':
