@@ -16,3 +16,31 @@ Theorem unselected_window_is_not_credit current proposed stop reserve receipts d
   payable proposed stop reserve receipts demand ->
   current < proposed.
 Proof. unfold payable; lia. Qed.
+
+(* The survivor may pay the existing bounded copy cost to retire a verified
+   rebuild history when a direct inventory would shrink its append window.
+   This is a placement objective, never admission credit. The normal stop,
+   reserve, and receipt charges still apply after selecting the new window. *)
+Definition rebuild_floor (retired : bool) direct current :=
+  if andb retired (Nat.ltb direct current) then Some (S current) else None.
+
+Theorem rebuild_copy_requires_retirement retired direct current floor :
+  rebuild_floor retired direct current = Some floor ->
+  retired = true /\ direct < current /\ floor = S current.
+Proof.
+  unfold rebuild_floor. destruct retired; simpl; [|discriminate].
+  destruct (direct <? current) eqn:E; [|discriminate].
+  apply Nat.ltb_lt in E. intros H. inversion H. auto.
+Qed.
+
+Theorem rebuild_growth_preserves_payable_window retired direct current floor next
+    stop reserve receipts demand :
+  rebuild_floor retired direct current = Some floor -> floor <= next ->
+  payable current stop reserve receipts demand ->
+  current < next /\ payable next stop reserve receipts demand.
+Proof.
+  intro H. apply rebuild_copy_requires_retirement in H.
+  unfold payable. lia.
+Qed.
+Print Assumptions rebuild_copy_requires_retirement.
+Print Assumptions rebuild_growth_preserves_payable_window.
