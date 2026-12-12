@@ -12367,6 +12367,12 @@ master and leave the default window unchanged.
 cut member calls by 11% but improved throughput by only 1–3%. Repeat
 single-file p95 was about 6% worse. Keep the existing one-entry cache.
 
+**Taken — successor architecture and design workflow (snajpagent):**
+Define the shared local and clustered durability, recovery, storage, and
+execution contracts before selecting the next implementation. Publish a
+bounded design and comparative acceptance gates. Existing carrier, allocator,
+repair, and membership claims keep their current owners.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
