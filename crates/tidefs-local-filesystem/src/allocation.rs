@@ -599,42 +599,6 @@ pub(crate) fn planned_chunk_allocation_entries_for_patch_batch_layout(
     Ok(entries)
 }
 
-pub(crate) fn dirty_overlay_allocation_bytes(
-    grain: u32,
-    new_size: u64,
-    overlay_offset: u64,
-    overlay_bytes: &[u8],
-) -> Result<u64> {
-    if overlay_bytes.is_empty() || new_size == 0 {
-        return Ok(0);
-    }
-
-    let mut total = 0_u64;
-    let Some((first_overlay_chunk, last_overlay_chunk)) =
-        overlay_chunk_index_bounds(grain, new_size, overlay_offset, overlay_bytes.len())?
-    else {
-        return Ok(0);
-    };
-    for chunk_index in first_overlay_chunk..=last_overlay_chunk {
-        let chunk_start = content_chunk_start(grain, chunk_index)?;
-        let chunk_len = content_chunk_len(grain, new_size, chunk_index)?;
-        let chunk_end =
-            chunk_start
-                .checked_add(u64::from(chunk_len))
-                .ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })?;
-        if range_intersects_overlay(chunk_start, chunk_end, overlay_offset, overlay_bytes)? {
-            total = total
-                .checked_add(u64::from(grain))
-                .ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })?;
-        }
-    }
-    Ok(total)
-}
-
 // Inline bytes have no stored record width. Chunked files instead own one
 // native slot per non-hole row, including a partial final row. Use that same
 // width in planned charges and in the allocation union reconstructed on import.
