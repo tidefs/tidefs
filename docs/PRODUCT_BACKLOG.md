@@ -5401,12 +5401,21 @@ Evidence manifest SHA-256:
 This covers two lower write failures, not a physical power cut or all
 possible torn-sector images.
 
-**Taken — session b851, M3 repeated native VFS data writes.**
-Exercise overlapping and disjoint acknowledged range overwrites through
-one native VFS mount and cold FUSE recovery after QEMU kill. Extend the
-existing native singleton intent writer and its mounted reader only;
-keep the ordinary FUSE format/replayer and the native block path intact.
-No native fold, namespace mutation, or claiming full POSIX coverage.
+**Repeated native VFS range writes.** The offline install of
+`tidefs/tidefs@819090580df37499f95cb6b3b77100022c16d93d` acknowledged 32
+`O_DSYNC` overwrites under one native mount and refused the 33rd with
+`ENOSPC`. A separate handle read overlapping and disjoint changes in
+order. Cold FUSE recovery reproduced the final image after clean export
+and after a QEMU kill, and the next native read-only mount saw that
+image. When QEMU rejected the second head write, the raw member retained
+both complete entries but only the first head. The mount fenced the
+failed writer; cold FUSE read only the first acknowledged change.
+`OrdinaryNativeRanges.v` checks the overlay ordering and prefix rules.
+Evidence manifest SHA-256:
+`2e164f8420e88e7d854af930728a3335ea789bc11fdd9238bbcb2bf379b21257`.
+The current `--range-writes` mode remains bounded to 32 overwrites of up
+to 4 KiB within existing extents. Native replay and fold, durable file
+metadata, full POSIX mutation, and performance parity remain open.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
