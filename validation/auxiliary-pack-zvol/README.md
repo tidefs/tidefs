@@ -170,6 +170,75 @@ the separate binding-fault control is
 `3f06609de35c004139c680b7cfe805eedb99854c815b0ede98e0b5f523c2adaf`.
 Timing and CPU payback remain unqualified by these traced runs.
 
+### Compare bounded member body reads
+
+Reading adjacent canonical member frames together improved warm 128 KiB
+reads in every matched pair, but did not meet the OpenZFS target. Keep
+this candidate on `experiment/canonical-member-body-span` at
+`tidefs/tidefs@8d590a71e`; it is not on `master`.
+
+The candidate is limited to the member-only append-only ublk path. It
+reads three to eight consecutive, named frames into at most 32 KiB of
+request-local scratch. It checks the current root and binding before using
+the map, then verifies each frame against its own reference. Gaps end a
+span. A short read, I/O error, or failed frame check discards the span and
+uses exact single-frame reads. No pack routing or replayable member
+behavior changed.
+
+A traced 128 KiB request dropped from 38 to 10 member reads, with the
+same 167,936 bytes read. The 4 KiB sample stayed at six reads and 36,864
+bytes. Injected short and `EIO` spans still returned exact bytes. Both
+builds refused a damaged interior frame and stayed fenced after it was
+restored. A fresh attachment recovered exact data. The focused member
+suite passed 53 tests, and Rocq checked the span bound, frame verification,
+and exact fallback in `proofs/live-packs/MemberBodySpan.v`.
+
+On Linux `7.0.0-44-generic`, the runner rotated the two TideFS builds and
+an OpenZFS zvol through three rounds. Each batch verified 4,096 aligned
+`O_DIRECT` reads at each request size, for 73,728 exact timed reads. Both
+carriers used the same synced 512 KiB working set and warmed it before
+measurement. The zvol used 4 KiB volume blocks, checksums on, compression
+off, and `sync=standard` (OpenZFS userspace `2.2.2-0ubuntu9.5`, module
+`2.4.1-1ubuntu5.1`). Each cell gives IOPS and p95 in milliseconds. Use
+these results for this warm, single-device read workload only.
+
+| Request | Arm | Round 1 | Round 2 | Round 3 | Median |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 KiB | Control | 6,247 / 0.1779 | 6,298 / 0.1796 | 6,535 / 0.1653 | 6,298 / 0.1779 |
+| 4 KiB | Span | 6,339 / 0.1797 | 6,438 / 0.1720 | 6,596 / 0.1639 | 6,438 / 0.1720 |
+| 4 KiB | zvol | 13,535 / 0.0847 | 14,098 / 0.0778 | 14,690 / 0.0701 | 14,098 / 0.0778 |
+| 128 KiB | Control | 2,250 / 0.4710 | 2,187 / 0.4676 | 2,236 / 0.4604 | 2,236 / 0.4676 |
+| 128 KiB | Span | 2,907 / 0.3361 | 2,666 / 0.4204 | 2,884 / 0.3370 | 2,884 / 0.3370 |
+| 128 KiB | zvol | 6,956 / 0.1219 | 6,689 / 0.1365 | 7,122 / 0.1162 | 6,956 / 0.1219 |
+
+At 128 KiB the candidate improved median throughput by 29% and reduced
+p95 by 28% against the unchanged TideFS control. It still reached only
+41% of zvol throughput at 2.76× its p95. Zvol p95 spread exceeded the 5%
+noise allowance at both sizes (9.9% and 12.0%); the gap was substantially
+larger than the spread. The small 4 KiB differences do not establish an
+improvement. This does not qualify a larger cache, tier movement, or a
+write-path change.
+
+To reproduce, build the candidate and its control
+`tidefs/tidefs@cbe458a75` with Cargo release profile and `tidefsctl`'s
+`block-volume` feature. Compile `member-span.c` from the experiment
+branch as a shared library. Run on a disposable Linux guest with idle
+ublk, OpenZFS, and ext4 scratch, using the existing fixture requirements:
+
+```sh
+cc -O2 -Wall -Wextra -Werror -fPIC -shared member-span.c -ldl -o fault.so
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u member-span.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/fault.so /absolute/path/to/new-scratch
+```
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `4233feb03c723ce9c3b7d74715d7584b4649b6b3ffe45193e2e62fa059d950e1` |
+| Candidate CLI | `c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1` |
+| Matched run | `5534b24792cef4059b2fe4fe873ec7c50238f0554ba2cf206dcc250ac8de7d9e` |
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,

@@ -15079,10 +15079,14 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, trial bounded reads of adjacent canonical member frames.**
-Try the default member-only append-only ublk route. Keep current root and
-binding checks, per-frame verification, and exact single-frame fallback.
-This does not claim ordinary Pool reads, pack placement, or bank recovery.
+**Not shipped — bounded canonical member body reads.** The
+[Linux ublk comparison](../validation/auxiliary-pack-zvol/README.md#compare-bounded-member-body-reads)
+cut a sampled 128 KiB request from 38 to 10 member reads without changing
+bytes read. It preserved frame integrity checks and exact fallback.
+Median throughput rose 29% against the same-build control but reached
+only 41% of zvol throughput at 2.76× its p95. The reference exceeded the
+noise allowance. Keep the candidate at `tidefs/tidefs@8d590a71e` on
+`experiment/canonical-member-body-span`; no runtime change on `master`.
 
 **Fresh auxiliary packs reduce read calls, not authority checks.**
 The [ublk syscall trace](../validation/auxiliary-pack-zvol/README.md#attribute-the-io-a-fresh-pack-leaves-on-the-read-path)
