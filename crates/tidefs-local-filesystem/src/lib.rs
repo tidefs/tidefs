@@ -2941,8 +2941,13 @@ impl SharedPoolDatasetOwner {
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
+        let small = bytes.len() < 4096;
+        let within_chunk = |grain: u32| {
+            let grain = u64::from(grain);
+            *offset % grain + bytes.len() as u64 <= grain
+        };
         let prepared = (|| {
-            if !self.supports_open_read() || !(4096..=128 * 1024).contains(&bytes.len()) {
+            if !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
@@ -2950,6 +2955,11 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let pending = owner.inode_has_pending_sync_work(inode);
+            if small && (pending || append || record.size < u64::from(content_chunk_size())
+                || !within_chunk(content_chunk_size()))
+            {
+                return None;
+            }
             let base = if pending {
                 owner.buffered_patch_base(&record)?
             } else {
@@ -2962,7 +2972,7 @@ impl SharedPoolDatasetOwner {
                 base.size >= u64::from(content_chunk_size())
             } else {
                 offset.checked_add(bytes.len() as u64).is_some_and(|end| {
-                    end <= base.size || (!pending && *offset < base.size
+                    end <= base.size || (!small && !pending && *offset < base.size
                         && base.size >= u64::from(content_chunk_size()))
                 })
             };
@@ -2980,7 +2990,17 @@ impl SharedPoolDatasetOwner {
                 owner: self.lock_selected(),
                 open_reads: &self.open_file_reads,
             };
-            result
+            result.filter(|manifest| {
+                if !small {
+                    return true;
+                }
+                if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                    return false;
+                }
+                let Ok(record) = owner.inode(inode) else { return false; };
+                matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, manifest),
+                    Some(ContentLayout::Chunked(layout)) if within_chunk(layout.chunk_size))
+            })
         } else {
             None
         };
