@@ -62,3 +62,60 @@ fn check_row(entry: &TransactionManifestEntry, checksum: tidefs_local_object_sto
     }
     Err(FileSystemError::CorruptState { reason: "detached allocation differs from authenticated chunk row" })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LocalFileSystem, RecoveryPolicy, StoreOptions};
+    use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+    #[test]
+    fn detached_protection_follows_real_filesystem_snapshot_and_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let key = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), std::slice::from_ref(&member), "tidefs",
+                Default::default(), StoreOptions::default(), key, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let data = vec![0xc7; 256 * 1024];
+        fs.create_file("/file", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.write_file("/file", 0, &data).unwrap();
+        fs.sync_all().unwrap();
+        let read_manifest = |fs: &LocalFileSystem| {
+            load_authenticated_runtime_manifest(fs.pool_runtime(), ROOT_DATASET_ID, key).unwrap().0.manifest
+        };
+        let tracked: BTreeMap<_, _> = read_manifest(&fs).manifest().entries.iter()
+            .filter(|entry| entry.role == TransactionManifestObjectRole::VersionedContentChunk)
+            .map(|entry| (entry.object_key, entry.checksum)).collect();
+        assert!(!tracked.is_empty(), "the real file must have allocated chunk objects");
+        let keys: BTreeSet<_> = tracked.keys().copied().collect();
+        let check = |fs: &LocalFileSystem, live: bool, retained: bool| {
+            let projected = project(fs.pool_runtime(), ROOT_DATASET_ID, &[],
+                &read_manifest(fs), &tracked, key).unwrap();
+            assert_eq!(projected.live, if live { keys.clone() } else { BTreeSet::new() });
+            assert_eq!(projected.retained, if retained { keys.clone() } else { BTreeSet::new() });
+        };
+        check(&fs, true, false);
+        fs.create_snapshot("save").unwrap();
+        fs.create_clone("last", "save").unwrap();
+        fs.truncate_file("/file", 0).unwrap();
+        fs.sync_all().unwrap();
+        check(&fs, false, true);
+        fs.delete_snapshot("save").unwrap();
+        check(&fs, false, true);
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("last", "/file").unwrap(), data);
+        fs.delete_clone("last").unwrap();
+        check(&fs, false, false);
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        check(&fs, false, false);
+        assert!(fs.read_file("/file").unwrap().is_empty());
+    }
+}
