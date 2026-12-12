@@ -199,6 +199,24 @@ the existing opener, not an exact ingest birth or protection from earlier
 `Pool::open` cleanup. Linux log SHA-256:
 `ded3d7bdc47a421df9b1da38e355208923df3f368cabccf92fef5a321186b6cb`.
 
+The follow-up restored the identical bytes under a fresh placement
+receipt without republishing the Pool root. After cold reopen, the
+ordinary dependency check accepted the bytes and let reclaim finish.
+The same strict Pool read returned the newer receipt generation, even
+though the object key and payload digest still matched. Linux log
+SHA-256: `409470fb27729a1ddf037d9831757b348ae7f9200ca620907d44c5328bb21ac3`.
+
+For ingest, bind the expected receipt to the authenticated Pool and
+topology, and check its generation and exact receipt identity as well as
+the payload digest. Compare evidence from the same strict observation;
+do not pair bytes from one read with a receipt looked up later. Do not
+persist `RawReceiptIdentity`: its offsets and index locations belong to
+one process. If the assigned workspace also binds a physical range or
+record birth, verify that separately. The existing digest-only dataset
+dependency stays unchanged. The next acceptance test must reject the
+identical-payload, wrong-receipt case before either cleanup queue spends
+space.
+
 | State in the selected root | What an unrelated edit may do |
 | --- | --- |
 | Reservation, no completion assigned | Carry the exact descriptor and coverage unchanged. It cannot convert or release the hold. |

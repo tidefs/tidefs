@@ -13070,9 +13070,12 @@ refused a missing or wrong-digest selected object without advancing the
 raw frontier. Restoring the exact payload let the pending reclaim finish.
 This does not cover the earlier Pool cleanup or ingest birth validation.
 
-**Taken — snajpagent, distinguish a selected ingest birth from equal bytes.**
-Extend the singleton required-dependency control to observe both receipts
-across cold reopen. No shared wire or mounted read change.
+**Equal payload bytes do not identify the selected ingest birth.**
+The [cold singleton control](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+reopened an unchanged Pool root with identical dependency bytes under a
+fresh receipt. Keep the existing digest-only check for ordinary dataset
+dependencies, but require exact receipt identity for ingest. No runtime
+or wire change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

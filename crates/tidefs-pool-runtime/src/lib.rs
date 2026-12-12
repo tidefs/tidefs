@@ -9757,6 +9757,9 @@ mod tests {
                 DatasetFlags::NONE, SyncGuarantee::Local, 1, ROOT,
             ).unwrap();
             let reference = *owner.dataset_root(ROOT_DATASET_ID).unwrap();
+            let (_, original) = owner.pool.get_with_current_receipt(
+                DeviceIoClass::Data, reference.object_key,
+            ).unwrap().unwrap();
             create_volume(&mut owner, "released", 43);
             let mut volume = owner.open_volume("released").unwrap();
             volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
@@ -9789,12 +9792,21 @@ mod tests {
             for key in &candidates {
                 assert!(pool.get(DeviceIoClass::Data, *key).unwrap().is_some());
             }
-            // Positive control: this test repairs the current payload digest,
-            // not an exact ingest birth. The original reclaim can now finish.
-            pool.put(DeviceIoClass::Data, reference.object_key, ROOT).unwrap();
+            // Restore the exact bytes under a fresh placement receipt without
+            // republishing the canonical root. Digest-only open will accept
+            // this; a recovery hold bound to the old receipt must not.
+            let (_, replacement) = pool.put_with_receipt(
+                DeviceIoClass::Data, reference.object_key, ROOT,
+            ).unwrap();
+            assert!(replacement.generation > original.generation);
+            assert_eq!(replacement.payload_digest, original.payload_digest);
             pool.sync_all().unwrap();
             drop(pool);
-            let owner = PoolRuntime::open(open()).unwrap();
+            let pool = open();
+            assert_eq!(pool.read_canonical_root_for_open().unwrap().0, selected);
+            assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Data, reference.object_key).unwrap(),
+                Some((ROOT.to_vec(), replacement)));
+            let owner = PoolRuntime::open(pool).unwrap();
             assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), ROOT);
             assert_eq!(owner.last_volume_reclaim_outcome().handed_off_objects, candidates.len() as u64);
             assert_eq!(owner.pending_volume_reclaim_objects(), 0);
