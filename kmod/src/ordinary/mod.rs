@@ -43,6 +43,7 @@ use record_wire::RECORD_HEADER_LEN_U64;
 
 unsafe extern "C" {
     fn tidefs_claim_ordinary_member(fd: u32, bytes: *mut u64, write: bool) -> *mut c_void;
+    fn tidefs_claim_ordinary_file(input: *mut c_void, bytes: *mut u64, write: bool) -> *mut c_void;
     fn tidefs_release_ordinary_member(file: *mut c_void);
     fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
 }
@@ -64,6 +65,17 @@ impl Member {
         let mut bytes = 0;
         // SAFETY: valid mutable out parameter; C performs the fd lookup in the caller.
         let file = from_err_ptr(unsafe { tidefs_claim_ordinary_member(fd, &mut bytes, write) })?;
+        Ok(Self {
+            file: NonNull::new(file).ok_or(code::EIO)?,
+            bytes,
+        })
+    }
+
+    /// The caller must pin a valid struct file for the duration of this call.
+    pub(crate) unsafe fn claim_file(input: *mut c_void) -> Result<Self> {
+        let mut bytes = 0;
+        // SAFETY: the C caller pins the original file and we supply a valid out parameter.
+        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_file(input, &mut bytes, false) })?;
         Ok(Self {
             file: NonNull::new(file).ok_or(code::EIO)?,
             bytes,

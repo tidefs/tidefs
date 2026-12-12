@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+umask 022
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+# Fixed public test key, never for a real deployment.
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$($bb printf '%064d' 0 | $bb tr '0' '4' | $bb sed 's/44/42/g')
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "M3:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tfs-m3-named-qa ]
+$bb mkdir -p /run/tidefs
+p=nativeqa
+target=$p/home
+f=/dev/vda
+import() {
+    tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; return 1; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child
+}
+export_pool() {
+    tidefsctl filesystem umount "$target"
+    tidefsctl pool export "$p"
+    wait "$pid"
+}
+case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
+seed)
+    tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+    tidefsctl filesystem create "$target" --no-mount --devices "$f"
+    tidefsctl volume create "$p/volume" --size 8388608 --devices "$f"
+    import
+    $bb mkdir -m 701 /child/subdir
+    printf '%s\n' 'ordinary named filesystem' >/child/subdir/ordinary
+    $bb chmod 640 /child/subdir/ordinary
+    $bb sync -f /child/subdir/ordinary
+    export_pool
+    echo M3:ordinary-named-seed-verified;;
+native)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    /bin/check-root "$f"
+    $bb dmesg | $bb grep -Fq "ordinary filesystem: authenticated root; namespace verification unavailable"
+    echo M3:ordinary-native-root-authenticated
+    $bb rmmod tidefs_posix_vfs
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-native-verified;;
+reopen)
+    import
+    [ "$($bb cat /child/subdir/ordinary)" = 'ordinary named filesystem' ]
+    [ "$($bb stat -c '%a:%s' /child/subdir/ordinary)" = '640:26' ]
+    [ "$($bb stat -c '%a' /child/subdir)" = '701' ]
+    export_pool
+    echo M3:ordinary-named-reopen-verified;;
+*) exit 2;;
+esac

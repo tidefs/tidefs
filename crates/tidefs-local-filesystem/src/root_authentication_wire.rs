@@ -4,6 +4,8 @@
 // Keep this module independent of the userspace types and the hash provider.
 // A native consumer must obtain the authorized key separately and verify the
 // exact selected dataset root before it uses either dependency digest.
+#[allow(dead_code)] // Userspace feeds its streaming hasher directly.
+pub(crate) const TRANSCRIPT_BYTES: usize = DOMAIN.len() + 142;
 const DOMAIN: &[u8] = b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
 
 pub const FILESYSTEM_FORMAT_VERSION: u16 = 6;
@@ -118,6 +120,28 @@ impl Commit {
             manifest_entries,
             authentication,
         })
+    }
+}
+
+impl Commit {
+    #[allow(dead_code)] // Only the kernel uses the decoded wire record directly.
+    pub(crate) fn transcript<'a>(&self, auth: &'a Authentication) -> RootTranscript<'a> {
+        RootTranscript {
+            format_version: FILESYSTEM_FORMAT_VERSION,
+            record_version: auth.record_version,
+            algorithm_suite: auth.algorithm_suite,
+            policy_epoch: auth.policy_epoch,
+            slot: self.slot,
+            transaction: self.transaction,
+            generation: self.generation,
+            next_inode: self.next_inode,
+            inode_count: self.inode_count,
+            superblock_checksum: self.superblock_checksum,
+            manifest_checksum: self.manifest_checksum,
+            manifest_entries: self.manifest_entries,
+            superblock_digest: &auth.superblock_digest,
+            manifest_digest: &auth.manifest_digest,
+        }
     }
 }
 

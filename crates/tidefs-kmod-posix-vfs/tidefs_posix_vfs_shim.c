@@ -57,6 +57,11 @@
 #include <linux/math64.h>
 /* ilog2 computed inline; no linux/log2.h include needed */
 #include <linux/seq_file.h>
+#include <linux/cred.h>
+#include <linux/shmem_fs.h>
+#include <linux/string.h>
+#include <linux/workqueue.h>
+#include "../../kmod/src/ordinary/member.h"
 
 /*
  * Older kernel trees do not expose the newer fserror reporting API.
@@ -808,6 +813,9 @@ enum {
 };
 
 struct tidefs_posix_vfs_fs_context {
+	struct file *ordinary_member;
+	struct file *ordinary_key;
+	char *ordinary_name;
 	char *canonical;
 	bool canonical_overwrite;
 	bool canonical_recover;
@@ -7553,12 +7561,116 @@ out_free:
 	return ret;
 }
 
+#define TIDEFS_ORDINARY_KEY_BYTES 32
+int tidefs_ordinary_vfs_check_root(struct file *input, const char *name,
+				   size_t len, const u8 *key);
+bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded);
+
+bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded)
+{
+	u8 diff = 0;
+	size_t i;
+
+	for (i = 0; i < TIDEFS_ORDINARY_KEY_BYTES; i++) {
+		diff |= expected[i] ^ recorded[i];
+		/* Do not let the compiler replace this loop with memcmp. */
+		barrier_data(diff);
+	}
+	return diff == 0;
+}
+
+static int tidefs_ordinary_key_read(struct file *file, u8 *key)
+{
+	const unsigned int required = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
+	struct inode *inode = file_inode(file);
+	loff_t pos = 0;
+	ssize_t count;
+	unsigned int seals;
+
+	if (!(file->f_mode & FMODE_READ) || !S_ISREG(inode->i_mode) ||
+	    !shmem_file(file) || inode->i_nlink)
+		return -EINVAL;
+	inode_lock_shared(inode);
+	seals = SHMEM_I(inode)->seals;
+	inode_unlock_shared(inode);
+	/* These seals are monotone and prohibit mmap writes and exact-size
+	 * mutation even through another descriptor. Never read a named file.
+	 */
+	if ((seals & required) != required || i_size_read(inode) != TIDEFS_ORDINARY_KEY_BYTES)
+		return -EINVAL;
+	count = kernel_read(file, key, TIDEFS_ORDINARY_KEY_BYTES, &pos);
+	if (count != TIDEFS_ORDINARY_KEY_BYTES)
+		return count < 0 ? count : -EIO;
+	return 0;
+}
+
+struct tidefs_ordinary_job {
+	struct work_struct work;
+	const struct cred *cred;
+	struct file *input;
+	const char *name;
+	u8 key[TIDEFS_ORDINARY_KEY_BYTES];
+	int result;
+};
+
+static void tidefs_ordinary_job_run(struct work_struct *work)
+{
+	struct tidefs_ordinary_job *job = container_of(work, struct tidefs_ordinary_job, work);
+	const struct cred *old = override_creds(job->cred);
+
+	job->result = tidefs_ordinary_vfs_check_root(job->input, job->name,
+						    strlen(job->name), job->key);
+	revert_creds(old);
+}
+
+static int tidefs_ordinary_get_tree(struct fs_context *fc)
+{
+	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
+	struct tidefs_ordinary_job job;
+	int rc;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!(fc->sb_flags & SB_RDONLY))
+		return -EROFS;
+	if (fc->source || ctx->canonical || ctx->legacy_option ||
+	    !ctx->ordinary_member || !ctx->ordinary_key || !ctx->ordinary_name)
+		return -EINVAL;
+	rc = tidefs_ordinary_key_read(ctx->ordinary_key, job.key);
+	fput(ctx->ordinary_key);
+	ctx->ordinary_key = NULL;
+	if (rc)
+		goto out;
+	job.cred = get_current_cred();
+	job.input = ctx->ordinary_member;
+	job.name = ctx->ordinary_name;
+	INIT_WORK_ONSTACK(&job.work, tidefs_ordinary_job_run);
+	schedule_work(&job.work);
+	flush_work(&job.work);
+	destroy_work_on_stack(&job.work);
+	put_cred(job.cred);
+	rc = job.result;
+	/* Provisional admission: an authenticated envelope is not a namespace.
+	 * Never publish a root dentry from this check alone.
+	 */
+	if (!rc) {
+		pr_info("ordinary filesystem: authenticated root; namespace verification unavailable\n");
+		rc = -EOPNOTSUPP;
+	}
+out:
+	memzero_explicit(job.key, sizeof(job.key));
+	return rc;
+}
+
 static int tidefs_posix_vfs_get_tree(struct fs_context *fc)
 {
 	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
 
 	if (!ctx)
 		return -EINVAL;
+
+	if (ctx->ordinary_member || ctx->ordinary_key || ctx->ordinary_name)
+		return tidefs_ordinary_get_tree(fc);
 
 	if (ctx->canonical) {
 		if (ctx->legacy_option || !fc->source || !*fc->source ||
@@ -7598,6 +7710,23 @@ static int tidefs_posix_vfs_parse_param(struct fs_context *fc,
 	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
 	struct fs_parse_result result;
 	int opt;
+
+	if (!strcmp(param->key, "ordinary_member") || !strcmp(param->key, "ordinary_key")) {
+		struct file **dst = !strcmp(param->key, "ordinary_member") ?
+			&ctx->ordinary_member : &ctx->ordinary_key;
+
+		if (param->type != fs_value_is_file || !param->file || *dst)
+			return -EINVAL;
+		*dst = get_file(param->file);
+		return 0;
+	}
+	if (!strcmp(param->key, "ordinary_name")) {
+		if (ctx->ordinary_name || param->type != fs_value_is_string ||
+		    !param->string || param->size > 4096 || strlen(param->string) != param->size)
+			return -EINVAL;
+		ctx->ordinary_name = kstrdup(param->string, GFP_KERNEL);
+		return ctx->ordinary_name ? 0 : -ENOMEM;
+	}
 
 	opt = fs_parse(fc, tidefs_posix_vfs_fs_parameters, param, &result);
 	if (opt < 0)
@@ -7693,6 +7822,11 @@ static void tidefs_posix_vfs_free_fs_context(struct fs_context *fc)
 {
 	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
 	if (ctx) {
+		if (ctx->ordinary_member)
+			fput(ctx->ordinary_member);
+		if (ctx->ordinary_key)
+			fput(ctx->ordinary_key);
+		kfree(ctx->ordinary_name);
 		kfree(ctx->canonical);
 		kfree(ctx->device_path);
 		kfree(ctx->features);

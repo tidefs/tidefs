@@ -3426,6 +3426,7 @@ pub mod blake3 {
     const CHUNK_END: u32 = 1 << 1;
     const PARENT: u32 = 1 << 2;
     const ROOT: u32 = 1 << 3;
+    const KEYED_HASH: u32 = 1 << 4;
     const DERIVE_KEY_CONTEXT: u32 = 1 << 5;
     const DERIVE_KEY_MATERIAL: u32 = 1 << 6;
 
@@ -3676,6 +3677,15 @@ pub mod blake3 {
             return hash(data);
         }
         Hash(hash_with_key_depth::<2>(data, IV, 0))
+    }
+
+    // A fixed root-authentication transcript is smaller than one BLAKE3
+    // chunk. Do not retain a streaming/keyed state in a mounted instance.
+    pub fn keyed_hash_one_chunk(key: &[u8; OUT_LEN], data: &[u8]) -> Option<Hash> {
+        if data.len() > CHUNK_LEN {
+            return None;
+        }
+        Some(Hash(chunk_output(data, 0, bytes_to_words_32(*key), KEYED_HASH).root_hash()))
     }
 
     fn hash_with_key(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {

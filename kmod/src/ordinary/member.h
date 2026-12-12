@@ -11,30 +11,27 @@
 #include <linux/fs.h>
 
 struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write);
+struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write);
 void tidefs_release_ordinary_member(struct file *member);
 ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size_t len);
 
 static char tidefs_ordinary_holder;
 
-struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)
+struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write)
 {
 	struct block_device *expected, *held;
-	struct file *input, *member;
+	struct file *member;
 	unsigned long partition = 1;
 	int err;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return ERR_PTR(-EPERM);
-	input = fget(fd);
-	if (!input)
-		return ERR_PTR(-EBADF);
-	err = -EOPNOTSUPP;
 	if (!S_ISBLK(file_inode(input)->i_mode) ||
 	    (input->f_mode & (FMODE_READ | FMODE_WRITE)) != FMODE_READ)
-		goto fail_input;
+		return ERR_PTR(-EOPNOTSUPP);
 	expected = file_bdev(input);
 	if (bdev_is_partition(expected) || (expected->bd_disk->flags & GENHD_FL_REMOVABLE))
-		goto fail_input;
+		return ERR_PTR(-EOPNOTSUPP);
 
 	/* Keep the original open through the exclusive claim, and compare the
 	 * actual bdev objects. No reopen by path or authority from a dev_t alone.
@@ -42,10 +39,9 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)
 	member = bdev_file_open_by_dev(expected->bd_dev,
 			BLK_OPEN_READ | BLK_OPEN_RESTRICT_WRITES | (write ? BLK_OPEN_WRITE : 0),
 			&tidefs_ordinary_holder, NULL);
-	if (IS_ERR(member)) {
-		err = PTR_ERR(member);
-		goto fail_input;
-	}
+	if (IS_ERR(member))
+		return member;
+	err = -EOPNOTSUPP;
 	held = file_bdev(member);
 	if (held != expected) {
 		err = -ESTALE;
@@ -74,14 +70,25 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)
 	}
 	*bytes = bdev_nr_bytes(held);
 	mutex_unlock(&held->bd_disk->open_mutex);
-	fput(input);
 	return member;
 
 fail_member:
 	__fput_sync(member);
-fail_input:
-	fput(input);
 	return ERR_PTR(err);
+}
+
+struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)
+{
+	struct file *input, *member;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return ERR_PTR(-EPERM);
+	input = fget(fd);
+	if (!input)
+		return ERR_PTR(-EBADF);
+	member = tidefs_claim_ordinary_file(input, bytes, write);
+	fput(input);
+	return member;
 }
 
 void tidefs_release_ordinary_member(struct file *member)
