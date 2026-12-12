@@ -377,10 +377,19 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
-**Taken — session six, preserve Linux NOUNMAP in lease-backed Pool ublk.**
-Restore the mapping-preserving mode lost in the standalone read-preparation
-split. Keep lease checks and guarded Pool admission; ordinary local detached
-admission and clustered write-performance work are out of scope.
+**Lease-backed Pool ublk preserves mappings on Linux NOUNMAP.**
+`tidefs/tidefs@bc7d2b774` passes the queue's mapping choice through the
+existing guarded Pool admission; lease checks remain in force. The old
+backend zeroed its tail but let a later shrink remove that mapping. On
+Linux `7.0.0-44-generic`, the release regression from
+`tidefs/tidefs@5f2e82f6e` issued `BLKZEROOUT` and synced a real ublk disk,
+drained it, and reopened the same Pool. The tail read as zero and blocked
+shrink; the adjacent block was unchanged. The flag-clear queue control
+allowed shrink. The Linux fixture supplies a test lease service, not a
+clustered deployment. The exact default package from the same commit also
+passed the [ordinary volume shrink gate](../validation/local-volume-shrink/)
+for the final chunk and radix boundary. This does not qualify power loss
+or clustered performance.
 
 **Ordinary named ublk zeroout preserves mapped blocks.**
 `5c1bfc7d1` routes Linux no-unmap zeroout through the common sparse leaf
