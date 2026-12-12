@@ -15707,6 +15707,11 @@ when a scrub worker held the exclusive pin. Fresh admission waited in both
 arms. All six scrubs passed and both files reopened exactly. This isolates
 a software wait, not storage-queue interference. No runtime change.
 
+**Taken — snajpagent, share the live scrub pin on a read-only singleton.**
+Let an already-open eligible FUSE read complete during a held scrub worker
+without changing verification, fresh-open admission, or the writable and
+rebuild paths. Check the existing two-pin bound and exact mounted reopen.
+
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct
 read pins the raw generation, selects its own range, and checks the exact
