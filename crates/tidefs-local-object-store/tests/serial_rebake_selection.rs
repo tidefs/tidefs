@@ -2,7 +2,9 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::File;
-use tidefs_local_object_store::pool::CanonicalRootReplacement;
+use tidefs_local_object_store::pool::{
+    CanonicalRootReplacement, ReplacementCommitCredit, ReplacementReadCredit,
+};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreError, StoreOptions,
@@ -252,6 +254,28 @@ fn serial_rebake_selection_refuses_stale_work_and_reopens_exact_receipts() {
     assert_eq!(after.total_write_ops, before.total_write_ops);
     assert_eq!(pool.raw_member_next_records(), frontiers);
     assert_eq!(selected(&pool).1, after_intervention);
+
+    // Both signed staging routes must also defer after a cold open. The
+    // leaf-plus-layout route must not inherit the ordinary batch's refill.
+    let exact = pool.raw_canonical_selection().expect("settled singleton root");
+    let leaf = (key(b"cold signed leaf"), b"new leaf".as_slice());
+    let parent = key(b"cold signed layout");
+    let mut credit = ReplacementCommitCredit {
+        read: ReplacementReadCredit { reads: 128, bytes: 1 << 20 },
+        writes: 8, write_bytes: 1 << 20, data_barriers: 4,
+    };
+    let before = pool.stats();
+    assert!(pool.stage_canonical_replacement_with_parent(exact, leaf, parent, 0, &mut credit,
+        |leaf| leaf.generation.to_le_bytes().to_vec()).unwrap().is_none());
+    assert!(pool.stage_canonical_replacement_dependencies(exact, &[leaf], 0, &mut credit)
+        .unwrap().is_none());
+    assert_eq!(pool.stats().total_write_ops, before.total_write_ops);
+    assert_eq!(pool.raw_member_next_records(), frontiers);
+    assert_eq!((credit.writes, credit.write_bytes, credit.data_barriers), (8, 1 << 20, 4));
+    assert!(!pool.has_reserved_replacement_generation());
+    assert_eq!(pool.raw_canonical_selection(), Some(exact));
+    assert!(pool.get_with_current_receipt(IoClass::Data, leaf.0).unwrap().is_none());
+    assert!(pool.get_with_current_receipt(IoClass::Data, parent).unwrap().is_none());
 
     // An ordinary write can establish a fresh window without selecting a
     // different canonical root. Use the same predecessor for the success arm.

@@ -244,6 +244,25 @@ opened under that claim into authenticated filesystem recovery. That
 consumer does not reopen the device path. It verifies the read side of
 the planned handoff; it grants no writable recovery or rebake admission.
 
+A cold writable open burns the unused part of the old receipt reservation:
+the next generation starts above the durable high-water mark. Both signed
+stages already defer without enough reserved generations, and the final
+selector will not refill. A foreground write used to warm a test Pool is
+not a valid way to start an offline move.
+
+For offline rebake, fund one separate reservation before the first seal.
+Count the leaf and layout, the bounded successor metadata and typed root,
+and the final canonical receipt. Exact reuse can reduce what the stages
+consume but cannot spend the generation held for selection. The reservation
+needs its own append bytes, marker readback and barrier. Verify the same
+authenticated predecessor and member under the claim before issuing it.
+Reserve room for the planned move as well as the marker; do not extend the
+ceiling if the marker would leave the move unable to fit its raw window.
+If marker issuance fails, fence the owner until reopen. If the marker
+succeeds but staging later refuses, the predecessor is still selected, but
+the reservation changed durable state and its space is not refunded. Do not
+enable a refill in either mounted staging route.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained

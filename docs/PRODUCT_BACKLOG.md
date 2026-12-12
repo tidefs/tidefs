@@ -19127,9 +19127,11 @@ admission; authentication and readback still used the admitted member.
 A competing claim and a wrong root key refused without changing media.
 Live and multi-member inspection are unchanged.
 
-**Taken — snajpagent, pin down rebake receipt admission after a cold open.**
-Exercise both signed staging routes without a foreground write to prime
-receipt authority. Keep any cold reservation out of mounted staging.
+**Both signed staging routes defer after a cold open.**
+On Linux, neither a leaf-plus-layout stage nor a plain dependency stage
+appended anything or changed the reserved generations or selected root
+when the cold Pool had no reserved generation left. Offline rebake needs
+a separate funded reservation; mounted staging must not issue it.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
