@@ -720,9 +720,10 @@ impl SecondaryFilesystemMounts {
             mount.unmount_if_attached()?;
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
+            let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
             if let Err(error) = mount.close(&self.primary) {
                 self.first_close_error.get_or_insert_with(|| {
-                    format!("close filesystem '{dataset}': {error}")
+                    format!("close {carrier} filesystem '{dataset}': {error}")
                 });
             }
         }
