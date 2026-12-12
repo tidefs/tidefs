@@ -12220,6 +12220,11 @@ placement hashing. Removing even all three costs in isolation would
 not close the matched OpenZFS gap. Keep the checks and test a layout and
 execution path that reduces both repeated hashing and per-chunk work.
 
+**Taken — shared execution redesign:** trace the real buffered FUSE
+request window before proposing adjacent-chunk submission. Keep checks
+and layout intact; distinguish the ordinary path from per-mount Linux
+read-ahead controls on disposable media.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
