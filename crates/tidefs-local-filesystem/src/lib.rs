@@ -3060,9 +3060,6 @@ impl SharedPoolDatasetOwner {
             }
             let reader = owner.mounted_content_reader();
             if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
-                if size > record.size {
-                    return None;
-                }
                 Some((reader.capture_cold_allocation(&record, &retained, &receipt), None))
             } else {
                 Some((None, reader.capture_resize_tail(&record, size, &retained).ok().flatten()))
@@ -16305,7 +16302,7 @@ impl PoolDatasetOwner {
         mut retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let old_record = record.clone();
-        // Only a clean truncate supplies detached capacity verification.
+        // Only a clean resize supplies detached capacity verification.
         // Recheck the whole old image before letting either admission
         // check use it as an ordinary authenticated allocation entry.
         if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {

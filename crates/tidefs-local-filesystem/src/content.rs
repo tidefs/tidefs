@@ -773,7 +773,9 @@ impl RetainedPatchManifest {
         let ContentLayout::Chunked(layout) = &self.predecessor.layout else { return None; };
         let inode = self.predecessor.inode_id;
         let grain = u64::from(layout.chunk_size);
-        let tail = (size % grain != 0).then_some(size / grain);
+        // Shrink shortens the new EOF row; growth extends the old EOF row.
+        let shorter = size.min(layout.file_size);
+        let tail = (shorter % grain != 0).then_some(shorter / grain);
         let ColdAllocationRead { rows, births, read } = plan;
         // The extra read is the manifest's exact receipt and payload, not a row.
         let checked = read.read_map(None, |index, bytes, _| {
@@ -784,7 +786,8 @@ impl RetainedPatchManifest {
         let mut resize_tail = None;
         for (index, result) in checked.into_iter().enumerate() {
             if let Some(mut bytes) = result.ok().flatten()? {
-                bytes.truncate((size % grain) as usize);
+                let len = content_chunk_len(layout.chunk_size, size, rows[index].chunk_index).ok()?;
+                bytes.resize(len as usize, 0);
                 resize_tail = Some(VerifiedResizeTail {
                     row: rows[index].clone(), birth: births[index].1, bytes,
                 });
