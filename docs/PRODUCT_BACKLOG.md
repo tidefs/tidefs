@@ -11587,6 +11587,10 @@ measured about 34 µs for manifest and receipt preparation with two
 clients and held-open files. Submission and completion cost more.
 Test those boundaries before expanding the worker's metadata role.
 
+**Taken — shared execution redesign:** remove redundant first-unit reply
+copies without changing raw frame verification, worker custody, or FUSE
+reply authority. Check the real mounted path before comparing clean builds.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
