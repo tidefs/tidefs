@@ -7,6 +7,79 @@ use super::{
     raw_receipt_wire::{self, BlockStoreIdentity},
 };
 
+/// The optional log arena is one contiguous tail reservation. It remains
+/// fixed for the lifetime of the experimental member; resize is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct IntentArena {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+}
+
+pub(crate) const INTENT_HEADER_LEN: usize = 96;
+const INTENT_HEADER_VERSION: u32 = 3;
+const INTENT_HEADER_CHECKSUM_OFFSET: usize = 64;
+
+impl IntentArena {
+    pub(crate) fn ordinary_end(self, before_backup_label: u64, min_ordinary_end: u64)
+        -> Result<u64, &'static str>
+    {
+        if self.end != before_backup_label || self.start < min_ordinary_end
+            || self.start % raw_receipt_wire::ALIGN != 0 || self.end % raw_receipt_wire::ALIGN != 0
+            || self.end.checked_sub(self.start).is_none_or(|len| len < 2 * raw_receipt_wire::ALIGN)
+        {
+            return Err("invalid reserved intent arena geometry");
+        }
+        Ok(self.start)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_intent_header(identity: BlockStoreIdentity, arena: IntentArena) -> [u8; INTENT_HEADER_LEN] {
+    let mut encoded = [0; INTENT_HEADER_LEN];
+    encoded[..48].copy_from_slice(&encode(identity)[..48]);
+    encoded[8..12].copy_from_slice(&INTENT_HEADER_VERSION.to_le_bytes());
+    encoded[12..16].copy_from_slice(&(INTENT_HEADER_LEN as u32).to_le_bytes());
+    encoded[48..56].copy_from_slice(&arena.start.to_le_bytes());
+    encoded[56..64].copy_from_slice(&arena.end.to_le_bytes());
+    let digest = intent_format_digest(&encoded[..INTENT_HEADER_CHECKSUM_OFFSET]);
+    encoded[INTENT_HEADER_CHECKSUM_OFFSET..].copy_from_slice(digest.as_bytes());
+    encoded
+}
+
+fn intent_format_digest(header: &[u8]) -> blake3::Hash {
+    let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:reserved-intent-arena");
+    hash.update(header);
+    hash.finalize()
+}
+
+/// The kernel-native admission continues to use `decode` and refuses this
+/// experimental geometry. Only the userspace Store consumes the new header.
+pub(crate) fn decode_geometry(encoded: &[u8; INTENT_HEADER_LEN])
+    -> Result<Option<(BlockStoreIdentity, Option<IntentArena>)>, &'static str>
+{
+    if encoded[..8] != BLOCK_DATA_MAGIC
+        || u32::from_le_bytes(encoded[8..12].try_into().unwrap()) != INTENT_HEADER_VERSION
+    {
+        return decode(encoded[..BLOCK_DATA_FORMAT_HEADER_SIZE as usize].try_into().unwrap())
+            .map(|identity| identity.map(|id| (id, None)));
+    }
+    if u32::from_le_bytes(encoded[12..16].try_into().unwrap()) != INTENT_HEADER_LEN as u32
+        || encoded[INTENT_HEADER_CHECKSUM_OFFSET..]
+            != *intent_format_digest(&encoded[..INTENT_HEADER_CHECKSUM_OFFSET]).as_bytes()
+    {
+        return Err("reserved intent arena header size or checksum mismatch");
+    }
+    let identity = BlockStoreIdentity {
+        pool_guid: encoded[16..32].try_into().unwrap(),
+        device_guid: encoded[32..48].try_into().unwrap(),
+    };
+    let arena = IntentArena {
+        start: u64::from_le_bytes(encoded[48..56].try_into().unwrap()),
+        end: u64::from_le_bytes(encoded[56..64].try_into().unwrap()),
+    };
+    Ok(Some((identity, Some(arena))))
+}
+
 /// Magic bytes for the identity-bound block-device data-region format header.
 const BLOCK_DATA_MAGIC: [u8; 8] = *b"TFSBLK2\0";
 /// Size of the block-device format header.

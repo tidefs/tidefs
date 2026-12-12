@@ -269,6 +269,7 @@ pub(crate) struct BlockStoreBootstrapInspection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct BlockFormatHeader {
     identity: BlockStoreIdentity,
+    intent_arena: Option<raw_member_wire::IntentArena>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -286,10 +287,9 @@ pub(crate) use raw_span_wire::data_append_credit;
 /// object-store record scanning.
 const BLOCK_DEVICE_DATA_REGION_OFFSET: u64 = raw_receipt_wire::FORMAT_OFFSET;
 
-const BLOCK_DATA_FORMAT_HEADER_SIZE: u64 = raw_receipt_wire::FORMAT_HEADER_LEN;
-use raw_member_wire::DESTROY_INTENT_OFFSET;
+use raw_member_wire::{DESTROY_INTENT_OFFSET, INTENT_HEADER_LEN};
 const _: () = assert!(DESTROY_INTENT_OFFSET >=
-    BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
+    BLOCK_DEVICE_DATA_REGION_OFFSET + INTENT_HEADER_LEN as u64);
 
 mod raw_framing_window;
 mod raw_inventory;
@@ -1026,6 +1026,8 @@ pub struct LocalObjectStore {
     /// `File::try_clone` shares the open-file-description offset and would
     /// disturb the writer even when used only for a read-side size probe.
     block_device_capacity: Option<u64>,
+    /// Immutable ordinary-data limit checked at raw member admission.
+    block_data_end: u64,
     segment_created_at: Instant,
     segment_write_count: u64,
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
@@ -2135,18 +2137,11 @@ impl LocalObjectStore {
         raw_member_wire::encode(identity)
     }
 
-    fn decode_block_format_header(encoded: &[u8; 80]) -> Result<BlockFormatHeaderState> {
-        raw_member_wire::decode(encoded).map(|id| match id {
-            None => BlockFormatHeaderState::Blank,
-            Some(identity) => BlockFormatHeaderState::Current(BlockFormatHeader { identity }),
-        }).map_err(|reason| StoreError::InvalidOptions { reason })
-    }
-
     fn read_block_format_header(
         file: &mut File,
         data_start: u64,
     ) -> Result<BlockFormatHeaderState> {
-        let mut encoded = [0u8; BLOCK_DATA_FORMAT_HEADER_SIZE as usize];
+        let mut encoded = [0u8; INTENT_HEADER_LEN];
         file.seek(SeekFrom::Start(data_start))
             .map_err(|source| StoreError::Io {
                 operation: "read_block_format_seek",
@@ -2159,7 +2154,10 @@ impl LocalObjectStore {
                 path: PathBuf::from("<block-device>"),
                 source,
             })?;
-        Self::decode_block_format_header(&encoded)
+        raw_member_wire::decode_geometry(&encoded).map(|decoded| match decoded {
+            None => BlockFormatHeaderState::Blank,
+            Some((identity, intent_arena)) => BlockFormatHeaderState::Current(BlockFormatHeader { identity, intent_arena }),
+        }).map_err(|reason| StoreError::InvalidOptions { reason })
     }
 
     /// Read the immutable Pool/member IDs and optional zeroing witness from
@@ -2330,7 +2328,7 @@ impl LocalObjectStore {
             });
         }
         match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
-            BlockFormatHeaderState::Current(header) => Ok(BlockStoreBootstrapInspection {
+            BlockFormatHeaderState::Current(header) if header.intent_arena.is_none() => Ok(BlockStoreBootstrapInspection {
                 identity: Some(header.identity),
                 record: Self::read_block_bootstrap_record(
                     file,
@@ -2339,6 +2337,9 @@ impl LocalObjectStore {
                     data_end,
                     scan_unused_tail,
                 )?,
+            }),
+            BlockFormatHeaderState::Current(_) => Err(StoreError::InvalidOptions {
+                reason: "reserved intent arena cannot be initialized or replaced by legacy bootstrap",
             }),
             BlockFormatHeaderState::Blank => {
                 if scan_unused_tail
@@ -2481,9 +2482,12 @@ impl LocalObjectStore {
         }
 
         match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
-            BlockFormatHeaderState::Current(header) => {
+            BlockFormatHeaderState::Current(header) if header.intent_arena.is_none() => {
                 return Self::validate_block_format_identity(header, expected)
             }
+            BlockFormatHeaderState::Current(_) => return Err(StoreError::InvalidOptions {
+                reason: "reserved intent arena cannot be initialized or replaced by legacy bootstrap",
+            }),
             BlockFormatHeaderState::Blank => {}
         }
         // Establish an empty log before publishing the identity. Ordinary
@@ -2513,7 +2517,7 @@ impl LocalObjectStore {
             source,
         })?;
         match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
-            BlockFormatHeaderState::Current(header) if header.identity == expected => Ok(()),
+            BlockFormatHeaderState::Current(header) if header.identity == expected && header.intent_arena.is_none() => Ok(()),
             _ => Err(StoreError::InvalidOptions {
                 reason: "block-device store bootstrap header did not persist",
             }),
@@ -3132,7 +3136,18 @@ impl LocalObjectStore {
             Self::validate_block_format_identity(header, expected)?;
         }
 
-        let device_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
+        let before_backup_label = capacity - POOL_LABEL_SIZE as u64;
+        let device_end = if let Some(arena) = header.intent_arena {
+            if expected_identity.is_none() {
+                return Err(StoreError::InvalidOptions {
+                    reason: "reserved intent arena requires an exact Pool member identity",
+                });
+            }
+            arena.ordinary_end(before_backup_label, min_capacity - POOL_LABEL_SIZE as u64)
+                .map_err(|reason| StoreError::InvalidOptions { reason })?
+        } else {
+            before_backup_label
+        };
         let (active, sealed, checkpoint) =
             raw_span::Active::recover(&file, &device_path, header.identity, device_end)?;
         if expected_identity.is_none()
@@ -3193,6 +3208,7 @@ impl LocalObjectStore {
             current_offset,
             current_file: file,
             block_device_capacity: Some(capacity),
+            block_data_end: device_end,
             segment_created_at: Instant::now(),
             segment_write_count: 0,
             index: Arc::new(RwLock::new(index)),
@@ -3563,6 +3579,7 @@ impl LocalObjectStore {
             current_offset,
             current_file,
             block_device_capacity: None,
+            block_data_end: 0,
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
@@ -4279,10 +4296,7 @@ impl LocalObjectStore {
     #[must_use]
     pub fn capacity_bytes(&self) -> u64 {
         if self.block_device_mode {
-            return self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            return self.block_data_end;
         }
         self.options
             .segment_count
@@ -7504,10 +7518,7 @@ impl LocalObjectStore {
                 .ok_or(StoreError::InvalidOptions {
                     reason: "prepublication readback range overflows u64",
                 })?;
-            let data_end = self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            let data_end = self.block_data_end;
             if !self.block_device_mode || end > data_end {
                 first_error = Some(StoreError::InvalidOptions {
                     reason: "prepublication readback range leaves the block data region",
@@ -8863,14 +8874,14 @@ impl LocalObjectStore {
             return locations
                 .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
         }
-        let Some(capacity) = self.block_device_capacity else {
+        if !self.block_device_mode {
             return locations
                 .try_for_each(|(key, location)| visit(key, &self.read_location(location)?));
-        };
+        }
         let (file, path, data_end) = (
             &self.current_file,
             self.root.as_path(),
-            capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+            self.block_data_end,
         );
         let mut wave = Vec::with_capacity(WAVE);
         let mut checked = Vec::with_capacity(WAVE);
@@ -10120,9 +10131,6 @@ impl LocalObjectStore {
         {
             return Ok(None);
         }
-        let Some(capacity) = self.block_device_capacity else {
-            return Ok(None);
-        };
         let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK;
         let current_file = self
             .current_file
@@ -10132,7 +10140,7 @@ impl LocalObjectStore {
             index: Arc::clone(&self.index),
             file: Arc::new(current_file),
             path: self.root.clone(),
-            data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+            data_end: self.block_data_end,
             generation: Arc::clone(&self.raw_read_generation),
             expected,
         }))
@@ -12218,7 +12226,7 @@ impl LocalObjectStore {
             .current_file
             .seek(SeekFrom::End(0))
             .map_err(|source| io_error("block_device_seek_end", &self.root, source))?;
-        let end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
+        let end = capacity.saturating_sub(POOL_LABEL_SIZE as u64).min(self.block_data_end);
         Ok(self.raw_span.map_or(end, |active| end.min(active.end)))
     }
 
@@ -12373,10 +12381,7 @@ impl LocalObjectStore {
         Self::validate_indexed_payload_offset(location)?;
         if self.block_device_mode {
             let path = &self.root;
-            let data_end = self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            let data_end = self.block_data_end;
             if let Some(record) = self.prepublication_readback_record(location) {
                 let payload = self
                     .prepublication_readback_bytes
