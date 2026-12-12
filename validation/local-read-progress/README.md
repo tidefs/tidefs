@@ -216,6 +216,12 @@ chunk past an aligned EOF. Use `--expect-wait` on the baseline and
 starts with a file 4 KiB shorter. Reopen checks the original prefix, zero
 extension, and a block-count increase for only the allocated chunk.
 
+`allocate-keep-size` holds the second manifest read for a reservation past
+EOF with seven cold data chunks. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `allocate-keep-size-eight` and
+`allocate-keep-size-short-tail` still use `--expect-wait`. Reopen checks
+unchanged bytes and size and a block charge for only the reserved chunk.
+
 `seek-data` and `seek-hole` hold the manifest read for a sparse seek. Use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `seek-data-buffered --expect-wait` stages a write in an earlier hole and

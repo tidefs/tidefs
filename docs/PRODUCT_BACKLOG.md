@@ -5650,10 +5650,12 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
-**Taken — detach FUSE KEEP_SIZE preallocation verification (snajpagent):**
-check a clean file's old manifest outside the Pool lock for reservations
-starting at or past EOF. Keep live quota and allocation guarded. Verify
-unrelated sync, unchanged file size, and exact reserved blocks on reopen.
+**FUSE KEEP_SIZE reservations at or beyond a clean, chunk-aligned EOF
+can confirm the manifest outside the Pool lock.** An unrelated writer
+synced during the second manifest read with seven cold data chunks. Eight
+cold chunks and a short final chunk stayed guarded. Reopen checked unchanged
+bytes and size, with a block charge for just the requested reservation.
+Live quota, unwritten extent admission, and publication are unchanged.
 
 **Default FUSE allocation beyond a clean, chunk-aligned EOF verifies the
 old manifest outside the Pool lock.** An unrelated writer synced during
