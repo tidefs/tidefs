@@ -80,6 +80,7 @@ pub(super) fn serve_reads<'a>(
     capacity: u64,
     stop: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
+    allocation_attempted: &mut bool,
     read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
@@ -92,14 +93,30 @@ pub(super) fn serve_reads<'a>(
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let q = client.attach_reader_queue(holder, offer)?;
     let block_count =
         usize::try_from(capacity / BLOCK as u64).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let q = client.attach_reader_queue(holder, offer)?;
     let mut dev = Backend {
         block_count,
         stop: stop.clone(),
         read: |block| read(&q, block),
     };
-    serve_observed(client, holder, offer, first, &mut dev, stop, ready)?;
-    Ok(q)
+    let result = observe_writer_recall(client, holder, offer, first, stop, |stop| {
+        run_delegated_ublk_device(&mut dev, stop, ready, Some(allocation_attempted))
+            .map_err(io::Error::other)
+    });
+    match result {
+        Ok(()) => Ok(q),
+        Err(error) => {
+            if !*allocation_attempted {
+                if let Err(pin_error) = q.finish_unused() {
+                    // No device was possible, but the holder could not confirm
+                    // discharge of its pin. Keep the error on the closed side.
+                    *allocation_attempted = true;
+                    return Err(pin_error);
+                }
+            }
+            Err(error)
+        }
+    }
 }

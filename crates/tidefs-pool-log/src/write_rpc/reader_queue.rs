@@ -28,6 +28,12 @@ impl Client {
     }
 }
 impl ReaderQueue<'_> {
+    /// End an unused attachment pin. The caller must know that neither
+    /// carrier allocation nor a backend read could have been attempted.
+    pub fn finish_unused(self) -> io::Result<()> {
+        self.pin.complete().map_err(|_| denied())
+    }
+
     pub fn finish_quiesced(self, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         confirm()?;
         self.pin.retire_and_complete().map_err(|_| denied())

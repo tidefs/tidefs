@@ -40,7 +40,8 @@ pub struct PublishUblkDisk<'a> {
     pub unpublished_removed: &'a mut bool,
 }
 type Notify<'a> = &'a mut dyn FnMut(FixedDeviceReceipt) -> io::Result<()>;
-struct UblkDataQueueIoLoopConfig<'a> {
+struct UblkDataQueueIoLoopConfig<'a, 'attempt> {
+    allocation_attempted: Option<&'attempt mut bool>,
     ready: Option<Notify<'a>>,
     serving: Option<&'a mut dyn FnMut(u32)>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
@@ -458,6 +459,7 @@ fn run_serving_ublk_device<'a>(
     run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
+            allocation_attempted: None,
             ready: None,
             serving,
             export_requests,
@@ -484,6 +486,7 @@ pub(crate) fn run_delegated_ublk_device(
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     ready: Option<Notify<'_>>,
+    allocation_attempted: Option<&mut bool>,
 ) -> Result<(), AppError> {
     if backend.fresh_only_max_io().is_none() {
         return Err(AppError::new("delegated block device must be fresh-only"));
@@ -491,6 +494,7 @@ pub(crate) fn run_delegated_ublk_device(
     let report = run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
+            allocation_attempted,
             ready,
             serving: None,
             export_requests: None,
@@ -566,6 +570,7 @@ pub(super) fn inspect_private_image<T: Send>(
         let result = run_ublk_data_queue_io_loop_impl(
             &mut image,
             UblkDataQueueIoLoopConfig {
+                allocation_attempted: None,
                 ready: Some(&mut notify),
                 serving: None,
                 export_requests: None,
@@ -607,6 +612,7 @@ pub fn run_ublk_data_queue_io_loop_boundary(
     run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
+            allocation_attempted: None,
             ready: None,
             serving: None,
             export_requests: None,
@@ -629,9 +635,10 @@ pub fn run_ublk_data_queue_io_loop_boundary(
 
 fn run_ublk_data_queue_io_loop_impl(
     backend: &mut dyn BlockVolumeStorageBackend,
-    config: UblkDataQueueIoLoopConfig<'_>,
+    config: UblkDataQueueIoLoopConfig<'_, '_>,
 ) -> Result<UblkDataQueueIoLoopReport, AppError> {
     let UblkDataQueueIoLoopConfig {
+        allocation_attempted,
         mut ready,
         mut serving,
         export_requests,
@@ -898,6 +905,11 @@ fn run_ublk_data_queue_io_loop_impl(
                     .is_ok_and(|outcome| outcome.features.contains(add_dev_input.flags))
                 {
                     add_dev_attempted = should_issue_fresh_device_setup(from_reconnect);
+                    // Cross the boundary before issuing any allocation work.
+                    // A missing success report cannot exclude a live device.
+                    if let Some(attempted) = allocation_attempted {
+                        *attempted = true;
+                    }
                     // This guard outlives startup, the queue, and device cleanup.
                     let mut _fresh_slot_guard = None;
                     let current_add_dev_result = if from_reconnect {
