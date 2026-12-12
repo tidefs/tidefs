@@ -5276,6 +5276,11 @@ old chunk, syncs its replacement, then submits the verified old result to
 the punch. The filesystem rejects the stale result and reopen preserves
 the replacement bytes outside the punched range.
 
+**Taken — detach clean aligned FUSE ZERO_RANGE with KEEP_SIZE (snajpagent):**
+verify the old manifest outside the Pool lock and reuse it for live
+accounting and whole-chunk zeroing; preserve unwritten extents and size.
+Check held member reads, guarded partial ranges, and exact reopen.
+
 **FUSE punches through a short final chunk verify outside the Pool
 lock.** A fully covered short tail needs no payload read. Unrelated sync
 completed during held manifest and partial-start reads; both baselines
