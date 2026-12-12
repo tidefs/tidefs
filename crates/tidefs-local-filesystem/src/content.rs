@@ -399,7 +399,7 @@ pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
     pub inode_id: InodeId,
     pub old_record: &'a InodeRecord,
     pub verified_layout: Option<&'a ContentLayout>,
-    pub verified_edge: Option<(&'a ContentChunkRef, &'a [u8])>,
+    pub verified_edges: BorrowedBoundaryRows<'a>,
     pub new_record: &'a InodeRecord,
     pub hole_offset: u64,
     pub hole_length: u64,
@@ -766,11 +766,13 @@ struct VerifiedColdAllocation {
     entries: Option<BTreeMap<ObjectKey, u64>>,
 }
 
-pub(crate) struct ConfirmedManifestRowRead {
-    row: ContentChunkRef,
-    birth: RawReceiptIdentity,
+pub(crate) struct ConfirmedManifestRowsRead {
+    rows: [Option<(ContentChunkRef, RawReceiptIdentity)>; 2],
     read: PreparedMemberReads,
 }
+
+pub(crate) type BoundaryRows = [Option<VerifiedBoundaryRow>; 2];
+pub(crate) type BorrowedBoundaryRows<'a> = [Option<(&'a ContentChunkRef, &'a [u8])>; 2];
 
 pub(crate) struct VerifiedBoundaryRow {
     row: ContentChunkRef,
@@ -821,8 +823,8 @@ impl RetainedPatchManifest {
         Some(())
     }
 
-    pub(crate) fn read_warm_resize_tail(&mut self, plan: ConfirmedManifestRowRead, size: u64) -> Option<()> {
-        let mut tail = plan.read(self.predecessor.inode_id)?;
+    pub(crate) fn read_warm_resize_tail(&mut self, plan: ConfirmedManifestRowsRead, size: u64) -> Option<()> {
+        let [Some(mut tail), None] = plan.read(self.predecessor.inode_id)? else { return None; };
         let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, tail.row.chunk_index).ok()?;
         tail.bytes.resize(len as usize, 0);
         self.resize_tail = Some(tail);
@@ -831,23 +833,25 @@ impl RetainedPatchManifest {
     }
 }
 
-impl ConfirmedManifestRowRead {
-    pub(crate) fn read(self, inode: InodeId) -> Option<VerifiedBoundaryRow> {
-        let Self { row, birth, read } = self;
-        // The parent is appended to the one-row batch. Its exact first
-        // receipt binds the payload, and we compare it again after reading.
-        let checked = read.read_map(None, |index, bytes, _| {
-            if index != 0 {
-                return None;
-            }
-            let (chunk, _) = try_validate_chunk_bytes_with_get(inode, &row, &bytes, |_| Ok(None))
+impl ConfirmedManifestRowsRead {
+    pub(crate) fn read(self, inode: InodeId) -> Option<BoundaryRows> {
+        let Self { rows, read } = self;
+        // The parent is appended to the batch. Its exact first receipt binds
+        // the payload; confirm it again after reading before accepting any row.
+        let mut checked = read.read_map(None, |index, bytes, _| {
+            let (row, _) = rows.get(index)?.as_ref()?;
+            let (chunk, _) = try_validate_chunk_bytes_with_get(inode, row, &bytes, |_| Ok(None))
                 .ok().flatten()?;
             Some(chunk.bytes)
         })?;
-        let [tail, parent] = <[_; 2]>::try_from(checked).ok()?;
-        let bytes = tail.ok()??;
-        let _ = parent.ok()?;
-        Some(VerifiedBoundaryRow { row, birth, bytes })
+        let _ = checked.pop()?.ok()?;
+        let mut checked = checked.into_iter();
+        let mut edges = [None, None];
+        for (edge, (row, birth)) in edges.iter_mut().zip(rows.into_iter().flatten()) {
+            let bytes = checked.next()?.ok()??;
+            *edge = Some(VerifiedBoundaryRow { row, birth, bytes });
+        }
+        checked.next().is_none().then_some(edges)
     }
 }
 
@@ -1221,7 +1225,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         size: u64,
         retained: &RetainedPatchManifest,
         receipt: &PlacementReceipt,
-    ) -> Option<ConfirmedManifestRowRead> {
+    ) -> Option<ConfirmedManifestRowsRead> {
         let inode = record.inode_id;
         let ContentLayout::Chunked(layout) = self.current_patch_layout(inode, record, retained)? else {
             return None;
@@ -1231,35 +1235,44 @@ impl<'a> MountedContentReadAuthority<'a> {
         if grain != u64::from(content_chunk_size()) || size == record.size || shorter % grain == 0 {
             return None;
         }
-        self.capture_confirmed_manifest_row(layout, record, shorter / grain, receipt)
+        self.capture_confirmed_manifest_rows(layout, record, [Some(shorter / grain), None], receipt)
     }
 
-    pub(crate) fn capture_punch_edge(
+    pub(crate) fn capture_punch_edges(
         &self, record: &InodeRecord, retained: &RetainedPatchManifest,
         offset: u64, length: u64, receipt: &PlacementReceipt,
-    ) -> Option<ConfirmedManifestRowRead> {
+    ) -> Option<ConfirmedManifestRowsRead> {
         let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
             return None;
         };
-        let index = single_punch_edge(offset, length, u64::from(layout.chunk_size))?;
-        self.capture_confirmed_manifest_row(layout, record, index, receipt)
+        let indices = punch_boundary_indices(offset, length, u64::from(layout.chunk_size))?;
+        self.capture_confirmed_manifest_rows(layout, record, indices, receipt)
     }
 
-    fn capture_confirmed_manifest_row(
-        &self, layout: &ContentManifestObject, record: &InodeRecord, index: u64,
+    fn capture_confirmed_manifest_rows(
+        &self, layout: &ContentManifestObject, record: &InodeRecord, indices: [Option<u64>; 2],
         receipt: &PlacementReceipt,
-    ) -> Option<ConfirmedManifestRowRead> {
+    ) -> Option<ConfirmedManifestRowsRead> {
         let inode = record.inode_id;
-        let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
-        if row.placement_receipt_generation == 0 || row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()? {
-            return None;
+        let mut rows = [None, None];
+        let mut keys = [(receipt.object_key, 0, 0); 2];
+        let mut len = 0;
+        for index in indices.into_iter().flatten() {
+            let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
+            if row.placement_receipt_generation == 0
+                || row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()?
+            {
+                return None;
+            }
+            let key = self.keyspace.content_chunk(inode, row.data_version, index);
+            let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+            rows[len] = Some((row.clone(), birth));
+            keys[len] = (key, row.placement_receipt_generation, plain_content_frame_len(row));
+            len += 1;
         }
-        let key = self.keyspace.content_chunk(inode, row.data_version, index);
-        let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
-        let read = self.pool.prepare_member_reads_with_metadata(
-            &[(key, row.placement_receipt_generation, plain_content_frame_len(row))], receipt,
-        ).ok().flatten()?.with_metadata_confirmation()?;
-        Some(ConfirmedManifestRowRead { row: row.clone(), birth, read })
+        let read = self.pool.prepare_member_reads_with_metadata(&keys[..len], receipt)
+            .ok().flatten()?.with_metadata_confirmation()?;
+        Some(ConfirmedManifestRowsRead { rows, read })
     }
 
     pub(crate) fn current_resize_tail<'manifest>(
@@ -1279,17 +1292,24 @@ impl<'a> MountedContentReadAuthority<'a> {
             .then_some((&row.row, row.bytes.as_slice()))
     }
 
-    pub(crate) fn current_punch_edge<'edge>(
+    pub(crate) fn current_punch_edges<'edge>(
         &self, record: &InodeRecord, retained: &'edge RetainedPatchManifest,
-        edge: &'edge VerifiedBoundaryRow, offset: u64, length: u64,
-    ) -> Option<(&'edge ContentLayout, (&'edge ContentChunkRef, &'edge [u8]))> {
+        edges: &'edge BoundaryRows, offset: u64, length: u64,
+    ) -> Option<(&'edge ContentLayout, BorrowedBoundaryRows<'edge>)> {
         let layout = self.current_patch_layout(record.inode_id, record, retained)?;
         let ContentLayout::Chunked(manifest) = layout else { return None; };
-        let index = single_punch_edge(offset, length, u64::from(manifest.chunk_size))?;
-        if find_chunk_in_manifest(manifest, index)? != &edge.row {
-            return None;
+        let indices = punch_boundary_indices(offset, length, u64::from(manifest.chunk_size))?;
+        let mut verified = [None, None];
+        for ((slot, expected), edge) in verified.iter_mut().zip(indices).zip(edges) {
+            match (expected, edge) {
+                (Some(index), Some(edge)) if find_chunk_in_manifest(manifest, index)? == &edge.row => {
+                    *slot = Some(self.current_boundary_row(record.inode_id, edge)?);
+                }
+                (None, None) => {}
+                _ => return None,
+            }
         }
-        Some((layout, self.current_boundary_row(record.inode_id, edge)?))
+        Some((layout, verified))
     }
 
     pub(crate) fn capture_chunk_predecessors(
@@ -4750,12 +4770,20 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
     })
 }
 
-pub(crate) fn single_punch_edge(offset: u64, length: u64, grain: u64) -> Option<u64> {
-    if length == 0 || length >= grain {
+pub(crate) fn punch_boundary_indices(offset: u64, length: u64, grain: u64) -> Option<[Option<u64>; 2]> {
+    if length == 0 {
         return None;
     }
-    let last = offset.checked_add(length - 1)?;
-    (offset / grain == last / grain).then_some(offset / grain)
+    let end = offset.checked_add(length)?;
+    let first = offset / grain;
+    let last = (end - 1) / grain;
+    if first == last && length < grain {
+        return Some([Some(first), None]);
+    }
+    // Aligned ranges have their own route. Only detach a crossing punch
+    // here if both edges are partial; interior chunks need no payload.
+    (first != last && offset % grain != 0 && end % grain != 0)
+        .then_some([Some(first), Some(last)])
 }
 
 pub(crate) fn punch_hole_content<S: ContentWriteStore>(
@@ -4766,7 +4794,7 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         inode_id,
         old_record,
         verified_layout,
-        verified_edge,
+        verified_edges,
         new_record,
         hole_offset,
         hole_length,
@@ -4829,9 +4857,11 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         } else if !old_ref.is_hole() {
             // Chunk partially overlaps the hole: read the chunk, zero the
             // hole bytes, and write a modified chunk under the new data version.
-            let mut modified = match verified_edge {
-                Some((row, bytes)) if row == old_ref && bytes.len() == row.len as usize => bytes.to_vec(),
-                _ => read_content_chunk_from_write_store(store, inode_id, old_ref)?.bytes,
+            let mut modified = match verified_edges.into_iter().flatten()
+                .find(|(row, bytes)| *row == old_ref && bytes.len() == row.len as usize)
+            {
+                Some((_, bytes)) => bytes.to_vec(),
+                None => read_content_chunk_from_write_store(store, inode_id, old_ref)?.bytes,
             };
             let zero_start = hole_offset.saturating_sub(chunk_start);
             let zero_start_idx = usize::try_from(zero_start).unwrap_or(0);

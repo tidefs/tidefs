@@ -3116,7 +3116,7 @@ impl SharedPoolDatasetOwner {
         let grain = u64::from(content_chunk_size());
         let aligned = length != 0 && offset % grain == 0 && length % grain == 0;
         let read = (|| {
-            if !self.supports_open_read() || (!aligned && single_punch_edge(offset, length, grain).is_none())
+            if !self.supports_open_read() || (!aligned && punch_boundary_indices(offset, length, grain).is_none())
                 || owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
             {
@@ -3130,7 +3130,7 @@ impl SharedPoolDatasetOwner {
             }
             owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
         })();
-        let (owner, retained, edge) = if let Some(read) = read {
+        let (owner, retained, edges) = if let Some(read) = read {
             drop(owner);
             let confirmed = read.read_confirmed().ok().flatten();
             let owner = self.lock_selected();
@@ -3142,12 +3142,12 @@ impl SharedPoolDatasetOwner {
                         if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
                             return None;
                         }
-                        owner.mounted_content_reader().capture_punch_edge(&record, &retained, offset, length, &receipt)
+                        owner.mounted_content_reader().capture_punch_edges(&record, &retained, offset, length, &receipt)
                     });
                     if let Some(plan) = plan {
                         drop(owner);
-                        let edge = plan.read(inode);
-                        (self.lock_selected(), edge.as_ref().map(|_| retained), edge)
+                        let edges = plan.read(inode);
+                        (self.lock_selected(), edges.as_ref().map(|_| retained), edges)
                     } else {
                         (owner, None, None)
                     }
@@ -3159,7 +3159,7 @@ impl SharedPoolDatasetOwner {
             (owner, None, None)
         };
         self.scoped_file_change_locked(owner, None, false, false, |owner| {
-            owner.punch_hole_by_inode(inode, offset, length, retained.as_ref(), edge.as_ref())?;
+            owner.punch_hole_by_inode(inode, offset, length, retained.as_ref(), edges.as_ref())?;
             if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
                 // Preserve fallocate's best-effort timestamp update, but do
                 // not keep admissions after a failed secondary mutation.
@@ -13978,7 +13978,7 @@ impl PoolDatasetOwner {
             inode_id,
             old_record: &record,
             verified_layout: None,
-            verified_edge: None,
+            verified_edges: [None, None],
             new_record: &updated,
             hole_offset: byte_offset,
             hole_length: effective_length,
@@ -14035,7 +14035,7 @@ impl PoolDatasetOwner {
         offset: u64,
         length: u64,
         retained: Option<&RetainedPatchManifest>,
-        edge: Option<&VerifiedBoundaryRow>,
+        edges: Option<&BoundaryRows>,
     ) -> Result<InodeRecord> {
         self.punch_hole_by_inode_with_target(
             inode_id,
@@ -14043,7 +14043,7 @@ impl PoolDatasetOwner {
             offset,
             length,
             retained,
-            edge,
+            edges,
         )
     }
 
@@ -14054,7 +14054,7 @@ impl PoolDatasetOwner {
         offset: u64,
         length: u64,
         retained: Option<&RetainedPatchManifest>,
-        edge: Option<&VerifiedBoundaryRow>,
+        edges: Option<&BoundaryRows>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("punch file hole by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14135,13 +14135,13 @@ impl PoolDatasetOwner {
         updated.data_version = tick;
         updated.metadata_version = tick;
         Self::advance_subtree_revision(&mut updated);
-        let (verified_layout, verified_edge) = retained.map_or((None, None), |manifest| {
+        let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |manifest| {
             let reader = self.mounted_content_reader();
-            if let Some(edge) = edge {
-                return reader.current_punch_edge(&record, manifest, edge, offset, effective_length)
-                    .map_or((None, None), |(layout, edge)| (Some(layout), Some(edge)));
+            if let Some(edges) = edges {
+                return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
+                    .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
             }
-            (reader.current_aligned_punch_layout(&record, manifest, offset, effective_length), None)
+            (reader.current_aligned_punch_layout(&record, manifest, offset, effective_length), [None, None])
         });
         let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
         let pool_store = self.store.pool_mut().pool_store_mut();
@@ -14152,7 +14152,7 @@ impl PoolDatasetOwner {
             inode_id,
             old_record: &record,
             verified_layout,
-            verified_edge,
+            verified_edges,
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,
@@ -14472,7 +14472,7 @@ impl PoolDatasetOwner {
             inode_id,
             old_record: &record,
             verified_layout: None,
-            verified_edge: None,
+            verified_edges: [None, None],
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,
