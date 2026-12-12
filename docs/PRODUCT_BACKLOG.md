@@ -11208,9 +11208,12 @@ waited for four reclaim entries and returned exact bytes. Truncate still
 refused the old reply. The join is opt-in and off master; performance
 and wider same-mount admission remain open.
 
-**Taken — shared execution redesign:** admit two private first-unit
-requests from one FUSE session onto the shared host read workers. Prove
-worker routing, completion order and explicit bounded saturation.
+**Private mounted trial — two reads on one mount.** Two ordinary
+[first-unit reads](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-hosted-reads-on-one-mount)
+used the shared host workers. The second completed before the first
+with two workers and waited with one. A third request returned `EAGAIN`
+when both slots were held. The prototype remains off master; matched
+throughput and general admission remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

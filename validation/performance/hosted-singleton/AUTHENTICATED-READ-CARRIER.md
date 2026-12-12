@@ -594,3 +594,41 @@ off master pending those gates.
 | Host read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
 | Mounted Linux log | `fdbe268ebbc51dbe3b83a3a099dd4f14d6d4f371a3d9559e4790990c2024eebb` |
 | Rocq log, five new theorems and three prior theorems closed | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
+
+## Two hosted reads on one mount
+
+One writable FUSE mount sent two ordinary aligned 128 KiB direct reads
+to the same host service. Each file had a 1 MiB allocation with a
+first-unit witness. Both requests reached the worker at distinct offsets
+in the same member. The worker probe accepted only the first-unit
+protocol. The mount kept two completion slots and did not start a
+worker of its own.
+
+| Disposable Linux control | Observed result |
+| --- | --- |
+| One host read worker | B waited until A was released. Both reads then completed through the worker and returned exact bytes. |
+| Two host read workers | B reached its worker and returned exact bytes before A was released. A then returned exact bytes. |
+| Two workers held | A third direct read returned `EAGAIN`; the original two reads completed exactly after release. |
+| Host read process killed with both workers held | Both reads returned `EIO` and the Pool owner stayed live. |
+
+Both files reopened byte for byte in all four cases. Saturation is an
+explicit refusal for the tested route, not a third admitted transfer.
+The trial held workers before member I/O; it did not stall the device.
+The FUSE poll tests covered independent completion readiness and
+kernel teardown. The Rocq model checks only the bounded slot rules.
+
+Keep the prototype private. The result does not qualify performance,
+general requests, end-to-end cancellation, or host-wide fairness. Re-run
+the matched OpenZFS bracket with both slots enabled and count the exact
+worker protocol separately from timing. Test credit retained across
+interrupt and timeout before widening admission.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `fd2c49cd8a4b7ac4ebf836a9f7faa7cc560a74da` |
+| Trial branch with fixture and model | `e567ee819c79e1d039c96d91c0d8a3460b3edfcd` |
+| TideFS CLI | `7c624f65184bc5f04a32162d308d57d022ea2186591ab510099bdf2032aea872` |
+| Worker probe | `2d29baa99c512c24385c3e334918ae555b55b3ec063750a7245780c15f73e05d` |
+| Mounted Linux log | `4a16f1bc190d01c3eb1877ebf70f4642916ba88d5076085351ebdaa514f201b8` |
+| Build and three FUSE channel tests | `e62c77fc4e12f1a36113266f7665abade2b3541ada3bb80c0fad5b6ba97f8890` |
+| Rocq log, four closed theorems | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
