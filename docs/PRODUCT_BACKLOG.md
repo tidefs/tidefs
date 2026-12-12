@@ -19222,11 +19222,16 @@ the clean Linux page before each read. The [mounted check](../validation/mounted
 also verified changed bytes and read-only reopen. Each inode holds at
 most one window. Interleaved ranges may not see the same benefit.
 
-**Taken — session 1550, project live inode attributes from the ARC.**
-Avoid cloning unrelated extended attributes on read-only `getattr` and
-`lookup` paths in `tidefs-local-filesystem`. Preserve buffered size,
-allocated block counts and name resolution. Leave allocation-map lifetime
-and FUSE reply caching alone.
+**Mounted lookup, getattr and open borrow inode fields on ARC hits.**
+The local owner no longer copies extended attributes to check the file
+type or build a stat reply. Two sets of four alternating debug pairs
+against `tidefs/tidefs@45278461b` measured 4,096 open/fstat/close cycles
+through two hard links. With eight 48 KiB attributes, median cycles/s
+rose from 2,069 to 2,774 and from 1,680 to 2,098. Plain-file medians
+moved in opposite directions (2,782 to 2,722 and 2,158 to 2,231).
+The [projection](cache-authority-model.md#project-inode-attributes-on-a-cache-hit)
+keeps buffered extensions visible and counts allocated blocks on sparse
+files. The mounted check also verified unlink, extension and reimport.
 
 **The inode ARC balances recent and frequent records by byte weight.**
 After a strict mounted `stat` scan, the second pass over eight names

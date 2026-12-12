@@ -66,14 +66,15 @@ impl From<&FileSystemError> for GetattrDispatchError {
 /// Returns [`GetattrDispatchError::Io`] on corrupt state or object-store
 /// read failures.
 pub fn engine_getattr(fs: &LocalFileSystem, ino: u64) -> Result<InodeAttr, GetattrDispatchError> {
-    Ok(inode_record(fs, ino)?.to_inode_attr())
+    project_inode(fs, ino, |record| fs.visible_attr(record))
 }
 
-/// Resolve the same inode for callers that supply their own attribute projection.
-pub(crate) fn inode_record(
+/// GETATTR and OPEN validate the same inode but need different fields.
+pub(crate) fn project_inode<T>(
     fs: &LocalFileSystem,
     ino: u64,
-) -> Result<InodeRecord, GetattrDispatchError> {
+    project: impl FnOnce(&InodeRecord) -> T,
+) -> Result<T, GetattrDispatchError> {
     // Inode 0 is invalid (FUSE root is ROOT_INODE_ID=1).
     if ino == 0 {
         return Err(GetattrDispatchError::NoEntry);
@@ -82,6 +83,6 @@ pub(crate) fn inode_record(
     if !fs.inode_id_is_allocated(inode_id) {
         return Err(GetattrDispatchError::NoEntry);
     }
-    fs.inode(inode_id)
+    fs.with_stored_inode(inode_id, project)
         .map_err(|e| GetattrDispatchError::from(&e))
 }

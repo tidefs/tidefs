@@ -363,8 +363,8 @@ impl VfsLocalFileSystem {
     /// the caller already has an inode number.
     pub fn getattr_by_ino(&self, ino: u64) -> std::result::Result<InodeAttr, Errno> {
         let fs = self.fs.borrow();
-        let record = fuse_getattr::inode_record(&fs, ino).map_err(|error| error.to_errno())?;
-        Ok(fs.inode_attr(&record))
+        let attr = fuse_getattr::engine_getattr(&fs, ino).map_err(|error| error.to_errno())?;
+        Ok(fs.with_allocated_blocks(attr))
     }
 
     /// Direct inode-ID-based attribute mutation (bypasses path resolution).
@@ -524,15 +524,37 @@ impl VfsLocalFileSystem {
     ) -> std::result::Result<(InodeRecord, InodeRecord), Errno> {
         let fs = self.fs.borrow();
         let parent_record = self.parent_record_for_path(&fs, parent, parent_path)?;
-        if !parent_record.is_directory() {
+        let child = Self::child_id(&fs, &parent_record, parent_path, name)?;
+        let child_record = fs.inode(child).map_err(|e| map_errno(&e))?;
+        Ok((parent_record, child_record))
+    }
+
+    fn child_id(
+        fs: &PoolDatasetOwner,
+        parent: &InodeRecord,
+        parent_path: &str,
+        name: &[u8],
+    ) -> std::result::Result<InodeId, Errno> {
+        if !parent.is_directory() {
             return Err(Errno::ENOTDIR);
         }
-        let child = fs
-            .dir_entry_by_inode(parent_record.inode_id, name, parent_path)
+        fs.dir_entry_by_inode(parent.inode_id, name, parent_path)
             .map_err(|e| map_errno(&e))?
-            .ok_or(Errno::ENOENT)?;
-        let child_record = fs.inode(child.inode_id).map_err(|e| map_errno(&e))?;
-        Ok((parent_record, child_record))
+            .map(|child| child.inode_id)
+            .ok_or(Errno::ENOENT)
+    }
+
+    fn parent_id_for_path(
+        &self,
+        fs: &PoolDatasetOwner,
+        parent: InodeId,
+        parent_path: &str,
+    ) -> std::result::Result<InodeId, Errno> {
+        if parent == ROOT_INODE_ID && self.dataset_root_path.is_some() {
+            fs.lookup(parent_path).map_err(|e| map_errno(&e))
+        } else {
+            Ok(parent)
+        }
     }
 
     fn parent_record_for_path(
@@ -541,12 +563,8 @@ impl VfsLocalFileSystem {
         parent: InodeId,
         parent_path: &str,
     ) -> std::result::Result<InodeRecord, Errno> {
-        if parent == ROOT_INODE_ID && self.dataset_root_path.is_some() {
-            let parent_id = fs.lookup(parent_path).map_err(|e| map_errno(&e))?;
-            fs.inode_record_only(parent_id).map_err(|e| map_errno(&e))
-        } else {
-            fs.inode_record_only(parent).map_err(|e| map_errno(&e))
-        }
+        let id = self.parent_id_for_path(fs, parent, parent_path)?;
+        fs.inode_record_only(id).map_err(|e| map_errno(&e))
     }
 
     fn path_is_at_or_under(path: &str, prefix: &str) -> bool {
@@ -7025,9 +7043,20 @@ impl VfsEngine for VfsLocalFileSystem {
             };
 
             let name_str = child_name_to_str(name)?;
-            let (_parent_record, child_record) =
-                self.parent_and_child_records(parent, parent_path, name)?;
-            let attr = self.fs.borrow().inode_attr(&child_record);
+            let fs = self.fs.borrow();
+            let id = self.parent_id_for_path(&fs, parent, parent_path)?;
+            // Lookup needs only the directory bit and ID. Borrow a resident
+            // parent, retaining the metadata-only fallback for a cold parent.
+            let cold;
+            let directory = match fs.get_inode_by_id(id) {
+                Some(record) => record,
+                None => {
+                    cold = fs.inode_record_only(id).map_err(|e| map_errno(&e))?;
+                    &cold
+                }
+            };
+            let child = Self::child_id(&fs, directory, parent_path, name)?;
+            let attr = fs.stat_attr_by_inode(child).map_err(|e| map_errno(&e))?;
             let prefix = if parent_path == "/" { "" } else { parent_path };
             // Resolve the live name first. The same inode can be looked up through
             // a different hard link, which still replaces the selected path.
@@ -7739,9 +7768,8 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         // FUSE OPEN already names the inode. An open file may outlive its
         // last name, and a new inode may now own that name.
-        let kind = fuse_getattr::inode_record(&self.fs.borrow(), inode.get())
-            .map_err(|error| error.to_errno())?
-            .kind();
+        let kind = fuse_getattr::project_inode(&self.fs.borrow(), inode.get(), InodeRecord::kind)
+            .map_err(|error| error.to_errno())?;
         open_dispatch::check_file_open_target(kind, flags)?;
 
         // Truncate the same inode before allocating the handle.
@@ -16060,6 +16088,31 @@ mod tests {
                 .unwrap_err(),
             Errno::EBADF
         );
+    }
+
+    #[test]
+    fn borrowed_stat_preserves_the_visible_record_and_both_block_rules() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (created, fh) = engine.create(root, b"sparse", 0o640, 0, &ctx()).unwrap();
+        let id = created.inode_id;
+        engine.link(id, root, b"alias", &ctx()).unwrap();
+        engine.write(&fh, 1 << 20, b"tail", &ctx()).unwrap();
+
+        let fs = engine.fs.borrow();
+        let owned = fs.inode(id).unwrap();
+        assert_eq!(owned.size, (1 << 20) + 4);
+        assert_eq!(owned.nlink, 2);
+        let logical = fuse_getattr::engine_getattr(&fs, id.get()).unwrap();
+        assert_eq!(logical, owned.to_inode_attr());
+        let mounted = fs.inode_attr(&owned);
+        assert!(mounted.posix.blocks_512 < logical.posix.blocks_512);
+        assert_eq!(fs.stat_attr("/alias").unwrap(), mounted);
+        assert_eq!(fs.read_from_write_buffer(id, 1 << 20, 4).as_deref(), Some(&b"tail"[..]));
+        drop(fs);
+        assert_eq!(engine.getattr(id, Some(&fh), &ctx()).unwrap(), mounted);
+        assert_eq!(engine.lookup(root, b"alias", &ctx()).unwrap(), mounted);
+        assert_eq!(engine.lookup(root, b"sparse", &ctx()).unwrap(), mounted);
     }
 
     #[test]

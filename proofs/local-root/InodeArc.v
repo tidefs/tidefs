@@ -204,10 +204,34 @@ Section AttributeProjection.
   Theorem missing_record_produces_no_reply : forall (read : Attrs -> Reply),
     option_map (fun r => read (snd r)) (select_inode None None None) = None.
   Proof. reflexivity. Qed.
+  (* Fixed-size stat fields do not include the inode's variable-length
+     attributes. Calculate the visible size before applying the caller's
+     block rule: logical blocks for engine_getattr, allocated for the VFS. *)
+  Definition stat_reply (fixed : Attrs -> Reply) (blocks : nat -> nat)
+                        (r : stored_inode) := (fixed (snd r), fst r, blocks (fst r)).
+
+  Theorem borrowed_stat_matches_extended_record
+      (fixed : Attrs -> Reply) blocks resident dirty cold high :
+    option_map (fun r => let visible := Nat.max (fst r) high in
+                         (fixed (snd r), visible, blocks visible))
+      (select_inode resident dirty cold) =
+    option_map (stat_reply fixed blocks)
+      (option_map (extend_size high) (select_inode resident dirty cold)).
+  Proof.
+    destruct (select_inode resident dirty cold) as [[size fields]|]; [|reflexivity].
+    unfold stat_reply, extend_size. simpl. now rewrite Nat.max_comm.
+  Qed.
+
+  Theorem sparse_stat_keeps_allocated_blocks (fixed : Attrs -> Reply)
+      (r : stored_inode) high allocated :
+    snd (stat_reply fixed (fun _ => allocated) (extend_size high r)) = allocated.
+  Proof. reflexivity. Qed.
 End AttributeProjection.
 
 Print Assumptions project_attributes_before_size_adjustment.
 Print Assumptions missing_record_produces_no_reply.
+Print Assumptions borrowed_stat_matches_extended_record.
+Print Assumptions sparse_stat_keeps_allocated_blocks.
 
 (* Pool status samples ARC residency from attached engines only. For each
    gauge the contribution is a present count or capacity, not an eviction

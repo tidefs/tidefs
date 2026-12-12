@@ -9609,8 +9609,11 @@ impl PoolDatasetOwner {
     /// PENDING_DATA, and UNWRITTEN extents do, including KEEP_SIZE reservations
     /// beyond EOF.
     pub(crate) fn inode_attr(&self, record: &InodeRecord) -> InodeAttr {
-        let mut attr = record.to_inode_attr();
-        attr.posix.blocks_512 = self.extent_allocator.st_blocks(record.inode_id.get());
+        self.with_allocated_blocks(record.to_inode_attr())
+    }
+
+    fn with_allocated_blocks(&self, mut attr: InodeAttr) -> InodeAttr {
+        attr.posix.blocks_512 = self.extent_allocator.st_blocks(attr.inode_id.get());
         attr
     }
 
@@ -10662,7 +10665,16 @@ impl PoolDatasetOwner {
     }
 
     pub fn stat_attr(&self, path: impl AsRef<str>) -> Result<InodeAttr> {
-        self.stat(path).map(|record| self.inode_attr(&record))
+        self.stat_attr_by_inode(self.lookup(path)?)
+    }
+
+    fn stat_attr_by_inode(&self, id: InodeId) -> Result<InodeAttr> {
+        let attr = self.with_stored_inode(id, |record| self.visible_attr(record))?;
+        Ok(self.with_allocated_blocks(attr))
+    }
+
+    fn visible_attr(&self, record: &InodeRecord) -> InodeAttr {
+        record.to_inode_attr_with_size(self.visible_size(record.inode_id, record.size))
     }
 
     /// Apply a [`SetAttr`] mask to an inode's metadata fields (mode, uid, gid,
@@ -19600,8 +19612,8 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, record))
     }
 
-    // Project only stored fields while the ARC record is borrowed. Callers
-    // that need the visible size must use inode() for buffered extensions.
+    // Project stored fields while the ARC record is borrowed. Use visible_attr
+    // for a stat reply, or inode() when a caller needs the owned record.
     fn with_stored_inode<T>(
         &self,
         inode_id: InodeId,
@@ -19692,17 +19704,15 @@ impl PoolDatasetOwner {
         Ok(self.adjust_for_write_buffer(inode_id, inode))
     }
 
-    /// Adjust the inode size to account for buffered writes that
-    /// have not been committed yet, so getattr/stat returns the
-    /// post-write file size immediately.
+    /// Buffered extensions are visible to both owned records and stat replies.
+    fn visible_size(&self, inode_id: InodeId, stored: u64) -> u64 {
+        self.filesystem.write_buffers.get(&inode_id)
+            .and_then(|buffer| buffer.max_offset())
+            .map_or(stored, |end| stored.max(end))
+    }
+
     fn adjust_for_write_buffer(&self, inode_id: InodeId, mut record: InodeRecord) -> InodeRecord {
-        if let Some(wb) = self.filesystem.write_buffers.get(&inode_id) {
-            if let Some(mo) = wb.max_offset() {
-                if mo > record.size {
-                    record.size = mo;
-                }
-            }
-        }
+        record.size = self.visible_size(inode_id, record.size);
         record
     }
 

@@ -2488,6 +2488,10 @@ impl InodeRecord {
     }
 
     pub fn to_inode_attr(&self) -> InodeAttr {
+        self.to_inode_attr_with_size(self.size)
+    }
+
+    pub(crate) fn to_inode_attr_with_size(&self, size: u64) -> InodeAttr {
         InodeAttr {
             inode_id: self.inode_id,
             generation: self.generation,
@@ -2502,8 +2506,8 @@ impl InodeRecord {
                 mtime_ns: self.posix_time.mtime_ns,
                 ctime_ns: self.posix_time.ctime_ns,
                 btime_ns: self.posix_time.btime_ns,
-                size: self.size,
-                blocks_512: self.size.saturating_add(511) / 512,
+                size,
+                blocks_512: size.saturating_add(511) / 512,
                 blksize: 4096,
             },
             flags: InodeFlags::default(),

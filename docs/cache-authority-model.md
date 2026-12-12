@@ -162,6 +162,23 @@ separately from hit counts. An OpenZFS comparison requires the same
 attribute sizes, persistence and cache pressure; this local control does
 not establish that comparison or a clustered result.
 
+### Project inode attributes on a cache hit
+
+At `tidefs/tidefs@45278461b`, the local VFS clones a full inode for a
+`getattr` or a successful child `lookup`. A stat of a file with eight
+48 KiB extended attributes copies 384 KiB of values it cannot return.
+Borrow the selected ARC record to produce only the fixed-size reply.
+Keep the current metadata-only parent check and the directory lookup.
+A cached path still cannot establish that the name exists.
+
+Use the same write-buffer high-water mark as the owned inode path. The
+low-level getter derives logical blocks from that visible size. Mounted
+stat still takes allocated blocks from the extent allocator, including
+reservations beyond EOF. Neither path retains the projected reply here.
+Check the two block rules separately and compare live ARC hits on sparse
+files with and without large attributes. A kernel or adapter reply hit
+that skips the inode cache does not measure this change.
+
 ### Reuse a verified read window without claiming EOF
 
 At `tidefs/tidefs@72910b120`, `dispatch_read` sent all 256 repeated
