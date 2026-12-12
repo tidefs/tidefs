@@ -692,7 +692,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     os.write(fd, b'g')
                 os.close(fd)
                 extra_sync_gate = None
-                print('first FLUSH encoding ' + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
+                print(('first FLUSH encoding ' if first_pair else 'mirror leader packing ')
+                      + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
                 assert overlap == require_overlap
             if hold_pair_map:
                 deadline = time.monotonic() + 5
@@ -1194,7 +1195,7 @@ if __name__ == "__main__":
         parser.add_argument('--first-flush-pair', action='store_true',
                             help='start both participants without a committed map')
         parser.add_argument('--encode-during-sync', action='store_true',
-                            help='hold a sibling member sync before issuing two first FLUSHes')
+                            help='hold a sibling member sync before encoding a first pair or packing a mirror pair')
         parser.add_argument('--hold-pair-encoding', action='store_true',
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
@@ -1213,8 +1214,9 @@ if __name__ == "__main__":
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
-        if args.encode_during_sync and (not args.first_flush_pair or args.hold_pair_encoding or args.hold_pair_map):
-            parser.error('--encode-during-sync requires --first-flush-pair without other holds')
+        if args.encode_during_sync and (not args.flush_pair or not (args.first_flush_pair or args.pair_mirror)
+                                       or args.hold_pair_encoding or args.hold_pair_map or args.wide_flush_map):
+            parser.error('--encode-during-sync requires a first FLUSH pair or a mirror pair without other holds')
         if args.hold_pair_encoding and args.flush_pair != 'success':
             parser.error('--hold-pair-encoding needs --flush-pair success')
         if args.unseeded_primary and not (args.cold_receipts or (args.flush_primary and args.write_sibling
