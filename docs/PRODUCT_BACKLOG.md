@@ -38090,6 +38090,14 @@ ranged from 15.6 to 20.9 pairs/s before and 9.3 to 22.4 after. The 95th
 percentile ranged from 64 to 89 ms before and 54 to 186 ms after. The
 spread leaves the cost of more frequent refills unresolved.
 
+**Taken — session 6952, reserve two cuts before admitting clustered FUSE edits.**
+Back fresh append-only bootstrap offers with a two-interruption reserve,
+including a tighter single-edit bound. Test an offline follower at exact
+fit and one frame short, mixed bootstrap refusal and cut recovery. Scope:
+`tidefs-local-member` enrollment, `tidefs-pool-log` filesystem bootstrap,
+cluster proofs and protocol, clustered filesystem validation. Do not
+reinterpret prior journals or promise peak capacity on reclaimable voters.
+
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 An interrupted publication or damaged seal can still force a voter to
