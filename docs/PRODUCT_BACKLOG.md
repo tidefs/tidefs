@@ -12069,6 +12069,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, sign the bounded rebake successor off-owner.**
+Use the existing signed acceptance worker, not a second writer. Recheck
+the source and staged dependency births before the second seal. Exercise
+foreground progress and stale evidence; keep mounted dispatch disabled.
+
 **Signed rebake returns displaced inode cache credit outside the Pool owner.**
 The Linux acceptance fixture unlinks only the old inode's cache entry
 during install. The entry and its exact governor charge leave the owner
