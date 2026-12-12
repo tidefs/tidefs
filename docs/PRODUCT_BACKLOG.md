@@ -11174,6 +11174,10 @@ drained four entries and caused `EAGAIN` for an unchanged file. Truncate
 still refused the old reply. Preserve this distinction before widening
 same-mount admission.
 
+**Taken — shared execution redesign:** let the private hosted first-unit
+reply survive a proven unrelated protected reclaim turn. Preserve refusal
+for changed file or handle, uncertain turns, and physical checkpoint.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
