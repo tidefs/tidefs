@@ -1548,3 +1548,46 @@ capacity, and clean OpenZFS comparisons as gates.
 | Diagnostic worker | `856fc87f7f2aaf0f1243cc409e1fdd1bebf3b570e8f3b175f8114d93d662ac4f` |
 | Joined owner-loop archive | `1f41b4273888c9a961c8ceece977461eec3159c47111ac75d26e93e7a8b282b9` |
 | Validated summary | `0783b6c87524df49b8ee3969fb243fb3c146240d10ef1679a2f863b6dfa9c892` |
+
+## Cost of verifying the sealed unit
+
+The median time to hash the 128 KiB unit was about 95 µs across
+the four test groups. That was about two thirds of the median time from starting
+collection to verifying the result. The audit found one payload hash,
+not two. The mapped path already avoids copying the payload into a
+separate buffer for verification.
+
+| Median µs | Open/close, 2 | Open/close, 4 | Preopened, 2 | Preopened, 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Collect and verify, total | 138.2 | 143.9 | 139.1 | 138.5 |
+| Hash the selected unit | 94.6 | 94.7 | 94.9 | 95.0 |
+| Check the receipt | 15.1 | 15.1 | 15.5 | 14.8 |
+| Check seals and length, then map | 13.3 | 13.3 | 13.5 | 12.5 |
+| Check unit framing | 4.8 | 4.9 | 5.7 | 4.8 |
+
+The fixture used the same disposable Linux workload and deferred owner
+logging to session exit. It used 368 joined reads from 23 complete
+batches for those medians. One two-client preopened batch returned nine
+exact reads and seven `EAGAIN` refusals. The nine exact replies matched
+nine worker completions, but one did not have an ordered set of
+verification timestamps. The table excludes that entire batch. The
+cause of the refusals is unknown. Every batch passed read-only reopen
+verification. These are diagnostic wall spans, not throughput or a new
+matched OpenZFS result.
+
+The owner binds the placement receipt to the selected record, checks the
+frame and logical prefix, and compares the hash of the actual bytes with
+the selected unit digest. The status and seals say that the transfer
+retired and that its bytes cannot change; neither identifies the bytes.
+Using only a digest reported by the transfer worker would remove that
+independent check. Keep those guarantees and measure an equivalent hash
+implementation first. Leave the runtime unchanged until an exact
+candidate passes the clean paired benchmark and failure checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic fixture and analyzer | `b7011464cd015b794c9fbf985635479fec365f2c` |
+| Diagnostic CLI | `b9507688e73c97bea5ae91d3b58064060836e7029b48309e294e18d148649c65` |
+| Diagnostic worker | `9fa51c883dbee1d8ffd474c989ccd819d1fbad0dde1d24fbf5d0f9450d8ec328` |
+| Verification trace archive | `a4ea76c9ebcacb7c05e5e99f828430c5277896bbab6b4792c99405f474cd77a3` |
+| Validated summary | `448ca78b3eb27b2caea095316540e44ec4c847a6d2f7cf3b37d6d601738e0f0a` |

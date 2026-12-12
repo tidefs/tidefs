@@ -11845,9 +11845,11 @@ found that the owner spent most of the additional four-client wait
 finishing earlier reads. Time in `poll` did not grow. Test a shorter
 serial completion path before changing the socket transport.
 
-**Taken — shared execution redesign:** time the sealed read completion
-checks separately. Identify the owner work worth moving to the shared
-read path without treating worker-supplied data as verified.
+**Private trial — payload hashing dominates sealed read verification.** The
+[verification trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#cost-of-verifying-the-sealed-unit)
+measured about 95 µs for the 128 KiB unit hash. The carrier already
+maps the sealed bytes and hashes the unit once. Test a faster equivalent
+hash before considering a change to the worker trust boundary.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
