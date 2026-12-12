@@ -5420,16 +5420,17 @@ old chunk, syncs its replacement, then submits the verified old result to
 the punch. The filesystem rejects the stale result and reopen preserves
 the replacement bytes outside the punched range.
 
-**Taken — detach boundary reads for clean partial FUSE ZERO_RANGE with KEEP_SIZE (snajpagent):**
-use the verified manifest and at most two boundary chunks for in-bounds
-requests. Preserve live extent accounting and guard clipped or dirty ranges.
-Check progress during an actual boundary read and exact allocation on reopen.
+**Clean in-bounds partial FUSE ZERO_RANGE with KEEP_SIZE verifies up to
+two boundary chunks outside the Pool lock.** An unrelated writer synced
+during the held left or right boundary read; both baselines waited.
+Reopen confirmed exact bytes, file size and retained allocation. Requests
+clipped at EOF and requests with pending writes retain the guarded path.
 
 **Clean, aligned FUSE ZERO_RANGE with KEEP_SIZE verifies the manifest
 outside the Pool lock.** An unrelated writer synced during the held read
 on primary and attached mounts; both baselines waited. Reopen confirmed
-exact bytes, unchanged size and unchanged allocated block count. Partial
-ranges still wait. Live extent accounting and publication are unchanged.
+exact bytes, unchanged size and unchanged allocated block count. Live
+extent accounting and publication are unchanged.
 
 **FUSE punches through a short final chunk verify outside the Pool
 lock.** A fully covered short tail needs no payload read. Unrelated sync
