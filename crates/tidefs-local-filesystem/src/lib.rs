@@ -2519,7 +2519,9 @@ impl PendingOpenFileRead {
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
-type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
+// Experimental descriptor capacity, separate from the two active root views.
+const PUBLISHED_READ_DESCRIPTORS: usize = 16;
+type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS + PUBLISHED_READ_DESCRIPTORS];
 
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
@@ -2935,7 +2937,7 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     #[cfg(target_os = "linux")]
-    request_scoped_host_reads: Arc<AtomicBool>,
+    request_scoped_host_reads: Arc<std::sync::OnceLock<bool>>,
     file_preparation: [Arc<PreparationCredits>; 2],
     #[cfg(target_os = "linux")]
     fsync_manifest_reads: Arc<PreparationCredits>,
@@ -3031,19 +3033,25 @@ impl SharedPoolDatasetOwner {
 
     fn open_read_slots(&self) -> std::ops::Range<usize> {
         if self.attached { 0..ATTACHED_READ_VIEWS }
-        else { ATTACHED_READ_VIEWS..OPEN_READ_VIEWS }
+        else { ATTACHED_READ_VIEWS..OPEN_READ_VIEWS + PUBLISHED_READ_DESCRIPTORS }
+    }
+
+    fn primary_request_slots(&self) -> std::ops::Range<usize> {
+        let mut slots = self.open_read_slots();
+        slots.end = slots.end.min(OPEN_READ_VIEWS);
+        slots
     }
 
     #[cfg(target_os = "linux")]
-    pub fn enable_request_scoped_host_reads(&self) {
+    pub fn enable_request_scoped_host_reads(&self, published: bool) {
         if !self.attached && self.dataset == ROOT_DATASET_ID && content::pilot_content_units_enabled() {
-            self.request_scoped_host_reads.store(true, Ordering::Relaxed);
+            assert!(self.request_scoped_host_reads.set(published).is_ok());
         }
     }
 
     #[cfg(target_os = "linux")]
-    fn request_scoped_host_reads(&self) -> bool {
-        !self.attached && self.request_scoped_host_reads.load(Ordering::Relaxed)
+    fn request_view_mode(&self) -> Option<bool> {
+        if self.attached { None } else { self.request_scoped_host_reads.get().copied() }
     }
 
     fn clean_open_read_record(owner: &PoolDatasetOwner, inode: InodeId) -> Result<Option<InodeRecord>> {
@@ -3060,13 +3068,19 @@ impl SharedPoolDatasetOwner {
             return;
         }
         #[cfg(target_os = "linux")]
-        if self.request_scoped_host_reads() {
-            return;
-        }
+        let descriptor = match self.request_view_mode() {
+            Some(false) => return,
+            Some(true) => true,
+            None => false,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let descriptor = false;
+        let slots = if descriptor { OPEN_READ_VIEWS..OPEN_READ_VIEWS + PUBLISHED_READ_DESCRIPTORS }
+            else { self.primary_request_slots() };
         let owner = self.borrow();
         {
             let mut views = self.open_file_reads.lock().unwrap();
-            let slots = &mut views[self.open_read_slots()];
+            let slots = &mut views[slots.clone()];
             if let Some(view) = slots.iter_mut().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.record.inode_id == inode
             }) {
@@ -3077,18 +3091,20 @@ impl SharedPoolDatasetOwner {
                 }
                 return;
             }
-            if slots.iter().all(Option::is_some) || slots.iter().flatten()
-                .filter(|view| view.dataset == self.dataset).count() >= OPEN_READ_VIEWS_PER_DATASET {
+            if slots.iter().all(Option::is_some) || (!descriptor && slots.iter().flatten()
+                .filter(|view| view.dataset == self.dataset).count() >= OPEN_READ_VIEWS_PER_DATASET) {
                 return;
             }
         }
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
         let Ok(Some(record)) = Self::clean_open_read_record(&owner, inode) else { return; };
+        // Bound stored descriptor bytes as well as the number of descriptors.
+        if descriptor && !record.xattrs.is_empty() { return; }
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
-        let slot = views[self.open_read_slots()].iter_mut()
+        let slot = views[slots].iter_mut()
             .find(|view| view.is_none()).expect("reserved read view capacity");
         *slot = Some(OpenReadView {
             dataset: self.dataset,
@@ -3131,7 +3147,7 @@ impl SharedPoolDatasetOwner {
         }
         let (view, reader) = {
             let views = self.open_file_reads.lock().unwrap();
-            let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
+            let Some(view) = views[self.primary_request_slots()].iter().flatten().find(|view| {
                 view.dataset == self.dataset && view.read.record.inode_id == inode
                     && view.bindings.contains(&Some((handle, generation)))
             }) else {
@@ -3157,9 +3173,10 @@ impl SharedPoolDatasetOwner {
         if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
         let map = |error| vfs_engine_impl::map_errno(&error);
         let binding = (handle, generation);
-        let (view, plan, registration) = if self.request_scoped_host_reads() {
+        let (view, plan, registration) = if let Some(published) = self.request_view_mode() {
             if offset != 0 { return Ok(None); }
-            let Some((registration, reader)) = self.register_request_read(inode, binding)? else { return Ok(None); };
+            let Some((registration, reader)) = (if published { self.register_published_read(inode, binding)? }
+                else { self.register_request_read(inode, binding)? }) else { return Ok(None); };
             let view = Arc::clone(&registration.read);
             let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
             // Do not hold the Pool owner while reading the manifest/receipt.
@@ -3190,14 +3207,40 @@ impl SharedPoolDatasetOwner {
         let Some(source) = owner.store.pool().detached_member_source().map_err(|error| map(error.into()))? else { return Ok(None); };
         let source = Arc::new(source);
         let mut views = self.open_file_reads.lock().unwrap();
-        let slot = self.open_read_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
+        self.install_request_view(&mut views, record, source, binding).map(Some)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_published_read(&self, inode: InodeId, binding: (u64, u64))
+        -> std::result::Result<Option<(RequestReadView, tidefs_local_object_store::pool::DetachedMemberRead)>,
+                               tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        let mut views = self.open_file_reads.lock().unwrap();
+        let Some(view) = views[OPEN_READ_VIEWS..].iter().flatten().find(|view| {
+            view.dataset == self.dataset && view.read.record.inode_id == inode && view.bindings.contains(&Some(binding))
+        }) else { return Err(Errno::EAGAIN); };
+        let Some(source) = view.source.clone() else { return Err(Errno::EAGAIN); };
+        let record = view.read.record.clone();
+        self.install_request_view(&mut views, record, source, binding).map(Some)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_request_view(&self, views: &mut OpenReadViews, record: InodeRecord,
+        source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>, binding: (u64, u64))
+        -> std::result::Result<(RequestReadView, tidefs_local_object_store::pool::DetachedMemberRead),
+                               tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        let slot = self.primary_request_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
         let Some(reader) = source.pin() else { return Err(Errno::EAGAIN); };
+        // Separate request identity even for two reads through one descriptor.
         let read = Arc::new(OpenFileRead { record });
         views[slot] = Some(OpenReadView {
             dataset: self.dataset, bindings: [Some(binding), None], read: Arc::clone(&read),
             source: Some(source), reclaim_join: None,
         });
-        Ok(Some((RequestReadView { views: Arc::clone(&self.open_file_reads), read, slot }, reader)))
+        Ok((RequestReadView { views: Arc::clone(&self.open_file_reads), read, slot }, reader))
     }
 
     /// Recheck the exact view and handle. A protected reclaim turn parks
@@ -3205,7 +3248,7 @@ impl SharedPoolDatasetOwner {
     #[cfg(target_os = "linux")]
     pub fn open_file_read_reply_ready(&self, read: &mut PendingOpenFileRead) -> Option<bool> {
         let views = self.open_file_reads.lock().unwrap();
-        let view = views[self.open_read_slots()].iter().flatten().find(|view| {
+        let view = views[self.primary_request_slots()].iter().flatten().find(|view| {
             read.dataset == self.dataset && view.dataset == self.dataset
                 && Arc::ptr_eq(&view.read, &read.view) && view.bindings.contains(&Some(read.binding))
         });
