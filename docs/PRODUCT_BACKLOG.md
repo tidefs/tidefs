@@ -12417,6 +12417,11 @@ returned no successful `fsync`. Reopen recovered the predecessor before
 the first normal selector write and the exact successor after one or
 both selector barriers. No device fault or runtime change on master.
 
+**Taken — snajpagent, exercise fresh-file FUSE prepare I/O faults.**
+On the private warm singleton, inject a short append, failed prepare
+barrier, and damaged prefix before readback. Check the `fsync` error,
+live retry refusal, and predecessor on reopen. No other carrier change.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
