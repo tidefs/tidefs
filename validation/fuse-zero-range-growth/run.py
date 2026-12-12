@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import argparse
+import ctypes
+import errno
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import subprocess as sp
+import tempfile
+import time
+
+MIB = 1 << 20
+PAGE = 4096
+ZERO_RANGE = 0x10
+
+
+def run(cli, scratch):
+    row = Path(tempfile.mkdtemp(prefix='fuse-zero-range-growth-', dir=scratch))
+    print(f'fixture: {row}', flush=True)
+    member = row / 'member'
+    with member.open('xb') as f:
+        f.truncate(64 * MIB)
+    mount = row / 'mnt'
+    mount.mkdir()
+    name = 'zerogrowth' + secrets.token_hex(4)
+    env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='53' * 32)
+    owner = None
+    fallocate = ctypes.CDLL(None, use_errno=True).fallocate
+    fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_longlong, ctypes.c_longlong]
+
+    def ctl(*args):
+        return sp.check_output([cli, *args], env=env, text=True, timeout=30)
+
+    def start(phase):
+        nonlocal owner
+        with (row / f'{phase}.log').open('xb') as log:
+            owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--exit-on-unmount',
+                              '--mountpoint', mount, '--devices', member], env=env,
+                             stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+        until = time.monotonic() + 20
+        while time.monotonic() < until and owner.poll() is None:
+            if os.path.ismount(mount):
+                assert sp.check_output(['findmnt', '-rn', '-M', mount, '-o', 'FSTYPE'],
+                                       text=True, timeout=5).strip() == 'fuse'
+                return
+            time.sleep(.025)
+        raise AssertionError(f'FUSE did not start: {phase}')
+
+    def stop():
+        nonlocal owner
+        ctl('pool', 'export', name)
+        assert owner.wait(timeout=15) == 0 and not os.path.ismount(mount)
+        owner = None
+
+    def sync_dir():
+        fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    data = hashlib.shake_256(b'committed short tail').digest(3 * PAGE)
+    pending = hashlib.shake_256(b'pending sibling bytes').digest(PAGE)
+    expected = {}
+    expected_blocks = {}
+    try:
+        ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
+        start('initial')
+        for label in ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap'):
+            path = mount / label
+            with path.open('w+b', buffering=0) as f:
+                assert f.write(data) == len(data)
+                os.fsync(f.fileno())
+        sync_dir()
+        for label, offset in (('refused-cross', PAGE), ('refused-gap', 4 * MIB)):
+            path = mount / label
+            with (mount / 'sibling').open('w+b', buffering=0) as sibling, path.open('r+b', buffering=0) as f:
+                sibling.write(pending)
+                before = os.fstat(f.fileno())
+                assert fallocate(f.fileno(), ZERO_RANGE, offset, 128 * MIB) == -1
+                assert ctypes.get_errno() == errno.ENOSPC, ctypes.get_errno()
+                after = os.fstat(f.fileno())
+                print(f'{label}: ENOSPC, EOF {before.st_size} -> {after.st_size}', flush=True)
+                assert (after.st_size, after.st_blocks) == (before.st_size, before.st_blocks)
+                assert path.stat().st_size == len(data) and f.read() == data
+                sibling.seek(0)
+                assert sibling.read() == pending
+                os.fsync(sibling.fileno())
+                os.fsync(f.fileno())
+            expected[label] = data
+            expected_blocks[label] = before.st_blocks
+        expected['sibling'] = pending
+        expected_blocks['sibling'] = PAGE // 512
+        for label, offset, length in (('funded-cross', PAGE, 8 * PAGE),
+                                      ('funded-gap', 4 * MIB, PAGE)):
+            path = mount / label
+            with path.open('r+b', buffering=0) as f:
+                before = os.fstat(f.fileno())
+                assert fallocate(f.fileno(), ZERO_RANGE, offset, length) == 0, ctypes.get_errno()
+                after = os.fstat(f.fileno())
+                assert after.st_size == offset + length
+                new_charge = offset + length - max(len(data), offset)
+                assert (after.st_blocks - before.st_blocks) * 512 == new_charge
+                expected_blocks[label] = after.st_blocks
+                os.fsync(f.fileno())
+                expected[label] = data[:offset].ljust(offset + length, b'\x00')
+                assert f.read() == expected[label]
+        sync_dir()
+        stop()
+        start('reopen')
+        for label, payload in expected.items():
+            path = mount / label
+            actual = path.stat()
+            assert actual.st_size == len(payload), (label, 'reopened EOF', actual.st_size, len(payload))
+            assert actual.st_blocks == expected_blocks[label], (label, 'reopened block count', actual.st_blocks)
+            assert path.read_bytes() == payload, label
+        with (mount / 'funded-gap').open('rb') as gap:
+            hole = os.lseek(gap.fileno(), 0, os.SEEK_HOLE)
+            assert len(data) <= hole < MIB, hole
+            assert os.lseek(gap.fileno(), MIB, os.SEEK_HOLE) == MIB
+        stop()
+        print('both refusals preserved prior EOF and data; both funded ranges and sibling reopened exactly', flush=True)
+    finally:
+        if os.path.ismount(mount):
+            sp.run(['umount', mount], timeout=10, check=True)
+        if owner is not None and owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Check FUSE ZERO_RANGE growth and capacity refusal')
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('scratch', type=Path)
+    args = parser.parse_args()
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))

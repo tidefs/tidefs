@@ -227,7 +227,8 @@ bytes and size and a block charge for only the reserved chunk.
 without `KEEP_SIZE`. The reservation is past a clean, chunk-aligned EOF with
 seven cold data chunks. Use `--expect-wait` on the baseline and
 `--require-overlap` on the candidate. `zero-range-grow-cross-eof` starts
-inside the old file and still uses `--expect-wait`. Reopen checks exact bytes
+inside the old file and holds the single guarded manifest read; use
+`--expect-wait`. Reopen checks exact bytes
 through the new EOF and the block charge for newly reserved bytes.
 
 `seek-data` and `seek-hole` hold the manifest read for a sparse seek. Use

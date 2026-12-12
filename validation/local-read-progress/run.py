@@ -544,7 +544,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                    *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
                                    *ZERO_RANGE_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in (*KEEP_SIZE_ALLOCATE, *ZERO_RANGE_GROWTH,
+        elif overwrite_admission in (*KEEP_SIZE_ALLOCATE, "zero-range-grow",
                                      *GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
