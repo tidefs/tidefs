@@ -19267,6 +19267,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, preserve repeated payload hits across a scan.**
+Give a file or window reused more than once a second turn in the mounted
+replacement queue. Keep the existing Pool limits and check that unfunded
+refills preserve the queue and that idle entries lose protection.
+
 **Mounted FUSE can retain a header and one disjoint range together.**
 The [alternating read check](../validation/mounted-ram-admission/README.md)
 saw 256 misses on `tidefs/tidefs@e743f40ef` and 256 hits with both
