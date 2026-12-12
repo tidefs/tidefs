@@ -552,6 +552,9 @@ evidence that it used combined file preparation.
      [named identity checks](../validation/local-dataset-identity/README.md),
      collision refusal and unrelated native opens after cold reopen. The
      fix and installed reproduction remain open.
+     **Taken — session six, acceptance case only:** make the mounted and
+     offline 255/256-byte sequence executable in the snapshot identity
+     fixture. The catalog guard and Linux validation are available to take.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
