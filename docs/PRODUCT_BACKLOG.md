@@ -597,6 +597,9 @@ evidence that it used combined file preparation.
 - **Reduce copies and stalls, not durability.** With the existing host
   execution and cache owners, compare inline versus leased gather I/O on
   [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
+  **Taken — session six, design and model only:** bound unused local
+  memory grants across file and volume workers under one host limit.
+  No claim on cache, executor, or carrier implementation or measurements.
   Start with one hot overlapping read and one independent cold read.
   Check invalidation, digest failure, cancellation and a held completion.
   Count copies, transform scratch, memory and oldest wait through export.
