@@ -5698,6 +5698,15 @@ impl PoolVolume {
         Ok(CapturedLocalMapFlush { volume: self, node, children, map_predecessor: None })
     }
 
+    /// An empty predecessor within the existing encoder budget needs no
+    /// captured or pinned member reads before preparing its successor.
+    #[must_use]
+    pub fn can_prepare_first_local_flush(&self) -> bool {
+        self.root.map_root.is_none()
+            && self.can_prepare_local_flush()
+            && self.local_flush_map_fits(self.root.geometry.map_level())
+    }
+
     /// Pack bounded edits across at most eight local leaves without touching the
     /// Pool. An empty predecessor needs no map reads, so a successor map
     /// within the node budget and its semantic object can both be encoded here.

@@ -1334,6 +1334,17 @@ fn flush_standalone_volume<'a>(
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
+        if guard.can_protect_ordinary_root() && volume.can_prepare_first_local_flush() {
+            // No old map to pin. Leave the pairing decision above unchanged;
+            // the prepared flush checks live authority and credit under the owner.
+            drop(guard);
+            if let Some(prepared) = volume.prepare_local_flush() {
+                let mut guard = lock_pool_runtime(runtime)?;
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
+            guard = lock_pool_runtime(runtime)?;
+            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        }
         let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
         if let Some(pinned) = pinned {
             drop(guard);
