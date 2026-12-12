@@ -551,9 +551,14 @@ evidence that it used combined file preparation.
   cut after the first selector. Verify each file sync and FLUSH against its
   own covered prefix. Improve sustained durable throughput and p95, not
   just the first flush or a counter of eliminated sync calls.
-  - **Taken — session six, design and model only:** compute the required
-    predecessor set for one sync across Pool transactions. No claim on
-    publisher code, intent storage, mounted execution or performance runs.
+  - **Sync coverage:** [compute each request's required work](design/transaction-writeback.md#find-the-work-required-by-one-sync)
+    in the Pool publisher. Compare a sparse walk with the backward pass
+    on real file and volume requests. Hold a volume write across file sync,
+    then reverse the roles. Repeat with a shared predecessor, a forced
+    log-prefix edge and a fold that changes the base. Cut after one reply.
+    Verify data, retrieval metadata and prior acknowledgements on import.
+    Record the extra waits due to physical order separately from logical
+    dependencies. Check both streams and the standalone durable-write gate.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
      derived path in `DatasetCatalog::rename` before mutation. Run the

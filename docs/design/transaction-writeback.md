@@ -56,6 +56,76 @@ uncheckpointed intents and their dependencies until the selected root
 covers them. Intent durability does not by itself release dirty credit
 or satisfy a final-placement barrier.
 
+### Find the work required by one sync
+
+**Proposed Pool rule.** A file sync and a volume FLUSH can share work
+without waiting for all dirty datasets. Each carrier states what its
+request covers. File code includes the metadata needed to recover the
+requested bytes. Volume code captures the ordered writes covered by the
+barrier, including writes from other queues. A FUSE close `FLUSH` is not
+a block FLUSH. Neither carrier decides which physical writes can be skipped.
+
+Capture the request under the owner against a verified base. Number the
+outstanding replay units so every dependency points to a smaller number.
+Keep an atomic operation such as a rename in one unit. Include dependencies
+from overlapping writes, metadata and allocation changes, and the actual
+log and selector format. In a contiguous log, a record needs the prior
+uncovered record even if the operations touch different files. A covered
+predecessor can leave the graph only with proof for this base and the
+requested durability. Do not rank units by worker completion time.
+
+For example, unit 0 changes shared allocation state, 1 installs a file
+extent, 2 writes a volume block and 3 updates the file's retrieval metadata.
+Units 1 and 2 require 0; 3 requires 1. With independent replay prefixes,
+the file needs `{0,1,3}` and the volume `{0,2}`. If unit 2 is held, the file
+can still sync. If the selected representation requires 3 to follow 2 in
+one unbroken prefix, add that edge: the file now waits too. Omitting that
+edge to speed up the file would leave a hole on import.
+
+```text
+mark the units named by this request
+for i from newest to oldest:
+    if marked(i): mark every direct predecessor of i
+```
+
+[SyncDependencies.v](../../proofs/local-root/SyncDependencies.v) checks
+that the result contains the request and all its predecessors, and that
+every sufficient closed set contains it. For two requests on the **same
+view**, marking their union gives the union of the separate results. Share
+the physical work, not the replies. Keep each request's membership and
+durability requirement: an eligible replay record for one request does
+not satisfy a final-placement requirement for another. If a joint seal
+fails, require independent durable evidence before answering either one.
+
+For `n` pending units with `e` edges use an inline mask for a small group,
+then a bitmap and predecessor lists. The backward pass costs `O(n + e)`
+time and `n` mark bits beyond the lists. For sparse requests in a large
+window use a bounded stack and mark on insertion. Visit only reached units
+and their edges. Compare against the backward pass before switching. Keep
+the stack and marks within admission credit. Do not allocate a bitmap of
+the whole Pool per waiter or per remote node. At a remote boundary use an
+authenticated covered prefix for the exact authority or resolve its real
+dependencies. A remote queue position is not coverage.
+
+If the sparse walk runs out of scratch, restart the bounded dense pass
+on the same snapshot. If ranks, dependencies or base evidence are missing,
+do not guess a smaller set. Revalidate or use the existing complete
+checkpoint path before effects. Once publication starts, preserve the
+selected chain and reconcile uncertainty. Recheck the base before issuing
+the decision; a concurrent fold cannot just clear a bit. Persist exact
+covered cuts and validate the same dependencies on replay. The proof
+assumes a complete graph and a stable base. It proves neither assumption
+nor the durability of any selected prefix.
+
+**What can improve?** This can remove waits for unrelated work in the
+[mixed comparison](adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
+It cannot shorten an unavoidable chain of device barriers. The serial
+[installed mirror run](../../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases)
+had no second caller to group with. Keep that control. If every sync still
+needs the full group, measure which edges force it before changing the
+scheduler. Revisit the durable representation if prefix order dominates.
+Reject a shortcut that moves the same work to export or cold replay.
+
 ### Share a content seal across ready FUSE closes
 
 Start with consecutive, already-ready `FLUSH` requests on one local
