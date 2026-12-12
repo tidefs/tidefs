@@ -11251,6 +11251,10 @@ reached 205 MiB/s with two clients, up from 48 MiB/s with one slot.
 All 16 reads reached the host workers in a separate two-slot trace.
 OpenZFS reached 317 MiB/s. The runtime remains off master.
 
+**Taken — shared execution redesign:** hold one of two private hosted
+reads past its deadline. Check slot custody, the peer read, and a real
+write through the separate host service on a second disposable Pool.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
