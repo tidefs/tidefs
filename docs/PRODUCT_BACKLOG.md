@@ -1733,7 +1733,7 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed read-only native admission with a covered intent head. The [writable follow-up](#independent-native-slot-reuse) retired that head before reusing its slot on `5f3c8141`. A [combined offline repeat](#independent-native-whole-and-fuse) passed native whole-file checkpoint recovery and FUSE allocation-error recovery on `d85867ac`. [Writable native repair](#independent-offline-writable-native-prepared) refused damaged or unwitnessed checkpoints and recovered exact acknowledged bytes on `4621fb3c`. The [full native range log](#independent-offline-native-full-range-log) recovered on writable reopen on offline-verified `064c30aa`. [Live rollover](#independent-offline-operator-recovery-e44f08ca) also kept open handles and fenced a failed checkpoint on `e44f08ca`. | Both [singleton refill profiles](#independent-offline-refill-after-carry) still stop in the second pass on `729a2ecd`, even after the inventory carry fix. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but could not spend its grants. [On `3f14aefa`](#offline-rebuilt-grants-missing-receipt) the resumed write returned `EIO` with a missing receipt-copy diagnosis, rather than the earlier `ENOSPC`. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the [latest fixed archive slice](#independent-offline-selftests-064c30aa) took 22.76× as long as OpenZFS on `064c30aa`. |
 | Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed the first cold FLUSH fault. The [combined `0e301018` install](#combined-offline-local-recovery-on-0e301018) passed the grouped FLUSH cut, mounted overlap controls, and local tail protection. The [offline paired FLUSH cases](#independent-offline-paired-flush) checked mirrored I/O refusal and an acknowledged guest cut. [Synchronous-write success and refusal](#independent-offline-operator-recovery-e44f08ca) survived guest loss on `e44f08ca`. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases) recovered exactly but delivered 48.28% of OpenZFS throughput at 2.02× p95 with both arms inside the noise limit. A [newer offline repeat](../validation/sustained-mirror-zvol/README.md#offline-verified-0c350861) still delivered 48.15% at 2.05× p95. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. [Lost resize reply and second replay cut](#independent-offline-operator-recovery-e44f08ca) passed on `e44f08ca`. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
-| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
+| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. [Fixed-geometry refusal](#clustered-block-volume-geometry-and-local-resize-admission) preserved the selected volume and allowed the next writer. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
 The local FUSE row also needs the [second-manifest receipt overlap
 check](#default-package-second-manifest-receipt) on an accepted default
@@ -2047,15 +2047,33 @@ or retrying the first cold read in the fixture.
 
 ### Clustered block volume geometry and local resize admission
 
-**Taken — session four, independent operator verification.** Check that
-ordinary local resize refuses a quorum-bound block volume without
-changing the selected root, even after the voter stops. Compare with a
-positive resize on an unbound seed. Restart the original voter group and
-check the same Linux ublk capacity, acknowledged data and later writer.
-This does not change Raft routing, rejoin, or replica rebuild. If local
-resize can change the enrolled volume, fix the admission in the owning
-Pool layer and verify the refusal on the installed build. This test does
-not implement coordinated cluster resize or qualify performance.
+The [installed geometry check](../validation/clustered-ublk-cut/README.md)
+ran twice on offline-verified `fc2b756d` with stock Linux
+`7.0.0-44-generic`. The unbound control grew from 64 to 128 MiB and then
+shrank to 32 MiB; cold seed inspection verified both results. A Linux
+ublk writer synced two distinct blocks and returned its grant. After all
+three voter VMs stopped, the same two `volume resize` requests on an
+original member explicitly refused: `replicated volume requires the
+voter quorum`. Bytes outside the two import/export labels stayed exact;
+the labels themselves changed during the offline command's ownership
+cycle. All three original voters reopened. A new Linux ublk writer saw
+the original 64 MiB size, read the exact two blocks, synced a third,
+reread all three and returned its grant.
+
+[`ClusteredVolumeGeometry.v`](../proofs/local-root/ClusteredVolumeGeometry.v)
+checks the refusal before append using the existing volume resize model.
+It assumes an exact root identity and an unchanged authenticated journal
+head for local resize. The Linux ublk check verifies the real refusal and
+reopen; the model does not prove host persistence or majority recovery.
+Coordinated quorum resize, cold read during rejoin, and sustained
+performance are not qualified by this check.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Offline install manifest | `1ea5f78692fbe31dbb3eaff688dda0749cb1ed3fdd021557585483d62255d3fb` |
+| Installed CLI | `eff158d01faa57352f61a485cbe35829e41ba076339d9b3054340be8dcb03c23` |
+| Canonical regression run | `945d0cde171f20a04ad765ea747a5d9c914fd6336ca8c90bfc08e524321a5e65` |
+| Rocq check, four closed theorems | `a47189b7159886dfdfdba0ae48a8bace51bcdabb8ce920a6fa2fa0f6ba0b26bf` |
 
 ### Installed first cold read at the Raft rejoin boundary
 
