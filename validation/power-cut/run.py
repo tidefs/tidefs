@@ -53,6 +53,9 @@ def mixed_guest(opts):
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
 
+MIRROR_CEILING_MODES = ('mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal')
+
+
 def stage(opts, dst):
     def run(*cmd, **kwargs):
         sp.run(cmd, check=True, **kwargs)
@@ -153,7 +156,8 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
-        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling'):
+        stall_siblings = ('group-cut', 'group-mirror-cut', 'admin-close', 'dsync') + MIRROR_CEILING_MODES
+        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in stall_siblings:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
@@ -1349,8 +1353,7 @@ def main():
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling',
-                                'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal'),
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync') + MIRROR_CEILING_MODES,
                        help='check standalone sibling recovery, close error, sparse write admission, grouped FLUSH cut, admin custody at close, or synchronous writes')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
@@ -2156,8 +2159,7 @@ def main():
                             'M2:ublk-startup-recovered-after-start'))
         boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=markers)
         return
-    if opts.ordinary_ublk_siblings in (
-            'mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal'):
+    if opts.ordinary_ublk_siblings in MIRROR_CEILING_MODES:
         disk, peer = (dst / f'ceiling-{name}.raw' for name in ('left', 'right'))
         for path in (disk, peer):
             with path.open('xb') as image:
