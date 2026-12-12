@@ -559,6 +559,9 @@ evidence that it used combined file preparation.
     Verify data, retrieval metadata and prior acknowledgements on import.
     Record the extra waits due to physical order separately from logical
     dependencies. Check both streams and the standalone durable-write gate.
+  - **Taken — session six, design only:** choose the durability boundary
+    for one mirrored inline overwrite in the dataset intent design. No
+    claim on the singleton log, shared publisher or installed guest runs.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
      derived path in `DatasetCatalog::rename` before mutation. Run the
