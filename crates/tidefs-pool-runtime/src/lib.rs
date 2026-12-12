@@ -4164,7 +4164,20 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         guard: G,
         runtime: impl FnOnce(&G) -> &PoolRuntime,
     ) -> Result<()> {
-        let edit = self.admit(runtime(&guard))?;
+        self.stage_releasing_owner(guard, runtime).map_err(|(_, error)| error)
+    }
+
+    /// Return the owner only on refusal, so standalone can run its existing
+    /// checkpoint turn without keeping the owner across a successful copy.
+    pub fn stage_releasing_owner<G>(
+        &mut self,
+        guard: G,
+        runtime: impl FnOnce(&G) -> &PoolRuntime,
+    ) -> std::result::Result<(), (G, PoolRuntimeError)> {
+        let edit = match self.admit(runtime(&guard)) {
+            Ok(edit) => edit,
+            Err(error) => return Err((guard, error)),
+        };
         drop(guard);
         if let Some(edit) = edit {
             self.volume.apply_admitted_edit(edit);

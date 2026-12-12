@@ -1195,7 +1195,9 @@ fn apply_standalone_volume_edit(
             read.finish(&guard).map_err(map_pool_runtime_error)?
         }
     };
-    admit_with_checkpoint_turn(runtime, guard, |runtime| edit.stage_under_owner(runtime))
+    admit_with_checkpoint_turn(runtime, guard, |guard| {
+        edit.stage_releasing_owner(guard, |guard| guard)
+    })
 }
 
 fn standalone_edit_owner(
@@ -1210,9 +1212,11 @@ fn standalone_edit_owner(
 
 fn admit_standalone_volume_edit(
     runtime: &SharedPoolRuntime,
-    admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+    mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
 ) -> Result<(), BackendError> {
-    admit_with_checkpoint_turn(runtime, standalone_edit_owner(runtime)?, admit)
+    admit_with_checkpoint_turn(runtime, standalone_edit_owner(runtime)?, |guard| {
+        admit(&guard).map_err(|error| (guard, error))
+    })
 }
 
 // Both paths reserve all required space before staging any edit. No
@@ -1220,15 +1224,17 @@ fn admit_standalone_volume_edit(
 fn admit_with_checkpoint_turn<'a>(
     runtime: &'a SharedPoolRuntime,
     mut guard: MutexGuard<'a, PoolRuntime>,
-    mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+    mut admit: impl FnMut(MutexGuard<'a, PoolRuntime>)
+        -> Result<(), (MutexGuard<'a, PoolRuntime>, tidefs_pool_runtime::PoolRuntimeError)>,
 ) -> Result<(), BackendError> {
-    let error = match admit(&guard) {
-        Err(error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })
-            if guard.standalone_checkpoint_turn_needed() =>
+    let error = match admit(guard) {
+        Err((held, error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. }))
+            if held.standalone_checkpoint_turn_needed() =>
         {
+            guard = held;
             error
         }
-        result => return result.map_err(map_pool_runtime_error),
+        result => return result.map_err(|(_, error)| map_pool_runtime_error(error)),
     };
     let admission = guard.standalone_checkpoint_admission();
     let turn = admission
@@ -1241,7 +1247,10 @@ fn admit_with_checkpoint_turn<'a>(
             guard
                 .finish_standalone_checkpoint_turn(&turn)
                 .map_err(map_pool_runtime_error)?;
-            return admit(&guard).map_err(map_pool_runtime_error);
+            // Reopen admission while still holding the owner; a successful
+            // retry can then release it before the private copy.
+            drop(turn);
+            return admit(guard).map_err(|(_, error)| map_pool_runtime_error(error));
         }
         let Some(remaining) = end.checked_duration_since(Instant::now()) else {
             return Err(map_pool_runtime_error(error));
