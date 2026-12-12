@@ -4627,6 +4627,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — clean FUSE growth within a short committed tail (snajpagent):**
+use the existing verified resize path without crossing a chunk boundary.
+Check progress during the old tail read and exact EOF, old bytes, and
+zero extension after reopen. Keep buffered growth guarded.
+
 **Bounded allocation verification for aligned FUSE growth:** on primary and
 attached mounts, an unrelated writer synced during verification of an
 unchanged row in a cold seven-row file. The `2fbb0db6e` baselines and the
