@@ -16,8 +16,32 @@ pub(super) const UNIT: usize = 128 * 1024;
 pub(super) const MAX_UNITS: usize = 8;
 const ENVELOPE_LEN: usize = RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
 
+const CONTENT_V6_PREFIX: usize = 44;
+
+/// The selected layout, never inferred from unverified record bytes.
+#[derive(Clone, Copy)]
+pub(crate) enum PlainUnitLayout {
+    Raw,
+    ContentV6,
+}
+
+impl PlainUnitLayout {
+    pub(crate) const fn prefix_len(self) -> usize {
+        match self {
+            Self::Raw => 0,
+            Self::ContentV6 => CONTENT_V6_PREFIX,
+        }
+    }
+
+    pub(crate) fn logical_len(self, stored_len: u64) -> Option<usize> {
+        let len = usize::try_from(stored_len).ok()?.checked_sub(self.prefix_len())?;
+        (1..=MAX_UNITS * UNIT).contains(&len).then_some(len)
+    }
+}
+
 /// Supplied by an authenticated selected mapping, not by inspecting the read candidate.
 pub(super) struct PlainUnitWitness<'a> {
+    pub(super) layout: PlainUnitLayout,
     pub(super) location: ObjectLocation,
     pub(super) envelope: blake3::Hash,
     pub(super) units: &'a [blake3::Hash],
@@ -26,6 +50,7 @@ pub(super) struct PlainUnitWitness<'a> {
 /// Witness for the exact submitted bytes as verified after dependency sealing.
 /// The publisher must still bind the Pool receipt and select the parent.
 pub(crate) struct SealedPlainUnits {
+    pub(super) layout: PlainUnitLayout,
     pub(super) location: ObjectLocation,
     pub(super) envelope: blake3::Hash,
     pub(super) units: Vec<blake3::Hash>,
@@ -37,6 +62,7 @@ impl LocalObjectStore {
     pub(crate) fn plain_units_from_verified_batch(
         &self,
         key: ObjectKey,
+        layout: PlainUnitLayout,
     ) -> Result<Option<SealedPlainUnits>> {
         let Some(location) = self.location_of(key) else {
             return Ok(None);
@@ -44,7 +70,7 @@ impl LocalObjectStore {
         let Some(record) = self.prepublication_readback_record(location) else {
             return Ok(None);
         };
-        if record.compression_algorithm != 0 || !valid_plain_unit_len(location.payload_len) {
+        if record.compression_algorithm != 0 || layout.logical_len(location.payload_len).is_none() {
             return Ok(None);
         }
         let invalid = || StoreError::CorruptHeader {
@@ -77,29 +103,29 @@ impl LocalObjectStore {
             .ok_or_else(invalid)?;
         let tail = bytes.get(record.payload_end..end).ok_or_else(invalid)?;
         Ok(Some(SealedPlainUnits::from_verified_frame(
-            location, header, payload, tail,
+            layout, location, header, payload, tail,
         )))
     }
 }
 
-pub(crate) fn valid_plain_unit_len(len: u64) -> bool {
-    (1..=(MAX_UNITS * UNIT) as u64).contains(&len)
-}
-
 impl SealedPlainUnits {
     fn from_verified_frame(
+        layout: PlainUnitLayout,
         location: ObjectLocation,
         header: &[u8],
         payload: &[u8],
         tail: &[u8],
     ) -> Self {
         let mut envelope = blake3::Hasher::new();
+        let (prefix, logical) = payload.split_at(layout.prefix_len());
         envelope.update(header);
+        envelope.update(prefix);
         envelope.update(tail);
         Self {
+            layout,
             location,
             envelope: envelope.finalize(),
-            units: payload.chunks(UNIT).map(blake3::hash).collect(),
+            units: logical.chunks(UNIT).map(blake3::hash).collect(),
         }
     }
 }
@@ -108,6 +134,7 @@ impl RawReadLease {
     pub(super) fn observe_sealed_plain_units(
         &self,
         record: &super::LeasedRawRecord,
+        layout: PlainUnitLayout,
         submitted: &[u8],
     ) -> Result<SealedPlainUnits> {
         assert!(self.held, "raw member read requires a held generation");
@@ -117,8 +144,7 @@ impl RawReadLease {
             offset: at.record_offset,
             reason: "sealed plain unit record disagrees with submitted bytes",
         };
-        if !(1..=MAX_UNITS * UNIT).contains(&submitted.len())
-            || at.payload_len != submitted.len() as u64
+        if layout.logical_len(at.payload_len).is_none() || at.payload_len != submitted.len() as u64
         {
             return Err(invalid());
         }
@@ -141,6 +167,7 @@ impl RawReadLease {
         }
         // Hash framing from the same observation that verified the full payload.
         Ok(SealedPlainUnits::from_verified_frame(
+            layout,
             at,
             &frame.header_bytes,
             payload,
@@ -153,8 +180,17 @@ impl RawReadLease {
 /// authorization and physical custody through reply delivery.
 #[must_use]
 pub(super) struct VerifiedUnits {
+    prefix: [u8; CONTENT_V6_PREFIX],
+    prefix_len: usize,
     buffer: Vec<u8>,
     reply: Range<usize>,
+}
+
+impl VerifiedUnits {
+    /// A filesystem caller must still check the decoded identity and codec.
+    pub(super) fn authenticated_prefix(&self) -> &[u8] {
+        &self.prefix[..self.prefix_len]
+    }
 }
 
 impl AsRef<[u8]> for VerifiedUnits {
@@ -178,10 +214,10 @@ impl RawReadLease {
             offset: at.record_offset,
             reason,
         };
-        let len =
-            usize::try_from(at.payload_len).map_err(|_| corrupt("plain unit length overflow"))?;
-        if !(1..=MAX_UNITS * UNIT).contains(&len)
-            || witness.units.len() != len.div_ceil(UNIT)
+        let prefix_len = witness.layout.prefix_len();
+        let len = witness.layout.logical_len(at.payload_len)
+            .ok_or_else(|| corrupt("invalid selected plain unit length"))?;
+        if witness.units.len() != len.div_ceil(UNIT)
             || request.start >= request.end
             || request.end > len
         {
@@ -200,8 +236,9 @@ impl RawReadLease {
             ));
         }
 
-        let mut envelope = [0; ENVELOPE_LEN];
-        let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN);
+        let mut envelope = [0; ENVELOPE_LEN + CONTENT_V6_PREFIX];
+        let envelope = &mut envelope[..ENVELOPE_LEN + prefix_len];
+        let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN + prefix_len);
         let read = |bytes: &mut [u8], offset| {
             RawPositionedIo::SingleAttempt
                 .read_at(&self.current_file, bytes, offset)
@@ -209,7 +246,7 @@ impl RawReadLease {
         };
         read(header, at.record_offset)?;
         read(tail, range.footer_offset)?;
-        if blake3::hash(&envelope) != witness.envelope {
+        if blake3::hash(envelope) != witness.envelope {
             return Err(corrupt(
                 "plain record envelope differs from selected mapping",
             ));
@@ -225,9 +262,10 @@ impl RawReadLease {
                 "selected plain unit record is not a plain production frame",
             ));
         }
-        let footer_end = RECORD_HEADER_LEN + RECORD_FOOTER_LEN;
+        let footer_start = RECORD_HEADER_LEN + prefix_len;
+        let footer_end = footer_start + RECORD_FOOTER_LEN;
         decode_footer(
-            envelope[RECORD_HEADER_LEN..footer_end].try_into().unwrap(),
+            envelope[footer_start..footer_end].try_into().unwrap(),
             header,
             at.segment_id,
             range.footer_offset,
@@ -245,13 +283,17 @@ impl RawReadLease {
         let start = first * UNIT;
         let end = (stop * UNIT).min(len);
         let mut buffer = vec![0; end - start];
-        read(&mut buffer, range.payload_offset + start as u64)?;
+        read(&mut buffer, range.payload_offset + (prefix_len + start) as u64)?;
         for (bytes, expected) in buffer.chunks(UNIT).zip(&witness.units[first..stop]) {
             if blake3::hash(bytes) != *expected {
                 return Err(corrupt("plain unit differs from selected mapping"));
             }
         }
+        let mut prefix = [0; CONTENT_V6_PREFIX];
+        prefix[..prefix_len].copy_from_slice(&envelope[RECORD_HEADER_LEN..footer_start]);
         Ok(VerifiedUnits {
+            prefix,
+            prefix_len,
             buffer,
             reply: request.start - start..request.end - start,
         })

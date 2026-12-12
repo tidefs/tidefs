@@ -2030,7 +2030,10 @@ enum BatchParent<'a> {
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
     #[cfg(all(test, target_os = "linux"))]
-    PlainUnitWitness(&'a mut Option<SealedUnitDependency>),
+    PlainUnitWitness(
+        crate::store::authenticated_plain_units::PlainUnitLayout,
+        &'a mut Option<SealedUnitDependency>,
+    ),
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -9641,8 +9644,8 @@ impl Pool {
             Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
             Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None),
             #[cfg(all(test, target_os = "linux"))]
-            Some(BatchParent::PlainUnitWitness(out)) => {
-                unit_witness = Some(out);
+            Some(BatchParent::PlainUnitWitness(layout, out)) => {
+                unit_witness = Some((layout, out));
                 (None, None, None, None)
             }
             _ => (None, None, None, None),
@@ -9906,7 +9909,7 @@ impl Pool {
                 }
             }
             #[cfg(all(test, target_os = "linux"))]
-            if let Some(out) = unit_witness.filter(|_| newly_staged.len() == 1) {
+            if let Some((layout, out)) = unit_witness.filter(|_| newly_staged.len() == 1) {
                 let key = *newly_staged.first().expect("one staged key");
                 let receipt = &expected_receipts[&key];
                 let store = self.raw_primary_store();
@@ -9915,7 +9918,7 @@ impl Pool {
                     &receipt.encode()?,
                 )? {
                     *out = store
-                        .plain_units_from_verified_batch(key)?
+                        .plain_units_from_verified_batch(key, layout)?
                         .map(|witness| (receipt.clone(), witness));
                 }
             }
@@ -10245,9 +10248,10 @@ impl Pool {
         &mut self,
         key: ObjectKey,
         submitted: &[u8],
+        layout: crate::store::authenticated_plain_units::PlainUnitLayout,
     ) -> Result<Option<SealedUnitDependency>> {
         if !self.has_single_raw_checkpoint_inventory()
-            || !crate::store::authenticated_plain_units::valid_plain_unit_len(submitted.len() as u64)
+            || layout.logical_len(submitted.len() as u64).is_none()
         {
             return Ok(None);
         }
@@ -10255,7 +10259,7 @@ impl Pool {
         let batch = self.put_prepublication_batch_and_dependent(
             IoClass::Data,
             &[(key, submitted)],
-            Some(BatchParent::PlainUnitWitness(&mut witness)),
+            Some(BatchParent::PlainUnitWitness(layout, &mut witness)),
         )?;
         self.finish_canonical_root_dependencies(batch)?;
         Ok(witness)
