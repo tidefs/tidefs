@@ -1021,13 +1021,74 @@ parts separately. Log SHA-256:
 
 Improving the encoder alone cannot close this gap. Do not remove the
 final sync or combine selector writes merely because they cost time:
-the current acknowledgement depends on them. Test whether an
-authenticated, recoverable file update can replace the per-file root
-fold on the foreground path. A durable payload alone is not enough:
-read-only recovery must resolve the exact file length, inode version,
-extent map, and accounting, and a later fold must not replay or retire
-the update twice. Reuse the common authority with the overwrite work
-rather than creating a second replay policy.
+the current acknowledgement depends on them.
+
+#### Admit the first file extent through the shared replay authority
+
+Use the same selected intent prefix and fold as overwrite replay. Do
+not reinterpret a fresh write as an overwrite of an existing extent.
+The native writer at `tidefs/tidefs@82e7230de` admits only existing
+allocated bytes, and its read-only view checks that same geometry.
+The canonical userspace recovery path returns the committed root
+without applying intents when replay is disabled. Neither behavior can
+serve a recoverable acknowledgement for an empty-to-nonempty file.
+
+1. Start with one durably named empty regular file on a healthy local
+   singleton. Admit a bounded, contiguous offset-zero write with no
+   prior extents, unwritten credit, or overlapping namespace work.
+   Quote the exact selected root and inode, the owner epoch and next
+   intent position, and the target inode version, length and metadata.
+   Reject work whose timestamps, permissions, allocation, or accounting
+   cannot be reproduced from the chosen prefix. Do not change current
+   `fsync` or `fdatasync` routing.
+2. Before issuing I/O, reserve the framed append and durable drain
+   obligation in the Pool, plus bounded replay memory and completion
+   capacity. Count the first extent as new quota usage, unlike an
+   overwrite. Keep file size separate from charged bytes. Bind the
+   payload and the exact allocation to the ordered intent. Prefer the
+   same verified payload placement during the fold; otherwise charge
+   the extra copy before admission. Clean refusal must preserve the
+   accepted dirty overlay. After a possible write, fence uncertainty
+   rather than trying the ordinary publisher.
+3. Before any future `Recoverable` reply, verify that the shared
+   authority selects the exact intent and install the matching live
+   view. Read-only import must produce the same bytes, file length,
+   extents, inode metadata, and dataset usage without repairing media.
+   It may show the empty predecessor only when it verifies that the
+   intent was not selected. Unknown or invalid evidence must not look
+   like absence. Until every affected import path can observe this
+   view, keep the writer disabled.
+4. Build the covering root outside the foreground sync. Preparation
+   is not coverage: before selection, recovery still uses the intent.
+   An authenticated selected root may suppress replay only when it
+   covers the exact intent; a newer generation alone is insufficient.
+   Atomically select the folded allocation and usage with that root,
+   then retire the covered intent and release its drain hold. A crash
+   between selection and retirement must not reapply the extent or
+   charge the allocation twice.
+
+[FreshFileReplayAdmission.v](../../proofs/local-root/FreshFileReplayAdmission.v)
+checks the exact acknowledged view before and after the fold, including
+read-only observation with no repair, rejection of a mismatched root,
+and the loss of the acknowledged view if retirement runs too early.
+The model assumes authenticated selection and allocation; it does not
+prove the media ordering, extent lookups, or recovered credit.
+
+**Is this good enough?** Only if the shared authority can verify a
+bounded append without a foreground root fold. On inexpensive media,
+try for one durability round trip, but only if the existing recovery
+can establish an ordered, self-validating prefix and preserve earlier
+acknowledged entries when a later append tears. Do not add a separate
+log device to hide an extra barrier. For checkpoint bursts, prepare
+independent files outside the owner, bound the selected tail by bytes
+and entries, and reserve drain service before taking more work. Test
+before selection, after selection but before reply, after reply before
+fold, and after fold before retirement. Check the first extent and
+usage on read-only and writable imports, pressure, and corrupt tails
+with an earlier acknowledged prefix. Compare OpenZFS through the same
+recoverable cut and charge the full drain. Ceph and wider protection
+need their own matched gates. This design does not enable replay for
+the existing `FinalLayout` floor or change rebake.
 
 #### Make large scratch retention optional
 
