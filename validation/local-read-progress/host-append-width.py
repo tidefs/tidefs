@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -115,6 +115,10 @@ def scenario(cli, provider_bin, scratch, width, owner_loss):
             until(held.is_file, a)
             if guard:
                 start(guard)
+                if read_progress:
+                    expect(guard, b'exact\n')
+                    # The read replied, but FLUSH/RELEASE may park until A drains.
+                    assert a.poll() is None
             start(b)
             if width == 1:
                 until(lambda: int(waiting[1].read_text()) > 0, b, timeout=2)
@@ -176,12 +180,15 @@ def scenario(cli, provider_bin, scratch, width, owner_loss):
                 unmount(1, recovered)
                 print('same worker drained after owner death; recovered exact A predecessor and B successor', flush=True)
                 return
-            assert not select([guard.stdout], [], [], .25)[0]
+            if not read_progress:
+                assert not select([guard.stdout], [], [], .25)[0]
             os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
-            expect(guard, b'exact\n')
+            if not read_progress:
+                expect(guard, b'exact\n')
             assert guard.wait(timeout=5) == 0
-            print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard waited', flush=True)
+            outcome = 'read before release' if read_progress else 'waited'
+            print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard {outcome}', flush=True)
             for i in range(2):
                 unmount(i, active[i])
                 owner = mount(i, 'reopen', readonly=True)
@@ -189,6 +196,10 @@ def scenario(cli, provider_bin, scratch, width, owner_loss):
                 assert (points[i] / 'guard').read_bytes() == GUARD
                 unmount(i, owner)
             print('both Pools reopened with exact payload and guard bytes')
+        except Exception:
+            for log in sorted(row.glob('*.log')):
+                print(f'{log.name}: {log.read_text()[-4000:]}', flush=True)
+            raise
         finally:
             os.close(gate)
             for process in [*jobs, provider, *owners]:
@@ -244,8 +255,9 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=Path)
     parser.add_argument('width', type=int, choices=(1, 2))
     parser.add_argument('--owner-loss', action='store_true')
+    parser.add_argument('--read-progress', action='store_true')
     args = parser.parse_args()
     if args.owner_loss and args.width != 2:
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
-             args.scratch.resolve(strict=True), args.width, args.owner_loss)
+             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress)
