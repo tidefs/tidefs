@@ -641,7 +641,7 @@ impl Validated {
             -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>>,
     ) -> Result<Self> {
         let mut evidence = Vec::new();
-        let mut read = |key, metadata| {
+        let mut read = |grant: &mut Grant, key, metadata| {
             let body = if metadata {
                 &mut grant.metadata
             } else {
@@ -653,7 +653,7 @@ impl Validated {
             Ok((bytes, receipt))
         };
         let reference = staged.reference();
-        let (bytes, _) = read(reference.object_key, true)?;
+        let (bytes, _) = read(grant, reference.object_key, true)?;
         let root = decode_root_commit(&bytes)?;
         if blake3::hash(&bytes).as_bytes() != &reference.digest
             || root.generation != reference.semantic_generation
@@ -670,8 +670,26 @@ impl Validated {
                 if part == TransactionEnvelopePart::Page {
                     return Err(refuse("rebake does not read paged manifests"));
                 }
-                read(key, true).map(|row| Some(row.0))
+                read(grant, key, true).map(|row| Some(row.0))
             })?;
+        // Each signed row needs a body and at least two receipt reads.
+        // The envelope already read the superblock. Charge exact costs at issue.
+        use TransactionManifestObjectRole::*;
+        let (mut metadata_reads, mut content_reads) = (0, 0);
+        for row in &manifest.entries {
+            match row.role {
+                TransactionSuperblock => (),
+                TransactionInode | TransactionDirectory | DirectoryPage
+                | TransactionSnapshotCatalogEntry | TransactionExtentMap => metadata_reads += 1,
+                VersionedContent | VersionedContentChunk => content_reads += 1,
+            }
+        }
+        if grant.metadata.reads < metadata_reads
+            || grant.content.reads < content_reads
+            || grant.control.reads < 2 * (metadata_reads + content_reads)
+        {
+            return Err(refuse("rebake read grant cannot cover signed rows"));
+        }
         let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
         if superblock
             .inode_allocation_bitmap
@@ -686,7 +704,7 @@ impl Validated {
         for row in &manifest.entries {
             if let Some(bytes) =
                 validate_pool_transaction_metadata_entry_with(row, &root, keyspace, |key, _| {
-                    read(key, true).map(|row| row.0)
+                    read(grant, key, true).map(|row| row.0)
                 })?
             {
                 objects.insert(row.object_key, bytes);
@@ -711,7 +729,7 @@ impl Validated {
             &materialized,
             &manifest,
             &superblock_bytes,
-            |inode| content_rows(inode, keyspace, &signed, |key| read(key, false)),
+            |inode| content_rows(inode, keyspace, &signed, |key| read(grant, key, false)),
             keyspace,
         )?;
         let mut state = materialized.state;
