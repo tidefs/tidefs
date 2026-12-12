@@ -793,6 +793,11 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
+**Taken — snajpagent, reuse authoritative pack tier capacity under a hard limit.**
+Check whether a nominally vacant bank slot hides reclaimable ext4 capacity.
+Use the original Linux ublk attachment and an exact old pack inode; require
+real allocation after retirement without raising the tier limit.
+
 **A full authoritative bank can finish a move into a sealed group.**
 When the preferred source has no destination, the Pool tries one local
 row already present in a sealed group. It verifies the named inode and
