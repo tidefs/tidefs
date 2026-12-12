@@ -1835,12 +1835,14 @@ waiting for a result. A ready validation result retains its slot and
 permit if the owner is busy. The next collection checks demand with the
 owner held and discards the result if demand is visible. Selection tries
 the owner, quiescence, and read-view locks without waiting and resamples
-demand before it withdraws the view. This is not a mounted supervisor:
-the FUSE flag does not see kernel-queued or detached work, the issued
-seal and selection still hold the owner through member I/O, and cache
-accounting during install can still take the governor lock.
-Shutdown first closes admission, then discards ready results and joins
-cancelled work outside the Pool borrow.
+demand before it withdraws the view. A successful install unlinks the
+one displaced cache entry under the owner, but keeps its bytes charged
+until disposal outside that borrow. A refusal leaves the entry and its
+charge unchanged. This is not a mounted supervisor: the FUSE flag does
+not see kernel-queued or detached work, and the issued seal and selection
+still hold the owner through member I/O. Shutdown first closes admission,
+then discards ready results and joins cancelled work outside the Pool
+borrow.
 Cancellation cannot release a submitted request, undo a write, or break
 selection apart from install. If drain cannot be confirmed, keep the
 carrier fenced and do not clean-close or reopen it.
