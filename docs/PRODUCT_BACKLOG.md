@@ -11793,6 +11793,10 @@ more workers.
 placed the growth after the worker began sending status. Measure owner
 work and scheduling in that interval before changing transport.
 
+**Taken — shared execution redesign:** account for owner time after
+worker status at two and four clients. Separate earlier read replies,
+kernel dispatch, and waiting before testing a scheduling change.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
