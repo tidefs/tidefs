@@ -1007,3 +1007,32 @@ experimental.
 | Diagnostic CLI | `cebbca83a8696deca68d9b6c4c26c1beb402ae89a7379a97cf56b0735e11605f` |
 | First candidate failure | `3eac579f64329656862ebc7897dd8de132a23aaed501776a63b3fac6952217d6` |
 | Three paired runs | `48c88753b11568e193ce4c51124699a2dc71fe7cbd934fe798077541b70ebb52` |
+
+## Two published reads during protected reclaim
+
+Two original hosted requests returned exact bytes after the scheduled
+protected-file reclaim turn settled. Both worker results were verified
+and parked while reclaim was held. A third read returned `EAGAIN` and
+did not reach a worker. Three disposable Linux trials reproduced the
+same order.
+
+Each trial put two first-unit reads at distinct worker frames before
+starting reclaim. The turn joined both active registrations and both
+published descriptors. It drained four reclaim entries and wrote zero
+checkpoint bytes. The original request IDs received their replies only
+after the turn settled. Both original handles then issued another
+hosted read of the same frames, and both files reopened byte-exact.
+
+The runtime did not change. The trial covers the successful
+protected-file turn; it does not qualify reclaim failure, checkpoint
+or volume-release turns, or matched performance. The existing Rocq
+models for reclaim join, slot custody, and descriptor withdrawal
+compiled. They do not model the mounted transport.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `58a5ba8eddc07fedee3ffebcb4a66b0fcc646531` |
+| Fixture revision | `368c6c39721ab7330a6ab5ffed7e513793c7969a` |
+| Diagnostic CLI | `d1150df3334d34d8ec68627625895e8917185636775f3f8ddf301e80aa1a286d` |
+| Read worker hold probe | `2d29baa99c512c24385c3e334918ae555b55b3ec063750a7245780c15f73e05d` |
+| Three mounted trials | `fa69888f18350875bdb268e647e8d6595d7b199adbe77a2c12e5a0156b868934` |

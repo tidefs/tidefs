@@ -11491,9 +11491,11 @@ restored hosted reads on an unchanged file's original handle before
 and after `fsync`. The stale reply stayed refused. General mutation
 renewal and matched performance remain open.
 
-**Taken — shared execution redesign:** test two published hosted reads
-through one real protected-file reclaim turn. Check both reply identities,
-slot custody, and reuse of the original handles after reclaim settles.
+**Private mounted trial — two reads during reclaim.** In the [protected
+reclaim trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-published-reads-during-protected-reclaim),
+both reads retained their slots until reclaim settled. Their original
+handles reached the same worker frames afterward. This covers the
+successful protected-file turn only.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
