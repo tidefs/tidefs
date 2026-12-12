@@ -279,3 +279,37 @@ is refused and overwrites 64 bytes through the synchronous descriptor.
 After the write and readback return, the runner kills the worker without
 closing that descriptor or explicitly syncing the second write. Fresh
 read-only virtiofs and pinned FUSE must both return the overwritten bytes.
+
+## Ordinary named Pool filesystem handback
+
+`filesystem guest` attaches an ordinary local filesystem, not the pinned
+member format exercised above. Use one exclusive Pool and a Linux
+little-endian supervisor that authorizes one local QEMU process. The
+supervisor passes a connected vhost-user socket and the matching sealed
+RAM memfd in a `TFS1` `SCM_RIGHTS` packet on stdin. Pass the VMM PID and
+exact RAM base, length, and optional file offset explicitly. For QEMU,
+select `queue-size=16` and one request queue; do not enable DAX, migration,
+or memory slots beyond the single authorized region. The supervisor
+selects a guest UID and primary GID (root by default). Guest PIDs do not
+identify host processes, and guest supplementary groups are not imported.
+
+To test the installed command, run as root in an isolated Linux test
+host with `/dev/fuse`, the ARM64 inputs above, and a private ext4 test
+filesystem as `TMPDIR`. The test uses synthetic members only. It also
+requires a private `/run/tidefs` that no production service uses.
+
+```sh
+python3 validation/guest-virtiofs/named.py \
+  "$package/bin/tidefsctl" "$arm64_kernel" "$arm64_busybox" \
+  "$new_output_dir" --guest-virtiofs "$arm64_virtiofs_module"
+```
+
+Omit `--guest-virtiofs` if the guest kernel has built-in virtiofs. The
+runner verifies exact file bytes and mode bits from host to guest and
+back, file and directory `fsync`, and refusal of a second Pool import.
+For inherited `access.readonly`, the guest must return `EROFS` and leave
+the entire member unchanged. The final run kills QEMU after it reports
+both syncs, checks that the backend refuses clean export, then cold-opens
+the filesystem with `pool import --foreground` and verifies the writes.
+This tests VMM process loss, not an interrupted storage barrier, physical
+power loss, or a full guest POSIX/performance qualification.
