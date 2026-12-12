@@ -4986,27 +4986,48 @@ fn validate_root_transaction_manifest_in_keyspace(
     validate_root_transaction_manifest_bytes(root, root_authentication, &manifest_bytes)
 }
 
-pub(crate) fn validate_root_transaction_manifest_bytes(
+fn validate_root_transaction_manifest_bytes(
     root: &RootCommitRecord,
     root_authentication: &RootAuthenticationRecord,
     manifest_bytes: &[u8],
 ) -> Result<TransactionManifestRecord> {
-    let actual_manifest_checksum = checksum64(&manifest_bytes);
+    verify_transaction_manifest_bytes(root, root_authentication, manifest_bytes)?;
+    let manifest = decode_transaction_manifest(manifest_bytes)?;
+    validate_root_transaction_manifest_record(root, &manifest)?;
+    Ok(manifest)
+}
+
+#[cfg(feature = "root-bound-allocation-trial")]
+pub(crate) fn validate_indexed_root_transaction_manifest_bytes(
+    root: &RootCommitRecord,
+    root_authentication: &RootAuthenticationRecord,
+    manifest_bytes: &[u8],
+) -> Result<crate::encoding::IndexedTransactionManifest> {
+    verify_transaction_manifest_bytes(root, root_authentication, manifest_bytes)?;
+    let manifest = crate::encoding::decode_indexed_transaction_manifest(manifest_bytes)?;
+    validate_root_transaction_manifest_record(root, manifest.manifest())?;
+    Ok(manifest)
+}
+
+fn verify_transaction_manifest_bytes(
+    root: &RootCommitRecord,
+    root_authentication: &RootAuthenticationRecord,
+    manifest_bytes: &[u8],
+) -> Result<()> {
+    let actual_manifest_checksum = checksum64(manifest_bytes);
     if actual_manifest_checksum != root.manifest_checksum {
         return Err(FileSystemError::CorruptState {
             reason: "transaction manifest checksum does not match root commit",
         });
     }
     let actual_manifest_digest =
-        root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, &manifest_bytes);
+        root_authentication_digest(ROOT_AUTHENTICATION_MANIFEST_DOMAIN, manifest_bytes);
     if actual_manifest_digest != root_authentication.manifest_digest {
         return Err(FileSystemError::CorruptState {
             reason: "transaction manifest digest does not match root authentication record",
         });
     }
-    let manifest = decode_transaction_manifest(&manifest_bytes)?;
-    validate_root_transaction_manifest_record(root, &manifest)?;
-    Ok(manifest)
+    Ok(())
 }
 
 pub(crate) fn validate_root_transaction_manifest_record(

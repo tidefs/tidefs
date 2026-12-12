@@ -3,6 +3,7 @@
 //! allocator supplies the only keys of interest. The authenticated file
 //! root supplies reachability, including its typed snapshot sources.
 use super::*;
+use tidefs_local_object_store::pool::PrepublicationLeaf;
 
 // A production release must use a bounded delta, not scan each snapshot.
 const MAX_ENTRIES: u64 = 4096;
@@ -18,20 +19,17 @@ pub(super) fn project(
     dataset: DatasetId,
     updates: &[DatasetRootUpdate<'_>],
     successor: &IndexedTransactionManifest,
-    tracked: &BTreeMap<ObjectKey, tidefs_local_object_store::IntegrityDigest64>,
+    tracked: &BTreeMap<ObjectKey, PrepublicationLeaf>,
     auth_key: RootAuthenticationKey,
 ) -> Result<Protection> {
-    let mut protection = Protection::default();
-    for (&key, &checksum) in tracked {
-        if let Some(entry) = successor.entry(key) {
-            check_row(entry, checksum)?;
-            protection.live.insert(key);
-        }
-    }
     if tracked.is_empty() {
-        return Ok(protection);
+        return Ok(Protection::default());
     }
     let keyspace = FilesystemObjectKeyspace::new(dataset);
+    let mut protection = Protection {
+        live: protected_births(runtime.pool(), keyspace, successor, tracked)?,
+        retained: BTreeSet::new(),
+    };
     for source in runtime.trial_filesystem_snapshot_sources(dataset, updates)? {
         let bytes = runtime.load_root_reference(source)?;
         let root = decode_root_commit(&bytes)?;
@@ -45,15 +43,64 @@ pub(super) fn project(
             .ok_or(FileSystemError::CorruptState { reason: "detached allocation snapshot manifest missing" })?;
         let bytes = read_transaction_manifest_payload(keyspace, root.transaction_id, marker,
             Some(root.manifest_entry_count), |key| get_pool_transaction_metadata(runtime.pool(), key))?;
-        let manifest = crate::recovery::validate_root_transaction_manifest_bytes(&root, &auth, &bytes)?;
-        for entry in &manifest.entries {
-            if let Some(&checksum) = tracked.get(&entry.object_key) {
-                check_row(entry, checksum)?;
-                protection.retained.insert(entry.object_key);
-            }
-        }
+        let manifest = crate::recovery::validate_indexed_root_transaction_manifest_bytes(&root, &auth, &bytes)?;
+        protection.retained.extend(protected_births(runtime.pool(), keyspace, &manifest, tracked)?);
     }
     Ok(protection)
+}
+
+fn protected_births(
+    pool: &Pool,
+    keyspace: FilesystemObjectKeyspace,
+    manifest: &IndexedTransactionManifest,
+    tracked: &BTreeMap<ObjectKey, PrepublicationLeaf>,
+) -> Result<BTreeSet<ObjectKey>> {
+    let invalid = || FileSystemError::CorruptState {
+        reason: "detached allocation differs from authenticated chunk reference",
+    };
+    let entries = &manifest.manifest().entries;
+    let mut parents = BTreeMap::<usize, Vec<(ObjectKey, PrepublicationLeaf)>>::new();
+    for (&key, &birth) in tracked {
+        let Some(at) = manifest.position(key) else { continue; };
+        check_row(&entries[at], birth.checksum)?;
+        let parent = (0..at).rev().take(MAX_ENTRIES as usize)
+            .find(|&index| entries[index].role != TransactionManifestObjectRole::VersionedContentChunk)
+            .filter(|&index| entries[index].role == TransactionManifestObjectRole::VersionedContent)
+            .ok_or_else(invalid)?;
+        parents.entry(parent).or_default().push((key, birth));
+    }
+    let mut protected = BTreeSet::new();
+    for (parent, children) in parents {
+        let object = &entries[parent];
+        // Bound transfer before reading the affected layout. The strict read
+        // must agree with this exact receipt and the signed parent row.
+        let receipt = pool.placement_receipt_for_key(DeviceIoClass::Data, object.object_key)?
+            .filter(|receipt| receipt.payload_len <= 256 * 1024).ok_or_else(invalid)?;
+        let (bytes, observed) = pool.get_with_current_receipt(DeviceIoClass::Data, object.object_key)?
+            .ok_or_else(invalid)?;
+        if observed != receipt || checksum64(&bytes) != object.checksum {
+            return Err(invalid());
+        }
+        let ContentLayout::Chunked(layout) = decode_content_layout(&bytes)? else { return Err(invalid()); };
+        if keyspace.content(layout.inode_id, layout.data_version) != object.object_key {
+            return Err(invalid());
+        }
+        let mut children: BTreeMap<_, _> = children.into_iter().collect();
+        for chunk in layout.chunks {
+            if chunk.is_hole() { continue; }
+            let key = keyspace.content_chunk(layout.inode_id, chunk.data_version, chunk.chunk_index);
+            let Some(birth) = children.remove(&key) else { continue; };
+            if birth.generation == 0 || chunk.placement_receipt_generation != birth.generation
+                || chunk.checksum != birth.checksum || !protected.insert(key)
+            {
+                return Err(invalid());
+            }
+        }
+        if !children.is_empty() {
+            return Err(invalid());
+        }
+    }
+    Ok(protected)
 }
 
 fn check_row(entry: &TransactionManifestEntry, checksum: tidefs_local_object_store::IntegrityDigest64) -> Result<()> {
@@ -93,7 +140,11 @@ mod tests {
         };
         let tracked: BTreeMap<_, _> = read_manifest(&fs).manifest().entries.iter()
             .filter(|entry| entry.role == TransactionManifestObjectRole::VersionedContentChunk)
-            .map(|entry| (entry.object_key, entry.checksum)).collect();
+            .map(|entry| {
+                let receipt = fs.pool_runtime().pool().placement_receipt_for_key(DeviceIoClass::Data, entry.object_key)
+                    .unwrap().unwrap();
+                (entry.object_key, PrepublicationLeaf { generation: receipt.generation, checksum: entry.checksum })
+            }).collect();
         assert!(!tracked.is_empty(), "the real file must have allocated chunk objects");
         let keys: BTreeSet<_> = tracked.keys().copied().collect();
         let check = |fs: &LocalFileSystem, live: bool, retained: bool| {
@@ -116,8 +167,11 @@ mod tests {
         let source = runtime.trial_filesystem_snapshot_sources(ROOT_DATASET_ID, &[]).unwrap();
         assert_eq!(source.len(), 1);
         let mut wrong = tracked.clone();
-        wrong.values_mut().next().unwrap().0 ^= 1;
+        wrong.values_mut().next().unwrap().checksum.0 ^= 1;
         assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &wrong, key).is_err());
+        let mut stale = tracked.clone();
+        stale.values_mut().next().unwrap().generation += 1;
+        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &stale, key).is_err());
         assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &tracked,
             RootAuthenticationKey::from_bytes32([19; 32])).is_err());
 
