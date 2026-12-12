@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Join one verified Pool root to the ordinary block geometry and publisher.
-use super::{dirty, ordinary_volume::Verified, unsupported, Member};
+use super::{dirty, ordinary_volume::Verified, Member};
 use crate::ordinary::{
     catalog::{self, TargetKind},
     publish::WriteBase,
@@ -34,14 +34,6 @@ pub(super) fn check(
     if volume.generation != reference.generation {
         return Err(dirty());
     }
-    let publication = match admitted.write.as_ref() {
-        Some(_) if write => Some(volume_publication_offsets(
-            admitted.bytes.as_slice(),
-            index_in_catalog,
-        )?),
-        None if !write => None,
-        _ => return Err(dirty()),
-    };
     let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume)?;
     pr_info!(
         "ordinary named volume map verified: generation={} bytes={} extents={}\n",
@@ -49,29 +41,11 @@ pub(super) fn check(
         volume.capacity,
         extents.len()
     );
-    let base = admitted
-        .write
-        .zip(publication)
-        .map(|(w, (row, frontier))| WriteBase {
-            id: admitted.id,
-            placement_epoch: admitted.epoch,
-            window_epoch: w.window_epoch,
-            span: w.span,
-            stop: w.stop,
-            append_end: w.append_end,
-            space_end: w.space_end,
-            member_end: admitted.end,
-            next: admitted.next,
-            records: w.records,
-            choice: w.choice,
-            reference,
-            row,
-            frontier,
-            pool_root: admitted.bytes,
-            index: admitted.index,
-            reserved: admitted.reserved,
-            last_used_generation: admitted.reserved,
-        });
+    let base = if write {
+        Some(WriteBase::from_held(admitted, index_in_catalog, reference)?)
+    } else {
+        None
+    };
     Ok((
         Verified {
             volume,
@@ -80,10 +54,4 @@ pub(super) fn check(
         },
         base,
     ))
-}
-
-#[inline(never)]
-fn volume_publication_offsets(bytes: &[u8], index: usize) -> Result<(usize, usize)> {
-    let root = super::pool_root_wire::Root::decode(bytes).map_err(|_| dirty())?;
-    root.singleton_volume_offsets(index).ok_or_else(unsupported)
 }

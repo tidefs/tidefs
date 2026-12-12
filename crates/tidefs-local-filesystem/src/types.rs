@@ -2204,7 +2204,6 @@ pub(crate) struct TransactionManifestRecord {
 
 pub(crate) use crate::root_authentication_wire::{ROOT_COMMIT_MAGIC, ROOT_COMMIT_RESERVED};
 pub(crate) const ROOT_COMMIT_MIN_TRANSACTION_ID: u64 = 1;
-pub(crate) use crate::root_authentication_wire::AUTH_MAGIC as ROOT_AUTHENTICATION_MAGIC;
 pub(crate) use crate::root_authentication_wire::{
     DIRECTORY_MAGIC, INODE_MAGIC, ROOT_AUTHENTICATION_MANIFEST_DOMAIN,
     ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, SUPERBLOCK_MAGIC, TRANSACTION_MANIFEST_MAGIC,

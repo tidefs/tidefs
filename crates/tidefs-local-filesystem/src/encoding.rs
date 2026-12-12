@@ -121,27 +121,27 @@ pub(crate) fn validate_root_authentication_record(
 }
 
 pub(crate) fn encode_root_commit(root: &RootCommitRecord) -> Vec<u8> {
+    use crate::root_authentication_wire::{Authentication, Commit};
+
     let mut out = Vec::new();
-    out.extend_from_slice(&ROOT_COMMIT_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, ROOT_COMMIT_RESERVED);
-    push_u64(&mut out, root.slot);
-    push_u64(&mut out, root.transaction_id);
-    push_u64(&mut out, root.generation);
-    push_u64(&mut out, root.next_inode_id);
-    push_u64(&mut out, root.inode_count);
-    push_u64(&mut out, root.superblock_checksum.get());
-    push_u64(&mut out, root.manifest_checksum.get());
-    push_u64(&mut out, root.manifest_entry_count);
-    if let Some(authentication) = root.root_authentication {
-        out.extend_from_slice(&ROOT_AUTHENTICATION_MAGIC);
-        push_u16(&mut out, authentication.record_version);
-        push_u16(&mut out, authentication.algorithm_suite_id);
-        push_u64(&mut out, authentication.policy_epoch);
-        out.extend_from_slice(&authentication.superblock_digest.as_bytes32());
-        out.extend_from_slice(&authentication.manifest_digest.as_bytes32());
-        out.extend_from_slice(&authentication.authentication_code.as_bytes32());
-    }
+    Commit {
+        slot: root.slot,
+        transaction: root.transaction_id,
+        generation: root.generation,
+        next_inode: root.next_inode_id,
+        inode_count: root.inode_count,
+        superblock_checksum: root.superblock_checksum.get(),
+        manifest_checksum: root.manifest_checksum.get(),
+        manifest_entries: root.manifest_entry_count,
+        authentication: root.root_authentication.map(|auth| Authentication {
+            record_version: auth.record_version,
+            algorithm_suite: auth.algorithm_suite_id,
+            policy_epoch: auth.policy_epoch,
+            superblock_digest: auth.superblock_digest.as_bytes32(),
+            manifest_digest: auth.manifest_digest.as_bytes32(),
+            code: auth.authentication_code.as_bytes32(),
+        }),
+    }.encode(|bytes| out.extend_from_slice(bytes));
     out
 }
 

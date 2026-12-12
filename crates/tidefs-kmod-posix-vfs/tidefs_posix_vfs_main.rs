@@ -53,6 +53,9 @@ mod ordinary_mount;
 mod ordinary;
 #[path = "../tidefs-local-filesystem/src/root_authentication_wire.rs"]
 mod root_authentication_wire;
+#[allow(dead_code)]
+#[path = "../tidefs-pool-runtime/src/volume_keys_wire.rs"]
+mod volume_keys_wire;
 
 // -- Product crate source --------------------------------------------------
 // Included under Kbuild for product .ko compilation.

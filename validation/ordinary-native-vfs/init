@@ -317,6 +317,41 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+whole|wholefold|wholefault)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    if [ "$phase" = wholefault ]; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 26; fi
+        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 27; fi
+    else
+        tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+        if [ "$phase" = whole ]; then
+            /bin/check-write whole /native/subdir/ordinary
+        else
+            /bin/check-write wholecheck /native/subdir/ordinary
+        fi
+    fi
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
+wholepending|wholeselected)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write wholecheck /native/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    if [ "$phase" = wholeselected ]; then
+        import
+        /bin/check-write wholecheck /child/subdir/ordinary
+        [ "$($bb stat -c '%a:%s:%u:%g:%h' /child/subdir/ordinary)" = '640:26:0:0:1' ]
+        export_pool
+    fi
+    echo "M3:ordinary-named-$phase-verified";;
 foldretire|foldretirefault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

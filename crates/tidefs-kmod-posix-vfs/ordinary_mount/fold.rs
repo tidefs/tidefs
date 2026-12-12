@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Select a native whole-file checkpoint in the existing singleton Pool.
+use super::{
+    envelope::{self, metadata_key, u64_at},
+    namespace::{read_edge, u32_at},
+    wire, write,
+};
+use crate::{
+    blake3,
+    ordinary::{
+        dirty,
+        object::Objects,
+        pool_keys_wire,
+        pool_root_wire::{self, Dataset},
+        publish::{NewObject, ObjectRef},
+        receipt::VerifiedPoolRoot,
+        record_wire::{checksum64, name_key},
+        unsupported,
+    },
+    volume_keys_wire,
+};
+use kernel::{error::code, prelude::*};
+
+fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
+    let mut out = KVVec::new();
+    out.extend_from_slice(bytes, GFP_KERNEL)?;
+    Ok(out)
+}
+
+fn push(graph: &mut KVVec<NewObject>, bytes: KVVec<u8>, key: [u8; 32]) -> Result<()> {
+    let digest = *blake3::hash(&bytes).as_bytes();
+    graph.push(
+        NewObject {
+            reference: ObjectRef { key, digest },
+            bytes,
+        },
+        GFP_KERNEL,
+    )?;
+    Ok(())
+}
+
+fn set64(bytes: &mut [u8], at: usize, value: u64) {
+    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn replace_edge(row: &mut [u8], key: [u8; 32], bytes: &[u8]) {
+    row[4..36].copy_from_slice(&key);
+    set64(row, 36, checksum64(bytes));
+}
+
+fn extent_key(dataset: [u8; 16], bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"tidefs:filesystem:immutable-extent-map:v1");
+    hash.update(bytes);
+    pool_root_wire::scope_filesystem_key(dataset, *hash.finalize().as_bytes())
+}
+
+/// One inline, singly owned extent. It covers the whole non-sparse file.
+/// Preserve its tracking row and assign a fresh locator beyond its old end.
+fn rewrite_extent(
+    dataset: [u8; 16],
+    row: &mut [u8],
+    objects: &Objects<'_>,
+    inode: u64,
+    root: &wire::Commit,
+    tx: u64,
+    generation: u64,
+    data: &[u8],
+) -> Result<KVVec<u8>> {
+    const ENTRY: usize = 91;
+    let mut map = read_edge(objects, row, 16 * 1024)?;
+    let size = data.len() as u64;
+    if map.len() != ENTRY + 81
+        || !map.starts_with(b"VFSEMAP1")
+        || u64_at(&map, 8)? != inode
+        || u64_at(&map, 16)? == 0
+        || u64_at(&map, 16)? > root.transaction
+        || map[24..30] != *b"VXMP\x03\0"
+        || u64_at(&map, 30)? != 2
+        || u32_at(&map, 38)? != 1
+        || u64_at(&map, 42)? != 1
+        || u64_at(&map, 50)? != 0
+        || u64_at(&map, 58)? != size
+        || u32_at(&map, 66)? != 1
+        || u32_at(&map, 70)? != 0
+        || map[74..87] != *b"VXPM\x01\0\0VX11\x01\0"
+        || u32_at(&map, 87)? != 1
+        || u64_at(&map, ENTRY)? != 0
+        || u64_at(&map, ENTRY + 8)? != size
+        || map[ENTRY + 16] != 0
+        || !matches!(map[ENTRY + 17], 0 | 8 | 16)
+        || map[ENTRY + 66..] != [0; 15]
+    {
+        return Err(unsupported());
+    }
+    if row[4..36] != extent_key(dataset, &map) {
+        return Err(dirty());
+    }
+    let locator = u64_at(&map, ENTRY + 18)?;
+    let new = locator
+        .checked_add(size)
+        .filter(|_| locator != 0)
+        .ok_or_else(dirty)?;
+    new.checked_add(size).ok_or(code::EOVERFLOW)?;
+    set64(&mut map, 16, tx);
+    map[ENTRY + 17] = 8; // finalized ingest extent, as in Pool replay
+    set64(&mut map, ENTRY + 18, new);
+    map[ENTRY + 26..ENTRY + 58].copy_from_slice(blake3::hash(data).as_bytes());
+    set64(&mut map, ENTRY + 58, generation);
+    replace_edge(row, extent_key(dataset, &map), &map);
+    Ok(map)
+}
+
+fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(domain);
+    hash.update(&(bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+    *hash.finalize().as_bytes()
+}
+
+fn successor(
+    root: &wire::Commit,
+    tx: u64,
+    generation: u64,
+    sb: &[u8],
+    manifest: &[u8],
+    key: &[u8; 32],
+) -> Result<KVVec<u8>> {
+    let mut next = wire::Commit {
+        slot: tx % wire::FILESYSTEM_ROOT_SLOT_COUNT,
+        transaction: tx,
+        generation,
+        next_inode: root.next_inode,
+        inode_count: root.inode_count,
+        superblock_checksum: checksum64(sb),
+        manifest_checksum: checksum64(manifest),
+        manifest_entries: root.manifest_entries,
+        authentication: None,
+    };
+    let mut auth = wire::Authentication {
+        record_version: wire::ROOT_AUTHENTICATION_RECORD_VERSION,
+        algorithm_suite: wire::ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID,
+        policy_epoch: wire::ROOT_AUTHENTICATION_POLICY_EPOCH,
+        superblock_digest: digest(wire::ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, sb),
+        manifest_digest: digest(wire::ROOT_AUTHENTICATION_MANIFEST_DOMAIN, manifest),
+        code: [0; 32],
+    };
+    let mut transcript = [0; wire::TRANSCRIPT_BYTES];
+    let mut at = 0;
+    next.transcript(&auth).feed(|part| {
+        transcript[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    });
+    auth.code = *blake3::keyed_hash_one_chunk(key, &transcript[..at])
+        .ok_or(code::EIO)?
+        .as_bytes();
+    next.authentication = Some(auth);
+    let mut bytes = KVVec::from_elem(0, 192, GFP_KERNEL)?;
+    let mut at = 0;
+    next.encode(|part| {
+        bytes[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    });
+    Ok(bytes)
+}
+
+struct Whole<'a> {
+    inode: u64,
+    version: u64,
+    data: &'a [u8],
+    tx: u64,
+    generation: u64,
+    birth: u64,
+}
+
+#[inline(never)]
+fn prepare(
+    held: &VerifiedPoolRoot<'_>,
+    root: &wire::Commit,
+    dataset: [u8; 16],
+    state: &envelope::Verified,
+    whole: Whole<'_>,
+    key: &[u8; 32],
+) -> Result<KVVec<NewObject>> {
+    let Whole {
+        inode,
+        version,
+        data,
+        tx,
+        generation,
+        birth,
+    } = whole;
+    let objects = held.objects();
+    let mut manifest = alloc(&state.manifest)?;
+    let mut sb = alloc(&state.superblock)?;
+    // Logical and accounted physical bytes do not change; no snapshots or
+    // reservations are accepted by this lane.
+    let n = sb.len();
+    if sb[n - 48..n - 24] != [0; 24] {
+        return Err(unsupported());
+    }
+    set64(&mut sb, 20, generation);
+    set64(&mut manifest, 12, tx);
+    set64(&mut manifest, 20, generation);
+    let sb_key = metadata_key(dataset, &wire::superblock_name(tx));
+    let manifest_key = metadata_key(dataset, &wire::manifest_name(tx));
+    let inode_key = metadata_key(dataset, &wire::inode_name(tx, inode));
+    let layout_key = metadata_key(dataset, &wire::content_name(inode, generation));
+    let chunk_key = metadata_key(dataset, &wire::chunk_name(inode, generation, 0));
+    let old_layout = metadata_key(dataset, &wire::content_name(inode, version));
+    let mut graph = KVVec::new();
+    let mut found = [false; 5];
+    let mut layout = None;
+    for row in state.manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES) {
+        if row[0] == 4 && row[4..36] == old_layout {
+            layout = Some(read_edge(&objects, row, 92)?);
+        }
+    }
+    let mut layout = layout.ok_or_else(dirty)?;
+    let size = data.len() as u64;
+    if layout.len() != 92
+        || !(layout.starts_with(&wire::CONTENT_MANIFEST_SPARSE_MAGIC)
+            || layout.starts_with(&wire::CONTENT_MANIFEST_MAGIC))
+        || u64_at(&layout, 44)? != 1
+        || u64_at(&layout, 52)? != 0
+        || u64_at(&layout, 28)? != size
+        || u64::from(u32_at(&layout, 68)?) != size
+    {
+        return Err(unsupported());
+    }
+    let old_chunk = metadata_key(dataset, &wire::chunk_name(inode, u64_at(&layout, 60)?, 0));
+    let mut chunk = KVVec::from_elem(0, 44, GFP_KERNEL)?;
+    chunk[..8].copy_from_slice(&wire::CONTENT_CHUNK_MAGIC);
+    chunk[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+    set64(&mut chunk, 12, inode);
+    set64(&mut chunk, 20, generation);
+    set64(&mut chunk, 36, size);
+    chunk.extend_from_slice(data, GFP_KERNEL)?;
+    set64(&mut layout, 20, generation);
+    set64(&mut layout, 60, generation);
+    set64(&mut layout, 76, checksum64(&chunk));
+    set64(&mut layout, 84, birth);
+    // Chunk must be first: the layout carries its exact reserved birth.
+    for row in manifest[wire::MANIFEST_HEADER..].chunks_exact_mut(wire::MANIFEST_ROW_BYTES) {
+        match row[0] {
+            1 => {
+                found[0] = true;
+                replace_edge(row, sb_key, &sb);
+            }
+            2 => {
+                let mut bytes = read_edge(&objects, row, 128 * 1024)?;
+                if bytes.starts_with(&wire::INODE_MAGIC) && u64_at(&bytes, 12)? == inode {
+                    if found[1] || bytes.len() != 144 || u64_at(&bytes, 60)? != version {
+                        return Err(dirty());
+                    }
+                    let metadata = u64_at(&bytes, 68)?.max(generation);
+                    let revision = u64_at(&bytes, 128)?.saturating_add(1).max(1);
+                    set64(&mut bytes, 60, generation);
+                    set64(&mut bytes, 68, metadata);
+                    set64(&mut bytes, 128, revision);
+                    replace_edge(row, inode_key, &bytes);
+                    found[1] = true;
+                    push(&mut graph, bytes, inode_key)?;
+                }
+            }
+            4 if row[4..36] == old_layout => {
+                found[2] = true;
+                replace_edge(row, layout_key, &layout);
+            }
+            5 if row[4..36] == old_chunk => {
+                found[3] = true;
+                replace_edge(row, chunk_key, &chunk);
+            }
+            6 => return Err(unsupported()),
+            7 => {
+                if found[4] {
+                    return Err(unsupported());
+                }
+                let map =
+                    rewrite_extent(dataset, row, &objects, inode, root, tx, generation, data)?;
+                found[4] = true;
+                let key = row[4..36].try_into().map_err(|_| dirty())?;
+                push(&mut graph, map, key)?;
+            }
+            _ => {}
+        }
+    }
+    if found != [true; 5] {
+        return Err(unsupported());
+    }
+    let signed = successor(root, tx, generation, &sb, &manifest, key)?;
+    let digest = *blake3::hash(&signed).as_bytes();
+    let mut result = KVVec::new();
+    push(&mut result, chunk, chunk_key)?;
+    for object in graph {
+        result.push(object, GFP_KERNEL)?;
+    }
+    push(&mut result, layout, layout_key)?;
+    push(&mut result, sb, sb_key)?;
+    push(&mut result, manifest, manifest_key)?;
+    push(
+        &mut result,
+        signed,
+        volume_keys_wire::semantic(&dataset, 1, generation, &digest, name_key),
+    )?;
+    Ok(result)
+}
+
+#[inline(never)]
+pub(super) fn plan(
+    held: &VerifiedPoolRoot<'_>,
+    reference: Dataset,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    whole: (u64, u64, &[u8]),
+    key: &[u8; 32],
+) -> Result<Option<(KVVec<NewObject>, u64)>> {
+    let root = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
+    // Keep existing queue indexes exactly as selected. This operation
+    // neither consumes queued retirements nor queues replaced objects;
+    // new object and receipt keys must be vacant in the shared publisher.
+    if !state.inline || !root.reclaim_cursors.is_empty() || root.datasets().any(|r| r.kind == 3) {
+        return Ok(None);
+    }
+    let generation = write::target_generation(selected, state.namespace.max_data_version())?;
+    if generation != reference.generation.checked_add(1).ok_or(code::EOVERFLOW)? {
+        return Ok(None);
+    }
+    const SLOTS: u64 = wire::FILESYSTEM_ROOT_SLOT_COUNT;
+    if selected.slot != selected.transaction % SLOTS {
+        return Err(dirty());
+    }
+    let lower = selected
+        .transaction
+        .checked_add(1)
+        .ok_or(code::EOVERFLOW)?
+        .max(generation);
+    let slot = (selected.slot + 1) % SLOTS;
+    let mut tx = lower
+        .checked_add((slot + SLOTS - lower % SLOTS) % SLOTS)
+        .ok_or(code::EOVERFLOW)?;
+    for _ in 0..SLOTS {
+        let vacant = [
+            metadata_key(reference.id, &wire::manifest_name(tx)),
+            metadata_key(reference.id, &wire::superblock_name(tx)),
+            metadata_key(reference.id, &wire::inode_name(tx, whole.0)),
+        ]
+        .into_iter()
+        .all(|key| {
+            !held.index.contains(key)
+                && !held
+                    .index
+                    .contains(pool_keys_wire::placement_receipt_key(key))
+        });
+        if vacant {
+            let birth = held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?;
+            let whole = Whole {
+                inode: whole.0,
+                version: whole.1,
+                data: whole.2,
+                tx,
+                generation,
+                birth,
+            };
+            let graph = match prepare(held, selected, reference.id, state, whole, key) {
+                Err(error) if error == unsupported() => return Ok(None),
+                result => result?,
+            };
+            return Ok(Some((graph, birth)));
+        }
+        tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
+    }
+    Err(code::ENOSPC)
+}

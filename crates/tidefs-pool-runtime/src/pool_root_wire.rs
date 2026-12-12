@@ -123,10 +123,15 @@ impl<'a> Root<'a> {
     /// Compute the two fixed offsets for a same-shape singleton update.
     /// A caller must first check the exact predecessor and catalog access.
     #[allow(dead_code)] // Used by the bounded native writer.
-    pub(crate) fn singleton_volume_offsets(&self, index: usize) -> Option<(usize, usize)> {
+    pub(crate) fn singleton_dataset_offsets(
+        &self,
+        index: usize,
+        kind: u8,
+    ) -> Option<(usize, usize)> {
         if self.replica.is_some()
             || self.member_frontiers.len() != 24
-            || self.dataset(index)?.kind != 2
+            || !matches!(kind, 1 | 2)
+            || self.dataset(index)?.kind != kind
         {
             return None;
         }

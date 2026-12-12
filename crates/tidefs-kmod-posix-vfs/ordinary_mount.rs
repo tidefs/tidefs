@@ -3,6 +3,7 @@
 mod content;
 mod directory;
 mod envelope;
+mod fold;
 mod namespace;
 mod write;
 
@@ -31,16 +32,17 @@ fn split_target(target: &str) -> Result<(&str, &str)> {
     Ok((pool, name))
 }
 
-fn verify_root(
+fn verify_root_once(
     member: &Member,
     target: &str,
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-) -> Result<(namespace::Namespace, write::Ranges, Option<write::Writer>)> {
+    fold_started: Option<&mut bool>,
+) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = admit_pool_root(member, pool, writable)?;
-    let (_, reference) = ordinary::catalog::resolve(
+    let (row, reference) = ordinary::catalog::resolve(
         held.bytes.as_slice(),
         name,
         held.id.device_guid,
@@ -85,8 +87,24 @@ fn verify_root(
     if head != 0 && !owned {
         return Err(ordinary::unsupported());
     }
-    let namespace = envelope::verify(&objects, reference.id, &root, auth)?;
-    let ranges = write::Ranges::read_selected(&objects, reference.id, &root, &namespace, head)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth)?;
+    let ranges =
+        write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    if let Some(started) = fold_started {
+        if let Some(whole) = ranges.whole_file(&state.namespace, head) {
+            if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, whole, key)? {
+                use ordinary::publish::{self, WriteBase};
+                let mut base = WriteBase::from_held(held, row, reference)?;
+                if base.first_placement_generation()? != birth {
+                    return Err(ordinary::dirty());
+                }
+                let mut full = false;
+                publish::publish(member, &mut base, &graph, started, &mut full, |_| Ok(()))?;
+                return Ok(None);
+            }
+        }
+    }
+    let namespace = state.namespace;
     if writable {
         // Only the checked head selects entries. A complete raw record
         // for its next slot can survive an interrupted append; the writer
@@ -100,10 +118,36 @@ fn verify_root(
             if ranges.is_empty() { head } else { 0 },
             ranges,
         )?;
-        Ok((namespace, write::Ranges::default(), Some(writer)))
+        Ok(Some((namespace, write::Ranges::default(), Some(writer))))
     } else {
-        Ok((namespace, ranges, None))
+        Ok(Some((namespace, ranges, None)))
     }
+}
+
+type VerifiedMount = (namespace::Namespace, write::Ranges, Option<write::Writer>);
+
+fn verify_root(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    writable: bool,
+    owned: bool,
+    fold_started: &mut bool,
+) -> Result<VerifiedMount> {
+    if let Some(mount) = verify_root_once(
+        member,
+        target,
+        key,
+        writable,
+        owned,
+        writable.then_some(fold_started),
+    )? {
+        return Ok(mount);
+    }
+    // Re-admit the selected image through the same receipt, object and
+    // authentication checks used by cold native reads. The old head stays
+    // in place until the first eligible overwrite reuses its slots.
+    verify_root_once(member, target, key, writable, owned, None)?.ok_or_else(ordinary::dirty)
 }
 
 unsafe extern "C" {
@@ -195,7 +239,15 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let borrowed = member.cast::<Member>();
-            let (namespace, ranges, writer) = verify_root(&*borrowed, name, &*key, writable, true)?;
+            let mut started = false;
+            let (namespace, ranges, writer) =
+                verify_root(&*borrowed, name, &*key, writable, true, &mut started).inspect_err(
+                    |_| {
+                        if started {
+                            tidefs_ordinary_owner_require_recovery(owned.0);
+                        }
+                    },
+                )?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
@@ -228,7 +280,8 @@ unsafe extern "C" fn tidefs_ordinary_open(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, false)?;
-            let (namespace, ranges, writer) = verify_root(&member, name, &*key, false, false)?;
+            let (namespace, ranges, writer) =
+                verify_root(&member, name, &*key, false, false, &mut false)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,

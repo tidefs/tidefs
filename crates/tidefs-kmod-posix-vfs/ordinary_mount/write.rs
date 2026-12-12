@@ -185,7 +185,7 @@ fn anchor(root: &wire::Commit) -> [u64; 3] {
     [root.transaction, root.generation, root.manifest_checksum]
 }
 
-fn target_generation(root: &wire::Commit, maximum: u64) -> Result<u64> {
+pub(super) fn target_generation(root: &wire::Commit, maximum: u64) -> Result<u64> {
     root.generation
         .max(maximum)
         .checked_add(1)
@@ -277,6 +277,23 @@ impl Ranges {
             }
         }
         Ok(Self(ranges))
+    }
+
+    pub(super) fn whole_file<'a>(
+        &'a self,
+        ns: &Namespace,
+        head: u64,
+    ) -> Option<(u64, u64, &'a [u8])> {
+        let last = self.0.last()?;
+        if self.0.len() as u64 != head
+            || !self.0.iter().all(|row| {
+                row.inode == last.inode && row.start == 0 && row.bytes.len() == last.bytes.len()
+            })
+        {
+            return None;
+        }
+        let old_version = ns.whole_file_version(last.inode, last.bytes.len())?;
+        Some((last.inode, old_version, &last.bytes))
     }
 
     pub(super) fn segment<'a>(

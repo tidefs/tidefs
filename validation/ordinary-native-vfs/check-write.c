@@ -30,6 +30,24 @@ int main(int argc, char **argv)
     REQUIRE(argc == 3);
     buffered = open(argv[2], O_RDONLY | O_CLOEXEC);
     REQUIRE(buffered >= 0);
+    if (!strcmp(argv[1], "whole")) {
+        static const char final[] = "Ordinary native committed\n";
+        REQUIRE(sizeof(first) == sizeof(old) && sizeof(final) == sizeof(old));
+        content(buffered, old);
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(pwrite(fd, first, sizeof(first) - 1, 0) == sizeof(first) - 1);
+        REQUIRE(pwrite(fd, final, sizeof(final) - 1, 0) == sizeof(final) - 1);
+        REQUIRE(fdatasync(fd) == 0);
+        content(buffered, final);
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "wholecheck")) {
+        content(buffered, "Ordinary native committed\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "check")) {
         content(buffered, new);
         REQUIRE(close(buffered) == 0);

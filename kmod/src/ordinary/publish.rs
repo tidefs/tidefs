@@ -8,9 +8,11 @@ use super::{
     pool_keys_wire,
     pool_root_wire::{self, Dataset},
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth, WITNESS},
-    raw_span_wire, record_wire as wire,
+    raw_span_wire,
+    receipt::VerifiedPoolRoot,
+    record_wire as wire,
     replay_seal_wire::Seal,
-    Member,
+    unsupported, Member,
 };
 use crate::blake3;
 use kernel::{error::code, prelude::*};
@@ -47,6 +49,52 @@ pub(crate) struct WriteBase {
     // Volatile within exclusive custody. On admission, skip every value
     // covered by the last authenticated on-media high-water mark.
     pub(crate) last_used_generation: u64,
+}
+
+impl WriteBase {
+    /// Capture the exact row already resolved against the selected catalog.
+    pub(crate) fn from_held(
+        held: VerifiedPoolRoot<'_>,
+        row: usize,
+        reference: Dataset,
+    ) -> Result<Self> {
+        let write = held.write.ok_or(code::EROFS)?;
+        let root = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
+        let (row, frontier) = root
+            .singleton_dataset_offsets(row, reference.kind)
+            .ok_or_else(unsupported)?;
+        if held.bytes[row..row + Dataset::LEN] != reference.encode() {
+            return Err(dirty());
+        }
+        Ok(Self {
+            id: held.id,
+            placement_epoch: held.epoch,
+            window_epoch: write.window_epoch,
+            span: write.span,
+            stop: write.stop,
+            append_end: write.append_end,
+            member_end: held.end,
+            space_end: write.space_end,
+            next: held.next,
+            records: write.records,
+            choice: write.choice,
+            reference,
+            row,
+            frontier,
+            pool_root: held.bytes,
+            index: held.index,
+            reserved: held.reserved,
+            last_used_generation: held.reserved,
+        })
+    }
+
+    /// First new object receives this placement generation. Later objects
+    /// add their zero-based index. Only the publisher can burn that range.
+    pub(crate) fn first_placement_generation(&self) -> Result<u64> {
+        self.last_used_generation
+            .checked_add(1)
+            .ok_or(code::EOVERFLOW)
+    }
 }
 
 #[inline(never)]
@@ -129,12 +177,7 @@ pub(crate) fn verify_copy(
     Ok(())
 }
 
-fn write_copy(
-    member: &mut Member,
-    slot: usize,
-    id: BlockStoreIdentity,
-    choice: Choice,
-) -> Result<()> {
+fn write_copy(member: &Member, slot: usize, id: BlockStoreIdentity, choice: Choice) -> Result<()> {
     member.write_exact(raw_receipt_wire::OFFSETS[slot], &choice.encode(id))
 }
 
@@ -163,7 +206,7 @@ fn at_least_credit(base: &WriteBase, at: u64, end: u64) -> bool {
 /// On a full append window the caller can decide whether to rotate and retry.
 #[inline(never)]
 pub(crate) fn publish<T>(
-    member: &mut Member,
+    member: &Member,
     base: &mut WriteBase,
     objects: &[NewObject],
     started: &mut bool,
@@ -174,10 +217,7 @@ pub(crate) fn publish<T>(
     let receipt_key = pool_keys_wire::placement_receipt_key(root_key);
     let target = objects.last().ok_or(code::EINVAL)?.reference;
     let n = objects.len();
-    let generation = base
-        .last_used_generation
-        .checked_add(1)
-        .ok_or(code::EOVERFLOW)?;
+    let generation = base.first_placement_generation()?;
     let last = generation
         .checked_add(n as u64)
         .filter(|g| *g < u64::MAX)

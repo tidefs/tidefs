@@ -176,13 +176,20 @@ fn verify_manifest(
     Ok(seen)
 }
 
+pub(super) struct Verified {
+    pub(super) namespace: super::namespace::Namespace,
+    pub(super) superblock: KVVec<u8>,
+    pub(super) manifest: KVVec<u8>,
+    pub(super) inline: bool,
+}
+
 #[inline(never)]
 pub(super) fn verify(
     objects: &Objects<'_>,
     id: [u8; 16],
     root: &wire::Commit,
     auth: &wire::Authentication,
-) -> Result<super::namespace::Namespace> {
+) -> Result<Verified> {
     let logical_len = usize::try_from(root.manifest_entries)
         .ok()
         .and_then(|n| n.checked_mul(wire::MANIFEST_ROW_BYTES))
@@ -194,7 +201,14 @@ pub(super) fn verify(
     verify_superblock(superblock.as_slice(), root, auth)?;
     let stored_key = metadata_key(id, &wire::manifest_name(root.transaction));
     let stored = objects.read_receipted(stored_key, wire::MANIFEST_INLINE_BYTES)?;
+    let inline = !stored.starts_with(wire::MANIFEST_PAGE_MAGIC);
     let logical = reassemble(objects, id, root, stored, logical_len)?;
     let entries = verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
-    super::namespace::load(objects, id, root, &superblock, &logical, &entries)
+    let namespace = super::namespace::load(objects, id, root, &superblock, &logical, &entries)?;
+    Ok(Verified {
+        namespace,
+        superblock,
+        manifest: logical,
+        inline,
+    })
 }

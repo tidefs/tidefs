@@ -165,6 +165,15 @@ pub(crate) const fn transaction_object_name<const N: usize>(
     name
 }
 
+const INODE_DIGITS: usize = FILESYSTEM_TRANSACTION_OBJECT_PREFIX.len() + 1 + 16 + b"/inode/".len();
+const INODE_NAME_LEN: usize = INODE_DIGITS + 16;
+
+pub(crate) fn inode_name(transaction: u64, inode: u64) -> [u8; INODE_NAME_LEN] {
+    let mut name = transaction_object_name(transaction, b"/inode/0000000000000000");
+    write_content_hex(&mut name, INODE_DIGITS, inode);
+    name
+}
+
 pub(crate) const fn superblock_name(transaction: u64) -> [u8; 66] {
     transaction_object_name(transaction, b"/superblock")
 }
@@ -281,6 +290,34 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], FrameError> {
 }
 
 impl Commit {
+    /// Feed the existing root record to an allocator-independent sink.
+    pub(crate) fn encode(&self, mut write: impl FnMut(&[u8])) {
+        write(&ROOT_COMMIT_MAGIC);
+        write(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+        write(&ROOT_COMMIT_RESERVED.to_le_bytes());
+        for field in [
+            self.slot,
+            self.transaction,
+            self.generation,
+            self.next_inode,
+            self.inode_count,
+            self.superblock_checksum,
+            self.manifest_checksum,
+            self.manifest_entries,
+        ] {
+            write(&field.to_le_bytes());
+        }
+        if let Some(auth) = &self.authentication {
+            write(&AUTH_MAGIC);
+            write(&auth.record_version.to_le_bytes());
+            write(&auth.algorithm_suite.to_le_bytes());
+            write(&auth.policy_epoch.to_le_bytes());
+            write(&auth.superblock_digest);
+            write(&auth.manifest_digest);
+            write(&auth.code);
+        }
+    }
+
     // Classify old authentication-less records as before. They may decode
     // for offline inspection, but cannot authorize a recovery or mount.
     pub(crate) fn decode(mut bytes: &[u8]) -> Result<Self, FrameError> {

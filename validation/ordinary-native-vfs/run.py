@@ -57,6 +57,9 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'publishfault': 'M3:ordinary-block-publication-fenced',
               'foldcut': 'M3:ordinary-fold-before-head-retire',
               'foldretire': 'M3:ordinary-foldretire-cut',
+              'whole': 'M3:ordinary-whole-cut',
+              'wholefold': 'M3:ordinary-wholefold-cut',
+              'wholefault': 'M3:ordinary-wholefault-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
@@ -250,6 +253,51 @@ def selected_payload_damage(disk):
         os.fsync(fh.fileno())
     output = boot(arm, 'inline', 'pendingbad')
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_whole_fold(disk):
+    arm = work / 'whole-fold.raw'
+    broken = work / 'whole-fold-fault.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    offsets = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in offsets]
+    original = selected(arm)
+    boot(arm, 'inline', 'whole')
+    assert selected(arm) == original
+    sp.run(['cp', '--sparse=always', arm, broken], check=True)
+    config = evidence / 'native-whole-fold-fault.conf'
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    output = boot(broken, 'inline', 'wholefault', fault=f'blkdebug:{config}:{broken}')
+    assert 'I/O error, dev vda' in output
+    incomplete = selected(broken)
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    assert incomplete[:2] == original[:2]
+    assert u64(incomplete[2], 0) == generation + 1 and u64(incomplete[2], 8) > birth
+    boot(broken, 'inline', 'wholepending')
+    broken.unlink()
+    boot(arm, 'inline', 'wholefold')
+    committed = selected(arm)
+    assert committed == [committed[0]] * 3 and u64(committed[0], 0) == generation + 1
+    assert u64(committed[0], 8) > birth
+    # The kernel kept the acknowledged head while selecting the new root.
+    # No label or object bytes are restored before either cold read.
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        heads = []
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1':
+            end = at + 96 + u64(media, at + 24) + 16 + 112
+            if u64(media, at + 24) == 8 and u64(media, at + 96) == 2:
+                heads.append(at)
+            at = end
+        assert heads
+        (evidence / 'native-whole-fold.txt').write_text(
+            f'old-birth={birth} new-birth={u64(committed[0], 8)} acknowledged-head={heads[-1]}\n')
+    boot(arm, 'inline', 'wholeselected')
+    arm.unlink()
 
 
 def native_block_publication(disk):
@@ -447,6 +495,7 @@ for shape in ('inline', 'indexed', 'sparse'):
     boot(disk, shape, 'reopen')
 
     if shape == 'inline':
+        native_whole_fold(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'

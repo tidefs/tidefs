@@ -281,7 +281,7 @@ fn validate_graph(inodes: &mut RBTree<u64, Inode>, count: u64) -> Result<()> {
 }
 
 #[inline(never)]
-fn read_edge(objects: &Objects<'_>, row: &[u8], max: usize) -> Result<KVVec<u8>> {
+pub(super) fn read_edge(objects: &Objects<'_>, row: &[u8], max: usize) -> Result<KVVec<u8>> {
     let key = row[4..36].try_into().map_err(|_| dirty())?;
     let bytes = objects.read_receipted(key, max)?;
     if record_wire::checksum64(&bytes) != u64_at(row, 36)? {
@@ -362,6 +362,12 @@ impl Edge {
 }
 
 impl Namespace {
+    pub(super) fn whole_file_version(&self, n: u64, len: usize) -> Option<u64> {
+        let inode = self.0.get(&n)?;
+        (inode.kind == FILE && inode.size == len as u64 && inode.links == 1)
+            .then_some(inode.data_version)
+    }
+
     pub(super) fn max_data_version(&self) -> u64 {
         self.0
             .iter()

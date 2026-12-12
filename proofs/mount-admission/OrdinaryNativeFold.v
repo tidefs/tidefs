@@ -68,3 +68,26 @@ Theorem reuse_requires_covered_and_hidden_old_slots s :
 Proof. now destruct s. Qed.
 End Reuse.
 Print Assumptions reuse_requires_covered_and_hidden_old_slots.
+
+Section WholeFile.
+Context {File : Type}.
+Variable old : File.
+(* The bounded checkpoint lane is admitted only after the carrier verifies
+   every selected pending row is an exact overwrite of this same file. *)
+Definition overwrite_all (_ : File) (new : File) := new.
+Fixpoint last_replacement (base : File) (rows : list File) : File :=
+  match rows with nil => base | next :: rest => last_replacement next rest end.
+
+Theorem complete_replacements_fold_to_final_row (rows : list File) (base : File) :
+  fold_left overwrite_all rows base = last_replacement base rows.
+Proof. induction rows as [| r rest ih] in base |- *; simpl; auto. Qed.
+
+Theorem cut_of_whole_file_fold_keeps_last_acknowledged_row rows p :
+  cold overwrite_all old rows p = last_replacement old rows.
+Proof.
+  rewrite cut_never_loses_acknowledged_ranges.
+  apply complete_replacements_fold_to_final_row.
+Qed.
+End WholeFile.
+Print Assumptions complete_replacements_fold_to_final_row.
+Print Assumptions cut_of_whole_file_fold_keeps_last_acknowledged_row.
