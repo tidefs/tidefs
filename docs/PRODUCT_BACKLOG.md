@@ -11724,6 +11724,10 @@ completed all 512 reads with maintenance enabled. The truncate control
 identified withdrawn bindings. The original refusal did not recur, so
 its cause remains open.
 
+**Taken — shared execution redesign:** verify cross-Pool hosted read
+capacity using two mounted owners and one shared read listener. Hold
+real transfers to show which workers serve each Pool.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
