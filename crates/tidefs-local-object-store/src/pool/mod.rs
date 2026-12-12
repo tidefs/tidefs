@@ -27238,6 +27238,112 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn raw_erasure_checks_rack_and_shared_feed_losses() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = if let Some(paths) = std::env::var_os("TIDEFS_TEST_EC_LOSS_MEMBERS") {
+            let paths: Vec<_> = std::env::split_paths(&paths).collect();
+            assert_eq!(paths.len(), 6);
+            let mut ids = BTreeSet::new();
+            paths.into_iter().map(|path| {
+                let meta = path.metadata().unwrap();
+                assert!(meta.file_type().is_block_device() && ids.insert(meta.rdev()));
+                DeviceConfig {
+                    media_class: Default::default(), path: path.clone(), backing: DeviceBacking::BlockDevice,
+                    class: DeviceClass::Data, kind: DeviceKind::Block { path }, encryption: None, compression: None,
+                }
+            }).collect()
+        } else {
+            (0..6).map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img")))).collect()
+        };
+        let config = PoolConfig {
+            name: "raw-erasure-rack-and-feed".into(), root_path: dir.path().join("metadata"), devices,
+        };
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::erasure(4, 2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let key = ObjectKey::from_name(b"one receipt across declared loss sets");
+        let guard = ObjectKey::from_name(b"unaffected raw erasure guard");
+        let payload: Vec<u8> = (0..256 * 1024 + 17).map(|i| (i % 251) as u8).collect();
+        let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, receipt) = writer.put_with_receipt(IoClass::Data, key, &payload).unwrap();
+        let (_, guard_receipt) = writer.put_with_receipt(IoClass::Data, guard, b"unaffected").unwrap();
+        writer.sync_all().unwrap();
+        let frontier = writer.raw_member_next_records();
+        let roster = writer.device_guids.clone();
+        assert_eq!(receipt.targets.len(), 6);
+        assert_eq!(receipt.policy, properties.redundancy_policy);
+        assert_eq!(receipt.failure_domain_level, FailureDomainLevel::Device);
+        // Declare losses by member, not by whatever indices the codec happens
+        // to put on those members. Bind each affected frame to the receipt.
+        let mut frames = BTreeMap::new();
+        let mut shard_indices = BTreeSet::new();
+        for target in &receipt.targets {
+            let index = writer.resolve_receipt_target(target).unwrap();
+            assert_eq!(target.device_index as usize, index);
+            assert!(shard_indices.insert(target.shard_index));
+            let shard = placement_shard_object_key(key, target.shard_index);
+            let birth = writer.devices[index].store().location_of(shard).unwrap();
+            assert!(frames.insert(index, (shard, birth, target.shard_index)).is_none());
+        }
+        drop(writer);
+        let reopen = || Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        let check_restored = || {
+            let pool = reopen();
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((payload.clone(), receipt.clone())));
+            assert_eq!(pool.raw_member_next_records(), frontier);
+        };
+        check_restored();
+
+        let feed = [1, 3, 5];
+        let read_faults = [
+            ("rack-0", &[0, 1][..], true), ("rack-1", &[2, 3][..], true),
+            ("rack-2", &[4, 5][..], true), ("shared-feed", feed.as_slice(), false),
+        ];
+        for (case, members, readable) in read_faults {
+            let mut damaged = Vec::new();
+            for &i in members {
+                let (_, birth, _) = frames[&i];
+                let member = fs::OpenOptions::new().read(true).write(true).open(&config.devices[i].path).unwrap();
+                let offset = birth.payload_offset + birth.payload_len / 2;
+                let mut original = [0];
+                member.read_exact_at(&mut original, offset).unwrap();
+                member.write_all_at(&[original[0] ^ 1], offset).unwrap();
+                member.sync_data().unwrap();
+                damaged.push((member, offset, original));
+            }
+            let pool = reopen();
+            assert_eq!(pool.device_guids, roster);
+            assert_eq!(pool.placement_receipt_for_key(IoClass::Data, key).unwrap().as_ref(), Some(&receipt));
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            for (&member, &(shard, birth, _)) in &frames {
+                assert_eq!(pool.devices[member].store().location_of(shard), Some(birth));
+                assert_eq!(pool.devices[member].get(shard).is_err(), members.contains(&member));
+            }
+            let result = pool.get_requiring_placement_receipt(IoClass::Data, key);
+            if readable {
+                assert_eq!(result.unwrap().as_deref(), Some(payload.as_slice()));
+            } else {
+                assert!(matches!(result, Err(StoreError::ChecksumMismatch { .. } | StoreError::ObjectChecksumMismatch { .. }
+                    | StoreError::ProductionIntegrityMismatch { .. })), "unexpected feed loss result: {result:?}");
+            }
+            assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, guard).unwrap(), Some((b"unaffected".to_vec(), guard_receipt.clone())));
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            let indices: Vec<_> = members.iter().map(|i| frames[i].2).collect();
+            eprintln!("EC_BODY_LOSS case={case} members={members:?} indices={indices:?} exact={readable} strict=false");
+            drop(pool);
+            for (member, offset, original) in damaged {
+                member.write_all_at(&original, offset).unwrap();
+                member.sync_data().unwrap();
+            }
+            check_restored();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn raw_erasure_refill_replays_torn_and_complete_prefixes() {
         // Cover both inline frame reads and separate header/body reads.
         for payload_len in [512, 256 * 1024] {
