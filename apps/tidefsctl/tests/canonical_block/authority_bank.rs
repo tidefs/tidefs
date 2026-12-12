@@ -174,6 +174,97 @@ fn allocation_requires_cleaned_pack_source_on_same_open_device() {
     eprintln!("required clean: control {control_slots}, cleaned {clean_slots}; {NEW_BYTES} new bytes spent all clean grants and overwrote source {source} at generation {}", cut + 1);
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn recycle_bank_prefers_a_source_not_pinned_by_a_snapshot() {
+    const HOLE: u64 = 16384;
+    let (f, volume) = Fixture::with_slots(36, Some(2));
+    let (mut owner, dev, fd) = f.attach(
+        volume["generation"].as_u64().unwrap(),
+        volume["root_digest"].as_str().unwrap(),
+    );
+    let stamp = f.job("status", None);
+    let token = stamp["instance"].as_str().unwrap();
+    let write = |at, value| fd.write_all_at(&Page([value; 4096]).0, at).unwrap();
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+
+    write(0, 0x11);
+    let g = f.job("status", None)["generation"].as_u64().unwrap();
+    f.snap(&"09".repeat(16), token, g);
+    write(0, 0x22);
+    write(8192, 0x33);
+    write(8192, 0x44);
+    let g = f.job("status", None)["generation"].as_u64().unwrap();
+    f.snap(&"0a".repeat(16), token, g);
+    write(HOLE, 0);
+    write(HOLE, 0);
+    // Both zero writes published only metadata, so the exhausted suffix
+    // forces this new, uncaptured row into a lower physical offset.
+    super::power::write_under_pressure(&fd, HOLE, 0x55);
+    let base = f.job("status", None)["generation"].as_u64().unwrap();
+    let member = fs::read(&f.member).unwrap();
+    let pack = f.tier.join("tidefs-bank-0.tpack");
+    f.job("recycle-one", Some(token));
+    let moved = f.wait("complete");
+    assert_eq!(moved["generation"], base + 1);
+    let sealed = fs::read(&pack).unwrap();
+    let mut matching = member.chunks_exact(4096).enumerate()
+        .filter(|(_, bytes)| *bytes == &sealed[4096..]);
+    let (source, _) = matching.next().expect("missing local source");
+    assert!(matching.next().is_none());
+    let frame = &sealed[4096..];
+    let ordinal = u64::from_le_bytes(frame[40..48].try_into().unwrap());
+    eprintln!("bank moved local slot at {} ordinal {ordinal}", source * 4096);
+    assert!(ordinal >= HOLE / tidefs_canonical_frame::volume_wire::CHUNK,
+        "bank selected a row pinned by the second snapshot: ordinal {ordinal}");
+
+    // Keep the entire moved payload live and exercise reuse while holding the
+    // same writable file description; the 4096-aligned hole at 16384 does not
+    // overlap writes at 0. If the source is still retained, it cannot change.
+    let source = source * 4096;
+    assert_eq!(fs::read(&f.member).unwrap()[source..source + 4096], sealed[4096..]);
+    let mut last = 0;
+    for value in 1..=64 {
+        super::power::write_under_pressure(&fd, 0, value);
+        last = value;
+        if fs::read(&f.member).unwrap()[source..source + 4096] != sealed[4096..] {
+            break;
+        }
+    }
+    assert_ne!(fs::read(&f.member).unwrap()[source..source + 4096], sealed[4096..]);
+    fd.sync_all().unwrap();
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    let published = f.job("status", None);
+    assert_eq!(published["instance"], token);
+    let tip = published["generation"].as_u64().unwrap();
+    let mut expected = vec![0; 20480];
+    expected[..4096].fill(last);
+    expected[8192..12288].fill(0x44);
+    expected[HOLE as usize..].fill(0x55);
+    let mut live = vec![0; expected.len()];
+    dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, expected);
+
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    assert_eq!(view.stamp().generation.get(), tip);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected[HOLE as usize..].fill(0);
+    expected[..4096].fill(0x22);
+    assert_eq!(view.read_volume_snapshot(VOL, [10; 16], 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x11);
+    expected[8192..12288].fill(0);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    assert_eq!(fs::read(&pack).unwrap(), sealed);
+    eprintln!("snapshot-aware move: reused {source} after {last} writes and recovered both snapshots at {tip}");
+}
+
 fn exercise_append_pressure(queued_pressure: bool) {
     use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
 
