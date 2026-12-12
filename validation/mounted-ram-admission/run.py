@@ -904,14 +904,18 @@ def inode_refill_budget(cli, scratch, expected):
         time.sleep(5.1)
         assert os.getxattr(roots[0], key) == value(0, root_size)
         os.stat(roots[0])
+        # Open before sampling the charge so the measured read cannot fill
+        # name or getattr reply tables as its TTL expires.
+        incoming = cleanup.enter_context(roots[-1].open('rb', buffering=0))
         for i, path in enumerate(siblings):
             assert os.getxattr(path, key) == value(i + 1025, sibling_size), path
         before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
         assert set(before) == {ROOT, *sibling_ids}, before
         assert sum(before.values()) > INODE_LIMIT - sibling_size, before
 
-        assert os.getxattr(roots[-1], key) == value(1024, incoming_size)
+        assert os.getxattr(incoming.fileno(), key) == value(1024, incoming_size)
         after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+        incoming.close()
         assert set(after) == set(before), (before, after)
         assert all(after[id_] == before[id_] for id_ in sibling_ids), (before, after)
         released = before[ROOT] - after[ROOT]
