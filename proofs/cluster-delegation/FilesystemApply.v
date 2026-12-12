@@ -300,6 +300,50 @@ Proof.
     + now apply IH.
 Qed.
 
+(* The selected prefix is already charged. Each row of the remaining
+   local committed suffix either subtracts the first authorized edit's
+   frames, or leaves the enrollment limit unchanged. No later membership
+   entry can reset that limit. The wide path prices every position at max. *)
+Inductive suffix_charge (largest : nat) : nat -> list nat -> nat -> Prop :=
+| suffix_done credit : suffix_charge largest credit nil credit
+| suffix_row credit demand first next rest final :
+    demand <= largest -> charge_edit credit demand first = Some next ->
+    suffix_charge largest next rest final ->
+    suffix_charge largest credit ((if first then demand else 0) :: rest) final.
+
+Theorem projected_suffix_cost largest credit rows final :
+  suffix_charge largest credit rows final ->
+  credit = list_sum rows + final /\ list_sum rows <= length rows * largest.
+Proof.
+  induction 1 as [|credit demand first next rest final D C T IH]; simpl; [lia|].
+  unfold charge_edit in C. destruct first; simpl in *.
+  - destruct (Nat.leb_spec demand credit); [injection C; lia|discriminate].
+  - injection C; lia.
+Qed.
+
+(* Space is measured after the single takeover. Even when takeover itself
+   has no room, zero charge is safe: there will be no member append. *)
+Definition suffix_admitted largest positions credit final space :=
+  (positions * largest <=? space) || (credit - final <=? space).
+
+Theorem cold_suffix_admission_exact largest credit rows final space :
+  suffix_charge largest credit rows final ->
+  suffix_admitted largest (length rows) credit final space = true <->
+  list_sum rows <= space.
+Proof.
+  intros H. apply projected_suffix_cost in H.
+  unfold suffix_admitted. rewrite Bool.orb_true_iff, !Nat.leb_le. lia.
+Qed.
+
+Theorem admitted_suffix_funds_every_batch largest credit first rest final space :
+  suffix_charge largest credit (first ++ rest) final ->
+  suffix_admitted largest (length (first ++ rest)) credit final space = true ->
+  list_sum first <= space /\ list_sum rest <= space - list_sum first.
+Proof.
+  intros H. rewrite (cold_suffix_admission_exact _ _ _ _ _ H).
+  rewrite list_sum_app. lia.
+Qed.
+
 (* A whole batch can reuse holes in the committed prefix. Frames named by
    either retained graph are out of scope, even when the new graph drops
    those references. An abandoned suffix is not itself a free-slot mark. *)

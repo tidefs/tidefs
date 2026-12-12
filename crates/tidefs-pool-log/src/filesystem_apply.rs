@@ -82,6 +82,40 @@ pub(super) struct RecordEdit<'a> {
 }
 
 impl<'a> RecordEdit<'a> {
+    fn digest(&self, domain: &Domain, raw: &[u8]) -> [u8; 32] {
+        // Preserve the digest of already published rename cursors.
+        let mut h = blake3::Hasher::new_derive_key(match self.edit {
+            Edit::Rename(..) => "TideFS committed filesystem rename",
+            Edit::Overwrite { .. } => "TideFS committed filesystem overwrite",
+            Edit::Resize { .. } => "TideFS committed filesystem resize",
+        });
+        h.update(&domain.root);
+        h.update(raw);
+        *h.finalize().as_bytes()
+    }
+
+    fn publish(
+        &self,
+        member: &mut FilesystemVoterMember,
+        stamp: FilesystemRenameStamp,
+    ) -> io::Result<()> {
+        match self.edit {
+            Edit::Rename(from, to) => {
+                member.apply_committed_rename(stamp, from, to, RenameMode::Replace, self.frames)
+            }
+            Edit::Resize { inode, size } => {
+                member.apply_committed_file_edit(stamp, inode, FileEdit::Resize { size })
+            }
+            Edit::Overwrite {
+                inode,
+                offset,
+                bytes,
+            } => member.apply_committed_file_edit(stamp, inode, FileEdit::Write { offset, bytes }),
+        }
+        .map_err(io::Error::other)?;
+        Ok(())
+    }
+
     pub(super) fn decode(domain: &Domain, bytes: &'a [u8]) -> Option<Self> {
         if !domain.filesystem
             || bytes.len() < HEADER
@@ -323,6 +357,40 @@ impl Projection {
         Ok(EditAdmission::Propose(record))
     }
 
+    // Do not re-evaluate authority at the final position. A later handback
+    // may have closed the grant, and a retry may report the original success.
+    pub(super) fn publish_projected(
+        &self,
+        domain: &Domain,
+        member: &mut FilesystemVoterMember,
+        entry: &crate::E,
+    ) -> io::Result<()> {
+        let openraft::EntryPayload::Normal(record) = &entry.payload else {
+            return Ok(());
+        };
+        let Some(r) = RecordEdit::decode(domain, &record.payload) else {
+            return Ok(());
+        };
+        let saved = self.results.get(&r.key).ok_or(io::ErrorKind::InvalidData)?;
+        let id = entry.log_id;
+        if saved.outcome.index.get() != id.index || saved.outcome.status != WriteStatus::Written {
+            return Ok(());
+        }
+        if saved.record != r.digest(domain, &record.payload) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        r.publish(
+            member,
+            FilesystemRenameStamp {
+                index: id.index,
+                term: id.leader_id.term,
+                entry: saved.record,
+                before: r.before,
+                after: r.after,
+            },
+        )
+    }
+
     pub(super) fn apply(
         &mut self,
         domain: &Domain,
@@ -332,15 +400,7 @@ impl Projection {
         member: Option<&mut FilesystemVoterMember>,
     ) -> io::Result<Decision> {
         let r = RecordEdit::decode(domain, raw).ok_or(io::ErrorKind::InvalidData)?;
-        // Preserve the digest of already published rename cursors.
-        let mut h = blake3::Hasher::new_derive_key(match r.edit {
-            Edit::Rename(..) => "TideFS committed filesystem rename",
-            Edit::Overwrite { .. } => "TideFS committed filesystem overwrite",
-            Edit::Resize { .. } => "TideFS committed filesystem resize",
-        });
-        h.update(&domain.root);
-        h.update(raw);
-        let digest = *h.finalize().as_bytes();
+        let digest = r.digest(domain, raw);
         let mut outcome = WriteOutcome {
             index: pos.index,
             root: self.cursor.root(),
@@ -392,30 +452,7 @@ impl Projection {
                         if member.cursor() != self.cursor {
                             return Err(io::ErrorKind::InvalidData.into());
                         }
-                        match r.edit {
-                            Edit::Rename(from, to) => member.apply_committed_rename(
-                                stamp,
-                                from,
-                                to,
-                                RenameMode::Replace,
-                                r.frames,
-                            ),
-                            Edit::Resize { inode, size } => member.apply_committed_file_edit(
-                                stamp,
-                                inode,
-                                FileEdit::Resize { size },
-                            ),
-                            Edit::Overwrite {
-                                inode,
-                                offset,
-                                bytes,
-                            } => member.apply_committed_file_edit(
-                                stamp,
-                                inode,
-                                FileEdit::Write { offset, bytes },
-                            ),
-                        }
-                        .map_err(io::Error::other)?;
+                        r.publish(member, stamp)?;
                     }
                 }
                 self.remaining = remaining;

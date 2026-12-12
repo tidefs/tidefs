@@ -464,6 +464,52 @@ impl Machine {
         let volume = s.volume.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
         Ok((volume.root(), volume.read(at, n)?))
     }
+    // Before Raft starts, with both exclusive owners still held. Only a
+    // tight append-only suffix needs a projection pass without publication.
+    pub(super) fn defer_tight_suffix(
+        &self,
+        positions: u64,
+    ) -> std::io::Result<Option<(tidefs_local_member::FilesystemVoterMember, Option<u64>)>> {
+        let mut s = self.0.lock().unwrap();
+        let Some(member) = &s.filesystem_member else {
+            return Ok(None);
+        };
+        if !member
+            .needs_exact_replay(positions)
+            .map_err(std::io::Error::other)?
+        {
+            return Ok(None);
+        }
+        let credit = s.last.map(|_| s.filesystem.as_ref().unwrap().remaining);
+        Ok(Some((s.filesystem_member.take().unwrap(), credit)))
+    }
+
+    pub(super) fn suffix_charge(&self, credit: Option<u64>) -> std::io::Result<u64> {
+        let s = self.0.lock().unwrap();
+        // A zero-edit cursor starts before genesis. Filesystem membership
+        // is fixed, so genesis is the only entry that can initialize credit.
+        credit
+            .or_else(|| FilesystemSeat::limit(s.members.membership()))
+            .and_then(|initial| initial.checked_sub(s.filesystem.as_ref()?.remaining))
+            .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+    }
+
+    pub(super) fn publish_suffix_batch(
+        &self,
+        member: &mut tidefs_local_member::FilesystemVoterMember,
+        entries: &[E],
+    ) -> std::io::Result<()> {
+        let s = self.0.lock().unwrap();
+        let fs = s
+            .filesystem
+            .as_ref()
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        for entry in entries {
+            fs.publish_projected(&s.domain, member, entry)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn after_replay(&self) -> std::io::Result<()> {
         let mut s = self.0.lock().unwrap();
         let cursor = s.filesystem.as_ref().map(|fs| fs.cursor);

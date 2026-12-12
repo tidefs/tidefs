@@ -658,6 +658,20 @@ impl FilesystemVoterMember {
         )
     }
 
+    /// Reclaimable voters price peak live space, not the sum of all edits.
+    /// A positive append charge must also cover takeover before the first edit.
+    pub fn needs_exact_replay(&self, positions: u64) -> Result<bool, Error> {
+        if positions == 0 || self.reader()?.format() != crate::MemberFormat::AppendOnly {
+            return Ok(false);
+        }
+        let largest = Self::FILE_EDIT_FRAMES.max(Self::rename_frames(true));
+        match self.check_edit_space(positions.saturating_mul(largest)) {
+            Ok(()) => Ok(false),
+            Err(Error::NoSpace) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Admission quote under the exclusive member custody held by the voter.
     /// A pending member also needs the allocator frame for abandoned credit.
     pub fn check_edit_space(&self, frames: u64) -> Result<(), Error> {

@@ -831,20 +831,40 @@ async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Re
         return Err(io::ErrorKind::InvalidData.into());
     }
     let end = committed.map_or(0, |id| id.index + 1);
-    let mut start = last.map_or(0, |id| id.index + 1);
+    let first = last.map_or(0, |id| id.index + 1);
+    let deferred = applied.defer_tight_suffix(end - first)?;
+    let mut start = first;
     while start < end {
-        let stop = end.min(start + crate::MAX_BATCH as u64);
-        let entries = store
-            .try_get_log_entries(start..stop)
-            .await
-            .map_err(io::Error::other)?;
-        if entries.len() as u64 != stop - start {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let entries = replay_batch(store, start, end).await?;
+        start += entries.len() as u64;
         applied.apply(entries).await.map_err(io::Error::other)?;
-        start = stop;
+    }
+    if let Some((mut member, credit)) = deferred {
+        let frames = applied.suffix_charge(credit)?;
+        if frames != 0 {
+            member.check_edit_space(frames).map_err(io::Error::other)?;
+            start = first;
+            while start < end {
+                let entries = replay_batch(store, start, end).await?;
+                applied.publish_suffix_batch(&mut member, &entries)?;
+                start += entries.len() as u64;
+            }
+        }
+        applied.bind_filesystem(member);
     }
     applied.after_replay()
+}
+
+async fn replay_batch(store: &mut LogStore, start: u64, end: u64) -> io::Result<Vec<E>> {
+    let stop = end.min(start.saturating_add(crate::MAX_BATCH as u64));
+    let entries = store
+        .try_get_log_entries(start..stop)
+        .await
+        .map_err(io::Error::other)?;
+    if entries.len() as u64 != stop - start {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]

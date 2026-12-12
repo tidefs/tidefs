@@ -100,6 +100,25 @@ an edit locally, it starts beyond the greatest intact seal as before.
 One damaged seal or a root needing repair also precludes resuming credit
 on that open. No media scan or per-edit round trip is required.
 
+**Known suffix at restart.** Before the first append-only publication,
+cover all locally committed edits after the verified cursor. Use the same
+exclusive takeover quote as admission, including any lost window and the
+replacement allocator. If even the largest edit at every remaining journal
+position fits, continue directly. Otherwise project the bounded batches
+without writing the member. Subtract the final remaining enrollment limit
+from the one at the cursor (from genesis for an empty prefix). This counts
+only successful first decisions, even if an edit has the same logical root.
+A zero charge needs no allocator. Reject a shortfall before writing anything.
+
+For an admitted tight suffix reread just that suffix in bounded batches.
+Publish only the original successful positions, checking the recorded digest
+against the projection. Check the final member cursor before service. No
+second authority table, unbounded payload buffer or new steady-state I/O is
+needed. The log and member stay locked throughout. This covers the
+[uninterrupted remainder](../../../docs/design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay)
+at this open, not another crash, edits yet to arrive from a peer, or a
+reclaimable member whose peak depends on which frames can be reused.
+
 **Remaining recovery requirement.** An initial limit is an upper bound,
 not a reservation. Restart can discard part of a sealed window and charge
 an allocator frame. Reclaimable voters check local allocation but publish
