@@ -1591,3 +1591,43 @@ candidate passes the clean paired benchmark and failure checks.
 | Diagnostic worker | `9fa51c883dbee1d8ffd474c989ccd819d1fbad0dde1d24fbf5d0f9450d8ec328` |
 | Verification trace archive | `a4ea76c9ebcacb7c05e5e99f828430c5277896bbab6b4792c99405f474cd77a3` |
 | Validated summary | `448ca78b3eb27b2caea095316540e44ec4c847a6d2f7cf3b37d6d601738e0f0a` |
+
+## First touch does not explain the hash cost
+
+Touching every mapped unit page before hashing shifted about 5 µs out
+of the measured hash span. The touch itself cost about 5 µs. At four
+clients it did not shorten total collection and verification in either
+workload. The remaining hash span was about 89.5 µs across the measured
+groups. It still includes the cost of reading the resident bytes.
+
+| Workload | Median paired change in hash span (µs) | Median paired change in total verification (µs) |
+| --- | ---: | ---: |
+| Open/close, 2 clients | -5.0 | -1.8 |
+| Open/close, 4 clients | -4.7 | +0.9 |
+| Preopened, 2 clients | -5.0 | -7.2 |
+| Preopened, 4 clients | -4.7 | +5.7 |
+
+Each comparison used six paired rounds and alternated arm order. Both
+arms used the same diagnostic binary, immutable output, and exact
+expected digest. The touch arm read one byte from every 4 KiB page
+covered by the unit, including a partial final page if present. All 768
+reads in 48 batches returned exact bytes, with no `EAGAIN` in this run.
+Each batch also passed read-only reopen. No throughput sample used the
+instrumentation. The result does not explain the earlier refusals.
+
+The pinned BLAKE3 1.5.5 build contains the x86 SIMD implementations.
+Its dispatch order and the QA guest flags select SSE4.1 on that guest;
+the guest does not expose AVX2 or AVX-512. This does not compare the
+cost on other processors or test a different hash implementation.
+Keep lazy mapping and the owner digest check. To move that computation
+out of serial completion, first define what a verifier can attest about
+the exact sealed bytes and how the owner rejects missing or mismatched
+results. Retain the mounted failure and paired OpenZFS checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic fixture and analyzer | `23248d2461ac99e3edd00ec54cb5e679a7e42d35` |
+| Diagnostic CLI | `478d559aef3f3bb3265b75f687a5633f792b69f08fc5e3ad55ce6589f897f7e3` |
+| Diagnostic worker | `c0347a8680eb3148adc3c2aea9b911ae841dff169179e20cd38fa1f088aa5e2c` |
+| Paired trace archive | `e06704b579350b31baeba3f4b0af3efb04b68c03daa531a4bcad16cdb1a5784c` |
+| Validated summary | `c6a4267b23b226b0d19432607f82ee5dc1437d5e3c78b4d7c51b313c040af6ba` |

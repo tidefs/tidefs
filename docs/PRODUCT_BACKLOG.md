@@ -11869,9 +11869,11 @@ measured about 95 µs for the 128 KiB unit hash. The carrier already
 maps the sealed bytes and hashes the unit once. Test a faster equivalent
 hash before considering a change to the worker trust boundary.
 
-**Taken — shared execution redesign:** separate first-touch overhead
-from the selected 128 KiB unit hash. Keep the same sealed bytes,
-expected digest, and mounted exact-read checks.
+**Private trial — touching sealed pages first did not improve completion
+at four clients.** The [paired trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-touch-does-not-explain-the-hash-cost)
+separated about 5 µs of page touch from about 90 µs of remaining hash
+time. Keep lazy mapping. The next design must remove hash work from the
+serial completion path without trusting a transfer worker's assertion.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
