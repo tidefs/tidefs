@@ -634,3 +634,29 @@ Theorem standalone_prepared_first_pair_has_no_partial_selection {A : Type}
   select_first_flush_pair left_live right_live joint_credit left right = Some (left, right) ->
   left_live = true /\ right_live = true /\ joint_credit = true.
 Proof. now destruct left_live, right_live, joint_credit; simpl; try discriminate. Qed.
+
+(* Private packing does not read the committed map. Finish on the live
+   owner, so a failed predecessor read or a failed quote still declines. *)
+Definition finish_packed_pair {Packed Successor : Type}
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right :=
+  match finish_left left, finish_right right with
+  | Some l, Some r => select_first_flush_pair true true credit l r
+  | _, _ => None
+  end.
+
+Theorem standalone_off_owner_pack_matches_guarded
+    {Image Packed Successor : Type} (pack : Image -> Packed)
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right packed_left packed_right :
+  packed_left = pack left -> packed_right = pack right ->
+  finish_packed_pair finish_left finish_right credit packed_left packed_right =
+  finish_packed_pair finish_left finish_right credit (pack left) (pack right).
+Proof. now intros -> ->. Qed.
+
+Theorem standalone_packed_pair_refuses_unreadable_map
+    {Packed Successor : Type} (finish_left finish_right : Packed -> option Successor)
+    credit left right :
+  finish_left left = None \/ finish_right right = None ->
+  finish_packed_pair finish_left finish_right credit left right = None.
+Proof. unfold finish_packed_pair. intros [-> | ->]; [reflexivity | now destruct (finish_left left)]. Qed.
