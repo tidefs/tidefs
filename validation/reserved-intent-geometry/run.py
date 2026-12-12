@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
         marked = sha()
         assert marked != initial
         for readonly in (True, False):
-            refuse(args.old, readonly, 'incompatible')
+            refuse(args.old, readonly, 'unsupported feature flags 0x0000000000000800')
         print('complete: older CLI refused RO/RW; image unchanged', flush=True)
 
         mount(args.current, readonly=True)
