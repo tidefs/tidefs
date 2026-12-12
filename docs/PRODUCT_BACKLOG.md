@@ -510,12 +510,31 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — session 926a, publish local ublk moves at append exhaustion.**
-Let the authoritative pack-bank job obtain metadata space from the existing
-Pool-owned retained-frame scan when the append tail is exhausted. Check that
-the job runs without a preceding failed write opening the scan, respects
-snapshot pins, and enables a new allocation on the original direct ublk
-descriptor, with separate cold recovery. No change to ordinary raw Pool allocation.
+**Local ublk pack moves can publish with no append space.** At an exhausted
+append tail, the old pack-bank job blocked at generation 9 without examining
+a slot. `recycle-one` and `compact-one` can now use the existing bounded
+Pool scan to fund the exact metadata deficit before touching the pack.
+The scan grants nothing if its root, owner, frontier, or open-pin serial
+changes, if the cut spent a grant, or if it cannot cover the full deficit.
+
+On Linux `7.0.0-44-generic` with ext4 fs-verity, the reproducer reached an
+authenticated empty append suffix without a failed foreground write. The
+new job published at generation 10. Four writes on the original ublk
+descriptor and disk sequence allocated into a hole and reused the released
+member offset 1,146,880. After a separate owner `SIGKILL`, cold recovery
+matched the entire 20 KiB live image and snapshot at generation 14. The
+local carrier suite passed 20 tests; eight separate existing QEMU cuts
+passed publication and post-move reuse. Rocq checked the full-deficit
+grant and the existing retained-mark admission. No format, ordinary raw
+Pool allocation, or foreground durability policy change.
+
+| Tested evidence | Identity |
+| --- | --- |
+| Linux source | `c0ea1f3e8746855298a256781d60f6f1edf91192` |
+| Optimized CLI SHA-256 | `00e41009716bf40482dc54b5fd41a9388ba8870da65ddea00f2557a5cc138cd9` |
+| Old carrier log SHA-256 | `c7437fd993daa992f69af5d87309aed6791dec215455c40cbb78ee1f13d6b582` |
+| Fixed carrier log SHA-256 | `e9c7ce062fe35e0d3ff6b6098a2a096a2e281fef0735c595bb1792843592fd4d` |
+| QEMU log digest manifest SHA-256 | `383f51bc726b711e91d1889f7684543057212beeea2649f41c4c224c3d00b0fb` |
 
 **An incompatible stage no longer causes pack retirement on a failed job.**
 `recycle-one` now checks a candidate's own stage before unlinking the
