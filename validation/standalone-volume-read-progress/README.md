@@ -331,6 +331,16 @@ retries must still get `EIO`, but recovery can finish a complete selection
 from the other member. The two volumes must reopen as an exact pair,
 never a mix of the predecessor and successor. The guard must stay exact.
 
+## First dirty FLUSH on a volume with no map
+
+Run `validation/mounted-volume-preparation/instrument.py SOURCE flush-semantic`
+in disposable copies of both sources before building. Run both with
+`--unseeded-primary --flush-primary --write-sibling`; add `--require-overlap`
+for the candidate. The fixture holds volume-root encoding, not the member
+sync. The sibling sync must finish while the primary FLUSH is still held.
+Both volumes must reopen byte-for-byte. Run `--unseeded-primary --cold-receipts fault`
+with an uninstrumented build to check fencing and recovery of the empty map.
+
 ## First dirty FLUSH after reopen
 
 ```sh

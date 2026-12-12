@@ -33711,10 +33711,12 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — first standalone singleton FLUSH preparation (snajpagent):**
-prepare a bounded empty-predecessor successor outside the Pool owner. Hold
-the encoder while a sibling writes and syncs; keep mirror grouping, space
-admission, and publication unchanged.
+**Standalone singleton ublk prepares a bounded first FLUSH outside the
+Pool owner.** A sibling wrote and synced during the held encoder on Linux;
+the baseline waited. Neither primary replied early. An injected cold
+receipt sync failure returned `EIO`, fenced retries, and reopened the
+unwritten predecessor. Grouped singleton and mirror FLUSHes still selected
+one successor generation. Live authority and capacity checks are unchanged.
 
 **Standalone ublk stages admitted edits outside the Pool owner.** The
 reservation stays charged, and the export stays exclusively borrowed
