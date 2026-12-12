@@ -7544,6 +7544,41 @@ mod tests {
     }
 
     #[test]
+    fn bound_snapshot_refuses_before_split_dependency_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 78);
+        let before = *owner.dataset_root(id).unwrap();
+        owner
+            .bind_replicated_volume("vol", *id.as_bytes(), before.digest, [42; 32])
+            .unwrap();
+        // Force the split publication path with a live external deadline.
+        owner
+            .install_external_mutation_deadline(ExternalMutationDeadline::new_until(
+                Instant::now() + Duration::from_secs(60),
+            ))
+            .unwrap();
+        assert!(!owner.can_protect_coupled_raw_root());
+        let generation = owner.generation();
+        let media = dir.path().join("device.img");
+        let disk_before = blake3::hash(&std::fs::read(&media).unwrap());
+        assert!(matches!(
+            owner.create_volume_snapshot("vol@localonly"),
+            Err(PoolRuntimeError::InvalidVolume(
+                "replicated volume requires the voter quorum"
+            ))
+        ));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert!(owner.list_volume_snapshots().unwrap().is_empty());
+        assert_eq!(
+            blake3::hash(&std::fs::read(&media).unwrap()),
+            disk_before,
+            "refused snapshot wrote dependencies before checking quorum authority"
+        );
+    }
+
+    #[test]
     fn bound_volume_keeps_one_legacy_payload_per_leaf() {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let dir = tempfile::tempdir().unwrap();
