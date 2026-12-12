@@ -11767,6 +11767,10 @@ reached four shared workers from one mount, refused a fifth local
 request, and let another Pool use the freed worker. Performance and
 failure tests at depth four remain open.
 
+**Taken — shared execution redesign:** test four hosted reads under
+caller deadline and worker loss. Separate reply failure from transfer
+custody and prove exact reopen on disposable Linux mounts.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
