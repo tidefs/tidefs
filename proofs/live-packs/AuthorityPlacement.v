@@ -261,6 +261,23 @@ Theorem reuse_prefers_matching_then_vacant A (slot : A) vacant recycled :
   choose_slot None (Some slot) recycled = Some slot.
 Proof. split; reflexivity. Qed.
 
+(* An empty result from placement (not a storage error) permits one
+   reselection in the bank. This takes only the existing-entry route: exact
+   inode custody, barriers and verification are still required by publish. *)
+Definition match_fallback bank no_destination existing_only :=
+  bank && no_destination && negb existing_only.
+
+Theorem no_second_fallback bank empty : match_fallback bank empty true = false.
+Proof. destruct bank, empty; reflexivity. Qed.
+
+Theorem fallback_only_after_no_destination bank empty prior :
+  match_fallback bank empty prior = true -> bank = true /\ empty = true /\ prior = false.
+Proof. destruct bank, empty, prior; simpl; intuition discriminate. Qed.
+
+Print Assumptions no_second_fallback.
+Print Assumptions fallback_only_after_no_destination.
+Redirect "authority_match_fallback" Eval vm_compute in "bank && no_destination && !existing_only".
+
 (* The owner filters each occupied slot by custody and marks, then probes
    that slot's stage. Incompatible stages skip the slot; observation errors
    abort before mutating anything. A positive probe only nominates a slot:

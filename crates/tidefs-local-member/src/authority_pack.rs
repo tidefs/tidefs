@@ -209,6 +209,38 @@ impl AuthorityPack {
         verify(r, &bytes)?;
         Ok(bytes)
     }
+    // A nomination only. Publication still needs exact name custody and readback.
+    pub(super) fn sealed_digests(&self) -> Result<std::collections::BTreeSet<[u8; 32]>, Error> {
+        let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
+        Ok(slots
+            .iter()
+            .filter_map(|s| s.published.as_ref())
+            .filter(|e| !e.unlinked)
+            .flat_map(|e| e.pages.iter().copied())
+            .collect())
+    }
+
+    pub(super) fn confirm_existing(&self, frame: &FrameRef) -> Result<u8, Error> {
+        if !self.writer {
+            return Err(Error::WriterFenced);
+        }
+        let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
+        let i = matching_slot(&slots, frame).ok_or(Error::InvalidPack)?;
+        self.confirm_entry(&slots, i, frame)
+    }
+
+    fn confirm_entry(&self, slots: &[Slot], i: usize, r: &FrameRef) -> Result<u8, Error> {
+        let entry = slots[i].published.as_ref().filter(|e| !e.unlinked).ok_or(Error::InvalidPack)?;
+        let name = name(slots.len() as u8, i as u8);
+        if !same_inode(&entry.inode, &Self::named(&self.dir, &name)?)? {
+            return Err(Error::InvalidPack);
+        }
+        entry.inode.sync_all()?;
+        self.dir.sync_all()?;
+        Self::read_entry(entry, r)?;
+        Ok(i as u8)
+    }
+
     // Called only under the verified writer lock. Never truncate/adopt a partial
     // or foreign object. On a later retry a complete matching orphan is usable.
     pub(super) fn persist(
@@ -234,9 +266,7 @@ impl AuthorityPack {
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        let matching = slots.iter().position(|s| {
-            s.published.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest))
-        });
+        let matching = matching_slot(&slots, r);
         #[cfg(target_os = "linux")]
         let header = matching.is_none().then(|| {
             crate::pack_header::encode(self.id.pool, self.id.member, frames)
@@ -393,18 +423,13 @@ impl AuthorityPack {
                 });
             }
         }
-        let entry = slot.published.as_ref().ok_or(Error::InvalidPack)?;
-        if !entry.pages.contains(&r.digest) {
-            return Ok(None);
-        }
-        if !same_inode(&entry.inode, &Self::named(&self.dir, &name)?)? {
-            return Err(Error::InvalidPack);
-        }
-        entry.inode.sync_all()?;
-        self.dir.sync_all()?;
-        Self::read_entry(entry, r)?;
-        Ok(Some(ordinal))
+        self.confirm_entry(&slots, i, r).map(Some)
     }
+}
+fn matching_slot(slots: &[Slot], r: &FrameRef) -> Option<usize> {
+    slots.iter().position(|s| {
+        s.published.as_ref().is_some_and(|e| !e.unlinked && e.pages.contains(&r.digest))
+    })
 }
 fn same_inode(a: &File, b: &File) -> io::Result<bool> {
     let a = a.metadata()?;
