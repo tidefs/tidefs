@@ -33,6 +33,12 @@ use `flush-map-flat-rewrite-read-serial` on the control and
 `stall.c` against an exact map payload offset; use ordinary installed
 binaries without `instrument.py` for these two modes.
 
+`flush-map-branch-serial` and `flush-map-branch-overlap` hold the actual
+child read of a two-level map. Dirty edits discard one block and write a
+different leaf in the same branch. `flush-map-branch-split` adds an edit in
+the other branch and must still wait. Reopen checks the changed data, holes
+and untouched data in both branches.
+
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
 case holds one exact member read for a clean direct ublk request under a

@@ -6841,10 +6841,12 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — detach mounted ublk FLUSH map reads for one two-level branch (snajpagent):**
-use the bounded published-node walk for a committed root and one child;
-recheck both births and the live volume before publishing. Measure an actual
-held child read with exact reopen and a multi-branch guarded control.
+**Mounted ublk FLUSH can verify one branch of a two-level map outside the
+Pool lock.** An unrelated FUSE file synced while the actual child-node read
+was held. The baseline and the split-branch control waited. Reopen verified
+the discarded block, new data, untouched data and holes. The guarded flush
+rechecks the selected volume and both node identities before publishing;
+a changed child test refused publication without dropping the dirty edit.
 
 **Mounted ublk lets FUSE sync during a committed flat map read.** A bounded
 singleton flush uses the same pinned node verifier as standalone ublk. It
