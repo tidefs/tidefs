@@ -279,7 +279,13 @@ impl PoolRuntime {
             return Err(bad());
         }
         volume.write_blocks(self, block, payload)?;
-        volume.flush_inner(self, Some(write), None, false, &mut || {})?;
+        volume.flush_inner(
+            self,
+            Some(write),
+            None,
+            super::LocalVolumePublication::ORDINARY,
+            &mut || {},
+        )?;
         Ok(volume.committed_reference.digest)
     }
 

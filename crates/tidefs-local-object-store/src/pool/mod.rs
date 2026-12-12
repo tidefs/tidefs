@@ -10550,7 +10550,63 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
-        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None)
+        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false)
+    }
+
+    /// A cheap hint; the funded refill rechecks all shape and credit rules.
+    #[must_use]
+    pub fn singleton_checkpoint_needs_receipt_refill(&self, dependencies: usize) -> bool {
+        self.checkpoint_refill_last(dependencies).is_some()
+    }
+
+    fn checkpoint_refill_last(&self, dependencies: usize) -> Option<u64> {
+        self.next_placement_receipt_generation
+            .checked_add(dependencies as u64)
+            .filter(|&last| {
+                last != u64::MAX && last > self.reserved_placement_receipt_generation_through
+            })
+    }
+
+    /// If this ordinary raw singleton prefix is short of receipt generations,
+    /// price its full append and the extra marker before changing authority.
+    /// The caller still uses the normal shared publisher, which revalidates
+    /// the member frontier after the separate reservation barrier.
+    pub fn refill_receipts_for_single_raw_checkpoint(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        uncertain: &mut bool,
+    ) -> Result<()> {
+        let count = entries.len() + 1;
+        let Some(last) = self.checkpoint_refill_last(entries.len()) else {
+            return Ok(());
+        };
+        if !self.can_append_checkpoint_after_retirement(entries, len, protected_data, None, true)? {
+            return Ok(());
+        }
+        // Unlike the general writer, take this path only if adding the
+        // marker cannot move the bounded prefix to another span.
+        let store = self.devices[0].store();
+        let receipt = self.placement_receipt_record_bytes()?;
+        let marker =
+            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64);
+        let bound = entries.iter().fold(
+            marker
+                .saturating_add(store.payload_append_cost(len as u64))
+                .saturating_add(receipt.saturating_mul(count as u64)),
+            |bytes, (_, payload)| {
+                bytes.saturating_add(store.payload_append_cost(payload.len() as u64))
+            },
+        );
+        if store.can_share_raw_checkpoint_prefix(bound) {
+            *uncertain = true;
+            self.extend_receipt_generation_reservation(
+                pool_keys_wire::generation_reservation_end(last),
+            )?;
+            *uncertain = false;
+        }
+        Ok(())
     }
 
     fn can_append_checkpoint_after_retirement(
@@ -10559,6 +10615,7 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
         retirement: Option<u64>,
+        allow_receipt_refill: bool,
     ) -> Result<bool> {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
@@ -10585,7 +10642,8 @@ impl Pool {
             || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
                 .is_none_or(|last| {
                     last == u64::MAX
-                        || (retirement.is_none() && last > self.reserved_placement_receipt_generation_through)
+                        || (retirement.is_none() && !allow_receipt_refill
+                            && last > self.reserved_placement_receipt_generation_through)
                 })
         {
             return Ok(false);
@@ -13091,7 +13149,13 @@ impl Pool {
                     *key == Self::canonical_root_key() || unique.contains(key)
                         || unique.contains(&placement_receipt_object_key(*key))
                 })
-                || !self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, Some(bound))?
+                || !self.can_append_checkpoint_after_retirement(
+                    entries,
+                    root_len,
+                    protected_data,
+                    Some(bound),
+                    true,
+                )?
             {
                 return Ok(Vec::new());
             }

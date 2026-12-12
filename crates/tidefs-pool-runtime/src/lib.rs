@@ -1673,7 +1673,7 @@ impl PoolRuntime {
         reference: DatasetRootRef,
         dependencies: &[(ObjectKey, &[u8])],
         protected_data: u64,
-        inventory_retirement_active: bool,
+        publication: LocalVolumePublication,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let mut next = self.next_dataset_root(reference)?;
@@ -1681,9 +1681,34 @@ impl PoolRuntime {
         let len = self.quote_dataset_root_replacement(&mut next);
         // A local sibling of a quorum-bound volume can write without a
         // per-volume quorum, but named retirement is disabled Pool-wide.
-        let inventory_owns_mirror_predecessor = inventory_retirement_active
+        let inventory_owns_mirror_predecessor = publication.inventory_retirement_active
             && self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none();
+        if publication.standalone
+            && self
+                .pool
+                .singleton_checkpoint_needs_receipt_refill(dependencies.len())
+            && self.pool.has_single_raw_checkpoint_inventory()
+            && self.external_mutation_deadline.is_none()
+            && self.root.replicated_volume.is_none()
+        {
+            let mut uncertain = false;
+            let protected = protected_data
+                .checked_add(self.file_append_floor(self.root.file_reservations.total)?)
+                .ok_or(PoolRuntimeError::Bounds)?;
+            match self.pool.refill_receipts_for_single_raw_checkpoint(
+                dependencies,
+                len,
+                protected,
+                &mut uncertain,
+            ) {
+                Err(error) if uncertain => {
+                    self.publication_requires_reopen = true;
+                    return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
+                }
+                other => other?,
+            }
+        }
         if self.try_select_shared_checkpoint(
             &mut next,
             len,
@@ -4337,6 +4362,27 @@ struct PreparedVolumeObjects {
     objects: Vec<(ObjectKey, Vec<u8>)>,
 }
 
+#[derive(Clone, Copy)]
+struct LocalVolumePublication {
+    inventory_retirement_active: bool,
+    standalone: bool,
+}
+
+impl LocalVolumePublication {
+    const ORDINARY: Self = Self::mounted(false);
+    const STANDALONE: Self = Self {
+        inventory_retirement_active: true,
+        standalone: true,
+    };
+
+    const fn mounted(inventory_retirement_active: bool) -> Self {
+        Self {
+            inventory_retirement_active,
+            standalone: false,
+        }
+    }
+}
+
 impl PreparedLocalVolumeFlush<'_> {
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
         self.flush_with_withdrawal(runtime, false, &mut || {})
@@ -4344,7 +4390,7 @@ impl PreparedLocalVolumeFlush<'_> {
 
     /// Standalone export keeps the same inventory retirement as a guarded flush.
     pub fn flush_standalone(self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_with_withdrawal(runtime, true, &mut || {})
+        self.flush_prepared(runtime, LocalVolumePublication::STANDALONE, &mut || {})
     }
 
     /// The caller can keep unrelated reads admitted until this flush would
@@ -4357,11 +4403,26 @@ impl PreparedLocalVolumeFlush<'_> {
         inventory_retirement_active: bool,
         withdraw: &mut dyn FnMut(),
     ) -> Result<()> {
+        self.flush_prepared(
+            runtime,
+            LocalVolumePublication::mounted(inventory_retirement_active),
+            withdraw,
+        )
+    }
+
+    fn flush_prepared(
+        self,
+        runtime: &mut PoolRuntime,
+        publication: LocalVolumePublication,
+        withdraw: &mut dyn FnMut(),
+    ) -> Result<()> {
         // Packing also ran outside the owner. If the read birth has since
         // changed, use ordinary guarded preparation, not the speculative map.
         let prepared = self.map_predecessor.as_ref().is_none_or(|prior| prior.is_current(self.volume, runtime))
             .then_some(self.prepared);
-        let result = self.volume.flush_inner(runtime, None, prepared, inventory_retirement_active, withdraw);
+        let result = self
+            .volume
+            .flush_inner(runtime, None, prepared, publication, withdraw);
         if result.is_err() {
             withdraw();
         }
@@ -5189,14 +5250,26 @@ impl PoolVolume {
     /// canonical Pool root. A stale handle or a non-export handle competing
     /// with the active export is refused before it writes.
     pub fn flush(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_inner(runtime, None, None, false, &mut || {})
+        self.flush_inner(
+            runtime,
+            None,
+            None,
+            LocalVolumePublication::ORDINARY,
+            &mut || {},
+        )
     }
 
     /// The standalone block owner services named raw inventory retirement
     /// before admitting writes and during idle turns. Its bounded shared
     /// mirror flush can leave canonical history with those inventories.
     pub fn flush_standalone(&mut self, runtime: &mut PoolRuntime) -> Result<()> {
-        self.flush_inner(runtime, None, None, true, &mut || {})
+        self.flush_inner(
+            runtime,
+            None,
+            None,
+            LocalVolumePublication::STANDALONE,
+            &mut || {},
+        )
     }
 
     /// Try one bounded publication for two already-ready, disjoint local exports.
@@ -5311,7 +5384,14 @@ impl PoolVolume {
         {
             withdraw();
         }
-        self.flush_inner(runtime, None, None, inventory_retirement_active, &mut || {}).inspect_err(|_| withdraw())
+        self.flush_inner(
+            runtime,
+            None,
+            None,
+            LocalVolumePublication::mounted(inventory_retirement_active),
+            &mut || {},
+        )
+        .inspect_err(|_| withdraw())
     }
 
     /// Whether this handle can prepare its current image without the Pool.
@@ -5481,7 +5561,7 @@ impl PoolVolume {
         runtime: &mut PoolRuntime,
         replicated: Option<CommittedVolumeWrite>,
         prepared: Option<PreparedVolumeObjects>,
-        inventory_retirement_active: bool,
+        publication: LocalVolumePublication,
         before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         self.check_flush_predecessor(runtime, replicated.is_some())?;
@@ -5524,7 +5604,13 @@ impl PoolVolume {
                 .collect();
             dependencies.push((reference.object_key, bytes.as_slice()));
             let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
-            runtime.publish_volume_writeback(reference, &dependencies, protected_data, inventory_retirement_active, before_unscoped)?;
+            runtime.publish_volume_writeback(
+                reference,
+                &dependencies,
+                protected_data,
+                publication,
+                before_unscoped,
+            )?;
         } else {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
