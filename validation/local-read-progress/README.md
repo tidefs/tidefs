@@ -201,6 +201,12 @@ the baseline and `--require-overlap` on the candidate. The buffered case,
 `punch-clipped-buffered-short-tail --expect-wait`, also verifies the staged
 write outside the punched range.
 
+`zero-range-aligned` holds the manifest read for an aligned
+`FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE`. Use `--expect-wait` on the
+baseline and `--require-overlap` on the candidate. `zero-range-partial
+--expect-wait` shifts the same range by 4 KiB. Reopen checks the zeroed
+range, untouched bytes, file size, and unchanged `st_blocks`.
+
 `punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
 tries to overwrite that chunk through another handle on the same inode.
 Linux FUSE serializes the rewrite after the punch, so reopen shows the
