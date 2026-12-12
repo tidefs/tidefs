@@ -887,14 +887,25 @@ FUSE `fsync`. The existing test that refuses an unplaced content change
 also passed. Linux `7.0.0-44-generic` log SHA-256:
 `9079e5ce66262ddceaddad12201cc15606b56e00e4b9380ca98326fc85466994`.
 
-Next install the exact filesystem state under the mounted owner before
-replying. Test admitted FUSE sync against the current path, exact-fit
+The next private fixture (`tidefs/tidefs@c9d0bcb23`) prepared the edited
+inode's extent map and successor accounting without cloning the whole
+filesystem state. After selection it installed that same edit, retired
+the buffer and its admission claims, and ran the ordinary commit tail
+and final sync. The owner was quiescent and read the exact file; a
+read-only reopen without a clean close returned the same file, inode,
+extent entries, accounting, guard, and selected typed root. That test
+and the unplaced-content refusal passed on Linux `7.0.0-44-generic`.
+Log SHA-256: `9409e4905d95184a79c157b336683f38c4e0812f08eb8c25724370a8c9832ac5`.
+The fixture calls installation directly; it does not exercise a FUSE
+reply, owner loss, or a failure during installation.
+
+Test admitted FUSE sync against the current path, exact-fit
 and one-short refusal, a stale generation with the same root, and short
 append, failed barrier, and damaged readback. Cut before and during
 selection; check the predecessor or exact successor on cold reopen and
 require no successful reply on an uncertain attempt. Compare total time
-through export and unrelated
-same-mount latency with the same sync boundaries. Shorter local I/O on
+through export and unrelated same-mount latency with the same sync
+boundaries. Shorter local I/O on
 cheap hardware would justify only this bounded case; supercomputer
 streams need independent, budgeted placement work, not a wider serial
 owner hold. This design does not change the runtime or enable rebake.

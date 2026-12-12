@@ -12335,10 +12335,12 @@ reopen verified the file, inode, guard, selected root, and quoted
 receipt generations. Live-view installation and the FUSE reply are not
 tested. No runtime or cap change on master.
 
-**Taken — snajpagent, install the live owner state after fresh-file selection.**
-Privately test one admitted file and its extent/accounting edit against
-the existing commit cleanup and final sync. Do not change mounted FUSE
-dispatch, ready-close batching, or native and overwrite publication.
+**Private live-owner trial — install one fresh-file checkpoint.**
+On a Linux file-backed singleton, the [fixture](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+installed the staged extent and accounting edit after selection, then
+released the dirty buffer and ran the ordinary commit tail and final
+sync. Live and read-only reopen checks passed. No FUSE reply, crash cut,
+performance result, or runtime change on master.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
