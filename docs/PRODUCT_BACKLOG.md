@@ -13076,10 +13076,12 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, check the older choice beside a torn `4+2` selector.**
-Use an existing selected predecessor and its exact successor prepare on
-Linux raw members. Contrast the relaxed member view with verification
-of all three slots. Do not change selection or import.
+**A torn `4+2` successor can leave an exact older member choice.**
+In two [Linux loop runs](../validation/performance/hosted-singleton/EC-TORN-CHOICE.md),
+the partial roster reported exact predecessors and successor prepares
+while the full roster recovered the successor. Verification of all
+three selector slots detected the injected tear. The partial canonical
+read still refused. This does not qualify degraded import.
 
 **Interrupted `4+2` decision witnesses require a guard on every member.**
 The [decision model](design/ec-interrupted-decision.md) separates exact

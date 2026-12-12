@@ -66,7 +66,10 @@ case; do not adopt one as a fallback.
 The mapping is not verified. The current member reader can choose one
 valid normal slot when its mate is unreadable, and its third local
 witness has its own recovery rule. A normal predecessor read does not
-certify the absence of an activation. The existing prepared-receipt
+certify the absence of an activation. The [Linux torn-selector fixture](../../validation/performance/hosted-singleton/EC-TORN-CHOICE.md)
+retained the exact older local choice next to a newer witness and torn
+normal copy. The full roster found the successor and the all-slot check
+rejected the torn state. The existing prepared-receipt
 check finds an exact linked tail; a missing tail does not prove that no
 attempt occurred, particularly if records could be retired or a selector
 could be repaired from older evidence. Never turn either result into a
@@ -83,10 +86,11 @@ no rollback to stale media, and one writer; it does not prove those
 implementation properties or a multi-publication protocol.
 
 Do not change the selector format or admit a degraded open based on this
-model. Before implementing, demonstrate two successive publications with
-an interruption in the second, including exact old proof beside a newer
-pending, missing or torn choice. Run that cut on raw block members with
-the certified failure sets, compare full and partial recovery, and account
+model. The two raw fixtures cover an omitted activation and a torn
+selector beside an exact predecessor. Neither shows that an implementation
+can establish the current attempt after prepare retirement or reuse. Before
+changing import, resolve that lifetime, then compare full and partial
+recovery on raw block members with the certified failure sets. Account
 for selector reads, writes and barriers as well as root availability. If
 the existing append and selector barriers cannot establish the same
 choice for both readers, retain refusal rather than add a healthy-path
