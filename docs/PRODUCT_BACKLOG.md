@@ -18698,6 +18698,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, measure mounted inode ARC reuse per Pool.**
+Expose existing inode lookup counters through live `pool status`. Separate
+recent and frequent hits from misses that found only an eviction record.
+Do not add work to lookups or change inode, manifest or payload admission.
+
 **Mounted read-cache activity is visible per Pool.** `pool status`
 reports whole-file probes, bytes served, fills, refusals and removals in
 text and JSON. Mounted reads checked eviction, overwrite, cold reopen,
