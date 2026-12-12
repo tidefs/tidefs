@@ -25082,6 +25082,11 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
+**Taken — Pool cache delivery:** recover auxiliary follow after a Linux
+write or sync `EIO` on an unnamed pack inode. Preserve published pack
+placements and the exact cut check. Verify recovery on the same ublk
+attachment; no change to authoritative packs or post-link custody.
+
 **Shipped — canonical ublk bounds retries of an unreadable auxiliary header.**
 On Linux `7.0.0-44-generic`, a 64 KiB direct read across two packs made
 15 failed exact header reads on the control and one with the fix. Both
