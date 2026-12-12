@@ -35881,11 +35881,31 @@ failure, not the successor-writer EIO. The failed disks were retained;
 console archive SHA-256
 `a8d4a3fc545486d59ae825c58f3758ff49ab3a47a30c68fc0b3fb13112fe4f88`.
 
-**Taken — Pool cache delivery:** trial one explicitly provisioned standby
-frame source in the managed block sink. Require a fresh checked pair for
-each source; switch only after checked absence or a definite refusal before
-receive setup. Test the same Linux device through committed source return.
-No change to the frame-source handler, voter control or quorum protocol.
+**Measured, not shipped — standby frame source for managed Linux ublk.**
+After the primary source's committed return, the reader fetched both
+fragments of a cold block from one explicitly provisioned standby. The
+repeat sent no peer payload. Omitting the standby from the reader's route
+made the cold read return `EIO` in the same topology. After both sources
+returned, the same descriptor refused an unrelated cold block without
+opening a peer connection and still returned exact warm data. A distinct
+writer verified all three original blocks and wrote and verified a fourth.
+
+A separate test withheld READY after the primary receive posted. The sink
+returned `EIO`, discarded the receive before returning its grant, and did
+not open the standby route. Both sources returned before the next writer.
+The prototype requires a fresh checked pair for each attempted source and
+changes neither the frame-source handler nor the quorum protocol. The
+Rocq model checks that switching requires a settled pre-post absence and
+separate authority. The runnable prototype is `tidefs/tidefs@133932b8576a`
+(`experiment/cluster-peer-source-route`). These Linux `7.0.0-44-generic`
+software RDMA tests do not qualify latency, arbitrary partitions, physical
+RNICs, or cluster-wide accounting.
+
+| Carrier log | SHA-256 |
+| --- | --- |
+| Standby omitted | `99e2d3418b2e0ef2f4030fe312fca4cad00587d7c9f2b5d2f3460a5b613eccd2` |
+| Standby enabled | `9297024237cf142454e3b85df657a1d77a6a8a4fb1351bd5a412f446705cb4f5` |
+| Primary READY withheld | `6c8c3cd15cd658b33532a98d1c27a8cea9e1683d23bcef47db497770f821544c` |
 
 **Taken — session nine (within #2719):** isolate the canonical frame
 source's control failure before a peer SEND. Scope: source pair/witness
