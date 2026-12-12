@@ -35121,6 +35121,11 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
+**Taken — keep ineligible requests out of the ready FLUSH slot (snajpagent).**
+On standalone ublk, a wide edit that can only publish serially must not
+displace a pair of eligible requests. Check publication counts and exact
+reopen while retaining separate runtime checks for live authority and credit.
+
 **Serial FLUSHes can pack bounded dirty leaves beyond the map-node budget.**
 On Linux a sibling write synced during packing for four sparse edits on
 both a singleton and a complete raw mirror; the singleton baseline waited.
