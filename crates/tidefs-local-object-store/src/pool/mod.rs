@@ -13365,21 +13365,43 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
-    /// Recheck the selected receipt on each required raw member after a clean
-    /// volume barrier, and authenticate the singleton root it names. Do not
-    /// repair, try other roots after damage, or adopt a choice.
+    /// Recheck each selected receipt and the exact root it names after a
+    /// clean volume barrier. A complete raw mirror must agree on one receipt
+    /// and verify both root copies, just as on cold open. Never repair here.
     pub fn verify_clean_raw_volume_receipts(&mut self) -> Result<()> {
-        if self.has_single_raw_checkpoint_inventory() {
-            let wire = self.devices[0].store_mut().read_live_clean_receipt()?;
+        if !self.has_single_raw_checkpoint_inventory() && !self.has_complete_raw_protection_mirror() {
+            return Ok(());
+        }
+        let policy = self.properties.redundancy_policy;
+        let epoch = self.placement_epoch;
+        let through = self.reserved_placement_receipt_generation_through;
+        let guids = &self.device_guids;
+        let mut selected = None;
+        Self::verify_held_raw_receipts(&mut self.devices, |store| {
+            let wire = store.read_live_clean_receipt()?;
             let result = (|| {
-                let receipt = decode_strict_receipt(&wire, Self::canonical_root_key())?;
-                if !self.raw_replacement_predecessor_matches_roster(&receipt) {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "selected raw Pool root receipt differs from the held roster",
-                    });
-                }
-                let root = self.devices[0].store().read_live_clean_root()?;
-                if root.len() as u64 != receipt.payload_len || digest32(&root) != receipt.payload_digest {
+                let (len, digest) = if let Some((held, len, digest)) = &selected {
+                    if *held != wire {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "selected raw Pool root receipts disagree across the mirror",
+                        });
+                    }
+                    (*len, *digest)
+                } else {
+                    let receipt = decode_strict_receipt(&wire, Self::canonical_root_key())?;
+                    if receipt.policy != policy || receipt.generation > through || receipt.epoch > epoch
+                        || receipt.targets.len() != guids.len()
+                        || !receipt.targets.iter().all(|target| guids.contains(&target.device_guid))
+                    {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "selected raw Pool root receipt differs from the held roster",
+                        });
+                    }
+                    selected = Some((wire, receipt.payload_len, receipt.payload_digest));
+                    (receipt.payload_len, receipt.payload_digest)
+                };
+                let root = store.read_live_clean_root()?;
+                if root.len() as u64 != len || digest32(&root) != digest {
                     return Err(StoreError::InvalidOptions {
                         reason: "selected raw Pool root disagrees with its receipt",
                     });
@@ -13388,20 +13410,17 @@ impl Pool {
             })();
             result.inspect_err(|error| {
                 if !matches!(error, StoreError::Io { .. }) {
-                    self.devices[0].store_mut().fence_raw_checkpoint_predecessor();
+                    store.fence_raw_checkpoint_predecessor();
                 }
-            })?;
-        } else if self.has_complete_raw_protection_mirror() {
-            self.verify_held_raw_receipts(|store| store.read_live_clean_receipt().map(drop))?;
-        }
-        Ok(())
+            })
+        })
     }
 
     fn verify_held_raw_receipts(
-        &mut self, verify: fn(&mut LocalObjectStore) -> Result<()>,
+        devices: &mut [Device], mut verify: impl FnMut(&mut LocalObjectStore) -> Result<()>,
     ) -> Result<()> {
         let mut unreadable = None;
-        for member in &mut self.devices {
+        for member in devices {
             match verify(member.store_mut()) {
                 Ok(()) => {},
                 Err(error @ StoreError::Io { .. }) => { unreadable.get_or_insert(error); },
@@ -17183,7 +17202,7 @@ impl Pool {
     ) -> Result<Option<crate::store::RawPoolCheckpointProjection>> {
         self.ensure_writable("checkpoint named volume mirror")?;
         self.validate_receipt_generation_high_water()?;
-        self.verify_held_raw_receipts(LocalObjectStore::verify_live_checkpoint_receipt_selector)?;
+        Self::verify_held_raw_receipts(&mut self.devices, LocalObjectStore::verify_live_checkpoint_receipt_selector)?;
         let root = Self::canonical_root_key();
         let result = (|| {
             let invalid = || StoreError::InvalidOptions {

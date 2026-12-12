@@ -255,6 +255,33 @@ Proof. now split. Qed.
 Print Assumptions clean_mirror_ack_requires_both_selected_frames.
 Print Assumptions clean_mirror_frame_divergence_fences_through_peer_read_failure.
 
+(* Exact means an authenticated read of the held birth. The Pool checks
+   the roster once, compares the second receipt's wire image before reading
+   its root, and verifies both roots against the same digest. If the first
+   receipt is unreadable, checking the second can still establish damage. *)
+Definition clean_mirror_root_choice sa fa ra sb fb rb (same_receipt : bool) :=
+  mirror_choice (clean_singleton_choice sa fa ra)
+    (clean_singleton_choice sb fb (if same_receipt then rb else Diverged)).
+
+Theorem clean_mirror_ack_requires_both_exact_roots barrier sa fa ra sb fb rb same_receipt :
+  clean_volume_ack barrier (clean_mirror_root_choice sa fa ra sb fb rb same_receipt) = true <->
+  barrier = true /\ sa = Exact /\ fa = Exact /\ ra = Exact /\
+  sb = Exact /\ fb = Exact /\ rb = Exact /\ same_receipt = true.
+Proof. destruct barrier, sa, fa, ra, sb, fb, rb, same_receipt; simpl; intuition discriminate. Qed.
+
+Theorem clean_mirror_bad_root_fences_despite_unread_peer was_open :
+  writer_open was_open (inspect (clean_mirror_root_choice Exact Exact Diverged ReadFailed Exact Exact true)) = false /\
+  writer_open was_open (inspect (clean_mirror_root_choice ReadFailed Exact Exact Exact Exact Diverged true)) = false.
+Proof. now split. Qed.
+
+Theorem clean_mirror_receipt_disagreement_fences was_open :
+  writer_open was_open (inspect (clean_mirror_root_choice Exact Exact Exact Exact Exact Exact false)) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions clean_mirror_ack_requires_both_exact_roots.
+Print Assumptions clean_mirror_bad_root_fences_despite_unread_peer.
+Print Assumptions clean_mirror_receipt_disagreement_fences.
+
 (* A selected empty append run has no zero-stop promise. An old-epoch
    or incomplete frame that cold replay ignores is still an empty run.
    Compare the actual cold replay frontier, not the cached zero-length slice. *)
