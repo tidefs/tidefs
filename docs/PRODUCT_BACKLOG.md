@@ -2701,6 +2701,10 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
+**Taken — snajpagent, put FUSE symlink attributes in the first publication.**
+Keep the existing target writes and acknowledgment floor. Check ACL,
+credentials, cold recovery and the actual mirrored I/O cost.
+
 **Mirrored extraction spends time before the explicit sync phase.**
 A [small mounted comparison](../validation/source-tree-slice/README.md#attribute-the-cost-of-a-small-mirrored-extraction)
 again missed the OpenZFS target. Every nonempty TideFS close used one
