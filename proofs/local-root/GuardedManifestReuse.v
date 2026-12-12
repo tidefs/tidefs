@@ -149,6 +149,12 @@ Section Write.
       live_eof live_unwritten live_quota = reserve fresh live_eof live_unwritten live_quota.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  Definition tail_rewrite_needed changes_size short_tail := (changes_size && short_tail)%bool.
+
+  Theorem keep_size_preserves_short_tail_without_rewrite short_tail :
+    tail_rewrite_needed false short_tail = false.
+  Proof. reflexivity. Qed.
+
   (* Detaching the growth read does not detach the following zero-range step.
      In particular, a failed growth must not start reserving the range. *)
   Theorem zero_after_growth_uses_the_guarded_result
