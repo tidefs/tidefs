@@ -797,7 +797,7 @@ impl RetainedPatchManifest {
         let grain = u64::from(layout.chunk_size);
         // Shrink shortens the new EOF row; growth extends the old EOF row.
         let shorter = size.min(layout.file_size);
-        let tail = (shorter % grain != 0).then_some(shorter / grain);
+        let tail = (size != layout.file_size && shorter % grain != 0).then_some(shorter / grain);
         let ColdAllocationRead { rows, births, read } = plan;
         let read = read.with_metadata_confirmation()?;
         // The extra read is the manifest's exact receipt and payload, not a row.

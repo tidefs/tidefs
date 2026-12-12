@@ -3053,13 +3053,14 @@ impl SharedPoolDatasetOwner {
                 && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
         };
         let owner = self.borrow_mut();
+        let keep_size = new_size.is_none();
         let prepared = (|| {
             if !self.supports_open_read() {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
             let size = new_size.unwrap_or(record.size);
-            if allocation_offset.is_some_and(|offset| !Self::clean_aligned_allocation(&owner, &record, offset))
+            if allocation_offset.is_some_and(|offset| !Self::clean_allocation_at_eof(&owner, &record, offset, keep_size))
                 || !Self::plain_member_file(&owner, &record) || new_size == Some(record.size)
                 || (size == 0 && !clean_zero(&owner, &record))
             {
@@ -3092,9 +3093,9 @@ impl SharedPoolDatasetOwner {
         let owner = self.borrow_mut();
         if let Some(offset) = allocation_offset {
             let eligible = owner.inode(inode).is_ok_and(|record| {
-                Self::clean_aligned_allocation(&owner, &record, offset)
+                Self::clean_allocation_at_eof(&owner, &record, offset, keep_size)
                     && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, &retained),
-                        Some(ContentLayout::Chunked(layout)) if record.size % u64::from(layout.chunk_size) == 0)
+                        Some(ContentLayout::Chunked(layout)) if keep_size || record.size % u64::from(layout.chunk_size) == 0)
             });
             if !eligible {
                 return (owner, None);
@@ -3155,9 +3156,9 @@ impl SharedPoolDatasetOwner {
         (owner, Some(retained))
     }
 
-    fn clean_aligned_allocation(owner: &PoolDatasetOwner, record: &InodeRecord, offset: u64) -> bool {
+    fn clean_allocation_at_eof(owner: &PoolDatasetOwner, record: &InodeRecord, offset: u64, keep_size: bool) -> bool {
         let grain = u64::from(content_chunk_size());
-        record.size >= grain && record.size % grain == 0 && offset >= record.size
+        record.size >= grain && (keep_size || record.size % grain == 0) && offset >= record.size
             && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
             && Self::plain_member_file(owner, record) && record.nlink != 0
             && !owner.has_buffered_file_state(record.inode_id)
@@ -13623,7 +13624,7 @@ impl PoolDatasetOwner {
         let _end_len =
             usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
         let logical_size = self.effective_file_size(inode_id);
-        let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_aligned_allocation(self, &record, offset));
+        let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_allocation_at_eof(self, &record, offset, false));
         let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
         let reserve_bytes = reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
             sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
@@ -13844,7 +13845,7 @@ impl PoolDatasetOwner {
         }
         let result = if reserve_bytes > 0 {
             let committed = self.committed_inode_record(inode_id)?;
-            let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_aligned_allocation(self, &committed, offset));
+            let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_allocation_at_eof(self, &committed, offset, true));
             self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true, retained)?
         } else {
             record
