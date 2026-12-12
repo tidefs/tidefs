@@ -3289,7 +3289,6 @@ impl SharedPoolDatasetOwner {
     pub fn post_fsync_append(&self, inode: InodeId)
         -> std::result::Result<Option<PendingFsyncAppend>, tidefs_types_vfs_core::Errno>
     {
-        use tidefs_types_vfs_core::Errno;
         if self.attached || cfg!(feature = "policy-observation") {
             return Ok(None);
         }
@@ -3312,9 +3311,11 @@ impl SharedPoolDatasetOwner {
             {
                 return Ok(None);
             }
-            let mut segments = buffer.segments();
-            let complete = matches!(segments.next(), Some((0, data)) if data.len() as u64 == record.size)
-                && segments.next().is_none();
+            let complete = {
+                let mut segments = buffer.segments();
+                matches!(segments.next(), Some((0, data)) if data.len() as u64 == record.size)
+                    && segments.next().is_none()
+            };
             if !complete { return Ok(None); }
             let Some(extents) = buffer.pin_write_extents() else { return Ok(None); };
             DetachedFileImage { base_version: base.data_version, base_size: 0, record: record.clone(),
