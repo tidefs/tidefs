@@ -57,3 +57,28 @@ Definition capacity_cut_rust :=
   if can_change_placement true && negb (can_change_placement false)
   then "same_root" else "false".
 Redirect "pack_capacity_cut" Eval vm_compute in capacity_cut_rust.
+
+(* Exact placement identities stand for already admitted pack rows. A
+   disjoint failed allocation is not evidence against any of those rows. *)
+Definition growth_refusal (resident current failed : list (nat * nat)) :=
+  resident <> [] /\ incl resident current /\
+  (forall ordinal frame replacement, In (ordinal, frame) resident ->
+    ~ In (ordinal, replacement) failed).
+
+Theorem growth_refusal_allows_an_earlier_hole ordinal later frame added :
+  ordinal < later ->
+  growth_refusal [(later, frame)] [(ordinal, added); (later, frame)] [(ordinal, added)].
+Proof.
+  intros Earlier. unfold growth_refusal, incl. simpl.
+  split; [discriminate|]. split; [intuition|].
+  intros q f r [Resident | []] [Failed | []].
+  inversion Resident; inversion Failed; subst; lia.
+Qed.
+
+Theorem rebuilding_a_resident_is_not_growth resident current failed ordinal frame replacement :
+  In (ordinal, frame) resident -> In (ordinal, replacement) failed ->
+  ~ growth_refusal resident current failed.
+Proof. intros H F [_ [_ D]]. exact (D _ _ _ H F). Qed.
+
+Print Assumptions growth_refusal_allows_an_earlier_hole.
+Print Assumptions rebuilding_a_resident_is_not_growth.

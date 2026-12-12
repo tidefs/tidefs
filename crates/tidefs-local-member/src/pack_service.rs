@@ -421,7 +421,9 @@ impl CopyService {
                             } else {
                                 InstalledPrefix::None
                             };
-                            let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None) {
+                            let old = if withdrawn.is_none() && matches!(prefix, InstalledPrefix::None)
+                                && (self.mirror.is_some() || !plan.refusal_only_adds_rows(&owner, count as usize))
+                            {
                                 owner.take_stale_pack_after_capacity_refusal(&self.store)?
                             } else {
                                 None
