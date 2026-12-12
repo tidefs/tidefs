@@ -411,6 +411,7 @@ def scenario(cli, work, mode):
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
+    destroy_error = mode == 'fuse-destroy-sync-error'
     fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
@@ -553,6 +554,10 @@ def scenario(cli, work, mode):
                                        TIDEFS_TEST_SYNC_RELEASE=str(row / 'release.sync'))
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
+            if destroy_error and phase == 'live':
+                mounted_env = dict(env, LD_PRELOAD=str(interposer),
+                                   TIDEFS_TEST_DESTROY_ARM=str(row / 'destroy-arm'),
+                                   TIDEFS_TEST_DESTROY_MEMBER=member)
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground',
                                   '--mountpoint', mnt, '--devices', member], stdin=sp.DEVNULL,
@@ -624,6 +629,10 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
+            elif destroy_error:
+                sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
+                       check=True, timeout=30)
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -639,6 +648,30 @@ def scenario(cli, work, mode):
                     assert f.write(COLD_PREFIX + COLD_DATA) == len(COLD_PREFIX) + len(COLD_DATA)
                     os.fsync(f.fileno())
                 export()
+            if destroy_error:
+                mount('live', attach=False)
+                seed = bytes(range(256)) * 64
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                arm = row / 'destroy-arm'
+                arm.touch()
+                result = ctl('pool', 'export', pool)
+                assert result.returncode == 1 and owner.wait(timeout=15) == 1, result
+                log = (row / 'live.owner.log').read_text()
+                assert not arm.exists() and log.count('QA: FUSE destroy member sync returned EIO') == 1, log
+                original = 'FUSE filesystem teardown: Input/output error (os error 5)'
+                status = ctl('pool', 'status', pool, '--devices', member, '--json')
+                report = json.loads(status.stdout or status.stderr)
+                assert status.returncode != 0 and report['state'] == 'ACTIVE' and report['owner_required'], status
+                assert original in result.stderr and original in log, result
+                assert not os.path.ismount(mnt)
+                mount('recovered', attach=False)
+                assert file.read_bytes() == seed
+                export()
+                print('FUSE destroy EIO reached the export caller; ACTIVE retained; exact reopen and clean export',
+                      flush=True)
+                return
             if fuse_abort:
                 child = mode == 'fuse-abort-child'
                 mount('live')
@@ -1049,7 +1082,7 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('fuse-abort-root', 'fuse-abort-child',
+        parser.add_argument('mode', choices=('fuse-destroy-sync-error', 'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',
