@@ -27866,6 +27866,18 @@ reached copy three. A projected retirement is not usable workspace for
 staging its selecting update. Quote real control work, not just space left
 after the current body or an assumed next root/receipt pair.
 
+Including the old map pages and records actually replaced by the same edit
+made 13 verified range switches possible in Strict. Copy two reached
+29,360,128 bytes (seven full files); Writeback made no switch and still
+stopped after one file. In Strict, free space outside the floor fell from
+126,976 to 65,536 bytes by the next refusal. In Writeback, the first
+98,928-byte control payload fit without a switch, but its following
+96,596-byte payload and eight pages failed. Pricing the first actual
+publication in isolation does not establish a sustainable workspace.
+Neither run reached cold verification of the full workload. Capture:
+`linux-runtime-placement-switch-exact-release.tar.gz` in the same handoff,
+SHA-256 `e2a781c740fd39c821309d427eed91ca64c33d73e7a79b68c4df3e004b828b0c`.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
