@@ -37349,6 +37349,13 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
+**Taken — session 6952, clustered FUSE follower replay capacity.**
+Reproduce the smaller append-only follower failure through mounted writes
+and cold failover. Specify and model admission that funds the committed
+suffix on each required member. Scope: cluster protocol design,
+`proofs/cluster-delegation` and `validation/clustered-filesystem/voter.py`.
+No change to the allocator, membership or block path in this step.
+
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
 zero without sending opcode 50 and a lost rename reply still blocked reads.
