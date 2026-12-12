@@ -18847,6 +18847,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, balance recent and frequent inode ARC records.**
+Use the mounted owner path to check whether a scan displaces records that
+readers reuse. Fix the local ARC's byte target and victim selection in
+`inode_cache.rs`, keeping its current governor and authority checks.
+
 **Pool status shows current inode ARC contents.** The mounted sibling
 check saw 87 frequent records and 10 history entries. Unmounting the
 child dropped two records and 49,421 bytes of record weight without
