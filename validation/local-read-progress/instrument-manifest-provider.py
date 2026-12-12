@@ -14,14 +14,22 @@ before = "    for (mut offset, mut left) in ranges {\n"
 after = '''    for (index, (mut offset, mut left)) in ranges.into_iter().enumerate() {
         if index == 1 {
             use std::os::fd::AsRawFd;
+            let fd_path = format!("/proc/self/fd/{}", member.as_raw_fd());
+            let actual = std::fs::read_link(fd_path)?;
+            if let (Some(peer), Some(entered)) = (
+                std::env::var_os("TIDEFS_TEST_PEER_MEMBER"), std::env::var_os("TIDEFS_TEST_PEER_ENTERED"),
+            ) {
+                if actual == Path::new(&peer) {
+                    std::fs::OpenOptions::new().create_new(true).write(true).open(entered)?;
+                }
+            }
             if let (Some(member_path), Some(arm), Some(ready), Some(release)) = (
                 std::env::var_os("TIDEFS_TEST_STALL_MEMBER"),
                 std::env::var_os("TIDEFS_TEST_STALL_ARM"),
                 std::env::var_os("TIDEFS_TEST_STALL_READY"),
                 std::env::var_os("TIDEFS_TEST_STALL_RELEASE"),
             ) {
-                let fd_path = format!("/proc/self/fd/{}", member.as_raw_fd());
-                if Path::new(&arm).exists() && std::fs::read_link(fd_path)? == Path::new(&member_path) {
+                if Path::new(&arm).exists() && actual == Path::new(&member_path) {
                     std::fs::OpenOptions::new().create_new(true).write(true).open(ready)?;
                     let mut byte = [0];
                     File::open(release)?.read_exact(&mut byte)?;
