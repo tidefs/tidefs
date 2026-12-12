@@ -31702,12 +31702,31 @@ CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
 `--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
 `--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
 
-**Taken — snajpagent, full mounted mirror after named-volume release.**
-Use the mixed FUSE/ublk destroy cursor on a fixed-size direct raw pair.
-Require a matched retained-victim `ENOSPC` and new allocation overlapping
-a prior victim payload on each member, through the original attachment,
-then exact live and snapshot recovery. This is not the ordinary overwrite,
-copy, native read or S3 path.
+**A mounted named-volume release funds an allocation on a full mirror.**
+On a fixed pair of 16 MiB raw members, the retained-volume control refused
+an aligned 64 KiB direct write with `ENOSPC`. The previous release path
+fenced itself: a completed deletion had cleared the live slots on both
+members but left retired history, which the inventory planner mistook for
+an unverified pair. The planner now recognizes the named nomination as
+already retired only when neither member has a live or unretired slot for
+the payload or receipt. The Store still retains exact pinned births. A
+split pair still needs the existing omission witness. No format change.
+
+The corrected Linux KVM run selected inventory generation 3 on both
+members. The original ublk attachment synced the same new 64 KiB write,
+overwriting 56,374 bytes of a previously observed victim payload on each
+member. The original FUSE descriptor also synced a new write. A fresh
+boot recovered the volume, file, and file snapshot byte for byte and
+exported cleanly. The separate split-retirement cut, held scrub pin,
+singleton refill and singleton inventory cuts passed. This is one local
+reuse cycle, not sustained mixed churn, external packs, or ublk parity.
+
+Tested source `2b8a1a5cd3cb46b7357445a8fd938a57a2aa0835`; CLI SHA-256
+`35ae45e5a9a0f880bf0f74301265e6a1de3af0ac9eed51407f15e1d141b32caa`;
+20-console manifest SHA-256
+`664f5a9ba4124d309b8f72a645e3770deac67205c3f518c4fe5c20eaeb3404fc`.
+The failing live console SHA-256 was
+`53a78d0f222eb774da6244b595c50455269cf0121511a4625ccda637af93e39f`.
 
 **Mounted two-member mirror resumes deferred named-volume release.**
 The prior build left 22 candidates pending after the original ublk write
@@ -31722,9 +31741,8 @@ kept an earlier scrub pinned while the later plan drained, then verified all
 16 scrub payloads. A cut after the first member synced retirement recovered
 the acknowledged volume write, prior file and snapshot on a fresh boot.
 The live-success arms also survived fresh boots, as did the singleton
-allocation and split inventory-selector regression. The mirror has spare
-capacity; the singleton control, not the mirror, demonstrates necessary
-physical reuse. No ordinary ublk parity, native or clustered claim.
+allocation and split inventory-selector regression. This early mirror test had spare capacity; the full-mirror control above
+demonstrates necessary physical reuse. No ordinary ublk parity, native or clustered claim.
 
 `MirroredRawDeletion` checks the both-member admission and split-cut rules;
 the quote, raw framing and barriers remain runtime assumptions. Tested

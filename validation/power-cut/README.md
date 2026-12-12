@@ -961,6 +961,16 @@ retirement and recovery, not that retirement was necessary for the new write.
 
 ### Physical reuse after mounted named-volume release
 
+Add `--mixed-release-mirror` to `--mixed-release-reuse` for a matched pair
+of fixed 16 MiB raw members. Require an `ENOSPC` refusal before admission
+with the victim retained. On a separate pair, require both inventories
+to advance without reopening, and check that the new 64 KiB payload
+physically overlaps a previously observed victim payload on each member.
+The cold guest checks the live volume, file and snapshot. The singleton
+inventory-cut option is not a two-member cut; use the separate mirror
+retirement cut above for the split deletion handoff.
+
+
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
 arms sync 120 direct 64 KiB writes to a separate victim volume, then 97 to
 the primary volume. The retained-victim arm must refuse the next new 64 KiB
