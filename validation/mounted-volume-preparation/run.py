@@ -505,7 +505,7 @@ def scenario(cli, work, mode):
         with image.open('xb') as f:
             f.truncate(256 << 20)
         saturated = mode.startswith('full-')
-        dual = saturated or mode.startswith('dual-')
+        dual = saturated or mode.startswith('dual-') or mode == 'mixed-signal-drain'
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
         suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
@@ -799,6 +799,81 @@ def scenario(cli, work, mode):
                     assert path.read_bytes() == successor
                     export()
                 print('foreign root and child aliases kept serving; retry exported and reopened exact synced bytes',
+                      flush=True)
+                return
+            if mode == 'mixed-signal-drain':
+                alias = row / 'foreign-alias'
+                alias.mkdir()
+                for volume in volumes:
+                    ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
+                mount('live')
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(b'before\n') == 7
+                    os.fsync(f.fileno())
+                idle_disk, busy_disk = (disks[name] for name in volumes)
+                idle_slot, busy_slot = (Path('/sys/class/ublk-char') / disk.name.replace('ublkb', 'ublkc')
+                                        for disk in (idle_disk, busy_disk))
+                fd = os.open(idle_disk, os.O_RDWR | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX, write=True)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                with sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
+                               'mount --bind "$1" "$2"; umount "$1"; cat "$2/file"; '
+                               'read -r; printf "after\\n" | dd of="$2/file" conv=fsync status=none; '
+                               'cat "$2/file"; umount "$2"', 'bash', mnt, alias],
+                              stdin=sp.PIPE, stdout=sp.PIPE) as holder:
+                    try:
+                        assert select([holder.stdout], [], [], 10)[0] and holder.stdout.readline() == b'before\n'
+                        assert not os.path.ismount(alias)
+                        fd = os.open(busy_disk, os.O_RDWR | os.O_DIRECT)
+                        try:
+                            owner.terminate()
+                            wait_until(lambda: not os.path.ismount(mnt), [owner, holder])
+                            # The idle worker's stop confirms the owner has left
+                            # its accept loop while the other carriers are still held.
+                            deadline = time.monotonic() + 6
+                            while (idle_disk.exists() or idle_slot.exists()) and time.monotonic() < deadline:
+                                assert owner.poll() is None and holder.poll() is None
+                                time.sleep(.025)
+                            assert not idle_disk.exists() and not idle_slot.exists()
+                            assert busy_disk.is_block_device() and busy_slot.exists() and owner.poll() is None
+                            try:
+                                status = sp.run([cli, 'pool', 'status', pool, '--json'], env=env,
+                                                text=True, capture_output=True, timeout=3)
+                            except sp.TimeoutExpired:
+                                status = None
+                            scan = ctl('pool', 'scan', '--devices', member)
+                            assert scan.returncode == 0 and 'pool_state=ACTIVE' in scan.stdout, scan
+                            block_io(fd, 0, SECOND_PAYLOAD[:BLOCK], write=True)
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                        out, _ = holder.communicate(b'release\n', timeout=10)
+                        assert holder.returncode == 0 and out == b'after\n', (holder.returncode, out)
+                    finally:
+                        if holder.poll() is None:
+                            holder.kill()
+                            holder.wait(timeout=5)
+                assert owner.wait(timeout=15) == 0
+                assert all(not path.exists() for path in (idle_disk, idle_slot, busy_disk, busy_slot))
+                scan = ctl('pool', 'scan', '--devices', member)
+                assert scan.returncode == 0 and 'pool_state=EXPORTED' in scan.stdout, scan
+                assert status is not None, 'new pool status hung while the owner was draining'
+                assert status.returncode == 1, status
+                reply = json.loads(status.stdout)
+                assert reply['ok'] is False and reply['owner_required'] is True, status
+                mount('reopen')
+                assert file.read_bytes() == b'after\n'
+                for volume, want in zip(volumes, (PREFIX, SECOND_PAYLOAD[:BLOCK])):
+                    fd = os.open(disks[volume], os.O_RDONLY | os.O_DIRECT)
+                    try:
+                        block_io(fd, 0, want)
+                    finally:
+                        os.close(fd)
+                export()
+                print('new status refused during shutdown; retained carriers synced and clean reopen matched',
                       flush=True)
                 return
             if mode == 'pool-read-only-reimport':
@@ -1401,7 +1476,7 @@ if __name__ == '__main__':
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
                                              'fuse-child-remount', 'fuse-bind-export', 'fuse-detached-drain',
-                                             'pool-read-only-reimport', 'named-ublk-drain-deadline',
+                                             'pool-read-only-reimport', 'named-ublk-drain-deadline', 'mixed-signal-drain',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
