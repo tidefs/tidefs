@@ -31643,6 +31643,13 @@ CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
 `--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
 `--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
 
+**Taken — snajpagent, full mounted mirror after named-volume release.**
+Use the mixed FUSE/ublk destroy cursor on a fixed-size direct raw pair.
+Require a matched retained-victim `ENOSPC` and new allocation overlapping
+a prior victim payload on each member, through the original attachment,
+then exact live and snapshot recovery. This is not the ordinary overwrite,
+copy, native read or S3 path.
+
 **Mounted two-member mirror resumes deferred named-volume release.**
 The prior build left 22 candidates pending after the original ublk write
 synced. The mounted Pool now budgets each deletion and its successor cursor
