@@ -33544,6 +33544,12 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, read-only named ublk after a proven split reservation.**
+An explicit read-only attach should serve the exact prior root on both complete
+raw mirror members without repairing either marker or admitting writes. Compare
+the installed old refusal and the exact read-only image, including cleanup and
+no media writes. Do not change mounted import or incomplete-roster recovery.
+
 **Installed — a named ublk mirror reopens after a split receipt reservation.**
 On a complete, ordinary raw two-member mirror, the admitted import claim
 lets TideFS finish an interrupted reservation without choosing a new data
