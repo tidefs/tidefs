@@ -47,11 +47,13 @@ DISCARD_FLUSH_START = 3 * BLOCK
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
+PLAN_WIDE_BRANCH_START = RADIX_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
+                    'plan-wide-branch-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
@@ -365,7 +367,8 @@ def actor(kind, path):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
-                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh'):
+                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh',
+                          'plan-wide-branch-fresh'):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -381,9 +384,10 @@ def actor(kind, path):
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
         elif kind in PLAN_WIDE_WRITES:
             data = PLAN_WIDE_WRITES[kind]
-            block_io(fd, PLAN_WIDE_START, data, write=True)
+            start = PLAN_WIDE_BRANCH_START if kind == 'plan-wide-branch-fresh' else PLAN_WIDE_START
+            block_io(fd, start, data, write=True)
             print('written', flush=True)
-            block_io(fd, PLAN_WIDE_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+            block_io(fd, start - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
         elif kind.startswith(('plan-discard', 'plan-zeroout')):
             command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
             crossing = ZERO_CROSSING.get(kind.rsplit('-', 1)[-1])
@@ -489,7 +493,10 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    wide_kind = ('plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
+    split_edit_branch = mode == 'plan-wide-committed-leaf-cross-branch-serial'
+    wide_start = PLAN_WIDE_BRANCH_START if split_edit_branch else PLAN_WIDE_START
+    wide_kind = ('plan-wide-branch-fresh' if split_edit_branch else
+                 'plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
                  mode if mode in PLAN_WIDE_WRITES else 'plan-wide')
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     zero_kind = mode.rsplit('-', 1)[0] if mode.endswith(('-serial', '-overlap', '-plain')) else mode
@@ -1080,6 +1087,8 @@ def scenario(cli, work, mode):
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
                 if mode == 'plan-committed-leaf-three-level-serial':
                     size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
+                if split_edit_branch:
+                    size = RADIX_BOUNDARY + BOUNDARY
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -1195,8 +1204,11 @@ def scenario(cli, work, mode):
                     if fragmented:
                         block_io(fd, fragment_start, fragments, write=True)
                     if plan_wide:
-                        block_io(fd, PLAN_WIDE_START, DIRTY_BLOCK, write=True)
-                        block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
+                        if split_edit_branch:
+                            # Leave only the right leaf with one span at offset zero.
+                            block_io(fd, 2 * BLOCK, PREFIX, write=True)
+                        block_io(fd, wide_start, DIRTY_BLOCK, write=True)
+                        block_io(fd, wide_start + 32 * BLOCK, DIRTY_BLOCK, write=True)
                     elif zero_crossing:
                         offset, size = zero_crossing
                         block_io(fd, offset - BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
@@ -1435,7 +1447,9 @@ def scenario(cli, work, mode):
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
                     elif plan_wide:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
-                        block_io(fd, PLAN_WIDE_START - BLOCK,
+                        if split_edit_branch:
+                            block_io(fd, 2 * BLOCK, PREFIX + bytes(BLOCK))
+                        block_io(fd, wide_start - BLOCK,
                                  bytes(BLOCK) + PLAN_WIDE_WRITES[wide_kind] + bytes(BLOCK))
                     elif zero_crossing:
                         offset, size = zero_crossing
@@ -1636,7 +1650,8 @@ if __name__ == '__main__':
                                              'plan-wide-committed-serial', 'plan-wide-committed-overlap',
                                              'plan-wide-committed-plain',
                                              'plan-wide-committed-leaf-serial', 'plan-wide-committed-leaf-overlap',
-                                             'plan-wide-committed-leaf-deep-serial',
+                                             'plan-wide-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-overlap',
+                                             'plan-wide-committed-leaf-cross-branch-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
