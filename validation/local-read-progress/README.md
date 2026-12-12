@@ -110,6 +110,12 @@ partial committed EOF. Require overlap on the candidate and a wait on the
 baseline. `grow-aligned --expect-wait` starts at an aligned EOF and stays
 guarded. Reopen checks the exact original bytes and the zero extension.
 
+Use `--overwrite-admission grow-tail` to hold the actual short-tail
+payload read after warming the allocation cache with a write to an
+earlier chunk. Both mount directions should overlap on the candidate and
+wait on the baseline. `grow-tail-cold --expect-wait` leaves the allocation
+cache cold; it verifies the same bytes and zeros after reopen.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
