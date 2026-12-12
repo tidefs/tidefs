@@ -1760,6 +1760,11 @@ selection, refuse. If the install cannot finish after selection, fence the
 mounted owner until reopen rather than serving through mismatched roots or
 returning a clean refusal.
 
+The [rebake read-view scope](rebake-read-view-scope.md) keeps unrelated
+existing views only during a proved append-only stage. Close Pool-wide
+detached admission before the Runtime selector call. Reopening admission
+after a healthy install does not restore withdrawn views.
+
 For the first trial, issue one mount-incarnation ticket for an explicit new
 admission. Bind it to the captured source and consume it before staging.
 Keep the current ticket and its result in one owner slot; never recycle a

@@ -12821,10 +12821,13 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
-**Taken — snajpagent, bind the rebake read-view scope to verified effects.**
-Specify the exact one-inode staging scope, the broader selector and
-fence boundary, and the mounted acceptance cuts. No release read path,
-allocator, or publication change.
+**Designed — keep unrelated rebake read views only during a proved append.**
+The [scope design](design/rebake-read-view-scope.md) binds the moved inode
+to the exact owner and attempt, and refuses scoped admission on unknown
+or wider effects. Close Pool-wide detached admission before the Runtime
+selector path; an error returned afterward is too late to close the
+admission window. The mounted validation and service bound remain open.
+No runtime change.
 
 **An unrelated open read bypassed the held supervised rebake owner.**
 The [private scoped-view trial](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#keep-an-unrelated-open-read-eligible-during-the-hold)
