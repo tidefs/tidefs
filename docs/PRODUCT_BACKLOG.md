@@ -9359,7 +9359,7 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
-**Taken — snajpagent, establish per-close error ownership for ready FUSE closes.**
+**Ready FUSE closes — trial complete; keep grouping off by default.**
 The [close design](design/transaction-writeback.md#share-a-content-seal-across-ready-fuse-closes)
 and checked model separate clean refusal, unresolved persistence, and
 per-file completion. A private Pool trial returned exact parent receipts
@@ -9372,8 +9372,9 @@ prior synced guard on remount. The ordered prototype also preserved the
 first successful close when a checkpoint failed in the second. Unpaused
 small-file writers benefited, but one client formed no groups and mixed
 traffic did not consistently save barriers. Keep the default unchanged.
-Next, separate close-seal costs from checkpoint costs and test a cheap
-bypass before considering default enablement.
+Attribution confirmed fewer close barriers in mixed traffic, but file
+sync and rename checkpoints accounted for most member sync calls. The
+proposed checkpoint bypass never triggered; neither change is enabled.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a

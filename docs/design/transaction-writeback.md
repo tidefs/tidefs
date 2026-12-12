@@ -231,14 +231,33 @@ comparisons against another filesystem or tests of physical power loss.
 
 Do not add a gather delay or choose grouping from client count alone.
 The serial path has nothing to combine, and mixed traffic can have
-ready closes without saving total barriers. Before enabling grouping,
-attribute close-seal and checkpoint barriers separately and identify
-a cheap bypass for prefixes that cannot pay for the seal without
-delaying other operations. Judge any change against the same three
-workloads and acknowledgment floors.
+ready closes without saving total barriers.
 
 Unpaused run log SHA-256:
 `adcaad648a008f50b85204c72721c5151f546e0f5ed08150717e92ef94f98eba`.
+
+#### Barrier attribution and bypass decision
+
+In three unpaused mixed count runs per mode, the instrumented build
+`tidefs/tidefs@43e190360` attributed 432–450 member sync calls to closes
+with grouping off, and 286–364 to closes and shared seals combined
+with grouping on. Checkpoints drove 75–79% of member sync calls across
+those runs, mostly under file sync and rename. No counted sync call
+was in a checkpoint triggered by a close. Even though the close path
+saved calls, the total still varied in both directions across pairs.
+
+A proposed bypass checked the existing commit trigger before doing
+group preparation. It never triggered in the instrumented writer or
+mixed runs, so timing differences cannot be attributed to it. Do not
+ship the bypass or enable grouping by default. Keep the candidate for
+ready-close-heavy workloads; revisit it only with a workload that can
+show a mixed-traffic gain without worsening directory-sync tails.
+For this mixed workload, checkpoint work is the larger opportunity.
+All 36 measured runs matched the expected names and bytes twice after
+explicit sync, daemon kill, and remount.
+
+Attribution run log SHA-256:
+`51c0bb3a02503feb8ebdac46fd40d22c75c3be22994de3f7a7bdd9d500c13c6e`.
 
 ## Reserve a persistent intent log per dataset
 
