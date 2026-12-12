@@ -11851,6 +11851,10 @@ measured about 95 µs for the 128 KiB unit hash. The carrier already
 maps the sealed bytes and hashes the unit once. Test a faster equivalent
 hash before considering a change to the worker trust boundary.
 
+**Taken — shared execution redesign:** separate first-touch overhead
+from the selected 128 KiB unit hash. Keep the same sealed bytes,
+expected digest, and mounted exact-read checks.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
