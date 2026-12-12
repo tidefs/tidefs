@@ -2764,12 +2764,13 @@ release, physical power loss, or physical RNIC validation.
 | Empty receiver gate | `737439d42c5cf4771a0062635f2db20922b5079102eae6cd8b8c7dc0fe259945` |
 | Combined run | `f7c0715200d74f1c2d70dc3c393faab7b6cbe80445974fba0c0c4ce072d95638` |
 
-**Taken — session four, mirrored ublk write and sync attribution.**
-Use the matched 12,288-write mirror fixture to measure `pwrite` and
-`fdatasync` separately. Preserve the request schedule, final acknowledgment
-cut, and full cold-byte check. Compare against the uninstrumented workload
-and report the split as diagnosis, not a performance pass or an attribution
-to an internal barrier. Session six retains ublk publisher changes.
+**Mirrored ublk write and sync attribution.** On the [offline-verified
+`b9c0b688` sustained run](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases),
+all 12 cuts recovered exact bytes and the uninstrumented comparison still
+failed. About 95% of the diagnostic's extra TideFS time was inside
+`fdatasync`. Trace the mirrored publisher within that call without changing
+barrier order or the acknowledgment floor. Session six owns publisher
+changes. Reuse the sustained fixture to qualify a fix.
 
 <a id="combined-offline-local-recovery-on-b9c0b688"></a>
 ### Combined offline local recovery on `b9c0b688`

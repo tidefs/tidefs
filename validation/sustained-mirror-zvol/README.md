@@ -110,3 +110,35 @@ The sustained log SHA-256 is
 `9279f7b95d4a9ef169f291bffa8491da729e2d08bf27cdbbefed15007b781463`.
 This repeat is not a measurement of the standalone FLUSH optimizations:
 this workload uses a mirror and never queues a second request.
+
+<a id="offline-verified-b9c0b688-phases"></a>
+
+## Offline-verified `b9c0b688`: the gap is in `fdatasync`
+
+All six uninstrumented trials and all six diagnostic trials recovered all
+16,384 pages after the whole-VM cut. Both uninstrumented arms stayed
+within 1.26% of their own medians for throughput and p95. **Performance
+still failed:** TideFS delivered 189.445 writes/s at 5.783 ms p95, versus
+392.376 writes/s at 2.866 ms for OpenZFS (48.28% of throughput, 2.02× p95).
+The uninstrumented consumer binary matches the earlier `d18cfa27` trial.
+
+| Diagnostic carrier | Median write total | Median sync total | Write p95 | Sync p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS ublk | 3.950 s | 62.522 s | 0.440 ms | 5.764 ms |
+| OpenZFS zvol | 2.199 s | 30.206 s | 0.290 ms | 2.787 ms |
+
+Across the three pairs, time inside `fdatasync` explains 94.54–95.06%
+ of the extra TideFS elapsed time. The diagnostic series had 2.67% and
+3.84% lower median throughput than the uninstrumented series; total p95
+was 6.74% and 5.15% higher, respectively. These separate runs do not isolate
+the cost of instrumentation from run-to-run variation. Use the default
+series for acceptance. Trace the existing mirrored publisher and member
+barriers next; the syscall boundary does not identify which internal
+work is responsible. No barrier or runtime code changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline-verified CLI | `762e2a231cd9e7483aa9ee4dcaed6cd6b55134a50773236ef856e12b5946c648` |
+| Default sustained log | `6ec691d383e3b1afe6e95c62dcf15ae2c9871baa714b31ee02ea254063d8cfca` |
+| Diagnostic sustained log | `573bac9e7068d8c6190bd9f72c3673a3dc49a414769f64f2692955a221a1b35f` |
+| Rocq check log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
