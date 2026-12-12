@@ -11215,6 +11215,10 @@ with two workers and waited with one. A third request returned `EAGAIN`
 when both slots were held. The prototype remains off master; matched
 throughput and general admission remain open.
 
+**Taken — shared execution redesign:** compare one and two hosted read
+slots on the same binary against native, strict hosted, and OpenZFS
+controls. Report refused reads without retries; trace routing separately.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
