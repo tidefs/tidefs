@@ -235,6 +235,18 @@ Run-to-run spread exceeded 5%; this is not a speedup or parity result.
 | Integrated carrier log | `39d83c5dabff94631484864988b6cad19f824430835c1dc9d1cacc1a24cafeac` |
 | Timing log, candidate `tidefs/tidefs@be7d8e380` | `03c696828d4e1c32052341c7ed93c7e1ead9255800aaa6be43a7de8040805dfc` |
 
+## Wake an append-limit checkpoint before decoding a leaf
+
+Run `instrument-leaf-wake.py SOURCE` in disposable source copies before
+building the baseline and candidate. On each, use `--hold-volume-leaf
+--exhaust-while-pinned --resume-at 222` with `--hold-edit-decode wait` on
+the baseline and `--hold-edit-decode overlap` on the candidate. The fixture
+waits for the sibling's reserved checkpoint, then releases the exact
+member read while holding the primary at leaf decoding. On the candidate,
+the original sibling write must sync and advance the inventory selector
+before decoding resumes. The primary must not reply early, and both
+volumes must reopen with the exact written bytes.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:
