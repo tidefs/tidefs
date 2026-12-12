@@ -31,7 +31,8 @@ def until(check, process, timeout=3):
 
 def line(process, expected, timeout=3):
     assert select([process.stdout], [], [], timeout)[0], expected
-    assert process.stdout.readline() == expected + b'\n', expected
+    observed = process.stdout.readline().rstrip(b'\n')
+    assert observed == expected, (expected, observed)
 
 
 def step(process, byte):

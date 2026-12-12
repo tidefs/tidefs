@@ -2471,6 +2471,11 @@ impl PendingOpenFileRead {
         self.pending.readiness()
     }
 
+    /// Check whether an abandoned read has returned custody to the owner.
+    pub fn poll_retired(&mut self) -> std::result::Result<bool, tidefs_types_vfs_core::Errno> {
+        self.pending.poll_retired().map_err(|error| vfs_engine_impl::map_errno(&error))
+    }
+
     pub fn poll(&mut self) -> std::result::Result<Option<Vec<u8>>, tidefs_types_vfs_core::Errno> {
         self.pending.poll().map_err(|error| vfs_engine_impl::map_errno(&error))
     }

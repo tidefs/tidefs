@@ -1589,6 +1589,10 @@ impl PendingChunkRead {
         self.pending.readiness()
     }
 
+    pub(crate) fn poll_retired(&mut self) -> Result<bool> {
+        Ok(self.pending.poll_retired()?)
+    }
+
     pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
         let Some(bytes) = self.pending.poll()? else { return Ok(None); };
         MemberReadPlan::decode_window(&self.manifest, self.offset, self.len, [Ok(bytes)])?

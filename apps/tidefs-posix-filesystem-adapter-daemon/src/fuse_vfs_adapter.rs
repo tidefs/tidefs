@@ -3301,7 +3301,7 @@ struct HostedReadReply {
     handle: EngineFileHandle,
     ino: u64,
     fh: u64,
-    reply: ReplyData,
+    reply: Option<ReplyData>,
     abort: AbortHandle,
     deadline: std::time::Instant,
 }
@@ -4015,26 +4015,34 @@ impl FuseVfsAdapter {
     fn complete_hosted_read(&mut self) {
         let Some(lane) = &mut self.hosted_read else { return; };
         let Some(mut pending) = lane.pending.take() else { return; };
-        let result = if std::time::Instant::now() >= pending.deadline {
-            Err(Errno::EIO)
-        } else {
-            match pending.read.poll() {
-                Ok(None) => { lane.pending = Some(pending); return; }
-                Ok(Some(bytes)) => Ok(bytes),
-                Err(error) => Err(error),
+        if pending.reply.is_some() && std::time::Instant::now() >= pending.deadline {
+            let error = if pending.abort.is_aborted() { Errno::EINTR } else { Errno::EIO };
+            pending.reply.take().unwrap().reply_errno(error);
+        }
+        if pending.reply.is_none() {
+            // Reply timeout does not retire the generation pin. Reap the
+            // same bounded slot when the peer finishes, without touching bytes.
+            if matches!(pending.read.poll_retired(), Ok(false)) {
+                lane.pending = Some(pending);
             }
+            return;
+        }
+        let result = match pending.read.poll() {
+            Ok(None) => { lane.pending = Some(pending); return; }
+            Ok(Some(bytes)) => Ok(bytes),
+            Err(error) => Err(error),
         };
         let current = lane.owner.open_file_read_is_current(&pending.read);
+        let reply = pending.reply.take().unwrap();
         if pending.abort.is_aborted() {
-            pending.reply.reply_errno(Errno::EINTR);
+            reply.reply_errno(Errno::EINTR);
         } else if self.resolve_file_handle(pending.ino, pending.fh, pending.handle.lock_owner) != Ok(pending.handle) {
-            pending.reply.reply_errno(Errno::EBADF);
-        } else if !current {
-            pending.reply.reply_errno(Errno::EAGAIN);
+            reply.reply_errno(Errno::EBADF);
         } else {
             match result {
-                Ok(bytes) => pending.reply.data(&bytes),
-                Err(error) => pending.reply.reply_errno(error),
+                Ok(bytes) if current => reply.data(&bytes),
+                Ok(_) => reply.reply_errno(Errno::EAGAIN),
+                Err(error) => reply.reply_errno(error),
             }
         }
     }
@@ -9962,6 +9970,7 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn pending_completion_timeout(&self) -> Option<Duration> {
         let read = self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref())
+            .filter(|r| r.reply.is_some())
             .map(|r| r.deadline.saturating_duration_since(std::time::Instant::now()));
         let write = self.hosted_fsync.as_ref().and_then(|lane| lane.pending.as_ref())
             .and_then(|(_, io)| match io {
@@ -10077,7 +10086,7 @@ impl Filesystem for FuseVfsAdapter {
 
         #[cfg(target_os = "linux")]
         if let Some(pending) = self.hosted_read.take().and_then(|lane| lane.pending) {
-            pending.reply.reply_errno(Errno::EINTR);
+            if let Some(reply) = pending.reply { reply.reply_errno(Errno::EINTR); }
             // An uncollected token keeps the raw generation charged. The
             // delegated claim protects the exact import record across exit.
         }
@@ -10517,7 +10526,7 @@ impl Filesystem for FuseVfsAdapter {
             match self.post_hosted_read(ino, fh, offset, size, lock_owner) {
                 Ok(Some((handle, read))) => {
                     self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {
-                        read, handle, ino, fh, reply, abort,
+                        read, handle, ino, fh, reply: Some(reply), abort,
                         deadline: std::time::Instant::now() + Duration::from_secs(2),
                     });
                     return;

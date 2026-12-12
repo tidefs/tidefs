@@ -147,6 +147,10 @@ impl PendingReadFrames {
         self.status.received == self.status.bytes.len()
     }
 
+    pub(crate) fn poll_retired(&mut self) -> io::Result<Option<()>> {
+        self.status.poll()
+    }
+
     /// Receive both exact frames, with no retry on media when custody was lent.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
         if self.status.poll()?.is_none() {

@@ -2469,6 +2469,13 @@ impl PendingMemberFileRead {
         self.frames.readiness()
     }
 
+    /// Discover terminal custody without copying or verifying discarded bytes.
+    pub fn poll_retired(&mut self) -> Result<bool> {
+        self.frames.poll_retired().map(|status| status.is_some()).map_err(|error| {
+            crate::store::io_error("retire hosted file read", "host read lane", error)
+        })
+    }
+
     /// The worker transfers bytes only. Verify the raw frames and the same
     /// receipt observed during selection before returning the encoded leaf.
     pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
