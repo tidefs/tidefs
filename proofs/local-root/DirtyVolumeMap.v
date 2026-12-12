@@ -448,3 +448,12 @@ Proof. apply stale_leaf_uses_guarded_edit. Qed.
 Print Assumptions standalone_edit_cannot_reserve_in_closed_turn.
 Print Assumptions standalone_edit_waits_without_pin.
 Print Assumptions standalone_edit_after_relocation_reprices_guarded.
+(* Select the two verified leaves together or use the guarded pair. *)
+Definition fresh_edit_pair parent left right (verified guarded : option (nat * nat)) :=
+  if flush_branches_current parent left right then
+    match verified with Some leaves => Some leaves | None => guarded end
+  else guarded.
+
+Theorem stale_second_leaf_discards_the_whole_pair parent left verified guarded :
+  fresh_edit_pair parent left (Some false) verified guarded = guarded.
+Proof. now destruct parent, left as [[]|]. Qed.
