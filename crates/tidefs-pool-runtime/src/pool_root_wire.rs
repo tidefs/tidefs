@@ -33,6 +33,7 @@ pub(crate) struct Root<'a> {
     pub(crate) replica: Option<&'a [u8]>,
     pub(crate) member_frontiers: &'a [u8],
     pub(crate) reclaim_indexes: &'a [u8],
+    #[allow(dead_code)] // Only userspace inspects the extent table.
     pub(crate) intent_extents: &'a [u8],
 }
 
@@ -54,10 +55,12 @@ fn take_rows<'a>(rest: &mut &'a [u8], n: usize, width: usize) -> Result<&'a [u8]
 }
 
 impl<'a> Root<'a> {
+    #[allow(dead_code)] // Native consumer intentionally refuses the new version.
     pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
         Self::decode_inner(bytes, false)
     }
 
+    #[allow(dead_code)] // Userspace is the only consumer of reserved extents.
     pub(crate) fn decode_with_intents(bytes: &'a [u8]) -> Result<Self, &'static str> {
         Self::decode_inner(bytes, true)
     }
