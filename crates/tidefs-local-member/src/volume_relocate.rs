@@ -16,8 +16,10 @@ impl AttachedVolume {
         mode: PackWrite,
         target: u8,
     ) -> Result<PackMove, Error> {
-        if mode == PackWrite::Coalesce {
-            return self.coalesce_packs(cut, target);
+        match mode {
+            PackWrite::Coalesce => return self.coalesce_packs(cut, target),
+            PackWrite::Retire => return self.retire_pack(cut),
+            _ => (),
         }
         let recycle = mode == PackWrite::Recycle;
         let p = &mut self.owner;
@@ -135,6 +137,32 @@ impl AttachedVolume {
             return Ok(PackMove::Blocked);
         }
         self.publish_pack_move(edit, map, [(q, old)], destination.ok_or(Error::InvalidPack)?)
+    }
+
+    fn retire_pack(&mut self, cut: RootStamp) -> Result<PackMove, Error> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = cut;
+            Err(Error::UnsupportedBacking)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let p = &mut self.owner;
+            p.member.require_writer()?;
+            if p.format() != MemberFormat::PackBank || p.member.head.map(|h| h.0) != Some(cut) {
+                return Ok(PackMove::Blocked);
+            }
+            // Read the same held graph as a placement edit, without reserving
+            // metadata, rotating the root or consuming a placement candidate.
+            let mut retained = Retained::default();
+            p.recover_held_marked(&mut retained).map(|_| ()).inspect_err(|_| p.member.fence())?;
+            let store = p.member.member.authority.as_ref().ok_or(Error::UnsupportedBacking)?;
+            if store.retire_one(retained.external, p.member.member.identity)? {
+                Ok(PackMove::Complete)
+            } else {
+                Ok(PackMove::Blocked)
+            }
+        }
     }
 
     fn coalesce_packs(&mut self, cut: RootStamp, target: u8) -> Result<PackMove, Error> {

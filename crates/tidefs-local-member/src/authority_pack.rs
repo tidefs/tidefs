@@ -34,6 +34,7 @@ pub(super) enum PackWrite {
     Compact,
     Recycle,
     Coalesce,
+    Retire,
 }
 #[derive(Default)]
 struct Slot {
@@ -267,6 +268,61 @@ impl AuthorityPack {
         Ok(i as u8)
     }
 
+    #[cfg(target_os = "linux")]
+    fn retire(
+        &self,
+        slot: &mut Slot,
+        name: &str,
+        writer: bool,
+        same_member: bool,
+        unmarked: bool,
+    ) -> Result<(), Error> {
+        let e = slot.published.as_mut().ok_or(Error::InvalidPack)?;
+        let session = writer && e.may_retire;
+        let named = Self::named(&self.dir, name);
+        let exact = if e.unlinked {
+            // Only our successful unlink proves custody, not an absent name.
+            let absent = match named {
+                Ok(_) => false,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) => return Err(e.into()),
+            };
+            absent && e.inode.metadata()?.nlink() == 0
+        } else {
+            same_inode(&e.inode, &named?)?
+        };
+        if !include!("authority_unlink.in") {
+            return Err(Error::InvalidPack);
+        }
+        if !e.unlinked {
+            rustix::fs::unlinkat(&self.dir, name, rustix::fs::AtFlags::empty())
+                .map_err(io::Error::from)?;
+            e.unlinked = true;
+        }
+        self.dir.sync_all()?;
+        slot.published = None;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn retire_one(&self, marks: u16, member: MemberIdentity) -> Result<bool, Error> {
+        if !self.writer || member != self.id {
+            return Err(Error::WriterFenced);
+        }
+        let mut slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
+        let count = slots.len() as u8;
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let ordinal = i as u8;
+            let clear = unmarked(Some(marks), ordinal);
+            let owned = slot.published.as_ref().is_some_and(|e| e.may_retire);
+            if include!("authority_retire_only.in") {
+                self.retire(slot, &name(count, ordinal), self.writer, member == self.id, clear)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // Called only under the verified writer lock. Never truncate/adopt a partial
     // or foreign object. On a later retry a complete matching orphan is usable.
     pub(super) fn persist(
@@ -281,7 +337,8 @@ impl AuthorityPack {
         if !self.writer {
             return Err(Error::WriterFenced);
         }
-        if frames.first().map(|(r, _)| r) != Some(r)
+        if mode == PackWrite::Retire
+            || frames.first().map(|(r, _)| r) != Some(r)
             || frames.len() > crate::pack_header::BANK_FRAMES
         {
             return Err(Error::InvalidPackTarget);
@@ -319,34 +376,10 @@ impl AuthorityPack {
             let install = |slot: &mut Slot, ordinal: u8| -> Result<(), Error> {
                 let name = name(count, ordinal);
                 let unmarked = unmarked(marks, ordinal);
-                if let Some(e) = slot.published.as_mut() {
-                    // Every attempt uses the current retained graph under the owner
-                    // lock; in-memory custody never makes a marked slot available.
-                    let session = recycle && self.writer && e.may_retire;
-                    let same_member = p.identity == self.id;
-                    let named = Self::named(&self.dir, &name);
-                    let exact = if e.unlinked {
-                        // Only this writer's successful unlink can enter this branch.
-                        // Do not unlink again or use an absent name as proof of custody.
-                        let absent = match named {
-                            Ok(_) => false,
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                            Err(e) => return Err(e.into()),
-                        };
-                        absent && e.inode.metadata()?.nlink() == 0
-                    } else {
-                        same_inode(&e.inode, &named?)?
-                    };
-                    if !include!("authority_unlink.in") {
-                        return Err(Error::InvalidPack);
-                    }
-                    if !e.unlinked {
-                        rustix::fs::unlinkat(&self.dir, name.as_str(), rustix::fs::AtFlags::empty())
-                            .map_err(io::Error::from)?;
-                        e.unlinked = true;
-                    }
-                    self.dir.sync_all()?;
-                    slot.published = None;
+                if slot.published.is_some() {
+                    self.retire(
+                        slot, &name, recycle && self.writer, p.identity == self.id, unmarked,
+                    )?;
                 }
                 let stage = stage_name(count, ordinal);
                 let header_digest = blake3::hash(&header);

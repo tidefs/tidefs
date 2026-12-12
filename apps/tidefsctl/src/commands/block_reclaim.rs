@@ -43,6 +43,8 @@ pub(super) enum Op {
     RecycleOne,
     /// Merge two session-owned bank packs into one unused slot; requires --pack-frames.
     Coalesce,
+    /// Retire one unreferenced session-owned bank pack without moving any data.
+    RetireOne,
 }
 impl Op {
     fn code(self) -> u8 {
@@ -54,6 +56,7 @@ impl Op {
             Self::CompactOne => 4,
             Self::RecycleOne => 5,
             Self::Coalesce => 8,
+            Self::RetireOne => 9,
         }
     }
 }
@@ -359,6 +362,7 @@ fn serve_one(
         6 if (2..=17).contains(&q[9]) => Some(Action::CompactOne),
         7 if (2..=17).contains(&q[9]) => Some(Action::RecycleOne),
         8 if (2..=17).contains(&q[9]) => Some(Action::Coalesce),
+        9 if q[9] == 0 => Some(Action::RetireOne),
         _ => None,
     };
     match op {
@@ -371,7 +375,7 @@ fn serve_one(
             if include!("job_instance.in") {
                 b[8] = 1
             } else {
-                match control.apply_with_frames(a, if q[8] >= 6 { q[9] } else { 1 }) {
+                match control.apply_with_frames(a, if (6..=8).contains(&q[8]) { q[9] } else { 1 }) {
                     Ok(st) => payload(&mut b, st),
                     Err(Error::MemberBusy) => b[8] = 4,
                     Err(_) => b[8] = 3,

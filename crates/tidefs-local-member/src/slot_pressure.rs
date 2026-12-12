@@ -146,6 +146,7 @@ pub enum NodeJobAction {
     CompactOne,
     RecycleOne,
     Coalesce,
+    RetireOne,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NodeReclaimState {
@@ -217,6 +218,7 @@ impl NodeJobControl {
             if target == 0
                 || usize::from(target) > crate::pack_header::BANK_FRAMES
                 || (action == NodeJobAction::Coalesce && target < 2)
+                || (action == NodeJobAction::RetireOne && p.format() != crate::MemberFormat::PackBank)
                 || (target > 1
                     && (!matches!(
                         action,
@@ -243,6 +245,7 @@ impl NodeJobControl {
             let cut = if matches!(
                 action,
                 NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
+                    | NodeJobAction::RetireOne
             ) {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
@@ -251,6 +254,7 @@ impl NodeJobControl {
                     cut: Cut::current(p)?,
                     mode: match action {
                         NodeJobAction::Coalesce => PackWrite::Coalesce,
+                        NodeJobAction::RetireOne => PackWrite::Retire,
                         NodeJobAction::RecycleOne => PackWrite::Recycle,
                         _ => PackWrite::Compact,
                     },
@@ -263,7 +267,8 @@ impl NodeJobControl {
             let progress = if let Some(link) = &mut p.pressure {
                 let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
                 match action {
-                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce => {
+                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
+                    | NodeJobAction::RetireOne => {
                         if link.pending.is_some() || link.compact.is_some() {
                             return Err(Error::MemberBusy);
                         }
@@ -525,9 +530,8 @@ impl Service {
                 NodeReclaimState::Running
             }
             Ok(PackMove::Complete) => {
-                // Publication advanced the root under this owner lock. A
-                // pressure walk queued before it cannot grant at the new cut.
-                // Drop it here so it cannot overwrite the completed result.
+                // Pending pressure work must not replace the completed job
+                // observation. A move also invalidated it by changing the cut.
                 link.pending = None;
                 link.last = None;
                 NodeReclaimState::Complete

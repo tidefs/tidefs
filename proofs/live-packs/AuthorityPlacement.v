@@ -432,6 +432,16 @@ Proof. intros before F after i k edge;destruct (N.eq_dec slot i) as [->|D];simpl
    The proof assumes collision resistance, sealed inode custody, and the full
    canonical key/payload verification at the selected physical offset. *)
 Redirect "authority_page" Eval vm_compute in "digests.position(|d| d == expected)".
+Definition retire_only clear owned := clear && owned.
+Redirect "authority_retire_only" Eval vm_compute in "clear && owned".
+Theorem retire_only_preserves_every_retained_edge table edges slot owned :
+  binds_all table edges -> retire_only (free (Some (mark (map fst edges))) slot) owned=true ->
+  binds_all (fun i=>if N.eq_dec slot i then [] else table i) edges.
+Proof.
+  intros before allowed. apply andb_true_iff in allowed as [clear _].
+  now apply replace_crash_closure.
+Qed.
+Print Assumptions retire_only_preserves_every_retained_edge.
 End Bank.
 
 (* Coalesce copies every selected live row to a newly sealed bank slot.

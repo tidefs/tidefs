@@ -40,6 +40,7 @@ check pack_takeover crates/tidefs-local-member/src/pack_takeover.in
 check authority_publish crates/tidefs-local-member/src/authority_publish.in
 check authority_coalesce crates/tidefs-local-member/src/authority_coalesce.in
 check authority_coalesce_retry crates/tidefs-local-member/src/authority_coalesce_retry.in
+check authority_retire_only crates/tidefs-local-member/src/authority_retire_only.in
 check authority_source_rank crates/tidefs-local-member/src/authority_source_rank.in
 check authority_match_fallback crates/tidefs-local-member/src/authority_match_fallback.in
 check authority_stage_candidate crates/tidefs-local-member/src/authority_stage_candidate.in
