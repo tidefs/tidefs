@@ -2142,6 +2142,7 @@ fn start_mount(
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
     managed_root: bool,
+    exit_on_unmount: bool,
 ) -> Result<StartedMount, String> {
     let snapshot_export = config.snapshot_name.is_some();
     let PreparedMount {
@@ -2303,6 +2304,7 @@ fn start_mount(
                             live_owner::RootCarrierStartup::Managed {
                                 session: session.take(),
                                 path: &config.mountpoint,
+                                exit_on_unmount,
                             }
                         } else {
                             live_owner::RootCarrierStartup::Legacy
@@ -2574,7 +2576,7 @@ fn run_existing_mount(
         shared_pool_owner,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root) {
+    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root, exit_on_unmount) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];
@@ -2655,7 +2657,7 @@ fn run_existing_mount(
         }
         #[cfg(target_os = "linux")]
         if let Some(owner) = &live_owner {
-            owner.poll_managed_root(exit_on_unmount);
+            owner.poll_managed_root();
         }
         #[cfg(not(target_os = "linux"))]
         let _ = exit_on_unmount;

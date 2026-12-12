@@ -99,7 +99,7 @@ struct LiveOwnerEndpoint {
 
 impl LiveOwnerHandle {
     #[cfg(target_os = "linux")]
-    pub(crate) fn poll_managed_root(&self, exit_on_unmount: bool) {
+    pub(crate) fn poll_managed_root(&self) {
         let Some(mounts) = &self.export_completion.state.secondary else { return };
         let Ok(mounts) = mounts.try_lock() else { return };
         // A requested unmount holds the inventory lock through removal.
@@ -107,7 +107,7 @@ impl LiveOwnerHandle {
         // a failed root session always requires teardown.
         if mounts.mounts.iter().any(|mount| {
             mount.primary_read_only.is_some()
-                && (mount.session.carrier_failed() || (exit_on_unmount && mount.session.guard.is_finished()))
+                && (mount.session.carrier_failed() || (mounts.exit_on_unmount && mount.session.guard.is_finished()))
         }) {
             self.shutdown.store(true, Ordering::Release);
         }
@@ -225,6 +225,7 @@ impl PoolExportCompletion {
         mountpoint: Option<&Path>,
         primary: &SharedPoolDatasetOwner,
         managed_root: bool,
+        exit_on_unmount: bool,
         initial: Option<SecondaryFilesystemMount>,
     ) -> Result<Self, String> {
         let mut completion = Self::new();
@@ -237,12 +238,13 @@ impl PoolExportCompletion {
                 primary: primary.clone(),
                 primary_mount,
                 managed_root,
+                exit_on_unmount,
                 mounts: initial.into_iter().collect(),
                 first_close_error: None,
             }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (&mut completion, mountpoint, primary, managed_root, initial);
+        let _ = (&mut completion, mountpoint, primary, managed_root, exit_on_unmount, initial);
         Ok(completion)
     }
 
@@ -617,6 +619,7 @@ struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: Option<FuseExportUnmount>,
     managed_root: bool,
+    exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
     // Once detached, the carrier can't retry its final close. Keep the error
     // in the Pool owner's custody until shutdown, even if a later mount succeeds.
@@ -735,8 +738,31 @@ impl SecondaryFilesystemMounts {
             .map_err(|error| format!("filesystem '{dataset}': {error}"))?;
         let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
-        let mount = &self.mounts[index];
-        mount.unmount_if_attached()?;
+        self.mounts[index].unmount_if_attached()?;
+        self.close_mount(index, dataset)
+    }
+
+    fn finish_detached_root(&mut self, shutdown: &AtomicBool) -> Result<(), String> {
+        self.close_result()?;
+        let Some(index) = self.mounts.iter().position(|mount| mount.primary_read_only.is_some()) else {
+            return Ok(());
+        };
+        let root = &self.mounts[index];
+        // Unlike explicit unmount, remount never detaches a visible path.
+        if !root.session.guard.is_finished()
+            || FuseExportUnmount::path_is_mountpoint(&root.unmount.path)?
+        {
+            return Err("root mount already exists".into());
+        }
+        if self.exit_on_unmount {
+            return Err("pool owner is shutting down after root unmount".into());
+        }
+        self.close_mount(index, "root").inspect_err(|_| {
+            shutdown.store(true, Ordering::Release);
+        })
+    }
+
+    fn close_mount(&mut self, index: usize, dataset: &str) -> Result<(), String> {
         let mount = self.mounts.remove(index);
         if let Err(error) = mount.close(&self.primary) {
             let error = format!("close filesystem '{dataset}': {error}");
@@ -772,7 +798,11 @@ pub fn start_fuse_owner(
 
 pub(crate) enum RootCarrierStartup<'a> {
     Legacy,
-    Managed { session: Option<fuser::BackgroundSession>, path: &'a Path },
+    Managed {
+        session: Option<fuser::BackgroundSession>,
+        path: &'a Path,
+        exit_on_unmount: bool,
+    },
 }
 
 pub(crate) fn start_local_fuse_owner(
@@ -783,9 +813,9 @@ pub(crate) fn start_local_fuse_owner(
     shutdown: Arc<AtomicBool>,
     startup: RootCarrierStartup<'_>,
 ) -> Result<LiveOwnerHandle, String> {
-    let (managed_root, mountpoint, initial) = match startup {
-        RootCarrierStartup::Legacy => (false, Some(config.mountpoint.as_path()), None),
-        RootCarrierStartup::Managed { session, path } => {
+    let (managed_root, mountpoint, exit_on_unmount, initial) = match startup {
+        RootCarrierStartup::Legacy => (false, Some(config.mountpoint.as_path()), false, None),
+        RootCarrierStartup::Managed { session, path, exit_on_unmount } => {
             #[cfg(target_os = "linux")]
             let initial = if let Some(session) = session {
                 let unmount = match FuseExportUnmount::capture(path) {
@@ -814,10 +844,12 @@ pub(crate) fn start_local_fuse_owner(
                 let _ = (session, path);
                 None
             };
-            (true, None, initial)
+            (true, None, exit_on_unmount, initial)
         }
     };
-    let completion = PoolExportCompletion::for_fuse_mount(mountpoint, &pool_owner, managed_root, initial)?;
+    let completion = PoolExportCompletion::for_fuse_mount(
+        mountpoint, &pool_owner, managed_root, exit_on_unmount, initial,
+    )?;
     start_fuse_owner_with_export(
         config, engine, dataset_replacement, pool_owner, shutdown, completion,
         #[cfg(feature = "block-volume")]
@@ -3509,8 +3541,10 @@ fn mount_secondary_filesystem_request(
             return LivePoolAdminResponse::error(1, error);
         }
         let root = mounts.managed_root && dataset == "root";
-        if root && (mounts.first_close_error.is_some() || mounts.mounts.iter().any(|mount| mount.primary_read_only.is_some())) {
-            return LivePoolAdminResponse::error(1, "root mount already exists or a previous carrier close failed");
+        if root {
+            if let Err(error) = mounts.finish_detached_root(shutdown) {
+                return LivePoolAdminResponse::error(1, error);
+            }
         }
         return match SecondaryFilesystemMount::open(
             &mounts.primary,
