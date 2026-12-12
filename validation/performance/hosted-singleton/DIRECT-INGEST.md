@@ -447,3 +447,44 @@ part of a measured memory-budget change, not as a throughput fix.
 | Instrumented CLI | `8e88ace16585c758c4aac7c31a2a130a8aaee6114fbeee697c4dc61dd1a571b7` |
 | Fixture | `d8dbd93518858e3d6c6521a7c6568daee8bec330d485814fc3e04addb4e82cb5` |
 | Clean and cut log | `5a1613f4ae964c072dc7c9eab7136717e3fe85abd4c9ea72212971b7fd53c738` |
+
+## Retry an unselected control append
+
+The raw singleton's ordinary publisher recovers the selected root, but
+retrying a byte-identical root payload after reopen appends a new control
+pair. This is a Pool diagnostic, not a mounted ingest run.
+
+Use the release `tidefs-local-object-store` test build on Linux
+`7.0.0-44-generic`. At each attempt use a newly opened owner. Publish the
+same 1,024-byte test payload as the canonical root. On attempts 1 and 2,
+use the existing receipt verification fault after the prepare barrier and
+before the selector path. Check live mutation fencing, then cold-open
+read-only. Complete attempt 3 without the fault. The test checks the
+separate member births, remaining append capacity, selected receipt and
+exact guard bytes. It does not kill a mounted owner or simulate power loss.
+
+The private test `diagnose_raw_singleton_control_retry_occupancy` passed
+on a regular file and two fresh 64 MiB Linux loop members. Both loop
+traces agreed. Count calls on the exact member fd between the
+`control-retry` begin and end markers; the final explicit `sync_all` and
+cold reopen are outside those windows.
+
+| Attempt | Root / receipt birth | Append space consumed | Selected on cold reopen |
+| --- | ---: | ---: | --- |
+| Initial fault | 9 / 10 | 2,029 bytes | Predecessor |
+| Same-byte retry, fault | 12 / 13 | 2,029 bytes | Predecessor |
+| Same-byte retry, success | 15 / 16 | 2,029 bytes | Successor |
+
+Each attempt wrote a new generation marker and a single 1,837-byte
+prepared prefix including the 96-byte terminator. The first two made no
+selector writes. The third wrote the three 80-byte selector slots; those
+did not consume append space. Each reopen returned the exact unrelated
+guard. This is not a bound for a filesystem closure, a media-stall result,
+or evidence that occupied ranges can be reused safely on the next import.
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Private test source | `tidefs/tidefs@dd5cb011b` |
+| Test-only diff against `tidefs/tidefs@fc71fa118` | `e106d8c944a005e7a73876224d66d20222c7281d2a2bd5caa9f6e9b05ce07210` |
+| Release test binary | `15fda809b5b6546dfd404f15cdd97bb2008a81ccd722dffd16d8c8a8c7f25a0a` |
+| Trace summary | `d2c6049d0e09c4cb2d62970856799df40144c310efc6ec7d7aec5dd8a6eb1219` |

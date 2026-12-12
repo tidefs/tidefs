@@ -120,6 +120,32 @@ the existing strict recovery path. Nothing here changes dirty close errors,
 allows a weaker sync at saturation, or publishes an `fsync` from unselected
 staged data alone.
 
+### The current singleton publisher does not reuse an unselected prepare
+
+The ordinary raw singleton publisher verifies the current predecessor,
+then allocates a generation and appends the root and its prepared receipt.
+Reopen can recover the predecessor without recovering a retryable append
+reservation. Completing a partly selected multi-member decision is a
+different authority path; it is not permission to promote a wholly
+unselected singleton prepare.
+
+Two Linux loop trials [measured the same new control occupancy on every
+attempt](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append).
+The first two attempts prepared the exact same root payload and faulted
+before selection. Each used a fresh root and receipt birth. Cold reopen
+kept the predecessor. Only the third attempt selected the successor.
+Reusing staged data does not fix that control-space leak across retries.
+
+Keep the current publisher for direct ingest. Before enabling replayable
+replies, require an exact re-entry contract from the Pool control allocator:
+identify the held range and original operation before issue, verify any
+prepared births against the same selected parent and closure, and bound
+both retry and cleanup without spending a fresh ordinary prefix. If the
+exact prepare is incomplete, use only a separately proven safe, reserved
+retry range; otherwise refuse this geometry before acknowledging. Do not
+pick a prepare by equal payload bytes, by the newest record, or by the
+presence of a valid receipt alone.
+
 ## Check the recovery boundary on the carrier
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)

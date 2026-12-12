@@ -10260,9 +10260,13 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
-**Taken — snajpagent, measure ordinary singleton control retry for ingest.**
-Check the existing pre-selector failure and exact same-byte retry on a
-fresh raw singleton. No changes to raw geometry, selection or recovery.
+**An identical singleton control retry consumes another append prefix.**
+In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
+each pre-selection failure left a new root and receipt birth and consumed
+2,029 bytes of append space. Cold reopen kept the predecessor and the
+unrelated guard. A third, successful attempt also wrote a new pair. This
+rules out using the ordinary retry as a restart-safe ingest drain. No
+runtime change or replayable reply.
 
 **Designed — restore the ingest drain before writable admission.**
 The [recovered drain design](design/recovered-ingest-drain.md) binds the
