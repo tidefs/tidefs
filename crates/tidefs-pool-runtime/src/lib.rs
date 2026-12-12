@@ -47,6 +47,7 @@ use blake3;
 mod pool_root_wire;
 use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM, POOL_ROOT_VERSION_INTENTS};
 mod reserved_intent;
+mod reserved_intent_head;
 mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
