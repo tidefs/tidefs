@@ -1037,7 +1037,7 @@ if __name__ == "__main__":
         parser.add_argument('--flush-pair', choices=('success', 'fault', 'fault-one'),
                             help='join two ready FLUSHes; optionally fail before selection')
         parser.add_argument('--pair-mirror', action='store_true',
-                            help='run the dedicated FLUSH probe on two mirrored raw members')
+                            help='run a dedicated FLUSH probe on two mirrored raw members')
         parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault'),
@@ -1113,8 +1113,10 @@ if __name__ == "__main__":
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
-        if args.pair_mirror and not (args.flush_pair or args.cold_receipts):
+        if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary):
             parser.error('--pair-mirror requires a dedicated FLUSH probe')
+        if args.pair_mirror and args.fault_flush_map:
+            parser.error('--fault-flush-map damages only one copy; use a singleton')
         if args.cold_receipts in ('count-right', 'fault-right') and not args.pair_mirror:
             parser.error('right member probes require --pair-mirror')
         if args.flush_pair and args.cold_receipts:
