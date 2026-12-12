@@ -25384,6 +25384,23 @@ protected reserve and quote the actual publication before acknowledging
 buffered growth. Captures: `linux-runtime-placement-mounted-paired-route.tar.gz`
 and `linux-runtime-placement-mounted-observed-credit.tar.gz`.
 
+A private quote using the candidate’s actual placement paths rejected
+unfunded dense writes before they entered the dirty buffer. The isolated
+Strict and Writeback direct writes still recovered cold; neither bulk run
+recorded a late Store staging refusal. Copy two still stopped at
+252,182,528 bytes in both profiles. Widening the exact retirement wave
+from 32 to 48 pairs did not increase that total. Selecting obsolete
+transaction metadata with its replacement on a singleton without snapshots
+raised copy two to 252,444,672 bytes, versus 256,507,904 on copy one; 27
+Strict and 28 Writeback files stayed short. None of these trials completed
+the six-copy gate. The candidate must quote a real successor control turn
+separately from another copy of the same data batch, keep the full recovery
+reserve and outstanding claims, and qualify retained roots and native
+readers before cutover. Captures in the handoff:
+`linux-runtime-placement-mounted-checked-admission.tar.gz`,
+`linux-runtime-placement-mounted-wider-retirement.tar.gz`, and
+`linux-runtime-placement-mounted-metadata-select.tar.gz`.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
