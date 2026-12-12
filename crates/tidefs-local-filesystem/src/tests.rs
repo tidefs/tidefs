@@ -80,13 +80,14 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let root = tempfile::tempdir().unwrap();
     let member = root.path().join("member.img");
     fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
-    let mut fs = LocalFileSystem::open_with_block_devices(
+    let open = || LocalFileSystem::open_with_block_devices(
         root.path(),
-        &[member],
+        std::slice::from_ref(&member),
         StoreOptions::default(),
         RootAuthenticationKey::demo_key(),
-    )
-    .unwrap();
+    ).unwrap();
+    let mut fs = open();
+    fs.stop_background_scheduler();
     fs.create_file("/file", 0o600).unwrap();
     let inode = fs.stat("/file").unwrap().inode_id;
     let start = 192 << 10;
@@ -99,20 +100,31 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     fs.write_file_by_inode(inode, 0, &bytes[..first]).unwrap();
     fs.write_file_by_inode(inode, (2 * first) as u64, &bytes[2 * first..prefix]).unwrap();
     fs.write_file_by_inode(inode, start as u64, &bytes[start..]).unwrap();
-    let mut image = fs.pin_detached_file(inode, None).unwrap().unwrap();
-    assert!(image.encode().unwrap().is_some());
-    assert!(fs.detached_file_image_is_current(inode, &image));
+    let shared = SharedPoolDatasetOwner::new(fs);
+    let FileFlush::Captured(capture) = shared.capture_file_flush(inode).unwrap() else {
+        panic!("expected a detached file image")
+    };
+    let prepared = capture.encode();
+    assert!(matches!(&prepared.prepared, Ok(Some(_))));
+    {
+        let owner = shared.try_borrow_mut().expect("encoding must leave owner available");
+        assert!(owner.detached_file_image_is_current(inode, &prepared.capture.image));
+    }
 
     let replacement = [0x42; 4096];
-    fs.write_file_by_inode(inode, start as u64 + 4096, &replacement).unwrap();
-    assert!(!fs.detached_file_image_is_current(inode, &image));
-    let (offset, pinned) = image.extents.segments().nth(2).unwrap();
+    {
+        let mut owner = shared.borrow_mut();
+        owner.write_file_by_inode(inode, start as u64 + 4096, &replacement).unwrap();
+        assert!(!owner.detached_file_image_is_current(inode, &prepared.capture.image));
+    }
+    let (offset, pinned) = prepared.capture.image.extents.segments().nth(2).unwrap();
     assert_eq!(offset, start as u64);
     assert_eq!(&pinned[4096..8192], &[0x31; 4096]);
-    fs.flush_write_buffer(inode).unwrap();
-    fs.sync_inode(inode).unwrap();
+    assert!(prepared.materialize().unwrap());
+    shared.sync_open_handle(inode, false).unwrap();
     bytes[start + 4096..start + 8192].copy_from_slice(&replacement);
-    assert_eq!(fs.read_file("/file").unwrap(), bytes);
+    drop(shared);
+    assert_eq!(open().read_file("/file").unwrap(), bytes);
 }
 
 #[test]
