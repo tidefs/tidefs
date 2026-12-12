@@ -171,7 +171,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
-            elif kind in ("manifest-writer", "manifest-writer-eio"):
+            elif kind.startswith("manifest-writer"):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -221,6 +221,15 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert f.write(payload) == len(payload)
                 if kind in PLACEMENT:
                     print("written", flush=True)
+            if kind == "manifest-writer-owner-loss":
+                try:
+                    os.fsync(f.fileno())
+                except OSError as error:
+                    assert error.errno in (errno.ECONNABORTED, errno.ENOTCONN, errno.EIO), error
+                else:
+                    raise AssertionError("fsync acknowledged after owner loss")
+                print("disconnected", flush=True)
+                return
             if kind == "manifest-writer-eio":
                 try:
                     os.fsync(f.fileno())
@@ -237,7 +246,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error, manifest_close, manifest_death):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error, manifest_close, manifest_death, manifest_owner_loss):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
@@ -282,11 +291,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         result = ctl(*args)
         assert result.returncode == 0, (args, result.stderr, result.stdout)
 
-    def mount(phase, child_env):
+    def mount(phase, child_env, read_only=False):
         with (row / f"{phase}.log").open("xb") as log:
             limit = [] if active_worker_limit is None else ["--active-worker-limit", str(active_worker_limit)]
             process = sp.Popen([cli, "pool", "import", name, "--foreground",
-                                  "--mountpoint", mnt, *limit, "--devices", member],
+                                  "--mountpoint", mnt, *limit, *(["--read-only"] if read_only else []),
+                                  "--devices", member],
                                stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=child_env)
         return process
 
@@ -431,12 +441,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env = dict(env, TIDEFS_EXPERIMENT_HOST_MANIFEST_READ=str(sockets))
         owner = mount("cold", child_env)
         wait_ready(owner)
-        if manifest_close:
-            # The deadlock control needs a scoped way to reap FUSE syscalls.
+        if manifest_close or manifest_owner_loss:
+            # Open the exact connection before starting clients so a failed row can be reaped.
             assert os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt")
             device = mnt.stat().st_dev
             assert device != row.stat().st_dev and os.major(device) == 0
             abort_fd = os.open(f"/sys/fs/fuse/connections/{os.minor(device)}/abort", os.O_WRONLY)
+        if manifest_close:
             closer = start("dirty-close", closer_path)
             assert select([closer.stdout], [], [], 5)[0] and closer.stdout.readline() == b"open\n"
             closer.stdin.write(b"g")
@@ -451,7 +462,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             writer = start("write-A", writer_path)
         elif writer_manifest:
-            writer = start("manifest-writer-eio" if manifest_error or manifest_death else "manifest-writer", writer_path)
+            writer_kind = ("manifest-writer-owner-loss" if manifest_owner_loss else
+                           "manifest-writer-eio" if manifest_error or manifest_death else "manifest-writer")
+            writer = start(writer_kind, writer_path)
             if manifest_blocker:
                 blocker = start("write", blocker_path)
                 assert select([blocker.stdout], [], [], 5)[0]
@@ -699,6 +712,44 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             stuck_close = False
             assert not select([writer.stdout], [], [], 0)[0], "original fsync replied before release"
             print("candidate: dirty close returned while original fsync was held", flush=True)
+        if manifest_owner_loss:
+            assert completed and reader.wait(timeout=5) == 0
+            owner.kill()
+            assert owner.wait(timeout=5) == -signal.SIGKILL
+            assert writer.wait(timeout=5) == 0 and writer.stdout.read() == b"disconnected\n"
+            unmount_remaining()
+
+            def member_digest():
+                digest = hashlib.sha256()
+                with member.open("rb") as media:
+                    while block := media.read(1 << 20):
+                        digest.update(block)
+                return digest.digest()
+
+            before = member_digest()
+            refusal = ctl("pool", "import", name, "--foreground", "--no-mount", "--read-only", "--devices", member)
+            assert refusal.returncode != 0 and "delegated member I/O in flight" in refusal.stderr, refusal
+            assert member_digest() == before and provider.poll() is None
+            os.write(gate, b"g")
+            deadline = time.monotonic() + 8
+            for attempt in range(20):
+                owner = mount(f"takeover-{attempt}", env, read_only=True)
+                until = min(deadline, time.monotonic() + 1)
+                while owner.poll() is None and not os.path.ismount(mnt) and time.monotonic() < until:
+                    time.sleep(.025)
+                if owner.poll() is None:
+                    wait_ready(owner)
+                    break
+                assert "delegated member I/O in flight" in (row / f"takeover-{attempt}.log").read_text()
+                assert time.monotonic() < deadline
+            else:
+                raise AssertionError("takeover did not observe the provider drain")
+            assert writer_path.read_bytes() == old_writer and second_path.read_bytes() == readable
+            assert provider.poll() is None and member_digest() == before
+            ok("pool", "export", name)
+            assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+            print("owner death: refused takeover during worker custody; exact predecessor and guard after drain", flush=True)
+            return
         if hold_sync:
             os.write(sync_gate, b"g")
         if manifest_death:
@@ -979,7 +1030,10 @@ if __name__ == "__main__":
         parser.add_argument("--manifest-close", choices=("overlap", "blocked"),
                             help="close a different dirty file while hosted fsync waits for its manifest")
         parser.add_argument("--manifest-death", action="store_true", help="kill the held host worker process and retry fsync")
+        parser.add_argument("--manifest-owner-loss", action="store_true", help="kill the Pool owner while the worker holds its member")
         args = parser.parse_args()
+        if args.manifest_owner_loss and (not args.manifest_provider or args.manifest_death or args.manifest_error or args.manifest_close):
+            parser.error("--manifest-owner-loss requires --manifest-provider without other manifest faults")
         if args.manifest_death and (not args.manifest_provider or args.manifest_error or args.manifest_close):
             parser.error("--manifest-death requires --manifest-provider without other manifest faults")
         if args.manifest_close and (not args.manifest_provider or args.manifest_error):
@@ -1090,4 +1144,4 @@ if __name__ == "__main__":
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
                  args.reader_manifest, args.overwrite_admission,
                  args.manifest_provider.resolve(strict=True) if args.manifest_provider else None,
-                 args.manifest_error, args.manifest_close, args.manifest_death)
+                 args.manifest_error, args.manifest_close, args.manifest_death, args.manifest_owner_loss)
