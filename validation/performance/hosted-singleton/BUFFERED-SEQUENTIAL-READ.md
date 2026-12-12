@@ -289,3 +289,37 @@ p95 fell by 20.3% and 19.2%. Member calls fell from 4,096 per pass to
 Three fault trials plus a run of the committed fixture checked cold
 manifest refusal, chunk refusal with metadata retained, eviction, and
 exact reopen after restoration. The fixture landed at `3128744d9`.
+
+## Two interleaved files
+
+Keep the one-entry cache. A two-entry trial retained both verified
+manifests, but the avoided metadata reads did not pay for a larger cache.
+Alternating 1 MiB application reads from two files switched manifests 64
+times per 64 MiB pass, not once per 128 KiB FUSE request.
+
+Six rotated Linux rounds compared matched release builds from
+`7fd59ab8f` and OpenZFS. The single-file control used six separate
+alternating pairs. All 60 untraced and four separate traced passes
+returned exact bytes, lengths, and EOF after clean read-only import.
+The fixture left FUSE read-ahead at 128 KiB. OpenZFS used 128 KiB records,
+BLAKE3, and no compression or deduplication.
+
+| Arm, two interleaved 32 MiB files | First MiB/s | Repeat MiB/s | First p95 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| One entry | 231.82 | 233.11 | 4.693 ms | 4.479 ms |
+| Two entries | 228.91 | 241.67 | 4.518 ms | 4.317 ms |
+| OpenZFS | 1,340.99 | 2,326.57 | 1.016 ms | 0.460 ms |
+
+Median paired throughput changes were +0.7% and +3.2% for two files,
+and +0.4% and −2.2% for one file. Repeat single-file p95 rose 5.9%
+in the median pair and was worse in five of six pairs. The traces
+counted 2,304 member reads per interleaved pass with one entry, and 2,056
+and 2,048 with two. Both still read all 512 chunk bodies.
+
+Three mounted fault trials checked cold manifest refusal, successful
+reuse after reading a second file, `EIO` for a damaged selected body,
+metadata refusal after eviction by two other files, and exact reopen
+of all three files after restoration.
+
+Run rows SHA-256:
+`045889b05069fb7951f8e5695f11e68ed0addbcbb303102b1aee1029f589bfcc`.
