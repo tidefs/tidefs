@@ -92,7 +92,16 @@ def mutate_actor(path, mode):
     print('synced', flush=True)
 
 
-def scenario(cli, probe, scratch, mode):
+def sync_actor(path, _mode):
+    with open(path, 'r+b', buffering=0) as writer:
+        print('open', flush=True)
+        assert sys.stdin.buffer.read(1) == b'g'
+        assert writer.write(OLD) == LENGTH
+        os.fsync(writer.fileno())
+    print('synced', flush=True)
+
+
+def scenario(cli, probe, scratch, mode, append_probe):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -109,7 +118,10 @@ def scenario(cli, probe, scratch, mode):
         maintenance = root / 'allow-maintenance'
         reclaim_release = root / 'release-reclaim'
         joining = mode == 'unit-join'
-        two = mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        timeout = mode == 'unit-peer-deadline'
+        two = timeout or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        write_point, write_member, append_seen = [root / part for part in ('write-mount', 'write-member', 'append-seen')]
+        write_name = 'qawrite' + secrets.token_hex(4)
         second = root / 'second'
         second_gate = root / 'second-gate'
         initial = UNIT_FILE if unit else OLD
@@ -118,7 +130,7 @@ def scenario(cli, probe, scratch, mode):
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
         peer_gate = None
-        if mode in ('unit-saturation', 'unit-dual-loss'):
+        if timeout or mode in ('unit-saturation', 'unit-dual-loss'):
             os.mkfifo(second_gate, 0o600)
             peer_gate = os.open(second_gate, os.O_RDWR | os.O_NONBLOCK)
         with member.open('xb') as image:
@@ -128,9 +140,11 @@ def scenario(cli, probe, scratch, mode):
         def ctl(*args):
             return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=15, check=True)
 
-        def mount(label, *, host=False, readonly=False):
+        def mount(label, *, host=False, readonly=False, write=False):
             options = ['--read-only'] if readonly else []
             config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if host else env
+            if write and host:
+                config = dict(config, TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime))
             if unit and not readonly:
                 config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
                 if two:
@@ -139,19 +153,21 @@ def scenario(cli, probe, scratch, mode):
                     config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 if joining:
                     config['TIDEFS_QA_UNIT_RECLAIM_RELEASE'] = str(reclaim_release)
+            pool, mountpoint, device = (write_name, write_point, write_member) if write else (name, point, member)
             with (root / f'{label}.log').open('xb') as log:
-                owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
-                                  '-o', 'noatime', *options, '--devices', member], env=config,
+                owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mountpoint,
+                                  '-o', 'noatime', *options, '--devices', device], env=config,
                                  stdout=log, stderr=sp.STDOUT)
             procs.append(owner)
-            until(lambda: os.path.ismount(point), owner)
-            until(lambda: sp.run([cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
+            until(lambda: os.path.ismount(mountpoint), owner)
+            until(lambda: sp.run([cli, 'pool', 'status', pool], env=env, stdout=sp.DEVNULL,
                                  stderr=sp.DEVNULL, timeout=2).returncode == 0, owner)
             return owner
 
-        def unmount(owner):
-            ctl('pool', 'export', name)
-            assert owner.wait(timeout=8) == 0 and not os.path.ismount(point)
+        def unmount(owner, *, write=False):
+            ctl('pool', 'export', write_name if write else name)
+            assert owner.wait(timeout=8) == 0
+            assert not os.path.ismount(write_point if write else point)
 
         def actor(verb, path):
             process = sp.Popen([sys.executable, __file__, verb, path, mode], env=env,
@@ -179,12 +195,32 @@ def scenario(cli, probe, scratch, mode):
                 marks['QA_READ_SECOND'] = str(second)
                 if peer_gate is not None:
                     marks['QA_READ_SECOND_GATE'] = str(second_gate)
-            width = '2' if mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
+            width = '2' if timeout or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
+            if timeout:
+                write_point.mkdir()
+                with write_member.open('xb') as image:
+                    image.truncate(128 << 20)
+                ctl('pool', 'create', write_name, '--file-devices', '--no-mount', '--devices', write_member)
+                write_owner = mount('write-seed', write=True)
+                (write_point / 'payload').touch(exist_ok=False)
+                unmount(write_owner, write=True)
+                with (root / 'append.log').open('xb') as log:
+                    append_worker = sp.Popen([append_probe, runtime, '1'], stdout=log, stderr=sp.STDOUT,
+                                            env=dict(env, QA_APPEND_B=str(write_member), QA_APPEND_PEER=str(append_seen)))
+                procs.append(append_worker)
+                until((runtime / 'append-write').is_socket, append_worker)
+                write_owner = mount('write-active', host=True, write=True)
+                # Renew the writable import's receipt ceiling before the trial.
+                with (write_point / 'warm').open('xb', buffering=0) as writer:
+                    assert writer.write(b'warm') == 4
+                    os.fsync(writer.fileno())
+                assert not append_seen.exists()
+                writer = actor('sync', write_point / 'payload')
             mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate') else None
             if mode in ('unit-reclaim', 'unit-join'):
                 with (point / 'obsolete').open('xb', buffering=0) as writer:
@@ -198,11 +234,53 @@ def scenario(cli, probe, scratch, mode):
                     os.close(directory)
             peer = actor('read', point / 'peer') if two else None
             read = actor('read', point / 'file')
+            started = time.monotonic()
             step(read, b'g')
             until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
             assert not select([read.stdout], [], [], 0)[0]
             expected = initial
-            if two:
+            if timeout:
+                line(read, b'error EIO', timeout=4)
+                assert 1.8 < time.monotonic() - started < 4
+                assert worker.poll() is None and not released.exists()
+                step(writer, b'g')
+                line(writer, b'synced')
+                assert writer.wait(timeout=2) == 0 and append_seen.is_file()
+                assert not released.exists()
+                step(peer, b'g')
+                until(lambda: second.is_file() and second.stat().st_size != 0, peer, timeout=1)
+                overflow = actor('read', point / 'file')
+                step(overflow, b'g')
+                line(overflow, b'error EAGAIN', timeout=.5)
+                assert overflow.wait(timeout=1) == 0 and not released.exists()
+                os.write(peer_gate, b'g')
+                line(peer, f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode())
+                assert peer.wait(timeout=2) == 0 and not released.exists()
+                print('read A timed out; its slot stayed charged while the peer read and second-Pool append fsync completed', flush=True)
+                os.write(gate, b'g')
+                until(released.is_file, worker)
+                held.unlink()
+                second.unlink()
+                retry_a = actor('read', point / 'file')
+                retry_b = actor('read', point / 'peer')
+                step(retry_a, b'g')
+                until(lambda: held.is_file() and held.stat().st_size != 0, retry_a)
+                step(retry_b, b'g')
+                until(lambda: second.is_file() and second.stat().st_size != 0, retry_b, timeout=1)
+                assert not select([retry_a.stdout, retry_b.stdout], [], [], 0)[0]
+                os.write(peer_gate, b'g')
+                os.write(gate, b'g')
+                line(retry_a, f'data {LENGTH} {hashlib.sha256(OLD).hexdigest()}'.encode())
+                line(retry_b, f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode())
+                assert retry_a.wait(timeout=2) == retry_b.wait(timeout=2) == 0
+                print('both read slots accepted fresh held transfers after A drained', flush=True)
+                unmount(write_owner, write=True)
+                write_reopen = mount('write-reopen', readonly=True, write=True)
+                assert (write_point / 'payload').read_bytes() == OLD
+                assert (write_point / 'warm').read_bytes() == b'warm'
+                unmount(write_reopen, write=True)
+                print('write Pool reopened byte-exact', flush=True)
+            elif two:
                 step(peer, b'g')
                 peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
                 if width == '1':
@@ -344,20 +422,26 @@ def scenario(cli, probe, scratch, mode):
             os.close(gate)
             if peer_gate is not None:
                 os.close(peer_gate)
-            if sp.run(['findmnt', '-rn', '-M', point], stdout=sp.DEVNULL, timeout=3).returncode == 0:
-                sp.run(['umount', point], timeout=5, check=True)
+            for path in (point, write_point):
+                if path.exists() and sp.run(['findmnt', '-rn', '-M', path], stdout=sp.DEVNULL, timeout=3).returncode == 0:
+                    sp.run(['umount', '--no-canonicalize', path], timeout=5, check=True)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 4 and sys.argv[1] in ('read', 'mutate', 'retry'):
-        {'read': read_actor, 'mutate': mutate_actor, 'retry': read_again}[sys.argv[1]](*sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] in ('read', 'mutate', 'retry', 'sync'):
+        {'read': read_actor, 'mutate': mutate_actor, 'retry': read_again, 'sync': sync_actor}[sys.argv[1]](*sys.argv[2:])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         for arg in ('cli', 'probe', 'scratch'):
             parser.add_argument(arg, type=Path)
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
                                              'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
-                                             'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss'))
+                                             'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
+                                             'unit-peer-deadline'))
+        parser.add_argument('--append-probe', type=Path)
         args = parser.parse_args()
+        if (args.mode == 'unit-peer-deadline') != bool(args.append_probe):
+            parser.error('the peer deadline row requires its separate append probe')
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
-                 args.scratch.resolve(strict=True), args.mode)
+                 args.scratch.resolve(strict=True), args.mode,
+                 args.append_probe.resolve(strict=True) if args.append_probe else None)
