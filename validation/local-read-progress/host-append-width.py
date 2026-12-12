@@ -92,13 +92,21 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                     assert file.write(GUARD) == len(GUARD)
                     os.fsync(file.fileno())
                 unmount(i, owner)
+            active = [mount(i, 'active', hosted=True) for i in range(2)]
+            if read_progress:
+                # Writable import skips the previous receipt ceiling. Let a
+                # native append fund its new ceiling before testing a parked
+                # write, which does not renew authority while in flight.
+                for point in points:
+                    with (point / 'warm').open('xb', buffering=0) as file:
+                        file.write(b'native generation warmup')
+                        os.fsync(file.fileno())
             marks = dict(QA_APPEND_A=str(members[0]), QA_APPEND_B=str(members[1]),
                          QA_APPEND_HELD=str(held), QA_APPEND_RELEASE=str(release), QA_APPEND_PEER=str(peer))
             with (row / 'provider.log').open('xb') as log:
                 provider = sp.Popen([provider_bin, sockets, str(width)], env=dict(env, **marks),
                                     stdout=log, stderr=sp.STDOUT)
             until((sockets / 'append-write').is_socket, provider)
-            active = [mount(i, 'active', hosted=True) for i in range(2)]
             assert active[0].pid != active[1].pid
             # A fresh stat of a mounted root can wait behind its sync. Pin
             # the fixture's fusectl paths before it starts either writer.
