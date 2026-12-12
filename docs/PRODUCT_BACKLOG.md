@@ -10230,6 +10230,10 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
+**Taken — snajpagent, measure ordinary singleton control retry for ingest.**
+Check the existing pre-selector failure and exact same-byte retry on a
+fresh raw singleton. No changes to raw geometry, selection or recovery.
+
 **Designed — restore the ingest drain before writable admission.**
 The [recovered drain design](design/recovered-ingest-drain.md) binds the
 bounded stream to selected Pool authority and protects the finishing space
