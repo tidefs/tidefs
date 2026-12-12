@@ -398,11 +398,14 @@ the control: a second bottom path exceeds the same node budget. Run
 Build both revisions with the `flush-pack` instrumentation in disposable
 source copies. Run `--flush-pair success --hold-pair-encoding`, adding
 `--require-overlap` for the candidate. A third export's clean FLUSH must
-finish while the singleton pair is held at the payload hash. With
-`--pair-mirror` and no `--require-overlap`, the third FLUSH must still wait.
-The pair must publish one generation and all three volumes must reopen
-exactly. Use the uninstrumented `--flush-pair fault` to check refusal and
-reopen of both committed predecessors.
+finish while the pair is held at the payload hash. Add `--pair-mirror`
+on both revisions to compare a complete raw mirror. Both requests must
+share one successor generation per member, and all three volumes must
+reopen exactly. With `--hold-pair-map --pair-mirror` instead of the packing
+hold, omit `--require-overlap`: the third FLUSH must wait during the map
+read. On an uninstrumented build, use `--flush-pair fault` to check refusal
+and predecessor reopen. On a mirror also run `--flush-pair fault-one
+--pair-mirror` to check recovery without a mixed result.
 
 ### Hold encoding for two first FLUSHes
 
