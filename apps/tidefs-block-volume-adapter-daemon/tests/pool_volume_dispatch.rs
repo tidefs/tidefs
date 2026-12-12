@@ -454,6 +454,17 @@ fn mounted_pool_capacity_refusal_preserves_root_and_reservations() {
 
 #[test]
 fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
+    leased_zeroout_modes(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root and a disposable Linux host with ublk"]
+fn leased_pool_linux_zeroout_honors_nounmap_after_reopen() {
+    leased_zeroout_modes(true);
+}
+
+fn leased_zeroout_modes(linux_disk: bool) {
     use tidefs_pool_runtime::PoolRuntimeError;
     use tidefs_ublk_abi::{UBLK_IO_F_NOUNMAP, UBLK_IO_OP_WRITE_ZEROES};
 
@@ -461,16 +472,24 @@ fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
     const CAPACITY: u64 = 4 * 1024 * 1024;
     const TAIL: u64 = CAPACITY / BLOCK as u64 - 1;
     for nounmap in [true, false] {
+        // BLKZEROOUT asks Linux for NOUNMAP. The flag-clear control is sent
+        // directly through the queue worker rather than emulated with DISCARD.
+        if linux_disk && !nounmap {
+            continue;
+        }
         let dir = tempfile::tempdir().unwrap();
         let (mut owner, device) = runtime(&dir);
         create_volume(&mut owner, "vol", 38);
         let lease = clustered_lease(&owner, owner.pool().pool_guid());
-        let mut backend = PoolVolumeBackend::open_clustered(
+        let mut backend = PoolVolumeBackend::open_renewable_clustered(
             owner,
             "vol",
             false,
-            lease,
-            Instant::now() + Duration::from_secs(60),
+            grant_for(lease, Duration::from_secs(60)),
+            Box::new(MockLeaseSession {
+                events: Arc::default(),
+                fail_renewal: false,
+            }),
         )
         .unwrap();
         backend
@@ -478,27 +497,33 @@ fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
             .unwrap();
         backend.flush().unwrap();
 
-        let mut worker = DataQueueWorker::new(0, backend.geometry());
-        let mut zero = descriptor(UBLK_IO_OP_WRITE_ZEROES, TAIL * 8, 8, 0);
-        if nounmap {
-            zero.op_flags |= UBLK_IO_F_NOUNMAP;
+        #[cfg(target_os = "linux")]
+        if linux_disk {
+            leased_linux_zeroout(&mut backend, TAIL * BLOCK as u64, BLOCK as u64);
         }
-        assert_eq!(
-            worker
-                .process_one(&mut backend, 1, &zero)
-                .unwrap()
-                .io_cmd
-                .result,
-            0
-        );
-        assert_eq!(
-            worker
-                .process_one(&mut backend, 2, &descriptor(UBLK_IO_OP_FLUSH, 0, 0, 0))
-                .unwrap()
-                .io_cmd
-                .result,
-            0
-        );
+        if !linux_disk {
+            let mut worker = DataQueueWorker::new(0, backend.geometry());
+            let mut zero = descriptor(UBLK_IO_OP_WRITE_ZEROES, TAIL * 8, 8, 0);
+            if nounmap {
+                zero.op_flags |= UBLK_IO_F_NOUNMAP;
+            }
+            assert_eq!(
+                worker
+                    .process_one(&mut backend, 1, &zero)
+                    .unwrap()
+                    .io_cmd
+                    .result,
+                0
+            );
+            assert_eq!(
+                worker
+                    .process_one(&mut backend, 2, &descriptor(UBLK_IO_OP_FLUSH, 0, 0, 0))
+                    .unwrap()
+                    .io_cmd
+                    .result,
+                0
+            );
+        }
         drop(backend);
 
         let mut owner = PoolRuntime::open_block_devices(
@@ -534,6 +559,59 @@ fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
             );
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn leased_linux_zeroout(backend: &mut PoolVolumeBackend, offset: u64, length: u64) {
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use tidefs_block_volume_adapter_daemon::ublk_control_open::{
+        run_attached_ublk_device, NamedUblkError,
+    };
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (_requests, stop) = mpsc::channel();
+    let (ready, disk) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            run_attached_ublk_device(
+                backend,
+                Arc::clone(&shutdown),
+                stop,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                1,
+                8,
+                5,
+                &mut |id| {
+                    let _ = ready.send(id);
+                },
+            )
+        });
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let id = disk.recv_timeout(Duration::from_secs(8))?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!("/dev/ublkb{id}"))?;
+            const BLKZEROOUT: libc::c_ulong = 0x127f;
+            let range = [offset, length];
+            // BLKZEROOUT reads two u64 byte quantities from this live array.
+            if unsafe { libc::ioctl(file.as_raw_fd(), BLKZEROOUT, range.as_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            file.sync_all()?;
+            Ok(())
+        })();
+        shutdown.store(true, Ordering::Release);
+        match server.join().unwrap() {
+            Ok(_) => result.unwrap(),
+            Err(NamedUblkError::Carrier(error) | NamedUblkError::StartupRefused(error)) => {
+                panic!("real ublk service failed: {error}; ioctl result: {result:?}")
+            }
+        }
+    });
 }
 
 #[test]
