@@ -14375,16 +14375,9 @@ impl PoolDatasetOwner {
         Ok(None)
     }
 
-    /// Write zeros to a range within the file without changing file size.
-    ///
-    /// Equivalent to `fallocate(FALLOC_FL_ZERO_RANGE)`: bytes in
-    /// [offset, offset+length) are set to zero. Unlike `punch_hole`,
-    /// this writes actual zero bytes (allocating space if needed) rather than
-    /// deallocating chunks. If the range extends beyond the current file size,
-    /// it is clamped to the file size (KEEP_SIZE semantics).
-    ///
-    /// If `offset` is past end-of-file, the call is a no-op and returns the
-    /// current record unchanged.
+    /// Zero the requested range and reserve its holes without changing EOF.
+    /// Equivalent to `fallocate(FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE)`:
+    /// reservations beyond EOF are retained but are not readable until the file grows.
     pub fn zero_range(
         &mut self,
         path: impl AsRef<str>,
@@ -14444,7 +14437,6 @@ impl PoolDatasetOwner {
         layout: ZeroRangeLayout<'_>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("zero file range by inode")?;
-        let logical_size = self.effective_file_size(inode_id);
         let record = self.committed_inode_record(inode_id)?;
         if record.kind() != NodeKind::File {
             if record.kind() == NodeKind::Dir {
@@ -14457,26 +14449,22 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
-        let effective_length = match layout {
-            ZeroRangeLayout::KeepSize(_) => length.min(logical_size.saturating_sub(offset)),
-            ZeroRangeLayout::Extend(_) => length,
-        };
-        if effective_length == 0 {
+        if length == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
         let end = offset
-            .checked_add(effective_length)
-            .ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })?;
+            .checked_add(length)
+            .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+        // KEEP_SIZE governs EOF only, not the extent range to admit.
+        let keep_size = matches!(layout, ZeroRangeLayout::KeepSize(_));
         // Finish already accepted target writes before planning a new image.
         self.flush_write_buffer(inode_id)?;
         let record = self.committed_inode_record(inode_id)?;
-        let grows = end > record.size;
+        let grows = !keep_size && end > record.size;
         let reader = self.mounted_content_reader();
         let (verified_layout, verified_edges) = match layout {
             ZeroRangeLayout::KeepSize(Some((manifest, edges)))
-                if effective_length == length
+                if end <= record.size
                     && !self.has_buffered_file_state(inode_id)
                     && !self.inode_has_pending_sync_work(inode_id)
                     && record.nlink != 0
@@ -14484,7 +14472,7 @@ impl PoolDatasetOwner {
             {
                 if let Some(edges) = edges {
                     reader
-                        .current_punch_edges(&record, manifest, edges, offset, effective_length)
+                        .current_punch_edges(&record, manifest, edges, offset, length)
                         .map_or((None, [None, None]), |(layout, edges)| {
                             (Some(layout), edges)
                         })
@@ -14494,7 +14482,7 @@ impl PoolDatasetOwner {
                             &record,
                             manifest,
                             offset,
-                            effective_length,
+                            length,
                         ),
                         [None, None],
                     )
@@ -14518,10 +14506,10 @@ impl PoolDatasetOwner {
             old_layout,
             &record,
             offset,
-            effective_length,
+            length,
         )?;
-        let (data_bytes, _) = self.accounted_extent_bytes(inode_id, offset, effective_length);
-        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, effective_length);
+        let (data_bytes, _) = self.accounted_extent_bytes(inode_id, offset, length);
+        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
         let hole_bytes = Self::range_bytes(&reservation_ranges)?;
         let new_unwritten =
             hole_bytes
@@ -14540,7 +14528,9 @@ impl PoolDatasetOwner {
         let (updated, trim, allocation) = if grows || replaces_data {
             let tick = next_generation_after(self.filesystem.state.generation);
             let mut updated = record.clone();
-            updated.size = record.size.max(end);
+            if grows {
+                updated.size = end;
+            }
             updated.data_version = tick;
             updated.metadata_version = tick;
             Self::advance_subtree_revision(&mut updated);
@@ -14555,7 +14545,7 @@ impl PoolDatasetOwner {
                 verified_edges,
                 new_record: &updated,
                 hole_offset: offset,
-                hole_length: effective_length,
+                hole_length: length,
                 #[cfg(feature = "quorum-write")]
                 quorum_store: self.filesystem.quorum_store.as_mut(),
                 compression_policy: &self.filesystem.content_compression_policy,
@@ -14594,11 +14584,11 @@ impl PoolDatasetOwner {
         if replaces_data {
             let _ = self
                 .extent_allocator
-                .free_extent(inode_id.0, offset, effective_length);
+                .free_extent(inode_id.0, offset, length);
             let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
                 inode_id.0,
                 offset,
-                effective_length,
+                length,
                 None,
                 birth,
             );
@@ -14619,12 +14609,12 @@ impl PoolDatasetOwner {
                 ..SpaceDelta::ZERO
             });
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
-        self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
+        self.discard_dirty_write_buffer_range(inode_id, offset, length);
         self.filesystem
             .writeback_range_tracker
             .lock()
             .expect("locked")
-            .clear_range(inode_id, offset, effective_length);
+            .clear_range(inode_id, offset, length);
         if let Some(buf) = &self.filesystem.intent_log_buffer {
             if grows {
                 let _ = buf.append(
@@ -14639,8 +14629,9 @@ impl PoolDatasetOwner {
                 tidefs_intent_log::IntentLogRecord::Fallocate {
                     ino: inode_id.get(),
                     offset,
-                    length: effective_length,
-                    mode: FALLOC_FL_ZERO_RANGE as i32,
+                    length,
+                    mode: (FALLOC_FL_ZERO_RANGE
+                        | if keep_size { FALLOC_FL_KEEP_SIZE } else { 0 }) as i32,
                 },
                 0,
             );

@@ -314,7 +314,7 @@ fn zero_range_end_returns_zeros_and_preserves_head() {
 }
 
 #[test]
-fn zero_range_past_eof_is_noop() {
+fn zero_range_past_eof_reserves_without_extending() {
     let root = ft_temp_root("zero-past-eof");
     let mut fs = LocalFileSystem::open_with_options(&root, ft_options()).expect("open fs");
     fs.create_file("/file.bin", 0o644).expect("create file");
@@ -322,12 +322,15 @@ fn zero_range_past_eof_is_noop() {
     let bytes = b"hello zero past eof";
     fs.write_file("/file.bin", 0, bytes).expect("write data");
 
+    let before = fs.filesystem.state.space_accounting.projected_counters_after_pending().reserved_bytes;
     let record = fs
         .zero_range("/file.bin", bytes.len() as u64 + 100, 4096)
         .expect("zero past EOF returns Ok");
     assert_eq!(record.size, bytes.len() as u64, "size unchanged");
 
-    let read = fs.read_file("/file.bin").expect("read after no-op zero");
+    let after = fs.filesystem.state.space_accounting.projected_counters_after_pending().reserved_bytes;
+    assert_eq!(after - before, 4096);
+    let read = fs.read_file("/file.bin").expect("read after beyond-EOF zero");
     assert_eq!(&read, bytes, "content unchanged");
 
     fs.sync_all().expect("sync");
@@ -377,7 +380,7 @@ fn zero_range_on_directory_is_rejected() {
 }
 
 #[test]
-fn zero_range_beyond_file_bounds_clamps_to_eof() {
+fn zero_range_crossing_eof_keeps_size_and_reserves_tail() {
     let root = ft_temp_root("zero-beyond-eof");
     let mut fs = LocalFileSystem::open_with_options(&root, ft_options()).expect("open fs");
     fs.create_file("/file.bin", 0o644).expect("create file");
@@ -386,13 +389,13 @@ fn zero_range_beyond_file_bounds_clamps_to_eof() {
     fs.write_file("/file.bin", 0, bytes).expect("write data");
 
     fs.zero_range("/file.bin", 3, 100)
-        .expect("zero beyond EOF clamped");
+        .expect("zero across EOF");
 
     let read = fs.read_file("/file.bin").expect("read");
     assert_eq!(read.len(), bytes.len());
     assert_eq!(&read[..3], &bytes[..3], "bytes before zero preserved");
     assert_eq!(read[3], 0, "byte 3 zeroed");
-    assert_eq!(read[4], 0, "byte 4 zeroed (last byte clamped)");
+    assert_eq!(read[4], 0, "last readable byte zeroed");
 
     fs.sync_all().expect("sync");
     drop(fs);
