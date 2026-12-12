@@ -186,13 +186,61 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                     refuse(args.current, readonly, message)
                 print(f'RO/RW mount refused without writes: {message}', flush=True)
 
-            rename_replay('initialize')
+            rename_replay('reserve-fresh')
+            virgin = root / 'virgin-reservation.img'
+            shutil.copyfile(image, virgin)
+            before = sha()
+            rename_replay('check-inactive')
+            assert sha() == before
+            for occupied in ('foreign-second-head', 'occupied-first-record'):
+                rename_replay(occupied)
+                before = sha()
+                rename_replay('activation-refused')
+                assert sha() == before
+                shutil.copyfile(virgin, image)
+            print('non-genesis second head and occupied first record refused before writes', flush=True)
+
+            def genesis_sectors():
+                with image.open('rb') as raw:
+                    raw.seek(start)
+                    return raw.read(4096), raw.read(4096)
+
+            if args.fail_transfer:
+                for mode, fault, witness in (
+                    ('activation-genesis-error', 'short', 'INTENT SHORT PWRITE'),
+                    ('activation-selector-error', 'selector-prefix-eio', 'INTENT SELECTOR EIO'),
+                ):
+                    stderr = rename_replay(mode, LD_PRELOAD=str(args.fail_transfer), TIDEFS_QA_INTENT_FAULT=fault,
+                                           TIDEFS_QA_INTENT_MEMBER=str(image),
+                                           TIDEFS_QA_INTENT_ARM=str(root / 'genesis.armed'))
+                    assert stderr.count(witness) == 1, stderr
+                    first, second = genesis_sectors()
+                    assert first.startswith(b'TFSILH02')
+                    if mode == 'activation-genesis-error':
+                        assert first[1024:] == bytes(3072) and second == bytes(4096)
+                    else:
+                        assert second.startswith(b'TFSILH02') and first[4064:] != bytes(32)
+                    before = sha()
+                    rename_replay('check-inactive')
+                    assert sha() == before
+                    rename_replay('activate-fresh')
+                    rename_replay('check-active')
+                    shutil.copyfile(virgin, image)
+            rename_replay('activation-root-error')
+            rename_replay('check-active')
+            before = sha()
+            rename_replay('activation-refused')
+            assert sha() == before
+            virgin.unlink()
             for readonly in (True, False):
                 mount(args.current, readonly=readonly)
                 assert entry.read_bytes() == successor and not (point / 'replayed').exists()
                 inode = entry.stat().st_ino
                 unmount(args.current)
             rename_replay('erase-head')
+            before = sha()
+            rename_replay('activation-refused')
+            assert sha() == before
             refuse_both('invalid reserved intent head')
             shutil.copyfile(baseline, image)
             rename_replay('mismatch')

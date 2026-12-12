@@ -190,31 +190,43 @@ pub(super) mod tests {
             "check-active" => {
                 assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().selected_records(), 0);
             }
+            "foreign-second-head" | "occupied-first-record" => {
+                let offset = if mode == "foreign-second-head" { 4096 } else { 8192 };
+                fs.store.write_sync_reserved_intent(id, birth, offset, b"not virgin").unwrap();
+            }
             "activation-refused" => {
                 let image = std::fs::read(&member).unwrap();
                 assert!(fs.store.activate_reserved_intent_for_test(id, birth).is_err());
                 assert_eq!(std::fs::read(&member).unwrap(), image);
             }
-            "activation-genesis-error" | "activation-root-error" => {
+            "activation-genesis-error" | "activation-selector-error" | "activation-root-error" => {
                 let generation = fs.store.generation();
                 let arm = root.join("genesis.armed");
-                if mode == "activation-genesis-error" {
+                if mode != "activation-root-error" {
                     assert_eq!(std::env::var_os("TIDEFS_QA_INTENT_ARM").as_deref(), Some(arm.as_os_str()));
                     std::fs::File::create_new(&arm).unwrap();
-                    assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
-                        Err(tidefs_pool_runtime::PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. }))
-                        if source.kind() == std::io::ErrorKind::WriteZero));
                 } else {
                     fs.store.fail_next_root_sync_for_test(std::io::Error::other("activation outcome uncertain"));
-                    assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
-                        Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))));
                 }
+                use tidefs_pool_runtime::PoolRuntimeError;
+                use tidefs_local_object_store::StoreError;
+                let result = fs.store.activate_reserved_intent_for_test(id, birth);
+                let expected = match &result {
+                    Err(PoolRuntimeError::Store(StoreError::Io { source, .. })) =>
+                        mode == "activation-genesis-error" && source.kind() == std::io::ErrorKind::WriteZero,
+                    Err(PoolRuntimeError::PublicationOutcomeUncertain(StoreError::Io { operation, source, .. })) =>
+                        (mode == "activation-selector-error" && *operation == "publish raw receipt selector" && source.raw_os_error() == Some(5))
+                        || (mode == "activation-root-error" && source.to_string().contains("activation outcome uncertain")),
+                    _ => false,
+                };
+                assert!(expected, "unexpected activation result: {result:?}");
                 assert!(!arm.exists());
                 assert_eq!(fs.store.generation(), generation);
                 let image = std::fs::read(&member).unwrap();
                 assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
                     Err(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen)));
                 assert_eq!(std::fs::read(&member).unwrap(), image);
+                println!("{mode}: original owner fenced; retry changed no bytes");
             }
             "erase-head" => {
                 fs.store.write_sync_reserved_intent(id, birth, 0, &[0; 4096]).unwrap();
