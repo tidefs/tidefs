@@ -12462,10 +12462,11 @@ returned `EIO` and refused retry. All 18 imports recovered the exact
 predecessor and guard. Two fault-free controls recovered the successor.
 No power-loss evidence or runtime change on master.
 
-**Taken — snajpagent, check exact protected credit for fresh-file FUSE `fsync`.**
-Exercise the private warm singleton at the real combined planner's
-Data-credit boundary. Preserve the existing framing cap and held credit;
-check that one byte short declines before append and falls back normally.
+**Private FUSE trial — fresh-file prepare honors the protected Data boundary.**
+The [combined planner](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+admitted two exact fits. Both one-byte-short cases declined before
+append and completed through ordinary sync. All four reopened exactly.
+A test-only hold set the boundary; this was not a nearly full member.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

@@ -951,9 +951,21 @@ predecessor and unchanged guard. Two fault-free controls selected and
 recovered the exact successor. Linux log SHA-256:
 `fc034cf5be2f0bca044f2612d2ac5474b5ff42eb078f02da3de5acc15a001e5a`.
 
-Exact-fit and one-short admission still need testing. Neither these
-faults nor the selector cuts simulate a power loss. Keep default
-runtime and rebake unchanged.
+The private credit trial (`tidefs/tidefs@faa48c1cc`) tested the real
+combined planner through full FUSE `fsync`. The 4 KiB write required
+15,545 framed bytes and a 49,461-byte conservative planner charge,
+including root publication work. A test-only hold left exactly that
+charge available in both admitted requests. Increasing the hold by one
+byte made both requests decline without spending a receipt generation
+or advancing the append frontier or selected root. The ordinary sync
+path then completed each declined request. All four files and guards
+matched on read-only reopen after owner loss. Linux log SHA-256:
+`4dd42219442a012679561a3d40c63724e9e4564143a8120fd668b15c542d3307`.
+
+This checks the planner boundary with an added hold, not physical
+exhaustion or a real competing writer. The 256 KiB cap and existing
+holds stayed in force. Neither the prepare faults nor the selector
+cuts simulate power loss. Keep default runtime and rebake unchanged.
 
 #### Make large scratch retention optional
 
