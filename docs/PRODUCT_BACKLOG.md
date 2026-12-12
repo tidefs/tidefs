@@ -18141,6 +18141,11 @@ retention improved reader p95 in both windows but never improved both
 reader and synced-writer p95 in both. All eight writers recovered exactly
 after owner loss. Keep the cache policy unchanged.
 
+**Taken — snajpagent, isolate payload retention on one mounted Pool.**
+Keep inode retention enabled, share one Pool owner and member with the
+synced writer, and compare the added payload retention under fixed
+daemon read demand. No release policy change.
+
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
 optional retention, a read grant, or a tier move. It keeps tail latency,
