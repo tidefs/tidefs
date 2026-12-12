@@ -4576,15 +4576,15 @@ impl LocalVolumePublication {
 }
 
 impl PreparedLocalVolumeFlush<'_> {
-    /// Attempt the existing joint publication for two private first flushes.
-    /// An ordinary decline leaves both edits available for serial flush.
-    pub fn try_flush_first_standalone_pair(
+    /// Attempt joint publication for two private packed edits. Populated
+    /// maps are read under the owner; a clean decline retains both edits.
+    pub fn try_flush_standalone_pair(
         self,
         other: Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
-        if !self.volume.can_prepare_first_local_flush()
-            || !other.volume.can_prepare_first_local_flush()
+        if !self.is_private_preparation()
+            || !other.is_private_preparation()
             || !runtime.can_protect_ordinary_root()
         {
             return Ok(false);
@@ -4594,6 +4594,12 @@ impl PreparedLocalVolumeFlush<'_> {
             runtime,
             Some((self.prepared, other.prepared)),
         )
+    }
+
+    fn is_private_preparation(&self) -> bool {
+        self.map_predecessor.is_none()
+            && (matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_))
+                || self.volume.root.map_root.is_none())
     }
 
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
@@ -5504,15 +5510,7 @@ impl PoolVolume {
         runtime: &mut PoolRuntime,
         prepared: Option<(PreparedVolumeObjects, PreparedVolumeObjects)>,
     ) -> Result<bool> {
-        if self.dataset_id == other.dataset_id
-            || self.export_pin.is_none()
-            || other.export_pin.is_none()
-            || self.export_read_only()
-            || other.export_read_only()
-            || !self.can_prepare_local_flush()
-            || !other.can_prepare_local_flush()
-            || !self.local_flush_map_fits(self.root.geometry.map_level())
-            || !other.local_flush_map_fits(other.root.geometry.map_level())
+        if !self.can_prepare_local_flush_pair(other)
             || runtime.root.replicated_volume.is_some()
             || runtime.standalone_checkpoint_closed()
             || !runtime.can_protect_coupled_raw_root()
@@ -5724,6 +5722,18 @@ impl PoolVolume {
             capture_volume_map_paths(runtime.pool(), &node, &indices, &mut children)?;
         }
         Ok(CapturedLocalMapFlush { volume: self, node, children, map_predecessor: None })
+    }
+
+    /// Bound both exports before preparing a ready pair without the owner.
+    #[must_use]
+    pub fn can_prepare_local_flush_pair(&self, other: &Self) -> bool {
+        self.dataset_id != other.dataset_id
+            && [self, other].into_iter().all(|volume| {
+                volume.export_pin.is_some()
+                    && !volume.export_read_only()
+                    && volume.can_prepare_local_flush()
+                    && volume.local_flush_map_fits(volume.root.geometry.map_level())
+            })
     }
 
     /// An empty predecessor within the existing encoder budget needs no

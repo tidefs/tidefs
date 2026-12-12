@@ -1309,8 +1309,7 @@ fn flush_ready_volume(
         let other = peer.volume.as_mut().expect("waiting export");
         let result = if guard.can_protect_ordinary_root()
             && !guard.standalone_checkpoint_closed()
-            && volume.can_prepare_first_local_flush()
-            && other.can_prepare_first_local_flush()
+            && volume.can_prepare_local_flush_pair(other)
         {
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
@@ -1319,7 +1318,7 @@ fn flush_ready_volume(
             let right = other.prepare_local_flush();
             guard = lock_pool_runtime(runtime)?;
             match (left, right) {
-                (Some(left), Some(right)) => left.try_flush_first_standalone_pair(right, &mut guard),
+                (Some(left), Some(right)) => left.try_flush_standalone_pair(right, &mut guard),
                 _ => Ok(false),
             }
         } else {
