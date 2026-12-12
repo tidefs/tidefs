@@ -74,8 +74,10 @@ Use `--overwrite-admission overwrite-eof` for a 32 KiB positioned write
 starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and
 `--require-overlap` on the candidate. `overwrite-eof-gap` starts 4 KiB
 past EOF and stays in the same chunk; it uses the same verdicts.
-`overwrite-eof-gap-crossing --expect-wait` checks the guarded case that
-extends into a new chunk. Reopen checks the exact prefix and suffix and
+`overwrite-eof-gap-crossing` starts in that same chunk but extends into its
+successor. Use `--expect-wait` on the baseline and `--require-overlap` on
+the candidate. `overwrite-eof-gap-new-chunk --expect-wait` starts in the
+successor and stays guarded. Reopen checks the exact prefix and suffix and
 the zeros in the gap.
 
 Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
