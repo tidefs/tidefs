@@ -7437,10 +7437,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — mounted ublk edit reads through three map levels (snajpagent):**
-verify only the one or two touched paths under a bounded pin, recheck every
-observed birth before admission, and hold the physical leaf read on Linux.
-Keep deeper maps and standalone admission unchanged.
+**Mounted ublk edits can verify both touched paths of a three-level map
+outside the Pool lock.** One pin covers at most seven objects. TideFS checks
+every observed birth before admission. On Linux, FUSE synced while the second
+leaf read was held during a 256 KiB edit across the 64 GiB boundary. The
+baseline and four-level control waited. Reopen verified exact bytes and holes.
+Standalone admission is unchanged.
 
 **Mounted ublk edits can verify two fresh leaves across a branch boundary
 outside the Pool lock.** One pin covers the two-level root and both paths.
