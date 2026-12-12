@@ -1811,9 +1811,9 @@ after successful root publication. It checks the current selector and
 indexed pair in memory, without reading or encoding the Pool root or
 walking the catalog. A replaced pair does not become authority, even
 when it holds identical root bytes. Before staging, the Pool rereads
-both selector copies and verifies the exact receipt and root frames;
-no history search is allowed. Final selection still repeats its own
-checks. If this path cannot bind a settled selection, it refuses rather
+all three selector slots and verifies the exact receipt, root frame, and
+receipt-generation marker. No history search is allowed. Final selection
+still repeats its own checks. If this path cannot bind a settled selection, it refuses rather
 than using ordinary recovery. The signed fixture now carries the bounded,
 authenticated predecessor rows and observed births from the worker. After
 sealing the chunk and layout, the same worker signs the one-inode delta
@@ -1883,6 +1883,15 @@ cancellation finishes the attempt without automatic renewal; an uncertain
 write takes the recovery path, not fallback. A later nomination requires
 fresh policy admission, and the old placement still needs separate
 retirement evidence.
+
+The [signed loop-device diagnostic](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md)
+found that the data barrier, not the predecessor reads, dominated the
+traced member syscall time in both seals. Keep the live predecessor
+checks on the serial path. Moving the barrier to a worker while holding
+the same append exclusion would still make a conflicting foreground
+writer wait. Try independent staging only with a range that recovery can
+identify and exclude from ordinary append. Until then, prefer deferring
+singleton moves over adding a second queue for the same cursor.
 
 **Is this good enough?** The first mount experiment should compare no
 rebake, serial preparation and one admitted worker with the same signed

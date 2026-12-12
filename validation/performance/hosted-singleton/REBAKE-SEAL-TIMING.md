@@ -1,0 +1,76 @@
+# Signed singleton rebake staging time
+
+The data barrier was the largest member syscall in both staging seals.
+The six predecessor reads were not the main I/O cost on this carrier.
+This diagnostic does not measure application latency or qualify mounted
+rebake.
+
+## Workload
+
+Build the release `tidefs-local-filesystem` test binary at
+`tidefs/tidefs@641c913e3` and run
+`signed_serial_rebake_reopens_only_the_selected_filesystem_root --nocapture --test-threads=1`.
+For each run, attach a fresh 64 MiB preallocated ext4 file to a Linux
+loop device and pass it as `TIDEFS_TEST_SIGNED_REBAKE_MEMBER`. The guest
+ran Linux `7.0.0-44-generic`. Use the fixture's private two-slot host
+roster with `TIDEFS_TEST_SIGNED_REBAKE_HOST_SLOTS=1`. Do not install the
+read-stall preload for this timing. All 14 runs passed the fixture's exact
+reopen checks for the selected file, snapshot and foreground guard data.
+
+Alternate the order of plain and traced runs across seven pairs. The
+fixture's `Instant` samples surround only the two seal calls, while the
+owner is held. They do not measure acquisition or the entire owner
+borrow. For the traced runs, use `strace -f -qq -yy -ttt -T -s 160` with
+`pread64,pwrite64,pwritev,fdatasync,fsync,write,writev`. Count block-device
+calls on the test thread between the seal markers. The focused suite
+passed 18 tests; the injected barrier case was not part of this timing.
+After rebasing onto the intervening Store and filesystem changes at
+`tidefs/tidefs@caf1b0b50`, the focused suite and one fresh pair passed
+again. The pair repeated the exact syscall sequence; its plain seal
+times were 3.153 ms and 1.959 ms. It is not included in the seven-pair
+summary below.
+
+## Results
+
+| Run | Dependency seal, plain (ms) | Successor seal, plain (ms) | Dependency seal, traced (ms) | Successor seal, traced (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 3.591 | 2.097 | 6.976 | 7.961 |
+| 2 | 2.931 | 1.881 | 7.434 | 8.345 |
+| 3 | 2.928 | 2.058 | 6.912 | 7.851 |
+| 4 | 2.834 | 1.810 | 6.752 | 7.683 |
+| 5 | 3.021 | 1.973 | 6.731 | 8.038 |
+| 6 | 2.965 | 1.977 | 7.017 | 7.665 |
+| 7 | 3.074 | 2.147 | 7.249 | 8.654 |
+| Median | 2.965 | 1.977 | 6.976 | 7.961 |
+
+Each trace showed the same order: six predecessor reads, one coalesced
+append, one 96-byte tail read, one `fdatasync`, then one full prefix
+readback. The predecessor reads checked the three selector slots, exact
+root and receipt, and generation marker. The dependency prefix was
+132,778 bytes; the successor prefix was 4,787 bytes. Neither fresh batch
+reused an existing input.
+
+| Stage | Six predecessor reads (µs) | Append (µs) | Tail read (µs) | Data barrier (µs) | Prefix readback (µs) | Barrier share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dependency seal | 332 | 92 | 64 | 1,959 | 72 | 77.6% |
+| Successor seal | 338 | 61 | 58 | 1,723 | 58 | 76.3% |
+
+Each entry is the median across traced runs. Barrier share is the median
+per-run share of summed member syscall time. Do not subtract these
+traced durations from the plain timings or attribute the remainder to
+CPU: tracing changed wall time substantially. The result does not cover
+cold physical media, concurrent mounts, sustained queue depth, power
+loss or matched OpenZFS/Ceph performance.
+
+The measurements favor keeping the live checks and targeting the
+barrier wait, not adding read-ahead for this fixture. A worker cannot
+remove the conflicting writer's wait if it holds the same append cursor.
+Any independent landing range needs recoverable allocation authority;
+[withholding a raw header](RAW-HEADER-LAST.md) did not provide it.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Test binary | `ad5c62444f3696ddddcf3a7ed6977560470f10c0224cf806bfb485d13f6ef4b0` |
+| Focused suite and loop timing log | `d019d5c0d5dc413170bc8fee39eba0b7ffa57b5e70c4092848e341d55d43dfb6` |
+| Per-run attribution summary | `4e413a048747414a58cc10a25e0ddcab292cdfafbd522d760999d99af32f2575` |
+| Seven trace checksums | `a2dd263fad24f1b4c5e261bb1378c530a492b842e5bdedb585b5c0d95033f4f6` |

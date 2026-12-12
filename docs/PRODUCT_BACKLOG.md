@@ -12195,9 +12195,14 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, attribute signed singleton rebake staging time.**
-Measure both fresh seals on the Linux loop fixture. Distinguish predecessor
-checks from append, barrier and readback. Keep mounted dispatch disabled.
+**Data barriers dominate traced signed singleton staging I/O.**
+Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median
+for the dependency and successor seals. In seven separate traced runs,
+the one data barrier in each seal accounted for 78% and 76% of its
+member syscall time, respectively. The six predecessor reads were much
+smaller. Keep the live checks; moving them off-owner would not address
+the dominant member syscall cost on this carrier. [Run details and limits](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md).
+Mounted dispatch remains disabled.
 
 **The bounded signed rebake fixture signs the successor off-owner.**
 The existing worker signs without reserving the append frontier. On a
