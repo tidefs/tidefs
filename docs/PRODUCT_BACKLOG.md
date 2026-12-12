@@ -11245,9 +11245,11 @@ with two workers and waited with one. A third request returned `EAGAIN`
 when both slots were held. The prototype remains off master; matched
 throughput and general admission remain open.
 
-**Taken — shared execution redesign:** compare one and two hosted read
-slots on the same binary against native, strict hosted, and OpenZFS
-controls. Report refused reads without retries; trace routing separately.
+**Private mounted trial — two-slot performance.** The [matched read
+bracket](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-slot-performance)
+reached 205 MiB/s with two clients, up from 48 MiB/s with one slot.
+All 16 reads reached the host workers in a separate two-slot trace.
+OpenZFS reached 317 MiB/s. The runtime remains off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

@@ -632,3 +632,53 @@ interrupt and timeout before widening admission.
 | Mounted Linux log | `4a16f1bc190d01c3eb1877ebf70f4642916ba88d5076085351ebdaa514f201b8` |
 | Build and three FUSE channel tests | `e62c77fc4e12f1a36113266f7665abade2b3541ada3bb80c0fad5b6ba97f8890` |
 | Rocq log, four closed theorems | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
+## Two-slot performance
+
+With two clients on the same mount, two hosted first-unit slots raised
+median throughput from 48.38 to 204.89 MiB/s. The two-slot arm won all
+six paired rounds. It beat the native TideFS controls at two clients,
+but reached 65% of the matched OpenZFS median. The single-client
+measurements show no consistent gain from a second slot.
+
+| Read path | One client, MiB/s | One client, file p95 ms | Two clients, MiB/s | Two clients, file p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS native, 128 KiB allocation | 96.12 | 2.275 | 136.89 | 2.618 |
+| TideFS native, 1 MiB allocation | 31.31 | 5.829 | 32.81 | 10.117 |
+| TideFS strict hosted, one slot | 77.14 | 6.760 | 84.90 | 10.742 |
+| TideFS hosted first unit, one slot | 135.38 | 1.567 | 48.38 | 6.822 |
+| TideFS hosted first unit, two slots | 127.44 | 1.768 | 204.89 | 2.045 |
+| OpenZFS direct, 128 KiB records | 207.82 | 1.027 | 317.32 | 1.410 |
+
+Each cell is a median of six untraced runs. All TideFS modes used the
+same executable, and both first-unit modes enabled the protected
+reclaim join. Each run synced the same 16 files, then timed open, read
+of the first 128 KiB, and close after writable import. There were no
+`EAGAIN` replies across 1,152 timed reads. All replies and read-only
+reopens matched byte for byte. OpenZFS counted 16 direct reads and
+2 MiB per run. Both systems used one disposable file-backed member.
+The fixture did not clear the backing-file page cache.
+
+In separate traces with two clients, the strict hosted arm sealed 4
+of 16 results, first-unit with one slot sealed 8, and first-unit with
+two slots sealed all 16. The two native controls issued no worker
+requests. With one client, the three hosted arms each sealed 16 results.
+All traced reads returned exact bytes. The trace parser joined unfinished
+and resumed seal calls by thread ID; treating each trace line as a
+complete call undercounted the two-slot control.
+
+The first-unit route remains private. The result does not establish
+sustained or cold-media throughput, host-wide fairness, or behavior
+outside the qualified request. Test the two slots under a held write
+and retained timeout or interrupt credit before widening admission.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `fd2c49cd8a4b7ac4ebf836a9f7faa7cc560a74da` |
+| Trial branch with benchmark and parser | `d296e2e395cdb85ece62b63a0ee2f0eebc54d0bb` |
+| TideFS CLI | `7c624f65184bc5f04a32162d308d57d022ea2186591ab510099bdf2032aea872` |
+| Host read worker | `c8e7db90faa3f9c5f62f0e262b3af87623a4c04640da2a48ec91d49b5377c819` |
+| Linux kernel | `7.0.0-44-generic` |
+| OpenZFS userspace / module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+| 72 untraced rows | `5a0db6dd15d45a357d7a40554f5936d0ee4978f78186d9bebbdf50226a7bac50` |
+| 10 routing rows | `3059d61c9182ae2bb781cbe8aaf318e15d2d0dffc43bf2caa91e4cfe07e2d4ae` |
