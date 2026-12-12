@@ -5,6 +5,11 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — read-only mounted dataset space listing (snajpagent).** Remove the
+Pool writer lock and query-triggered sampling from `ds ls`. Read the owner’s
+published accounting by stable dataset identity; verify continued inventory and
+space reporting during a held write without a prior listing.
+
 **Local dataset listing retains space values during writes.** When the Pool
 writer is busy, `ds ls` shows the last observed `USED` and `AVAILABLE` for
 visible mounted filesystems, prefixed with `~`. JSON marks that pair with
