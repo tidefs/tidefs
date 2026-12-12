@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+from select import select
 import subprocess as sp
 import tempfile
 import time
@@ -61,15 +62,21 @@ def scenario(cli, provider_bin, scratch, width):
             ctl('pool', 'export', names[index])
             assert owner.wait(timeout=10) == 0 and not os.path.ismount(points[index])
 
+        def expect(process, message):
+            assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
+
         def request(index, operation):
-            program = {
-                'sync': 'import os,sys; f = os.open(sys.argv[1], os.O_RDWR); os.fsync(f); os.close(f)',
-                'read': 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), flush=True)',
-            }[operation]
             point = points[index] / ('payload' if operation == 'sync' else 'guard')
-            process = sp.Popen(['python3', '-c', program, point], stdout=sp.PIPE, env=env)
+            process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
+                               stdout=sp.PIPE, env=env)
             jobs.append(process)
+            expect(process, b'open\n')
             return process
+
+        def start(process):
+            process.stdin.write(b'g')
+            process.stdin.flush()
+            expect(process, b'issued\n')
 
         staged = []
         try:
@@ -100,10 +107,12 @@ def scenario(cli, provider_bin, scratch, width):
                 staged.append((points[i] / 'payload').open('rb+', buffering=0))
                 assert staged[-1].write(PAYLOAD) == len(PAYLOAD)
             a = request(0, 'sync')
-            until(held.is_file, a)
-            guard = request(0, 'read')
             b = request(1, 'sync')
-            until(lambda: int(waiting[0].read_text()) >= 2, guard, timeout=2)
+            guard = request(0, 'read')
+            start(a)
+            until(held.is_file, a)
+            start(guard)
+            start(b)
             if width == 1:
                 until(lambda: int(waiting[1].read_text()) > 0, b, timeout=2)
                 time.sleep(.3)
@@ -111,11 +120,11 @@ def scenario(cli, provider_bin, scratch, width):
             else:
                 until(peer.is_file, b, timeout=3)
                 assert b.wait(timeout=3) == 0
-            assert a.poll() is None and guard.poll() is None
+            assert a.poll() is None and not select([guard.stdout], [], [], .25)[0]
             os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
-            assert guard.communicate(timeout=5)[0].strip() == hashlib.sha256(GUARD).hexdigest().encode()
-            assert guard.returncode == 0
+            expect(guard, b'exact\n')
+            assert guard.wait(timeout=5) == 0
             print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard waited', flush=True)
             for f in staged:
                 f.close()
@@ -142,7 +151,29 @@ def scenario(cli, provider_bin, scratch, width):
                     sp.run(['umount', point], check=True, timeout=10)
 
 
+def actor(operation, path):
+    import mmap
+    import sys
+    fd = os.open(path, os.O_RDWR if operation == 'sync' else os.O_RDONLY | os.O_DIRECT)
+    try:
+        print('open', flush=True)
+        assert sys.stdin.buffer.read(1) == b'g'
+        print('issued', flush=True)
+        if operation == 'sync':
+            os.fsync(fd)
+        else:
+            with mmap.mmap(-1, len(GUARD)) as block:
+                assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == GUARD
+            print('exact', flush=True)
+    finally:
+        os.close(fd)
+
+
 if __name__ == '__main__':
+    import sys
+    if sys.argv[1:2] == ['actor']:
+        actor(*sys.argv[2:])
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'provider', 'scratch'):
         parser.add_argument(arg, type=Path)
