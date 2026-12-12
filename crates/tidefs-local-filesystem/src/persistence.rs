@@ -748,7 +748,11 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         None => None,
     };
     if let Some(replay) = replay {
+        #[cfg(all(test, target_os = "linux"))]
+        crate::reserved_rename::tests::interrupt_at_selection(false);
         runtime.publish_reserved_intent_replay(replay, &updates, reclaim)?;
+        #[cfg(all(test, target_os = "linux"))]
+        crate::reserved_rename::tests::interrupt_at_selection(true);
     } else {
         runtime.publish_metadata_with_roots_and_reclaim(
             &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),

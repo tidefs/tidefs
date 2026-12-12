@@ -5,6 +5,8 @@
 import argparse
 import hashlib
 import os
+import resource
+import signal
 import secrets
 import shutil
 import subprocess as sp
@@ -80,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             os.fsync(writer.fileno())
 
     try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         ctl(args.current, 'create', name, '--file-devices', '--no-mount', '--devices', image)
         mount(args.old)
         write(entry, payload, 'xb')
@@ -163,13 +166,18 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             baseline = root / 'before-rename.img'
             shutil.copyfile(image, baseline)
 
-            def rename_replay(mode):
+            def rename_replay(mode, selected_at_death=None):
                 fixture = sp.run([args.rename_replay, 'reserved_rename::tests::replay_rename_fixture',
                                   '--exact', '--ignored', '--nocapture'], capture_output=True, text=True,
                                  timeout=30, env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root),
                                                       TIDEFS_QA_INTENT_POOL=name, TIDEFS_QA_INTENT_REPLAY=mode))
-                assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
-                print(fixture.stdout, flush=True)
+                if selected_at_death is None:
+                    assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
+                    print(fixture.stdout, flush=True)
+                    return
+                marker = f'reserved rename process death: after-selection={str(selected_at_death).lower()}'
+                assert fixture.returncode == -signal.SIGABRT and marker in fixture.stderr, fixture
+                print(marker, flush=True)
 
             rename_replay('mismatch')
             rename_replay('refuse')
@@ -179,14 +187,30 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             assert entry.read_bytes() == successor and not (point / 'replayed').exists()
             inode = entry.stat().st_ino
             unmount(args.current)
-            rename_replay('replay')
-            rename_replay('covered')
-            mount(args.current, readonly=True)
+            staged = root / 'selected-intent.img'
+            shutil.copyfile(image, staged)
             renamed = point / 'replayed'
-            assert not entry.exists() and renamed.read_bytes() == successor
-            assert renamed.stat().st_ino == inode
-            unmount(args.current)
-            print('mounted rename recovery preserved source inode and payload', flush=True)
+            for cut in ('die-before-selection', 'die-after-selection', 'uncertain'):
+                shutil.copyfile(staged, image)
+                if cut == 'uncertain':
+                    rename_replay(cut)
+                else:
+                    rename_replay(cut, selected_at_death=(cut == 'die-after-selection'))
+                if cut == 'die-before-selection':
+                    mount(args.current, readonly=True)
+                    assert not renamed.exists() and entry.read_bytes() == successor
+                    assert entry.stat().st_ino == inode
+                    unmount(args.current)
+                    rename_replay('replay')
+                rename_replay('covered')
+                mount(args.current, readonly=True)
+                assert not entry.exists() and renamed.read_bytes() == successor
+                assert renamed.stat().st_ino == inode
+                unmount(args.current)
+                print(f'{cut}: mounted rename recovery preserved source inode and payload', flush=True)
+            staged.unlink()
+            rename_replay('restore-genesis')
+            rename_replay('refuse-old-head')
             shutil.copyfile(baseline, image)
             baseline.unlink()
         if args.bindings:

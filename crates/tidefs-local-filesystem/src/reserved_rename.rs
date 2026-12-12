@@ -112,10 +112,22 @@ impl LocalFileSystem {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{PoolRedundancyPolicy, RecoveryPolicy, RootAuthenticationKey, StoreOptions};
-    use std::{fs, path::PathBuf};
+    use std::{cell::Cell, fs, path::PathBuf};
+
+    thread_local! {
+        static INTERRUPT_AFTER_SELECTION: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn interrupt_at_selection(after: bool) {
+        if INTERRUPT_AFTER_SELECTION.get() == Some(after) {
+            eprintln!("reserved rename process death: after-selection={after}");
+            // No destructors and no fixture or filesystem cleanup in this owner.
+            std::process::abort();
+        }
+    }
 
     #[test]
     #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
@@ -142,6 +154,10 @@ mod tests {
                 let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
                 fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
                 fs.store.stamp_reserved_intent_genesis_for_test(id, birth).unwrap();
+                let mut genesis = [0; 4096];
+                fs.store.read_reserved_intent(id, birth, 0, &mut genesis).unwrap();
+                std::fs::write(root.join("genesis-head"), genesis).unwrap();
+                std::fs::write(root.join("before-selection"), fs.store.generation().to_le_bytes()).unwrap();
                 let (mut expected, parent_time, source_ctime) = fs.reserved_rename_predecessor("/file", "/replayed").unwrap();
                 if mode == "mismatch" { expected[5] ^= 1; }
                 let mut record = MAGIC.to_vec();
@@ -166,10 +182,46 @@ mod tests {
                 assert_eq!(std::fs::read(&member).unwrap(), image);
                 println!("refused stale operation operands before mutation");
             }
+            "die-before-selection" | "die-after-selection" => {
+                assert!(fs.lookup("/file").is_ok() && fs.lookup("/replayed").is_err());
+                INTERRUPT_AFTER_SELECTION.set(Some(mode == "die-after-selection"));
+                let result = fs.replay_reserved_root_rename(birth);
+                panic!("replay returned before process death: {result:?}");
+            }
+            "uncertain" => {
+                let selected = fs.store.generation();
+                fs.store.fail_next_root_sync_for_test(std::io::Error::other("reserved rename sync fault"));
+                assert!(matches!(fs.replay_reserved_root_rename(birth),
+                    Err(FileSystemError::PublishOutcomeUncertain { source, .. })
+                    if source.to_string().contains("reserved rename sync fault")));
+                assert_eq!(fs.store.generation(), selected);
+                assert!(fs.mutation_requires_reopen());
+                let image = std::fs::read(&member).unwrap();
+                assert!(matches!(fs.replay_reserved_root_rename(birth),
+                    Err(FileSystemError::MutationRequiresReopen { .. })));
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+                println!("reported uncertain selection and fenced same-owner retry");
+            }
+            "restore-genesis" => {
+                let genesis = std::fs::read(root.join("genesis-head")).unwrap();
+                fs.store.write_sync_reserved_intent(id, birth, 0, &genesis).unwrap();
+            }
+            "refuse-old-head" => {
+                let image = std::fs::read(&member).unwrap();
+                assert!(fs.lookup("/file").is_err() && fs.lookup("/replayed").is_ok());
+                assert!(matches!(fs.replay_reserved_root_rename(birth),
+                    Err(FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::CorruptRoot(
+                        "reserved intent heads precede selected Pool coverage"
+                    )))));
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+                println!("refused valid head older than canonical coverage without writes");
+            }
             "replay" => {
                 let source = fs.stat("/file").unwrap();
                 let parent = fs.stat("/").unwrap();
                 let selected = fs.store.generation();
+                let before = std::fs::read(root.join("before-selection")).unwrap();
+                assert_eq!(selected, u64::from_le_bytes(before.try_into().unwrap()));
                 assert!(fs.replay_reserved_root_rename(birth).unwrap());
                 assert_eq!(fs.store.generation(), selected + 1);
                 let result = fs.stat("/replayed").unwrap();
@@ -184,6 +236,8 @@ mod tests {
             "covered" => {
                 let image = std::fs::read(&member).unwrap();
                 let selected = fs.store.generation();
+                let before = std::fs::read(root.join("before-selection")).unwrap();
+                assert_eq!(selected, u64::from_le_bytes(before.try_into().unwrap()) + 1);
                 assert!(!fs.replay_reserved_root_rename(birth).unwrap());
                 assert_eq!(fs.store.generation(), selected);
                 assert!(fs.lookup("/file").is_err() && fs.lookup("/replayed").is_ok());
