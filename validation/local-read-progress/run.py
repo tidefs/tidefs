@@ -715,7 +715,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert file_reader.stdout.readline() == b"verified\n"
             return True
 
-        if file_reader and replace_child:
+        probe_untouched_first = replace_child or punch_mode == "reader"
+        if file_reader and probe_untouched_first:
             file_completed = probe_second_file()
         second.stdin.write(b"g")
         second.stdin.flush()
@@ -756,7 +757,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             completed = bool(select([second.stdout], [], [], 1.5)[0])
         if completed and not pressure:
             assert second.stdout.readline() == b"verified\n"
-        if file_reader and not replace_child:
+        if file_reader and not probe_untouched_first:
             file_completed = probe_second_file()
         if other_reader:
             other_reader.stdin.write(b"g")
@@ -1017,7 +1018,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     hole_path = read_dir / "readable" if punch_mode == "reader" else writer_path
                     with hole_path.open("rb") as f:
                         assert os.lseek(f.fileno(), offset, os.SEEK_HOLE) == offset
-                if punch_mode == "reader" or (second_file and second_child):
+                if second_child and (punch_mode == "reader" or second_file):
                     assert (other_dir / "readable").read_bytes() == PREFIX + SECOND_PAYLOAD
                 if second_file:
                     assert (read_dir / "second-file").read_bytes() == PREFIX + SECOND_FILE
@@ -1149,7 +1150,10 @@ if __name__ == "__main__":
         if args.second_child and (args.mode != "child" or not args.nonzero_offset or args.active_worker_limit is not None):
             parser.error("--second-child requires child --nonzero-offset without --active-worker-limit")
         if args.second_file:
-            if args.primary_reader:
+            if args.punch == "reader":
+                if args.second_child or not args.expect_wait or (args.primary_reader != args.sibling_writer):
+                    parser.error("--second-file with --punch reader requires --expect-wait; use both or neither primary-reader and sibling-writer")
+            elif args.primary_reader:
                 if args.read_first or args.append_writer or args.directory_sync or args.file_sync or args.punch or args.sparse or args.short_read or args.second_handle:
                     parser.error("--second-file with --primary-reader requires ordinary file reads and a sibling overwrite")
             elif (not args.second_child or not args.require_overlap or args.read_first
@@ -1170,8 +1174,9 @@ if __name__ == "__main__":
                            or args.directory_sync or args.file_sync or args.observe_capacity
                            or args.catalog_during_barrier or args.append_writer or args.replace_child_before_write
                            or (args.punch == "writer" and (not args.sibling_writer or args.second_child))
-                           or (args.punch == "reader" and (not args.second_child or args.sibling_writer))):
-            parser.error("--punch requires a nonzero-offset child: writer with --sibling-writer, reader with --second-child")
+                           or (args.punch == "reader" and not args.second_file
+                               and (not args.second_child or args.sibling_writer))):
+            parser.error("--punch requires child --nonzero-offset: writer with --sibling-writer, reader with --second-child or --second-file")
         if args.sparse and (args.mode != "child" or not args.nonzero_offset or args.punch
                             or args.active_worker_limit is not None or (args.sparse == "empty" and args.read_first)):
             parser.error("sparse windows require child --nonzero-offset; omit --punch, --active-worker-limit, and --read-first for all holes")
@@ -1188,7 +1193,7 @@ if __name__ == "__main__":
             parser.error("--primary-reader requires child --sibling-writer --nonzero-offset without --second-child or --catalog-during-barrier")
         if args.primary_reader and args.read_first and (args.sparse or args.second_handle or args.active_worker_limit is not None):
             parser.error("--primary-reader --read-first requires one writable direct handle without sparse or worker-limit options")
-        if args.expect_wait and (not (args.file_sync or args.punch == "writer" or args.sparse or args.short_read
+        if args.expect_wait and (not (args.file_sync or args.punch or args.sparse or args.short_read
                                      or args.second_handle or args.primary_reader or args.writer_manifest
                                      or args.reader_manifest or args.overwrite_admission)
                                  or args.require_overlap):
