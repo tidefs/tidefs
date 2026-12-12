@@ -36984,6 +36984,13 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
+**Taken — session 6952, clustered FUSE after a lost growth refusal.**
+Exercise a size-changing edit at capacity through `voter.py`. After exact
+retry proves `NoSpace`, the same mount should admit the next request for
+a fresh decision. Keep mutations fenced after a committed size change
+whose reply never reached Linux. Scope: the FUSE adapter, filesystem queue
+sync result, `FilesystemMount.v` and mounted retry checks.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
