@@ -885,3 +885,12 @@ Proof.
 Qed.
 
 Print Assumptions admitted_read_keeps_open_member.
+
+(* Expiry returns the existing refusal without reacquiring the owner.
+   Observation of free pins is relevant only before that deadline. *)
+Definition reacquire_after_pin_wait (expired : bool) := negb expired.
+
+Theorem expired_pin_wait_needs_no_owner g pins :
+  reacquire_after_pin_wait true = false /\
+  expire_turn g pins = (OpenTurn, (g, pins)).
+Proof. now split. Qed.

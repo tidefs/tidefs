@@ -1336,6 +1336,11 @@ fn admit_with_checkpoint_turn<'a>(
         };
         drop(guard);
         turn.wait(event, remaining);
+        // Expiry only withdraws admission; the original refusal needs no
+        // owner. In particular, a clean FLUSH can be in a member barrier.
+        if Instant::now() >= end {
+            return Err(map_pool_runtime_error(error));
+        }
         guard = lock_pool_runtime(runtime)?;
     }
 }
