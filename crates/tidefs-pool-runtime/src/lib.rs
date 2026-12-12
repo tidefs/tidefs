@@ -3214,6 +3214,28 @@ impl PoolRuntime {
         if self.root.volume_reclaim_cursors.is_empty() || self.pending_payload.total() != 0 {
             return outcome;
         }
+        if self.root.file_reservations.total != 0 && self.pool.has_single_raw_checkpoint_inventory() {
+            // The serial delete/publish loop cannot spend a selected grant.
+            // Use the same priced turns as mounted reclaim, without falling
+            // back to unpriced deletion if the next turn cannot fit.
+            let mut remaining = limit;
+            while remaining != 0 {
+                match self.resume_mounted_volume_reclaim(remaining) {
+                    Ok(0) => break,
+                    Ok(advanced) => {
+                        remaining -= advanced;
+                        outcome.handed_off_objects += self.last_volume_reclaim.handed_off_objects;
+                    }
+                    Err(error) => {
+                        outcome.handoff_error = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            outcome.pending_objects = self.pending_volume_reclaim_objects();
+            outcome.pending_plans = self.root.volume_reclaim_cursors.len() as u64;
+            return outcome;
+        }
         let protected: BTreeSet<_> = match canonical_root_object_keys_for(&self.pool, &self.root) {
             Ok(keys) => keys.into_iter().collect(),
             Err(error) => {
@@ -9669,6 +9691,80 @@ mod tests {
         assert_eq!(inspect.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), released.bytes);
         assert_eq!(inspect.filesystem_reserved_bytes(ROOT_DATASET_ID), 0);
         assert_eq!(inspect.physical_capacity().unwrap(), inspect.unreserved_capacity(std::iter::empty()).unwrap());
+    }
+
+    #[test]
+    fn singleton_reopen_leaves_volume_reclaim_pending_at_the_file_grant_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let grant = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"grant",
+            unwritten_bytes: 4 << 20,
+        };
+        owner.publish_metadata_with_roots(&[grant]).unwrap();
+        create_volume(&mut owner, "released", 43);
+        let mut volume = owner.open_volume("released").unwrap();
+        volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+        assert!(!candidates.is_empty());
+        let floor = owner.held_administrative_payload_bytes().unwrap();
+
+        // Manufacture append pressure without changing the selected grant or
+        // cursor. Raw filler is fixture setup, not an admitted competing write.
+        let filler = vec![0x5a; 1 << 20];
+        for n in 0..64_u64 {
+            let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
+            if credit <= floor {
+                break;
+            }
+            let len = (credit - floor).min(filler.len() as u64) as usize;
+            let key = ObjectKey::from_name(&n.to_le_bytes());
+            owner.pool.raw_primary_store_mut().put(key, &filler[..len]).unwrap();
+            owner.pool.sync_all().unwrap();
+        }
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        let config = owner.pool.config().clone();
+        let opts = StoreOptions::default();
+        let open = || Pool::open(config.clone(), PoolProperties::default(), &opts).unwrap();
+        drop(owner);
+
+        let pool = open();
+        let credit = pool.raw_data_append_credit().unwrap().unwrap();
+        assert!(credit <= floor && credit > floor - 16 * 1024, "credit={credit} floor={floor}");
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        let mut owner = PoolRuntime::open(pool).unwrap();
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), grant.unwritten_bytes);
+        assert_eq!(owner.pending_volume_reclaim_objects(), candidates.len() as u64);
+        assert_eq!(owner.last_volume_reclaim_outcome().handed_off_objects, 0);
+        assert!(owner.last_volume_reclaim_outcome().handoff_error.is_none());
+        for key in &candidates {
+            assert!(owner.pool.get(DeviceIoClass::Data, *key).unwrap().is_some());
+        }
+
+        let release = DatasetRootUpdate { semantic_generation: 3, bytes: b"released grant", unwritten_bytes: 0, ..grant };
+        owner.publish_metadata_with_roots(&[release]).unwrap();
+        drop(owner);
+        let owner = PoolRuntime::open(open()).unwrap();
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), release.bytes);
+        assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), 0);
+        assert_eq!(owner.last_volume_reclaim_outcome().handed_off_objects, candidates.len() as u64);
+        assert_eq!(owner.last_volume_reclaim_outcome().pending_plans, 0);
+        assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        for key in candidates {
+            assert!(owner.pool.get(DeviceIoClass::Data, key).unwrap().is_none());
+        }
+        println!("cold Data credit {credit} versus held floor {floor}; reclaim waited for release");
     }
 
     #[test]

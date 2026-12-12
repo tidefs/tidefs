@@ -156,6 +156,18 @@ fixture used synthetic filesystem root bodies and did not test cleanup
 near capacity. Linux log SHA-256:
 `a5d9b13d044521a9ef184689589556a5f18456859101eba8b1dc60a93dd185a8`.
 
+With a selected grant on a raw singleton, Runtime now uses the mounted
+reclaim path to price each deletion batch and its successor root together.
+It leaves the cursor pending rather than falling back to unpriced deletion
+when a turn does not fit. In the Linux pressure fixture, cold Data credit
+was 4,919,441 bytes against a 4,928,512-byte held floor. Reopen left the
+cursor, raw frontier, and all four candidates unchanged. After a selected
+root released the grant, the next reopen finished the cursor. Removing
+the new guard advanced the root generation from 5 to 7 in the same fixture.
+Linux suite log SHA-256:
+`c02bce5d0d638663ac8a666125add92d06f8ca8e533dcc35488c4baecf877d32`.
+This changes Runtime volume reclaim, not the earlier Pool deletion queue.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or
