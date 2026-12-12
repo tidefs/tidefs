@@ -13903,9 +13903,11 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, wake the idle filesystem scheduler on close.**
-Preserve the tick interval and join any active cycle before releasing
-storage custody. Compare clean mounted export and exact reopen.
+**Filesystem close wakes the idle scheduler and still joins active work.**
+In [matched FUSE runs](../validation/local-read-progress/README.md#wake-the-idle-scheduler-during-export),
+median export fell from 1,035 to 357 ms. A held-cycle test confirmed
+that close still waits for the running cycle. Tick cadence, sync and
+export order, and read dispatch are unchanged.
 
 **The one-worker pilot kept its read gain without a matched export penalty.**
 At a [fixed two-client rate](../validation/local-read-progress/README.md#match-the-export-phase-at-a-sustainable-read-rate),

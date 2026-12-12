@@ -549,6 +549,36 @@ penalty, but it does not qualify overload, read faults, or stale views.
 | Twelve-run log | `2ff773e13309d47b3a0ec6884d9b10354f9c31a1e4c4dca84538cd4d302c9c1c` |
 | Four owner shutdown traces | `7f9679df12b79d25d98cea6dd409bcd7b824e6b512ff9170c47b1184f732c48a` |
 
+#### Wake the idle scheduler during export
+
+Filesystem close now wakes the scheduler's idle wait before joining
+its thread. It uses a dedicated condition variable, so stop does not
+wake a service's own waits. The one-second tick interval and clean
+export order stay the same. Focused tests checked stop before the
+first tick, repeated stop, and a held tick that had to finish before
+stop returned.
+
+The FUSE phase sweep above was repeated with release read dispatch in
+both variants. The only behavior change was the scheduler wake. Across
+four untraced pairs, median export fell from 1,035 to 357 ms. The time
+from first scheduled read through export fell from 2,662 to 1,978 ms.
+Median issue-to-reply read p95 was 6.57 ms before and 6.48 ms after;
+neither mode missed a scheduled start. All twelve runs, including two
+traced pairs, reopened with exact data.
+
+In the traced pairs, the idle scheduler join fell from 923–936 ms to
+under 1 ms. The remaining shutdown time includes carrier close, owner
+polling, and final sync. This change does not bound export when a
+service or a device has work in progress.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and wake sources | `tidefs/tidefs@8d8a33855`, `tidefs/tidefs@baf275a25` |
+| Twelve-run log | `2caef6c99d2cd006f2977746cdf8fab10878e6f49b7f6bf5ca0edfb28d72e93d` |
+| Four owner shutdown traces | `64bcd86e8a3f3d1711235c0ec47e52f590121878017e528dc5516208f5ffeddd` |
+| Focused scheduler test log | `6818554b9a22f2e489a0464750b0c647e59652ab238ecae2cd0911a324fc28e4` |
+| Two exact-reopen repeats at `tidefs/tidefs@4d2e5eaf2` | `34ca295afd9796a81f990f43a919bc6b95698baff1e924cadf59a787a03fe2ba` |
+
 
 ## Cancel a signed rebake at the member read boundary
 
