@@ -1678,6 +1678,7 @@ struct StartedMount {
 struct PreparedMount {
     adapter: fuse_vfs_adapter::FuseVfsAdapter,
     effective_mode: EffectiveMountMode,
+    #[cfg(feature = "cluster")]
     dataset_id: Option<tidefs_dataset_lifecycle::DatasetId>,
     shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
 }
@@ -2120,7 +2121,13 @@ fn prepare_mount(
     adapter = adapter
         .with_timestamp_policy(adapter_timestamp_policy)
         .with_suppress_dir_atime(config.runtime.mount_options.suppress_dir_atime);
-    Ok(PreparedMount { adapter, effective_mode, dataset_id, shared_pool_owner })
+    Ok(PreparedMount {
+        adapter,
+        effective_mode,
+        #[cfg(feature = "cluster")]
+        dataset_id,
+        shared_pool_owner,
+    })
 }
 
 fn start_mount(
@@ -2130,8 +2137,13 @@ fn start_mount(
     managed_root: bool,
 ) -> Result<StartedMount, String> {
     let snapshot_export = config.snapshot_name.is_some();
-    let PreparedMount { adapter, effective_mode, dataset_id, shared_pool_owner } =
-        prepare_mount(config, import_owner, mount, managed_root)?;
+    let PreparedMount {
+        adapter,
+        effective_mode,
+        #[cfg(feature = "cluster")]
+        dataset_id,
+        shared_pool_owner,
+    } = prepare_mount(config, import_owner, mount, managed_root)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
     let live_owner_engine = adapter.engine_handle();
