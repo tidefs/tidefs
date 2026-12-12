@@ -19472,6 +19472,10 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** check snapshot-aware finite content capacity
+before a buffered FUSE extension changes the visible file. Preserve earlier
+accepted writes on the same inode when the new write is refused.
+
 **Open — refused buffered `O_SYNC` extension remains visible until unmount.**
 On Linux FUSE, a snapshot and the live file filled the content allowance.
 A one-byte extension returned `ENOSPC`, but the open file still exposed
