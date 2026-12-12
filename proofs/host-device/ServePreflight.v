@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Bool List.
 Import ListNotations.
 (* The diagnostic may request its direct-file dispatcher. Serve accepts a
    backing pathname, not a transport option. Argument text in that scope
@@ -60,3 +60,27 @@ Module ValueSlot.
     all: destruct H as [[A B]|[C [w [D E]]]]; congruence. Qed.
  End Offers.
 End ValueSlot.
+
+
+(* The deadline is part of startup admission, not a value first interpreted
+   during shutdown. The implementation uses seconds 1 through 300. *)
+Definition drain_deadline_valid (seconds : nat) :=
+  Nat.leb 1 seconds && Nat.leb seconds 300.
+
+Definition deadline_preflight (seconds : nat) :=
+  if drain_deadline_valid seconds then Checked else Rejected seconds.
+
+Theorem invalid_deadline_does_not_open_backing op seconds :
+  drain_deadline_valid seconds = false ->
+  attempted (run op (deadline_preflight seconds) program) = [].
+Proof. unfold deadline_preflight. now intros ->. Qed.
+
+Theorem admitted_deadline_is_bounded seconds :
+  drain_deadline_valid seconds = true -> 1 <= seconds /\ seconds <= 300.
+Proof.
+  unfold drain_deadline_valid. rewrite Bool.andb_true_iff, !PeanoNat.Nat.leb_le.
+  tauto.
+Qed.
+
+Print Assumptions invalid_deadline_does_not_open_backing.
+Print Assumptions admitted_deadline_is_bounded.

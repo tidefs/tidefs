@@ -3086,6 +3086,11 @@ on the second copy with this accounting build.
 | Retirement cut and cold reopen | `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf` |
 | Quota fixture output (identical for both runs) | `3b126c332c40481e42e5fea66b0119b10a5e021eb762b06d5d61c08cbaaf7151` |
 
+**Taken — session six, bound ordinary ublk drain deadlines before attach.**
+Use the canonical 1–300 second range for named and direct-image serving.
+Reject zero and oversized values before Pool ownership or a Linux slot changes;
+do not let shutdown construct an overflowing `Instant` after the disk is live.
+
 ### Installed queue refusal and named-volume space reuse
 
 On December 11, 2026, the same default Nix install from
