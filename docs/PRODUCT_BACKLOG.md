@@ -34670,6 +34670,11 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — Pool cache delivery:** defer the managed Linux ublk peer-cache
+entry table until the first live, admitted fill. A zero-frame or host-denied
+reader must not allocate that table. Check cold and warm exact reads and
+fresh authority on the real carrier; no routing or quorum change.
+
 **Not shipped — protect a reused pair from a cold scan on Linux ublk.**
 With a two-frame reader cap, a one-off cold read evicted a hot pair under
 FIFO. The candidate kept it, saving two peer requests on the next hot
