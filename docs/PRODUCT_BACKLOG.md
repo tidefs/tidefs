@@ -5280,16 +5280,22 @@ the storage and kernel correspondence still relies on carrier evidence.
 Package evidence manifest SHA-256:
 `8c212ae517ff0d01fa74079e549036d60e5ecbb4d00329dff3f25fb93e869da7`.
 First native scope: one bounded in-extent overwrite, no file growth or
-durable file metadata. Still open: injected append-barrier failure, native
-fold and replay, repeated writes, full POSIX mutation and parity. QEMU kill
-is not a physical power cut.
+durable file metadata. Still open: native fold and replay, repeated
+writes, full POSIX mutation and parity.
 
-**Taken — session b851, M3 native VFS intent publication failure.**
-Use an actual backing block I/O error on the disposable member to verify
-that native VFS fails the write, fences the mounted writer, and hands
-back the correct ordinary file image after a VM cut. Scope: the ordinary
-VFS singleton intent publication, its FUSE recovery and its installed
-validation; not the native block writer or new intent formats.
+**Native VFS intent publication failure.** The offline install of
+`tidefs/tidefs@0c6857815c48374f8fc55c203109edc63147fce8` passed two QEMU
+backing-write fault cases. If the payload-and-entry write failed, the
+member was byte-for-byte unchanged. If the head write failed after the
+first flush, the payload and entry were on disk and the head slot was
+still zero; no other raw bytes changed. In both cases the guest logged
+a real block write error, and the mounted writer returned `EIO` for the
+write, read, retry, `fdatasync`, and `fsync`. QEMU was killed after the
+refusals. A fresh FUSE owner read the predecessor bytes and exported.
+Evidence manifest SHA-256:
+`16253141e24294f9572b5fb05680fac434bf7dd683c133820ae99211c88c030c`.
+This covers two lower write failures, not a physical power cut or all
+possible torn-sector images.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live

@@ -65,6 +65,12 @@ and import with the FUSE owner. A fresh native mount refuses the pending
 intent until FUSE recovery completes. The test exercises clean handoff
 and kills QEMU at the acknowledgment marker before cold recovery.
 
+The fault cases use QEMU `blkdebug` to reject either the first lower
+write or the head write after the first flush. They check `EIO` at the
+mount, compare the raw member before recovery, and require a fresh FUSE
+owner to read the old bytes after the VM is killed. They do not model
+physical power loss.
+
 The fixture covers uncompressed content, inline transaction manifests,
 and both directory layouts. It does not qualify native writes,
 performance, or physical power loss.
