@@ -425,3 +425,44 @@ error for this singleton batch, not a power-loss event or other layout.
 | Executable | `1f2975ff69514fafeda803f81860a9de7b817e302867eedf6a210340739d4d0e` |
 | Mounted failure log | `15713c32f8f21dee21452d743c89df776e4071eac30e99bd8e0a0c313cf79885` |
 | Member and FUSE trace | `5d5e25eb62598bdfcb8011937c083bf543568f1882366898d1f987fb29c79160` |
+
+## First unit on the shared host read lane
+
+The private host worker returned the first 128 KiB from a selected
+1 MiB allocation without reading the rest of the payload. This trial
+used ordinary `O_DIRECT` reads at offset zero on clean, read-only file
+handles in writable Linux FUSE mounts. The owner read the selected
+mapping and checked the exact placement receipt under a raw generation
+pin. The worker copied the receipt frame, raw header, content prefix,
+first unit, and raw tail into the existing sealed response buffer.
+The owner confirmed the receipt, checked framing, matched the content
+prefix to the selected inode, verified the first unit digest, and
+rechecked the open view and handle before replying. This did not hash
+the entire raw frame. Whole-file reads kept the strict path.
+
+| Disposable Linux test | Result before releasing Pool A's write worker |
+| --- | --- |
+| One read worker, A's read worker held | Pool B waited without reaching the member. After A's read worker was released, both reads returned exact bytes. |
+| Two read workers, A's read worker held | B's read reached its worker and returned exact bytes before A's read worker was released. A's read then returned exact bytes while its write worker still waited. |
+| Two read workers, covered byte flipped before A's transfer | B returned exact bytes. A's read returned `EIO`. The fixture restored the byte before export. |
+
+Pool B's `fsync` also returned while A's write worker waited in all
+three cases. A queued rename on A completed after release. Both Pools
+reopened with exact guards and synced payloads. The worker probe required
+the first-unit protocol, so a native read or the old full-frame request
+could not satisfy the test. The probe held workers before member I/O;
+this was not a stalled-device or power-loss test.
+
+The trial retains the host socket handoff and still admits one hosted
+read per mount. It does not qualify small or crossing requests, general
+host scheduling, or matched OpenZFS throughput. Measure this exact
+route against native and strict hosted controls before widening it.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `a304f830b27b2b5be358aa92c15f8eb917cfacac` |
+| Trial branch with progress and fault fixture | `9cb710709272a69b26f1ba20bce3212144de9205` |
+| Executable | `ab38fbeb6c79957436bb1342cba51b2ef9ac5b39ec2af1a9932b147dfb1b98b2` |
+| Read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
+| Write worker probe | `3358fee792bf714955b546a9056f4bdb55449dcd2936b2948411f797ab19bc13` |
+| Mounted Linux log | `2303100424a7fa01d6f817faa250434cfefee7d4e487ebada4c81a23ab6035ce` |

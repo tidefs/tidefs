@@ -11123,10 +11123,11 @@ barrier, an injected readback `EIO` left the combined batch on the member
 without selecting the new file. The mounted retry failed until reopen.
 See the [readback failure fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#failed-readback-after-the-member-barrier).
 
-**Taken — shared execution redesign:** connect the private authenticated
-one-seal mapping to the existing host read lane. Keep one bounded first-unit
-case, the existing owner reply check, and strict whole-file reads. The
-private worker protocol and fixture are separate from active publisher work.
+**Private mounted trial — first unit on the host read lane.** Two live
+Pool owners [shared the read workers](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-unit-on-the-shared-host-read-lane)
+while a separate write worker held an append. The mounted reader rejected
+a corrupt first unit. The route covers one aligned request on a clean
+file; performance and wider admission remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
