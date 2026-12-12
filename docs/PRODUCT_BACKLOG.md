@@ -4855,6 +4855,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded cold FUSE `ftruncate(0)` verification (snajpagent):**
+use the existing allocation batch for a clean file with at most seven
+materialized rows, without relaxing the acknowledged-prefix drain. Check
+both mounts, exact empty reopen and the larger cold control.
+
 **Warm clean FUSE `ftruncate(0)` confirms the manifest outside the Pool
 lock.** On primary and attached mounts, an unrelated writer synced during
 the held second read. Both baselines and the larger cold control waited.
