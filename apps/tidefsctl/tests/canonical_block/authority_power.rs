@@ -153,7 +153,7 @@ fn cold_after_reuse(f: &Fixture, point: &str, digest: &str, pack: &Path) {
     console(&format!("COLD-CHECKED {point} generation={g} source={source} inode={inode} writes={value}"));
 }
 
-fn write_under_pressure(direct: &File, offset: u64, value: u8) {
+pub(super) fn write_under_pressure(direct: &File, offset: u64, value: u8) {
     let end = Instant::now() + Duration::from_secs(8);
     loop {
         match direct.write_at(&Page([value; 4096]).0, offset) {

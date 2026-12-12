@@ -4,6 +4,93 @@ use std::os::unix::fs::MetadataExt;
 
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn pack_move_can_publish_at_append_exhaustion_without_a_failed_write() {
+    use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
+
+    // Genesis and create take six frames, the four writes take five each
+    // (4096 bytes span two payload frames), and capture takes two.
+    let (f, vol) = Fixture::with_slots(28, Some(2));
+    let (mut owner, dev, fd) = f.attach(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+    );
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let initial = f.job("status", None);
+    let token = initial["instance"].as_str().unwrap();
+    let write = |at, value| {
+        fd.write_all_at(&Page([value; 4096]).0, at)
+            .unwrap_or_else(|e| panic!("initial write {value:#x} at {at}: {e}"));
+    };
+    write(0, 0x11);
+    let g = f.job("status", None)["generation"].as_u64().unwrap();
+    f.snap(&"09".repeat(16), token, g);
+    write(0, 0x22);
+    write(8192, 0x33);
+    write(8192, 0x44);
+    let before = f.job("status", None);
+    assert_eq!(before["slots_examined"], 0);
+    assert_eq!(before["available_frames"], 0);
+    let g = before["generation"].as_u64().unwrap();
+    let member = fs::read(&f.member).unwrap();
+    let at = root_wire::slot_offset(g) as usize;
+    let Decoded::Present { descriptor, .. } = root_wire::decode(
+        member[at..at + 4096].try_into().unwrap(), ID, g % 2, |b| *blake3::hash(b).as_bytes(),
+    ).unwrap() else { panic!("missing held root") };
+    assert_eq!(descriptor.generation.get(), g);
+    let r = descriptor.refs[1];
+    let at = r.offset as usize;
+    let frame = &member[at..at + 4096];
+    assert_eq!(blake3::hash(frame).as_bytes(), &r.digest);
+    let end = HEADER_BYTES + Tree::Free.header(0).unwrap().len();
+    assert!(Tree::Free.rows(&frame[HEADER_BYTES..end]).unwrap().next().is_none());
+
+    f.job("recycle-one", Some(token));
+    let moved = f.wait("complete");
+    assert_eq!(moved["generation"], g + 1);
+    assert!(moved["slots_examined"].as_u64().unwrap() >= 3);
+    let pack = f.tier.join("tidefs-bank-0.tpack");
+    let sealed = fs::read(&pack).unwrap();
+    let source = member.chunks_exact(4096).position(|p| p == &sealed[4096..]).unwrap() * 4096;
+    assert_eq!(fs::read(&f.member).unwrap()[source..source + 4096], sealed[4096..]);
+
+    // The move is still protected by its predecessor. Subsequent requests
+    // advance the same owner and must eventually reuse this exact offset.
+    let mut image = vec![0; 20480];
+    image[..4096].fill(0x22);
+    image[8192..12288].fill(0x44);
+    let mut count = 0;
+    for value in 1..=64 {
+        super::power::write_under_pressure(&fd, 16384, value);
+        image[16384..].fill(value);
+        count += 1;
+        if fs::read(&f.member).unwrap()[source..source + 4096] != sealed[4096..] {
+            break;
+        }
+    }
+    assert_ne!(fs::read(&f.member).unwrap()[source..source + 4096], sealed[4096..]);
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    let mut live = vec![0; image.len()];
+    dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, image);
+    let tip = g + 1 + count;
+    assert_eq!(f.job("status", None)["generation"], tip);
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    assert_eq!(view.read_volume(VOL, 0, image.len()).unwrap(), image);
+    image.fill(0);
+    image[..4096].fill(0x11);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, image.len()).unwrap(), image);
+    eprintln!("bank exhaustion: {count} writes, member offset {source} overwritten on original diskseq, cold live and snapshot exact at {tip}");
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn snapshot_pins_first_slot_while_second_recycles_on_one_direct_fd() {
     exercise(false, BankFault::None)
 }
