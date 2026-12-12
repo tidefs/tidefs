@@ -361,6 +361,93 @@ equivalent roster and failure evidence before adoption.
    separately so a full log does not have to allocate from the waiting
    transaction or overwrite a live record.
 
+### Make one mirrored overwrite durable without a root per sync
+
+**Proposal, not a measured improvement.** The serial [mirror comparison](../../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases)
+at `b9c0b688` delivered 189.445 writes/s against 392.376 for zvol. At
+those rates the elapsed cost per operation was 5.28 versus 2.55 ms. The
+gap was 2.73 ms per operation, with p95 at 5.783 versus 2.866 ms. These
+are historical targets, not stage timings. Rerun both sides on the same
+host. A single client waits for each `fdatasync` before the next write.
+It cannot supply a second ready FLUSH to share the cost.
+
+**Trace the control.** At `359ca6cb7` the [guest](../../validation/sustained-mirror-zvol/init)
+attaches one named volume on a two-member raw mirror. The [adapter](../../apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs)
+can prepare an unpaired flush outside the owner. For an eligible shared
+checkpoint, [Runtime](../../crates/tidefs-pool-runtime/src/lib.rs) supplies
+the dependencies and encodes the Pool root with the new member frontiers.
+[Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs) verifies
+both prepares in `select_shared_checkpoint`. The two member selections
+can already overlap. `finish_shared_checkpoint_barrier` can reuse their
+durability when both Stores prove coverage. Count actual path choices,
+including fallback. Do not assume one redundant final sync per write.
+
+**Change what must be published.** For a bounded overwrite of allocated
+bytes, try a self-contained replacement in the dataset log above. Use the
+same Pool decision for a volume block and an eligible file range. Keep the
+file's required metadata in its record. Start on a fixed, healthy pair
+with one owner and one unresolved successor at most. Use the dataset's
+required targets, never a mirror chosen by the adapter. Keep the existing
+checkpoint for unsupported edits, new extents, explicit final placement
+and changes of roster or policy. It must include any selected log prefix.
+
+1. **Prepare on both members.** Bind the exact prior head and covered
+   checkpoint, sequence, slot incarnation, logical range, expected version,
+   bytes, integrity and placement evidence. Persist and verify each whole
+   record. Keep the old head and every uncovered record readable. Never
+   assemble one good record from two partial copies.
+2. **Select on both members.** Only after both prepares verify, advance
+   the protected head on each member to that same successor. Reuse the
+   existing two-copy decision rules, not a single sector assumed atomic.
+   Require both durable choices, verification and all remaining caller
+   barriers before success. A failure after effects fences the publisher.
+   Do not issue an alternative checkpoint as though nothing happened.
+3. **Fold later.** Serve reads and later edits through the selected overlay.
+   Fold a contiguous prefix into one verified checkpoint, preserving its
+   sequence and digest. A later suffix must still authenticate against
+   that cut. Start by draining through the head before changing the base.
+   Hold admission during that transition. Do not recycle a slot until both
+   members prove coverage and retirement, including all retained views.
+
+Keep preparation separate from selection. With an inline record alone,
+one valid new copy and one old copy do not show that the writer ever
+verified both. Treating the first complete copy as a decision would change
+the existing rule. Do not claim a one-barrier path or assume that these
+two logical stages cost two device flushes.
+
+| Cold observation after resolving each member's own selectors | Required outcome |
+| --- | --- |
+| Both still select the old head | Keep it. A prepared tail alone is not a decision. |
+| Only one selects the successor | Require both exact prepares for the unique direct successor and the exact parent. Finish that decision under exclusive recovery before more writes. |
+| Both select it, possibly before the caller saw success | Recover it once. Verify the covered cut from the selected root, not from recycled slots. Replay only the uncovered suffix. |
+| Missing member, damaged selected data, conflicting histories or uncertain slot identity | Do not infer the old head from a missing response. Refuse an unproved view. Before enabling this path, demonstrate the existing survivor and replacement guarantees, including a member lost immediately after success. |
+
+[MirrorCheckpointPrepare.v](../../proofs/local-root/MirrorCheckpointPrepare.v)
+checks the prepare and split-selection rule for the current checkpoint.
+It does not prove a mirrored log. Before implementation, extend that
+argument through the record codec, a second cut during completion, fold,
+slot wrap, lost reply and survivor recovery. Older readers must reject the
+new layout. Do not turn it on for existing media without a verified cutover.
+
+**Reject a short-lived win.** Reserve log space, fold space and retirement
+progress independently on each required member. Limit the overlay by both
+bytes and record count. On a small host cap the scan at that limit and
+throttle before consuming the last fold credit. At high concurrency share
+folds across ready work, but charge each dataset for its outstanding
+records. A slow member limits the pair. Do not extrapolate to remote
+placements without pricing their decision and recovery paths.
+
+Run the unchanged sustained comparison. If it does not wrap the log
+several times, also extend both arms to the same longer trace. Report
+per-member bytes, verification reads, barrier waits, fold stalls, maximum
+uncovered bytes and final debt. Start and end a separate timed interval
+at equal debt, including enough folds to pay for its writes. Check the
+guest cut without a preparatory drain, then separately time clean export
+and cold recovery. Reject a design that misses either performance target,
+depends on growing debt or weakens the mirror failures. If the measured
+critical path of the required durable stages alone exceeds the reference
+budget, revisit the decision format before tuning the adapter again.
+
 ### Cover synchronous metadata
 
 Audit the installed callback policies for file and directory `fsync`,

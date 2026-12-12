@@ -559,9 +559,14 @@ evidence that it used combined file preparation.
     Verify data, retrieval metadata and prior acknowledgements on import.
     Record the extra waits due to physical order separately from logical
     dependencies. Check both streams and the standalone durable-write gate.
-  - **Taken — session six, design only:** choose the durability boundary
-    for one mirrored inline overwrite in the dataset intent design. No
-    claim on the singleton log, shared publisher or installed guest runs.
+  - **Serial overwrite:** [test the mirrored dataset log](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+    after the singleton contract. First check a split head, lost reply,
+    a second cut, fold and slot wrap against the existing mirror recovery
+    rule. Require read-only survivor and replacement after an acknowledged
+    overwrite. Exercise file sync and standalone ublk separately. Compare
+    the [serial control](../validation/sustained-mirror-zvol/README.md)
+    through repeated folds and measure drain and recovery. Do not count
+    paired FLUSH results as evidence for this workload.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
      derived path in `DatasetCatalog::rename` before mutation. Run the
