@@ -5670,9 +5670,10 @@ impl PoolVolume {
         true
     }
 
-    /// One member pin per export, with at most three map levels.
+    /// One member pin per export, with at most four map levels and the
+    /// same descendant limit as a serial flush.
     pub fn pin_pair_flush_map(&self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMap> {
-        if self.root.geometry.map_level() > 2 {
+        if self.root.geometry.map_level() > 3 {
             return None;
         }
         // A failed observation is not a request outcome. The existing
@@ -11056,7 +11057,7 @@ mod tests {
 
     #[test]
     fn prepared_pair_declines_when_a_root_or_child_birth_changes() {
-        for level in [0, 1, 2] {
+        for level in [0, 1, 2, 3] {
             check_pair_flush_after_map_replacement(level);
         }
     }
@@ -11067,6 +11068,13 @@ mod tests {
         let mut owner = runtime(dir.path());
         let boundary = (1_u64 << (8 * level)) * u64::from(BLOCKS);
         let capacity = (boundary + 1) * BLOCK as u64;
+        // At level three, diverge only at the bottom, within the four-node
+        // budget. The level-two case takes two entirely separate paths.
+        let split = match level {
+            2 => Some(boundary),
+            3 => Some(256 * u64::from(BLOCKS)),
+            _ => None,
+        };
         let ids = [DatasetId::from_bytes([5; 16]), DatasetId::from_bytes([6; 16])];
         for (name, id) in ["left", "right"].into_iter().zip(ids) {
             owner.create_volume(name, id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
@@ -11077,15 +11085,15 @@ mod tests {
             assert_eq!(volume.root.geometry.map_level(), level);
             volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
         }
-        if level == 2 {
-            right.write_blocks(&owner, boundary, &[3; BLOCK]).unwrap();
+        if let Some(split) = split {
+            right.write_blocks(&owner, split, &[3; BLOCK]).unwrap();
         }
         for volume in [&mut left, &mut right] {
             volume.flush(&mut owner).unwrap();
             volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
         }
-        if level == 2 {
-            right.write_blocks(&owner, boundary, &[4; BLOCK]).unwrap();
+        if let Some(split) = split {
+            right.write_blocks(&owner, split, &[4; BLOCK]).unwrap();
         }
         assert!(owner.can_protect_ordinary_root());
         let left_read = left.pin_pair_flush_map(&owner).unwrap();
@@ -11093,7 +11101,7 @@ mod tests {
         let left_read = left_read.read().unwrap();
         let right_read = right_read.read().unwrap();
         assert_eq!(left_read.children.len(), usize::from(level));
-        assert_eq!(right_read.children.len(), if level == 2 { 4 } else { usize::from(level) });
+        assert_eq!(right_read.children.len(), if split.is_some() { 4 } else { usize::from(level) });
         let key = right_read.children.iter().rev().find(|(_, node)| node.level == 0)
             .map_or(right_read.predecessor.key, |(reference, _)| reference.object_key);
         let first = left_read.prepare(&mut left).unwrap();
@@ -11105,7 +11113,7 @@ mod tests {
         assert_eq!(ids.map(|id| *owner.dataset_root(id).unwrap()), roots);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(left.dirty_ranges.len(), 1);
-        assert_eq!(right.dirty_ranges.len(), if level == 2 { 2 } else { 1 });
+        assert_eq!(right.dirty_ranges.len(), 1 + usize::from(split.is_some()));
         left.flush_standalone(&mut owner).unwrap();
         assert_eq!(left.read_blocks(&owner, 0, 1).unwrap(), [2; BLOCK]);
     }
