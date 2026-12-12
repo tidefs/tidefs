@@ -20720,6 +20720,7 @@ mod tests {
         assert_eq!(prepared.objects_rebuilt, subjects.len() as u64);
         assert_eq!(prepared.verified_receipt_count, subjects.len() as u64);
         assert_eq!(prepared.objects_failed, 0);
+        assert!(!recovery.has_complete_raw_protection_mirror());
         assert_eq!(
             recovery.devices[1].current_receipt_bound_physical_lifetimes_pool_internal(source_key)
                 .expect("survivor allocation after rebuild"),
@@ -20821,6 +20822,7 @@ mod tests {
             .expect("reopen survivor plus replacement normally");
         assert!(!reopened.is_read_only());
         assert_eq!(reopened.topology_status().missing_members, 0);
+        assert!(reopened.has_complete_raw_protection_mirror());
         for (key, payload) in &subjects {
             assert_eq!(
                 reopened
