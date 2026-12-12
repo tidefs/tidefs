@@ -182,3 +182,27 @@ removing a duplicate close barrier the traces do not show.
 | Matched TideFS sources | `tidefs/tidefs@119d340e1`, `tidefs/tidefs@b76b61511` |
 | Timing and exact reopen log | `17843854c9bb956ad55db5b8bc6249b3f0bddda8dd36c0d03f4ecb177b195ffa` |
 | Tar and member syscall traces | `b9445e86efef59114b8b1593ddcba1317f26ebbe0341a17ca7127a37830f4a77` |
+
+## Check empty predecessor retirement on mirrors
+
+The private prototype extended the singleton retirement shortcut to a
+complete local mirror. It kept the strict predecessor read and skipped
+retirement only when both members had no live payload or receipt slot.
+It did not change close error handling, member barriers, or root
+publication.
+
+In three interleaved pairs on Linux `7.0.0-44-generic`, median extraction
+was 1.168 s on both builds. Through explicit file and directory sync,
+the medians were 1.436 s on the baseline and 1.412 s on the prototype.
+Both builds verified the same 320 paths and bytes twice after clean
+read-only reopen. The small sync difference does not establish a
+close-path gain. In one trace per build, all 192 nonempty closes still
+contained one write and one data sync per member; call counts were also
+unchanged outside close. Keep the prototype private. These runs verified
+clean reopen, not either build's error or crash path.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and private prototype | `tidefs/tidefs@29aa56731`, `tidefs/tidefs@c098e15eb` |
+| Timing and exact reopen log | `6541033fcf84e45c05342b4b3920bea37f7f37df4dfd6964fa2d4979f8c418da` |
+| Tar and member syscall traces | `10fb36936f1ec3490718eb74530743f38feccc0c5c4d2bdb4ffc0ba57bead380` |

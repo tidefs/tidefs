@@ -2818,8 +2818,11 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
-**Taken — snajpagent, omit false retirement of absent mirrored predecessors.**
-Keep strict reads and the existing close-error and sync contracts.
+**Do not ship the absent mirrored predecessor shortcut for close latency.**
+The [matched archive trial](../validation/source-tree-slice/README.md#check-empty-predecessor-retirement-on-mirrors)
+found no change in extraction time or close-path persistence calls. Keep
+the prototype private and preserve close-time errors while targeting the
+remaining work in file materialization.
 
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
