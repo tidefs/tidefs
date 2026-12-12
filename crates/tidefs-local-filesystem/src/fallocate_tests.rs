@@ -1069,12 +1069,16 @@ fn persistence_fallocate_survives_reopen() {
     {
         let mut fs = LocalFileSystem::open_with_options(&root, ft_options()).expect("open fs");
         fs.create_file("/file.bin", 0o644).expect("create file");
+        fs.set_auto_commit(false).expect("explicit commit boundary");
         fs.fallocate_file("/file.bin", 0, alloc_len)
             .expect("fallocate");
+        assert!(!fs.filesystem.state.dirty_extent_maps.is_empty());
         fs.sync_all().expect("sync");
+        assert!(fs.filesystem.state.dirty_extent_maps.is_empty());
     }
 
     let fs = LocalFileSystem::open_with_options(&root, ft_options()).expect("reopen fs");
+    assert!(fs.filesystem.state.dirty_extent_maps.is_empty());
     let read = fs.read_file("/file.bin").expect("read after reopen");
     assert_eq!(read.len(), alloc_len as usize);
     assert!(read.iter().all(|&b| b == 0), "zeros survive reopen");
