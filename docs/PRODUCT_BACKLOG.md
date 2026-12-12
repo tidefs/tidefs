@@ -5319,6 +5319,13 @@ Evidence manifest SHA-256:
 This covers two lower write failures, not a physical power cut or all
 possible torn-sector images.
 
+**Taken — session b851, M3 repeated native VFS data writes.**
+Exercise overlapping and disjoint acknowledged range overwrites through
+one native VFS mount and cold FUSE recovery after QEMU kill. Extend the
+existing native singleton intent writer and its mounted reader only;
+keep the ordinary FUSE format/replayer and the native block path intact.
+No native fold, namespace mutation, or claiming full POSIX coverage.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
