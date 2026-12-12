@@ -30,6 +30,8 @@ EOF_TAILS = {"eof": CHUNK // 2, "tiny-eof": CHUNK // 4}
 OVERWRITE_ADMISSION = {
     "overwrite-admission": MANIFEST_PATCH,
     "overwrite-small": MANIFEST_PATCH[:2048],
+    "overwrite-tiny": MANIFEST_PATCH[:1024],
+    "overwrite-small-crossing": MANIFEST_PATCH[:2048],
     "overwrite-buffered": MANIFEST_PATCH,
     "overwrite-buffered-small": MANIFEST_PATCH[:2048],
     "overwrite-eof": MANIFEST_PATCH,
@@ -273,6 +275,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission,
              old_manifest_reads):
     clean_env = dict(os.environ)
+    if overwrite_admission == "overwrite-small-crossing":
+        offset -= 1024
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
