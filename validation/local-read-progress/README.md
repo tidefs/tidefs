@@ -218,9 +218,10 @@ extension, and a block-count increase for only the allocated chunk.
 
 `allocate-keep-size` holds the second manifest read for a reservation past
 EOF with seven cold data chunks. Use `--expect-wait` on the baseline and
-`--require-overlap` on the candidate. `allocate-keep-size-eight` and
-`allocate-keep-size-short-tail` still use `--expect-wait`. Reopen checks
-unchanged bytes and size and a block charge for only the reserved chunk.
+`--require-overlap` on the candidate. `allocate-keep-size-short-tail` also
+overlaps on the candidate with a short seventh chunk.
+`allocate-keep-size-eight` still uses `--expect-wait`. Reopen checks unchanged
+bytes and size and a block charge for only the reserved chunk.
 
 `zero-range-grow` holds the second old manifest read during `ZERO_RANGE`
 without `KEEP_SIZE`. The reservation is past a clean, chunk-aligned EOF with
