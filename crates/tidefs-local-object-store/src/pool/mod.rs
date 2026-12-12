@@ -5343,6 +5343,18 @@ impl Pool {
         self.devices.len() == 1 && self.devices[0].store().has_reserved_intent_arena()
     }
 
+    /// Return the admitted singleton member ID and length of its reservation.
+    /// A caller uses relative ranges; this grants no direct member I/O.
+    #[doc(hidden)]
+    pub fn reserved_intent_member(&self) -> Option<([u8; 16], u64)> {
+        if !self.has_reserved_intent_arena() {
+            return None;
+        }
+        let store = self.devices[0].store();
+        let (_, capacity) = store.retained_byte_member()?;
+        Some((self.device_guids[0], capacity - pool_label::POOL_LABEL_SIZE as u64 - store.capacity_bytes()))
+    }
+
     /// Check before a mounted caller drains or changes the member topology.
     #[doc(hidden)]
     pub fn ensure_topology_change_supported(&self) -> Result<()> {

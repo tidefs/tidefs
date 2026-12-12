@@ -45,7 +45,8 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 use blake3;
 mod pool_root_wire;
-use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
+use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM, POOL_ROOT_VERSION_INTENTS};
+mod reserved_intent;
 mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
@@ -555,6 +556,7 @@ struct CanonicalPoolRoot {
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
     file_reservations: FileReservations,
+    intent_extents: Arc<reserved_intent::Extents>,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
     replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
@@ -704,6 +706,7 @@ impl PoolRuntime {
                     pool_properties: PropertySet::new(),
                     dataset_roots: BTreeMap::new(),
                     file_reservations: FileReservations::default(),
+                    intent_extents: Arc::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
                     volume_reclaim_cursors: Vec::new(),
                     replicated_volume: None,
@@ -711,6 +714,7 @@ impl PoolRuntime {
                 },
             };
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
+        reserved_intent::validate(&pool, &root)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
         for reference in root.dataset_roots.values().copied() {
@@ -2630,6 +2634,9 @@ impl PoolRuntime {
             ));
         }
         let dataset_id = self.root.catalog.lookup(path)?;
+        if self.root.intent_extents.contains_key(&dataset_id) {
+            return Err(PoolRuntimeError::InvalidFilesystem("intent extent retirement is not supported"));
+        }
         if dataset_id == ROOT_DATASET_ID {
             return Err(PoolRuntimeError::CorruptRoot(
                 "root filesystem cannot be destroyed",
@@ -3354,6 +3361,14 @@ impl PoolRuntime {
     fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        if !Arc::ptr_eq(&next.intent_extents, &self.root.intent_extents)
+            || (!next.intent_extents.is_empty() && !Arc::ptr_eq(&next.catalog, &self.root.catalog))
+        {
+            reserved_intent::validate(&self.pool, next)?;
+            if self.root.intent_extents.iter().any(|(id, extent)| next.intent_extents.get(id) != Some(extent)) {
+                return Err(PoolRuntimeError::InvalidFilesystem("intent extent retirement is not supported"));
+            }
+        }
         if let Some(old) = self.root.replicated_volume {
             let new = next.replicated_volume.ok_or(PoolRuntimeError::CorruptRoot(
                 "missing replicated volume binding",
@@ -6285,7 +6300,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
-    let version = if root.filesystem_reclaim_indexes.is_empty() {
+    let version = if !root.intent_extents.is_empty() {
+        POOL_ROOT_VERSION_INTENTS
+    } else if root.filesystem_reclaim_indexes.is_empty() {
         POOL_ROOT_VERSION
     } else {
         POOL_ROOT_VERSION_RECLAIM
@@ -6298,8 +6315,11 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
     bytes.push(u8::from(root.replicated_volume.is_some()));
-    if version == POOL_ROOT_VERSION_RECLAIM {
+    if version != POOL_ROOT_VERSION {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
+    }
+    if version == POOL_ROOT_VERSION_INTENTS {
+        bytes.extend_from_slice(&(root.intent_extents.len() as u32).to_le_bytes());
     }
     bytes.extend_from_slice(&catalog);
     bytes.extend_from_slice(&properties);
@@ -6330,13 +6350,14 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(id.as_bytes());
         bytes.extend_from_slice(digest);
     }
+    reserved_intent::encode(&root.intent_extents, &mut bytes);
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
     bytes
 }
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    let wire = pool_root_wire::Root::decode(bytes).map_err(PoolRuntimeError::CorruptRoot)?;
+    let wire = pool_root_wire::Root::decode_with_intents(bytes).map_err(PoolRuntimeError::CorruptRoot)?;
     let catalog = DatasetCatalog::decode(wire.catalog)?;
     let pool_properties = PropertySet::from_key_value_blob(wire.properties);
     let mut dataset_roots = BTreeMap::new();
@@ -6440,6 +6461,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         dataset_roots,
         filesystem_reclaim_indexes,
         file_reservations,
+        intent_extents: Arc::new(reserved_intent::decode(wire.intent_extents)?),
         volume_reclaim_cursors,
         replicated_volume,
         member_next_records,
@@ -7960,6 +7982,7 @@ mod tests {
             pool_properties: PropertySet::new(),
             dataset_roots: BTreeMap::new(),
             file_reservations: FileReservations::default(),
+            intent_extents: Arc::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
             replicated_volume: None,
