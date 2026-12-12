@@ -12323,10 +12323,12 @@ An injected verification failure fenced the owner and preserved the
 prior root. The [trial](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
 did not exercise a mounted filesystem. No runtime or cap change on master.
 
-**Taken — snajpagent, reopen an authenticated fresh-file shared checkpoint.**
-Exercise the ordered Pool prototype with a real filesystem manifest and
-typed root on a disposable singleton. Keep mounted preflush, ready-close
-batching, and the native and overwrite publishers unchanged.
+**Private filesystem trial — recover an authenticated fresh-file checkpoint.**
+On a Linux file-backed singleton, the [ordered prepare](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+carried a real 4 KiB file and its authenticated metadata. Read-only
+reopen verified the file, inode, guard, selected root, and quoted
+receipt generations. Live-view installation and the FUSE reply are not
+tested. No runtime or cap change on master.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

@@ -872,17 +872,28 @@ fenced the owner, refused retry, and reopened the prior root.
 Both trial cases and eight existing raw singleton checkpoint tests passed
 on Linux `7.0.0-44-generic`. Test log SHA-256:
 `d9020d5f83aa905d56414e1c86156c15e40cc75b6b800c78363e6c8df51bb4b0`.
-The trial used placeholder manifest and root bytes, not a mounted
-filesystem, so it did not test a dirty cut, a filesystem reply, or a
-performance gain. Keep it private until the mounted owner can build and
-install the exact filesystem state and exercise those boundaries.
+That first trial used placeholder manifest and root bytes.
 
-Test a real mounted admitted sync against the current path, an
-exact-fit and one-short refusal, a stale generation
-with the same root, and short append, failed barrier, and damaged
-readback. Cut before and during selection; check the predecessor or
-exact successor on cold reopen and require no successful reply on an
-uncertain attempt. Compare total time through export and unrelated
+A follow-up private trial (`tidefs/tidefs@c9ba67feb`) encoded an accepted
+4 KiB buffered write to a durably empty file, built the authenticated
+filesystem transaction and typed root, and submitted them with the
+content in one ordered prepare through PoolRuntime. Staging did not
+advance the member frontier. After selection and the final carrier sync,
+read-only filesystem recovery returned the exact file, inode, unchanged
+guard, selected root, and submitted receipt generations. The fixture
+fenced its live owner before drop so the still-dirty overlay could not
+publish a second root. It did not install the new live view or answer a
+FUSE `fsync`. The existing test that refuses an unplaced content change
+also passed. Linux `7.0.0-44-generic` log SHA-256:
+`9079e5ce66262ddceaddad12201cc15606b56e00e4b9380ca98326fc85466994`.
+
+Next install the exact filesystem state under the mounted owner before
+replying. Test admitted FUSE sync against the current path, exact-fit
+and one-short refusal, a stale generation with the same root, and short
+append, failed barrier, and damaged readback. Cut before and during
+selection; check the predecessor or exact successor on cold reopen and
+require no successful reply on an uncertain attempt. Compare total time
+through export and unrelated
 same-mount latency with the same sync boundaries. Shorter local I/O on
 cheap hardware would justify only this bounded case; supercomputer
 streams need independent, budgeted placement work, not a wider serial
