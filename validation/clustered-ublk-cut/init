@@ -335,9 +335,14 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         --holder "$writer_holder" --private-key /cert/writer.key \
         --state-dir "${writer_state:-/state/private}" --socket "$socket" "$@"; }
     grant_view() {
-        tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
-            --private-key /cert/writer.key --json >/cache-grants.log 2>&1 ||
-            { cat /cache-grants.log; fail 'cache-loss grant view is not confirmed'; }
+        i=0
+        until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+            --private-key /cert/writer.key --json >/cache-grants.log 2>&1; do
+            i=$((i+1))
+            [ "${1:-}" = 'CUT-CACHE-GRANTS DRAINED' ] && [ "$i" -lt 6 ] ||
+                { cat /cache-grants.log; fail 'cache grant view is not confirmed'; }
+            sleep 0.1
+        done
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }

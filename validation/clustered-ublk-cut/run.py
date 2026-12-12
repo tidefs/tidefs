@@ -1430,6 +1430,12 @@ def cluster_ram_contention(lab):
     for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
         stop_source(src, i < 2)
     if lost_offer:
+        # The last source may have been leader and has stopped. Reopen its
+        # original voter, without restarting the source, before confirming
+        # the empty state through a fresh majority.
+        lab.spawn(SECOND_SOURCE, 'reopen', log_label='reopen-for-drained-view')
+        lab.wait('restored voter before final observation',
+                 lambda: lab.has(SECOND_SOURCE, 'holder service on'), 90)
         require(observe('DRAINED')['grants'] == [], 'unexpected remaining grant after the last source returned')
         send(5, 'STOP-OBSERVER')
         lab.wait('independent observer stopped', lambda: 5 not in lab.vm, 30, holders=(5,))
