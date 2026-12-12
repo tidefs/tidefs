@@ -2818,6 +2818,13 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
+**Member sync dominates serial FUSE close on the small archive.**
+[In-process timing](../validation/source-tree-slice/README.md#measure-close-phases-without-syscall-tracing)
+put 81–83% of nonempty close dispatch time inside member sync. Neither
+lock acquisition nor encoding accounted for much of the measured time.
+Keep the current close contract. Do not add encoding workers or parallel
+member sync on shared backing on the strength of this workload.
+
 **Do not ship the absent mirrored predecessor shortcut for close latency.**
 The [matched archive trial](../validation/source-tree-slice/README.md#check-empty-predecessor-retirement-on-mirrors)
 found no change in extraction time or close-path persistence calls. Keep

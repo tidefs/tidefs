@@ -206,3 +206,39 @@ clean reopen, not either build's error or crash path.
 | Matched baseline and private prototype | `tidefs/tidefs@29aa56731`, `tidefs/tidefs@c098e15eb` |
 | Timing and exact reopen log | `6541033fcf84e45c05342b4b3920bea37f7f37df4dfd6964fa2d4979f8c418da` |
 | Tar and member syscall traces | `10fb36936f1ec3490718eb74530743f38feccc0c5c4d2bdb4ffc0ba57bead380` |
+
+## Measure close phases without syscall tracing
+
+Member sync, not encoding or lock acquisition, dominated regular-file
+close dispatch on the serial 320-path archive. We ran three interleaved
+trials per configuration on the same Linux guest and fresh file-backed
+mirrors. Median extraction was 1.167 s for the stock build, 1.167 s for
+the instrumented build with the probe disabled, and 1.217 s with the
+probe enabled. The enabled probe adds
+measurement and logging overhead; use it for attribution, not speedup
+estimates. Each run synced the same files and directories and verified
+the exact archive twice after clean read-only reopen.
+
+| In-process phase | Sum per run, across 192 nonempty closes |
+| --- | ---: |
+| FUSE close dispatch | 669–685 ms |
+| Member sync, both members | 543–568 ms |
+| Pool append planning and writes | 58–64 ms |
+| Load and verify Pool readback | 28–30 ms |
+| Placement preflight | 7.3–8.0 ms |
+| Guarded chunk preparation | 2.8–3.1 ms |
+| Initial engine and owner lock acquisition | 0.24–0.27 ms |
+
+Member sync includes the member's sync helper, not just the syscall.
+The probe starts inside FUSE dispatch, so it does not measure kernel
+queueing before dispatch or establish how concurrent closes behave.
+The earlier `strace` intervals therefore do not justify optimizing
+pre-barrier preparation or adding workers to this serial workload.
+Any lower-latency path must still return member errors to the close
+that waits for them and preserve the explicit-sync recovery floor.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Stock and private timing sources | `tidefs/tidefs@705050cf3`, `tidefs/tidefs@8fe336f96` |
+| Interleaved timing and reopen log | `e9b6059212700cdd4655a1982923db0128dca4616520701b089c6cf1e990041e` |
+| In-process phase samples | `0e0685aa9bde00796b26c73c533fbddab08e8b7c0f4bed2b556ec206d8c1f51e` |
