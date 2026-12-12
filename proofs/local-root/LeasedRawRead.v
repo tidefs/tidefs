@@ -803,3 +803,27 @@ End GatherFrame.
 
 Print Assumptions gather_matches_split_on_complete_transfer.
 Print Assumptions short_gather_never_reaches_verification.
+
+(* The Store and the captured source share the same open member. An
+   admitted lease retains it independently of later drops of the owner or
+   source. File identity is distinct from authority to use its raw range. *)
+Definition capture_member (member : nat) (eligible : bool) :=
+  if eligible then Some member else None.
+
+Definition admit_member (source : option nat) (current_generation : bool)
+    (pins : pin_state) :=
+  match source, current_generation, acquire_detached pins with
+  | Some member, true, Some next => Some (member, next)
+  | _, _, _ => None
+  end.
+
+Theorem admitted_read_keeps_open_member member eligible current pins leased next :
+  admit_member (capture_member member eligible) current pins = Some (leased, next) ->
+  leased = member /\ eligible = true /\ current = true /\ acquire_detached pins = Some next.
+Proof.
+  unfold capture_member, admit_member.
+  destruct eligible, current, (acquire_detached pins); try discriminate.
+  intro H. inversion H. auto.
+Qed.
+
+Print Assumptions admitted_read_keeps_open_member.

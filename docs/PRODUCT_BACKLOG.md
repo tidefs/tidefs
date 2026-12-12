@@ -5783,6 +5783,14 @@ FUSE synced during the held read of a range with a pending overwrite and
 zero; on `40516bf6f` it waited. Exact bytes were verified before flush and
 after reopen.
 
+**Taken — session six, keep the already-open raw member for detached reads.**
+An ordinary mounted ublk read returned EIO after its live owner lost the
+ability to allocate another descriptor. Share the Store's existing file
+and diagnostic path across its raw read sources and leases. Leave the raw
+generation fence, cursor-independent reads, and frame checks intact. Use
+an already-open ublk descriptor to verify reads under owner fd exhaustion,
+then restore the limit and check clean export and reopen.
+
 **Not shipped — one fresh gather read per large leased raw frame.**
 The [mounted read trial](../validation/mounted-volume-preparation/README.md#read-the-header-and-tail-together)
 cut two member calls to one for the allocation, with unchanged corruption
