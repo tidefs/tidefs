@@ -160,3 +160,23 @@ Proof.
   unfold rescue_repair_ready. repeat rewrite Bool.andb_true_iff.
   intros [[P M] E] S. apply rescue_preserves_both_graphs in S. tauto.
 Qed.
+
+(* Pack-bank rescue opts into the same local prefix overwrite only with an
+   exact operator pin. The marked graph includes local edges in both roots
+   and their snapshots, after verifying the external edges against sealed
+   packs. The ordinary allocator-before-descriptors order is unchanged. *)
+Definition takeover_reuse existing_reuse pack_bank pinned :=
+  existing_reuse || (pack_bank && pinned).
+
+Theorem pack_bank_rescue_preserves_local_edges pinned frames base first next stop older tip s :
+  rescue_slot (takeover_reuse false true pinned) true frames base first next stop
+    (fun p => older p || tip p) = Some s ->
+  pinned = true /\ frames = 0 /\ first < next /\ next = stop /\
+  base <= s < first /\ older s = false /\ tip s = false.
+Proof.
+  intro H. apply rescue_slot_safe in H. cbn in H.
+  destruct H as (P & _ & F & L & T & B & M).
+  apply Bool.orb_false_iff in M. tauto.
+Qed.
+
+Redirect "takeover-reuse" Eval vm_compute in "(existing_reuse || (pack_bank && pinned))".

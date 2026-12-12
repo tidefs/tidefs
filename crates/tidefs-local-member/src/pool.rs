@@ -901,10 +901,12 @@ impl PendingTakeover {
         } else {
             // No client pins survive the exclusive open. Both retained roots
             // must verify before a pure handoff can spend a dead prefix slot.
-            if !matches!(
+            let existing_reuse = matches!(
                 layout.format,
                 crate::MemberFormat::Reclaimable | crate::MemberFormat::Replayable
-            )
+            );
+            let pack_bank = layout.format == crate::MemberFormat::PackBank;
+            if !include!("takeover_reuse.inc")
                 || mutation_frames != 0
                 || first_free >= next
                 || next != layout.backup()

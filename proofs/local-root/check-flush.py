@@ -41,7 +41,9 @@ with tempfile.TemporaryDirectory() as work:
               'IdentityLabels.split_pair_exact', 'IdentityLabels.select_exact', 'IdentityLabels.discovery_binds_open', 'IdentityLabels.complete_only',
               'CreationReceipt.observation_exact', 'CreationReceipt.receipt_exact',
               'CreationReceipt.failure_names_only_takeover', 'CreationReceipt.confirmed_change_exact',
-              'TakeoverBudget.rescue_slot_safe', 'TakeoverBudget.rescue_slot_complete', 'no_writer', 'authorized_exact', 'versioned_exact', 'refused_exact', 'flushed_floor',
+              'TakeoverBudget.rescue_slot_safe', 'TakeoverBudget.rescue_slot_complete',
+              'TakeoverBudget.pack_bank_rescue_preserves_local_edges',
+              'no_writer', 'authorized_exact', 'versioned_exact', 'refused_exact', 'flushed_floor',
               'barrier_only_exact', 'barrier_result_exact', 'barrier_trace', 'copy_only_for_data',
               'GenesisStamp.receipt_exact', 'GenesisStamp.missing_copy',
               'GenesisStamp.initialized_labels_exact', 'GenesisStamp.interrupted_zero_never_labels',
@@ -134,7 +136,7 @@ with tempfile.TemporaryDirectory() as work:
     if checked.splitlines() != ['Closed under the global context'] * len(claims):
         raise SystemExit(checked)
     for name, unit in [('different-frame-image','SharedFrame'), ('match-intent-source','SharedFrame'), ('volume-map-touched','VolumeMap'), ('redo-slots','RedoSeal'), ('redo-offset','RedoSeal'), ('redo-retained-loss','RedoSeal'), ('intent-offset','IntentWindow'), ('intent-accept-slot','IntentWindow'), ('prior-slot','PriorSlot'), ('logical-binding','LogicalBinding'), ('append-suffix-len','AllocatorSuffix'), ('allocator-span-matches','AllocatorSuffix'), ('held-pool-view','HeldPoolView'), ('publish-copies','PublishCopies'), ('retained-chain','RetainedChain'), ('root-link','RootLink'), ('root-tree-follows','RootLink'), ('root-body-matches','RootSector'), ('genesis-stamp','GenesisStamp'), ('initialize-new-zeroes','GenesisStamp'), ('held-tip','HeldMirrors'), ('held-priors','HeldMirrors'), ('joined-barrier','HeldMirrors'), ('held-needs-sync','HeldMirrors'), ('volume-read-binding','RetiredVolumeRead'), ('retired-inventory','RetiredInventory'), ('live-catalog','LiveCatalog'), ('retirement-record','RetirementRecord'), ('repair-status','RepairStatus'), ('expected-root','ExpectedRoot'), ('retain-pair','EmitPairEvidence'), ('takeover-generation','TakeoverBudget'),
-                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
+                       ('takeover-pairs','TakeoverReceipt'), ('takeover-budget','TakeoverBudget'), ('takeover-reuse','TakeoverBudget'), ('append-fits','TakeoverBudget'), ('append-demand','TakeoverBudget'),
                        ('read-shared-frame','SharedFrame'), ('verify-shared-data','SharedFrame'), ('creation-receipt','CreationReceipt'),
                        ('held-redo-bodies', 'HeldMirrors'), ('volume-edit-source', 'HeldMirrors'),
                        ('intent-read-overlay', 'IntentWindow')]:
