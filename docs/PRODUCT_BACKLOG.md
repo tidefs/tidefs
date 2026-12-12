@@ -11767,9 +11767,11 @@ reached four shared workers from one mount, refused a fifth local
 request, and let another Pool use the freed worker. Performance and
 failure tests at depth four remain open.
 
-**Taken — shared execution redesign:** test four hosted reads under
-caller deadline and worker loss. Separate reply failure from transfer
-custody and prove exact reopen on disposable Linux mounts.
+**Private trial — four-request deadline and worker loss.** The
+[failure trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-and-worker-loss-at-depth-four)
+confirmed that expired replies retain their slots until transfer
+retirement. Replacing a lost worker process did not restore the old
+mount's raw pin capacity. Protected reclaim at depth four remains open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

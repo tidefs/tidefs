@@ -1347,3 +1347,32 @@ flight. Keep the candidate off master pending those checks.
 | Diagnostic worker | `c666759c03bee4d0038a876f1fa36a9401594deaf4bb79ce17b561d0d370e587` |
 | Six mounted depth trials | `63b0d40626f742c6e344e0aba554ae76e7360d54e8539366ac0c396c81d67028` |
 | Two-request lifetime suite | `71479d93b683cf6563ecc5b99eaf278e552382fdf8170d12d5b5af78c4d91239` |
+
+## Deadline and worker loss at depth four
+
+In three deadline trials, four replies returned `EIO` while their
+transfers remained held. A fifth local request returned `EAGAIN` before
+worker admission. After one transfer returned terminal status, its
+slot admitted a fresh exact read while the other three transfers stayed
+held. The fixture then released and observed retirement of all three.
+
+In three worker-loss trials, killing the service with four transfers
+held returned `EIO` to all four callers. A replacement service did not
+restore capacity to the still-mounted owner: the next read returned
+`EAGAIN` without entering a worker. In this case the old connections
+closed without terminal status, so the owner conservatively kept the
+raw pins charged. The trials verified exact read-only reopen of both
+Pools in each case.
+
+The fixture extended the worker hold so it could outlast the unchanged
+caller deadline. It also marked terminal retirement so a successful
+new reply could be tied to a freed slot. No runtime source changed.
+Four-request protected reclaim and matched performance remain open.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `132901f3e0f574cb76093c9aec542b9b8106d13a` |
+| Mounted failure fixture and instrumentation | `deb063b322d4461ccc473205dbfb1b6fc4ae539c` |
+| Diagnostic CLI | `63d6b5678f8b432d8f1ac3df3ca5c3d9d819a19138b947a2e1f777b8fdc41604` |
+| Diagnostic worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
+| Six failure trials | `07db8d3ebdeeedda6495f9c095858b4b3ae5919b2cc1311075950e6b93c474c0` |
