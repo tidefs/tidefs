@@ -17215,6 +17215,11 @@ write, or one selection barrier issued no member I/O at the first seal.
 The funded control selected the successor. The exact per-step debits and
 the mounted rebake gate are unchanged.
 
+**Taken — snajpagent, refuse known-unfunded rebake before source copy.**
+Move the signed acceptance path's immutable call-count check to capture,
+before taking a member source or a preparation slot. Verify the refusal
+and funded control on Linux; keep the mounted gate and exact debits unchanged.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
