@@ -31,6 +31,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
+    validate_ublk_drain_deadline,
     NamedUblkError, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
@@ -2413,6 +2414,8 @@ fn block_attach_request_args(
     let nr_hw_queues = request_arg_u16(args, "nr_hw_queues")?.unwrap_or(1);
     let queue_depth = request_arg_u16(args, "queue_depth")?.unwrap_or(64);
     let drain_deadline_secs = request_arg_u64(args, "drain_deadline_secs")?.unwrap_or(30);
+    validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| LivePoolAdminError::malformed(error.to_string()))?;
     Ok((volume, nr_hw_queues, queue_depth, drain_deadline_secs))
 }
 

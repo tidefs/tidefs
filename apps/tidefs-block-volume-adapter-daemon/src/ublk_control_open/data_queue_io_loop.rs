@@ -650,6 +650,7 @@ fn run_ublk_data_queue_io_loop_impl(
         drain_deadline_secs,
     } = config;
 
+    super::validate_ublk_drain_deadline(drain_deadline_secs)?;
     let require_safe_stop = shutdown_needs_safe_stop || require_no_openers;
     let mut inputs = UblkControlOpenInputs::read_host()?;
     let mut add_dev_input =

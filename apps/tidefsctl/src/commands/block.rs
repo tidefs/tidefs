@@ -139,7 +139,7 @@ pub enum BlockCommand {
         #[arg(long, default_value_t = 64)]
         queue_depth: u16,
 
-        /// Drain deadline in seconds for graceful shutdown
+        /// Drain deadline in seconds for graceful shutdown (1..=300)
         #[arg(long, default_value_t = 30)]
         drain_deadline_secs: u64,
     },
@@ -477,15 +477,11 @@ fn attach_canonical(
     let [path] = devices else {
         return Err("canonical attach requires exactly one --devices path".into());
     };
-    if nr_hw_queues != 1
-        || !(1..=64).contains(&queue_depth)
-        || !(1..=300).contains(&drain_deadline_secs)
-    {
-        return Err(
-            "canonical attach requires one queue, depth 1..64, and a drain deadline of 1..300 seconds"
-                .into(),
-        );
+    if nr_hw_queues != 1 || !(1..=64).contains(&queue_depth) {
+        return Err("canonical attach requires one queue and depth 1..64".into());
     }
+    daemon::ublk_control_open::validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| error.to_string())?;
     let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
     use super::pool::canonical_id as id;
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
@@ -692,6 +688,9 @@ fn handle_attach(
         nr_hw_queues, queue_depth,
     )
     .map_err(|error| error.to_string())?;
+
+    tidefs_block_volume_adapter_daemon::ublk_control_open::validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| error.to_string())?;
 
     let live_args = super::live_owner::live_admin_args([
         ("volume", LivePoolAdminArg::String(target.dataset.clone())),

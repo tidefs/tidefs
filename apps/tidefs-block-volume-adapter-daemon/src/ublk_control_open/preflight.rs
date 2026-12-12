@@ -16,6 +16,16 @@ pub fn validate_named_export_queues(nr_hw_queues: u16, queue_depth: u16) -> Resu
     })
 }
 
+/// Refuse an unusable graceful-shutdown budget before taking custody.
+pub fn validate_ublk_drain_deadline(seconds: u64) -> Result<(), AppError> {
+    if !(1..=300).contains(&seconds) {
+        return Err(AppError::new(format!(
+            "ublk drain deadline must be 1..=300 seconds, got {seconds}"
+        )));
+    }
+    Ok(())
+}
+
 /// Check the fixed profile without creating a device or opening a volume.
 pub fn check_fixed_export_host() -> Result<(), AppError> {
     check_export_host(TIDEFS_UBLK_FIXED_FEATURES).map(|_| ())
