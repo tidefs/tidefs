@@ -31,8 +31,8 @@ struct Adapter<'q, 'h> {
     last: u64,
     atomic_trunc: bool,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
-    // Once a size change lacks its kernel reply, FSYNC can clear the quorum
-    // uncertainty but cannot publish i_size. Only a new attachment may write.
+    // FSYNC cannot publish a missed i_size change. Keep the fence unless
+    // exact retry proves the pending edit never changed the file.
     writes_need_remount: bool,
 }
 
@@ -442,7 +442,10 @@ impl Filesystem for Adapter<'_, '_> {
 
 impl Adapter<'_, '_> {
     fn sync_queue(&mut self, reply: ReplyEmpty) {
-        match self.runtime.block_on(self.queue.sync()) {
+        // A fenced mount cannot start another edit. A refusal here belongs
+        // to that pending edit, never to a later request or a plain barrier.
+        let sync = self.queue.sync(|| self.writes_need_remount = false);
+        match self.runtime.block_on(sync) {
             Ok(()) => reply.ok(),
             Err(_) => reply.error(libc::EIO),
         }

@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.
+Require FilesystemApply.
 
 (* A transport failure may conceal a committed rename. No subsequent
    namespace operation may start while the exact pending request is unresolved. *)
@@ -49,3 +50,28 @@ Proof.
   - intro H. now apply andb_true_iff in E.
   - rewrite andb_false_r. discriminate.
 Qed.
+
+(* Linux did not receive a size change. Only resolution of the outstanding
+   edit as a committed refusal can lift the fence. A later barrier alone
+   cannot repair a stale kernel size, even if it succeeds. *)
+Definition clear_size_fence s (decision : option bool) :=
+  match s, decision with
+  | Pending, Some false => true
+  | _, _ => false
+  end.
+
+Theorem size_fence_lift_requires_unchanged_root s committed exact choice prior next root decision :
+  FilesystemApply.apply_space_decision committed exact choice prior next = (root, decision) ->
+  clear_size_fence s decision = true ->
+  s = Pending /\ committed = true /\ exact = true /\
+  choice = FilesystemApply.RefuseEdit /\ root = prior.
+Proof.
+  destruct s, decision as [[|]|]; simpl; try discriminate.
+  intros H _. split; [reflexivity|].
+  eapply FilesystemApply.storage_full_requires_committed_exact_decision. exact H.
+Qed.
+
+Theorem pending_no_space_clears_size_fence prior next :
+  clear_size_fence Pending (snd (FilesystemApply.apply_space_decision
+    true true FilesystemApply.RefuseEdit prior next)) = true.
+Proof. reflexivity. Qed.

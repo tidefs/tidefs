@@ -176,12 +176,16 @@ impl FilesystemQueue<'_> {
 
     /// Recover only an already selected request. A sync may complete an
     /// ambiguous earlier edit, but it does not allocate an operation ID.
-    pub async fn sync(&mut self) -> io::Result<()> {
+    /// Report a definitive refusal before the independent barrier: even if
+    /// that barrier fails, the rejected edit is no longer pending.
+    pub async fn sync(&mut self, on_refused: impl FnOnce()) -> io::Result<()> {
         if self.pending.is_some() {
             match self.resolve_pending().await {
                 Ok(()) => (),
-                // The original edit produced no bytes to sync.
-                Err(e) if e.kind() == io::ErrorKind::StorageFull => (),
+                // A transport error alone cannot confirm NoSpace.
+                Err(e) if e.kind() == io::ErrorKind::StorageFull && self.pending.is_none() => {
+                    on_refused();
+                }
                 Err(e) => return Err(e),
             }
         }
