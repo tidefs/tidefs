@@ -15148,7 +15148,7 @@ mod block_device_open_tests {
         let untouched = vec![0xa7; (arena.end - arena.start) as usize];
         member.write_all_at(&untouched, ordinary_end).unwrap();
         member.sync_all().unwrap();
-        let opts = StoreOptions::test_fast();
+        let opts = block_options(2 << 20);
         assert!(LocalObjectStore::open_block_device(&image, opts.clone()).is_err());
         assert!(LocalObjectStore::initialize_block_device_bootstrap(&image, id).is_err());
         let mut writer = LocalObjectStore::open_block_device_writable_existing(&image, opts.clone(), id).unwrap();
