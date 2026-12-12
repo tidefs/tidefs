@@ -342,3 +342,58 @@ qualify matched OpenZFS performance, host-wide scheduling, or a release.
 | `validation/performance/hosted-singleton/mounted-unit-timing.py` | `a1c1b71703bd64abe85f028863a098b9166f8808763a89cd1d4c98dc5fb69cd7` |
 | 18 measured rows | `02b2c4a327d4b013ccf0ce8369d5800ae8ef0b9daa3075bc19428522451aade1` |
 | Environment log | `7ce2de344b0973378b93595d8e32cdb0413a11fc17d45024505c7a323bf568a0` |
+
+## One seal for content and witness
+
+The revised pilot uses the existing dependent batch to seal the content
+and its mapping together. Before staging, the writer hashes the submitted
+plain chunk and its eight logical units. The parent encoder binds these
+digests to the reserved leaf receipt generation. The normal Pool seal
+still verifies the exact submitted leaf and parent before returning.
+The filesystem selects the inode separately, as before.
+
+The 288-byte witness no longer stores a physical offset, sequence, or
+raw envelope hash. The read-only path uses the current exact receipt
+and pins the indexed raw frame. It checks the raw header, footer, and
+trailer format, then compares the filesystem prefix with the selected
+chunk identity and verifies the requested logical units. It does not
+recompute the raw frame digest for partial reads. Whole reads and scrub
+retain full verification. The format is private and the two pilot
+revisions are not interchangeable.
+
+Before the batch, the new payload and witness were absent from the
+member. After the sealed batch and before selection, both were present,
+yet a process kill still recovered the previous file and synced guard.
+After acknowledged `fsync`, the new 1 MiB file and guard recovered
+byte for byte. The mounted fault tests rejected damaged prefixes and
+covered units. An unrelated fault left a small read exact; scrub and
+whole-file reads detected the fault.
+
+Both modes issued five member writes, four `fdatasync` calls, and one
+`fsync` for the traced durable write. The combined batch added 288 bytes
+to the first write. The complete pilot interval wrote 280 more bytes
+than strict; later publication records differed by eight bytes.
+
+| Phase, median ms per run | Strict 128 KiB | Strict 1 MiB | Unit 1 MiB, one seal |
+| --- | ---: | ---: | ---: |
+| Write 12 files, sync each file and directory | 300.8 | 302.6 | 322.0 |
+| Read-only import through owner readiness | 118.0 | 123.9 | 129.8 |
+| First 12 small reads after import | 7.7 | 43.4 | 3.3 |
+| 768 small reads | 541.7 | 2,645.1 | 226.3 |
+| Read 12 whole files | 47.4 | 55.4 | 58.9 |
+| Sum of timed phases, calculated per run | 1,024.2 | 3,194.2 | 738.5 |
+
+All six mode orders completed with the same executable and exact
+reimport checks. The extra barrier is gone, but the pilot still costs
+about 6% more on the durable write median than strict 1 MiB. The read
+workload, scope and cache caveats match the earlier timing runs. This
+does not qualify OpenZFS throughput or general write-side use.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `f9c3ecfe2` |
+| Trial branch with corrected cut harness | `20a558a9efd075857f38182b5abe6b9f60351e7c` |
+| Executable | `1f2975ff69514fafeda803f81860a9de7b817e302867eedf6a210340739d4d0e` |
+| Cut and corruption log | `87649a921ac6dd9725c787b5938ee6bca7636e06221e07de99e9dcc54aedc825` |
+| Write trace | `8b61e5341dbece0ac7476f732cad60b532abc718e961635fa3be083982a66a85` |
+| 18 measured rows | `e0e3193eeff24173e90e0698c53199350b1428354c8135636f8ca6302d8141eb` |

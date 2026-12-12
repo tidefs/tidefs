@@ -10985,9 +10985,12 @@ batch and lost both on durable writes. The read-heavy sequence recovered
 the extra write cost; the whole-file phase did not. No OpenZFS gate or
 production change.
 
-**Taken — shared execution redesign:** test one seal for the private
-content-unit pilot. Bind logical digests in the existing dependent
-parent encoder without replacing the Pool seal or recovery order.
+**Private mounted trial — one seal for content and witness.** The
+[combined batch](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#one-seal-for-content-and-witness)
+removed the extra member write and data barrier. Process-loss and scrub
+checks passed. Durable writes still took 322 ms versus 303 ms for the
+strict 1 MiB control; the small-read batch took 226 ms versus 2,645 ms.
+The prototype remains off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
