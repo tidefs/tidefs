@@ -59,9 +59,9 @@ def read_actor(path, mode):
                     print(f'error {errno.errorcode[ctypes.get_errno()]}', flush=True)
                 else:
                     print(f'data {size} {hashlib.sha256(block[:size]).hexdigest()}', flush=True)
-                if mode != 'unit-published-truncate':
+                if mode not in ('unit-published-truncate', 'unit-published-reclaim'):
                     break
-            if mode == 'unit-published-truncate':
+            if mode in ('unit-published-truncate', 'unit-published-reclaim'):
                 assert command == b'x'
             if mode == 'interrupt':
                 assert sys.stdin.buffer.read(1) == b'r'
@@ -124,10 +124,11 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
         held, release, released = [root / name for name in ('held', 'release', 'released')]
         maintenance = root / 'allow-maintenance'
         reclaim_release = root / 'release-reclaim'
-        joining = mode == 'unit-join'
+        published_reclaim = mode == 'unit-published-reclaim'
+        joining = mode == 'unit-join' or published_reclaim
         expiring_read = mode in ('unit-peer-deadline', 'unit-peer-interrupt')
         published_truncate = mode == 'unit-published-truncate'
-        two = published_truncate or expiring_read or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        two = published_truncate or published_reclaim or expiring_read or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
         write_point, write_member, append_seen = [root / part for part in ('write-mount', 'write-member', 'append-seen')]
         write_name = 'qawrite' + secrets.token_hex(4)
         second = root / 'second'
@@ -138,7 +139,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
         peer_gate = None
-        if expiring_read or mode in ('unit-saturation', 'unit-dual-loss'):
+        if published_reclaim or expiring_read or mode in ('unit-saturation', 'unit-dual-loss'):
             os.mkfifo(second_gate, 0o600)
             peer_gate = os.open(second_gate, os.O_RDWR | os.O_NONBLOCK)
         with member.open('xb') as image:
@@ -210,7 +211,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
                 marks['QA_READ_SECOND'] = str(second)
                 if peer_gate is not None:
                     marks['QA_READ_SECOND_GATE'] = str(second_gate)
-            width = '2' if published_truncate or expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
+            width = '2' if published_truncate or published_reclaim or expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
@@ -237,7 +238,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
                 assert not append_seen.exists()
                 writer = actor('sync', write_point / 'payload')
             mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate', 'unit-published-truncate') else None
-            if mode in ('unit-reclaim', 'unit-join'):
+            if published_reclaim or mode in ('unit-reclaim', 'unit-join'):
                 with (point / 'obsolete').open('xb', buffering=0) as writer:
                     assert writer.write(b'x' * 4096) == 4096
                     os.fsync(writer.fileno())
@@ -249,6 +250,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
                     os.close(directory)
             peer = actor('read', point / 'peer') if two else None
             read = actor('read', point / 'file')
+            overflow = actor('read', point / 'file') if published_reclaim else None
             started = time.monotonic()
             step(read, b'g')
             until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
@@ -308,6 +310,62 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
                     assert (write_point / 'warm').read_bytes() == b'warm'
                     unmount(write_reopen, write=True)
                     print('write Pool reopened byte-exact', flush=True)
+            elif published_reclaim:
+                def events():
+                    return [event.split() for event in (root / 'active.log').read_text().splitlines()
+                            if event.startswith('QA_UNIT ')]
+
+                step(peer, b'g')
+                until(lambda: second.is_file() and second.stat().st_size != 0, peer, timeout=.5)
+                original_frames = (held.read_text(), second.read_text())
+                assert original_frames[0] != original_frames[1]
+                first, other = [event[2:] for event in events() if event[1] == 'post']
+                assert first[1] != other[1]
+                maintenance.touch(exist_ok=False)
+                until(lambda: len([row for row in events() if row[1:3] == ['join', 'reclaim']]) == 4,
+                      owner, timeout=1.5)
+                maintenance.unlink()
+                os.write(gate, b'g')
+                os.write(peer_gate, b'g')
+                until(lambda: {row[2] for row in events() if row[1] == 'parked'} == {first[0], other[0]},
+                      owner, timeout=.75)
+                assert not select([read.stdout, peer.stdout], [], [], 0)[0]
+                step(overflow, b'g')
+                line(overflow, b'error EAGAIN', timeout=.5)
+                step(overflow, b'x')
+                assert not select([read.stdout, peer.stdout], [], [], 0)[0]
+                reclaim_release.touch(exist_ok=False)
+                first_reply, peer_reply = (f'data {LENGTH} {hashlib.sha256(data).hexdigest()}'.encode()
+                                           for data in (OLD, UNIT_PEER[:LENGTH]))
+                line(read, first_reply)
+                line(peer, peer_reply)
+                history = events()
+                settled, = [idx for idx, row in enumerate(history)
+                            if row[1:3] == ['reclaim', 'settled'] and int(row[3]) > 0]
+                assert history[settled][4] == '0', history
+                for identifier in (first[0], other[0]):
+                    parked, = [i for i, row in enumerate(history) if row[1:] == ['parked', identifier, str(LENGTH)]]
+                    reply, = [i for i, row in enumerate(history) if row[1:] == ['reply', identifier, 'current', str(LENGTH)]]
+                    assert parked < settled < reply, history
+                held.unlink()
+                second.unlink()
+                step(read, b'g')
+                until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=.5)
+                step(peer, b'g')
+                until(lambda: second.is_file() and second.stat().st_size != 0, peer, timeout=.5)
+                assert (held.read_text(), second.read_text()) == original_frames
+                os.write(gate, b'g')
+                os.write(peer_gate, b'g')
+                line(read, first_reply)
+                line(peer, peer_reply)
+                posts = [event[2:] for event in events() if event[1] == 'post']
+                assert len(posts) == 4 and [post[1:] for post in posts[2:]] == [first[1:], other[1:]], posts
+                for row in history:
+                    print(' '.join(row), flush=True)
+                for process in (read, peer):
+                    step(process, b'x')
+                assert overflow.wait(timeout=2) == peer.wait(timeout=2) == 0
+                print('both unchanged original handles reached the same worker frames after reclaim', flush=True)
             elif published_truncate:
                 peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
                 first_inode = (point / 'file').stat().st_ino
@@ -522,15 +580,16 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
                                              'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
                                              'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
-                                             'unit-peer-deadline', 'unit-peer-interrupt', 'unit-published-truncate'))
+                                             'unit-peer-deadline', 'unit-peer-interrupt', 'unit-published-truncate',
+                                             'unit-published-reclaim'))
         parser.add_argument('--append-probe', type=Path)
         parser.add_argument('--request-views', nargs='?', const='1', choices=('1', 'published'))
         parser.add_argument('--renew', action='store_true')
         args = parser.parse_args()
         if args.renew and args.mode != 'unit-published-truncate':
             parser.error('renewal is scoped to the published truncate trial')
-        if args.mode == 'unit-published-truncate' and args.request_views != 'published':
-            parser.error('the published truncate trial requires published views')
+        if args.mode in ('unit-published-truncate', 'unit-published-reclaim') and args.request_views != 'published':
+            parser.error('the published trial requires published views')
         if args.request_views and not args.mode.startswith('unit-'):
             parser.error('request views require a first-unit fixture')
         if (args.mode == 'unit-peer-deadline') != bool(args.append_probe):

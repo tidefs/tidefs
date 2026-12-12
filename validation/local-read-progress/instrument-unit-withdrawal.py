@@ -21,10 +21,9 @@ def main(root):
     replace(root, adapter + 'fuse_vfs_adapter.rs',
             'read, handle, ino, fh, reply: Some(reply), abort, verified: None,', '''read, handle, ino, fh, reply: Some(reply), abort, verified: None,
                         qa_unique: req.unique(),''')
-    replace(root, adapter + 'fuse_vfs_adapter.rs',
-            'self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {',
-            '''eprintln!("QA_UNIT post {} {} {}", req.unique(), ino, fh);
-                    self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {''')
+    slot = '*slot = Some(HostedReadReply {'
+    replace(root, adapter + 'fuse_vfs_adapter.rs', slot,
+            'eprintln!("QA_UNIT post {} {} {}", req.unique(), ino, fh);\n                    ' + slot)
     replace(root, adapter + 'fuse_vfs_adapter.rs',
             '''                Ok(bytes) if current => reply.data(&bytes),
                 Ok(_) => reply.reply_errno(Errno::EAGAIN),''',
