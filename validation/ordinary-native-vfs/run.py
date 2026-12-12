@@ -46,7 +46,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
-              'fault': 'M3:ordinary-native-write-fenced'}.get(phase)
+              'fault': 'M3:ordinary-native-write-fenced',
+              'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
         if marker is None:
             sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
@@ -68,7 +69,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None):
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
         assert output.splitlines().count(marker) == 1, output[-6000:]
-        if phase == 'fault':
+        if phase in ('fault', 'partial'):
             assert 'M3:ordinary-native-write-ack' not in output, output[-6000:]
             assert 'I/O error, dev vda' in output, output[-6000:]
         assert 'M3:exit=' not in output, output[-6000:]
@@ -140,52 +141,58 @@ def fixture_targets(image, shape):
             yield tag, payload
 
 
+def staged(after, start, entry_id, offset, expected):
+    def raw(at, size):
+        assert after[at:at + 8] == b'VLOSREC1'
+        assert u64(after, at + 24) == size
+        return at + 96 + size + 16 + 112
+    entry = raw(start, len(expected))
+    assert after[start + 96:start + 96 + len(expected)] == expected
+    assert after[entry + 96:entry + 104] == b'VFSILOG1'
+    assert u64(after, entry + 108) == entry_id
+    assert u64(after, entry + 157) == offset
+    assert u64(after, entry + 165) == len(expected)
+    assert u64(after, entry + 16) == u64(after, start + 16) + 1
+    return raw(entry, 101)
+
+
 def fault_arms(disk):
     before = disk.read_bytes()
-    for phase in ('prefix', 'head'):
+    for phase, flushes in (('prefix', 0), ('head', 1), ('partial', 3)):
         arm = work / f'fault-{phase}.raw'
         sp.run(['cp', '--sparse=always', disk, arm], check=True)
-        # The writer does not touch the member before the ordered append.
-        # After the first fsync reaches the backing disk, fail every write
-        # in the head arm, including retries of that same lower write.
+        # Fail every lower write once the required number of flushes have
+        # reached the backing disk. Compare the raw prefix to prove which
+        # head the fault interrupted rather than inferring it from errno.
         rules = evidence / f'fault-{phase}.conf'
-        state = ('[set-state]\nevent = "flush_to_disk"\nstate = "1"\n'
-                 'new_state = "2"\n\n') if phase == 'head' else ''
-        rules.write_text(state + '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
-                         + ('state = "2"\n' if phase == 'head' else ''))
-        boot(arm, 'inline', 'fault', f'fault-{phase}', fault=f'blkdebug:{rules}:{arm}')
+        states = ''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                         f'new_state = "{i + 1}"\n\n' for i in range(1, flushes + 1))
+        rules.write_text(states + '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                         + f'state = "{flushes + 1}"\n')
+        boot(arm, 'inline', 'partial' if phase == 'partial' else 'fault',
+             f'fault-{phase}', fault=f'blkdebug:{rules}:{arm}')
         after = arm.read_bytes()
         if phase == 'prefix':
             assert before == after, 'prefix rejection changed the member'
         else:
-            # Confirm we exercised the head barrier, not the first write or an
-            # unrelated flush. Check the exact VLOSREC1 range, and absence of
-            # any published frame after the existing-format entry.
             differs = (i for i in range(0, len(before), 4096)
                        if before[i:i + 4096] != after[i:i + 4096])
             page = next(differs)
             pos = next(i for i in range(page, page + 4096) if before[i] != after[i])
             assert before[pos:pos + 96] == bytes(96)
-            assert after[pos:pos + 8] == b'VLOSREC1'
-            assert u64(after, pos + 24) == 5
-            assert after[pos + 96:pos + 101] == b'fresh'
-            entry = pos + 96 + 5 + 16 + 112
-            assert after[entry:entry + 8] == b'VLOSREC1'
-            assert u64(after, entry + 24) == 101
-            assert after[entry + 96:entry + 104] == b'VFSILOG1'
-            assert u64(after, entry + 108) == 0
-            assert u64(after, entry + 157) == 9
-            assert u64(after, entry + 165) == 5
-            assert u64(after, entry + 16) == u64(after, pos + 16) + 1
-            end = entry + 96 + 101 + 16 + 112
+            end = staged(after, pos, 0, 9, b'fresh')
+            if phase == 'partial':
+                assert after[end:end + 8] == b'VLOSREC1'
+                assert u64(after, end + 24) == 8 and u64(after, end + 96) == 1
+                end = staged(after, end + 96 + 8 + 16 + 112, 1, 11, b'ZY')
             assert after[end:end + 96] == bytes(96)
             assert before[:pos] == after[:pos] and before[end + 96:] == after[end + 96:]
-            (evidence / 'fault-head-prefix.txt').write_text(
-                f'data={pos} entry={entry} unpublished-head={end}\n')
+            (evidence / f'fault-{phase}-prefix.txt').write_text(
+                f'first-data={pos} unpublished-head={end}\n')
         (evidence / f'fault-{phase}-member.sha256').write_text(
             f'{hashlib.sha256(before).hexdigest()} before\n'
             f'{hashlib.sha256(after).hexdigest()} after\n')
-        boot(arm, 'inline', 'reopen', f'fault-{phase}-reopen')
+        boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
 
 
 for shape in ('inline', 'indexed', 'sparse'):

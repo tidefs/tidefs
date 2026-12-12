@@ -146,15 +146,15 @@ owned)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-owned-verified;;
-write|cut|fault)
+write|cut|fault|partial)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
-    tidefsctl pool import "$p" --owner kernel --single-overwrite --no-mount --devices "$f"
-    tidefsctl filesystem mount "$target" /native --owner kernel --single-overwrite
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     $bb grep -q ' /native rw.* - tidefs ' /proc/self/mountinfo
     if tidefsctl filesystem mount "$target" /child --owner kernel --read-only; then exit 7; fi
-    if [ "$phase" = fault ]; then
-        /bin/check-write fault /native/subdir/ordinary
+    if [ "$phase" = fault ] || [ "$phase" = partial ]; then
+        /bin/check-write "$phase" /native/subdir/ordinary
         echo M3:ordinary-native-write-fenced
         while :; do $bb sleep 1; done
     fi
@@ -164,7 +164,7 @@ write|cut|fault)
         while :; do $bb sleep 1; done
     fi
     $bb umount /native
-    if tidefsctl filesystem mount "$target" /native --owner kernel --single-overwrite; then exit 8; fi
+    if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 8; fi
     tidefsctl pool export "$p" --owner kernel
     echo M3:ordinary-named-write-verified;;
 pending)
@@ -181,6 +181,11 @@ replay)
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /child/subdir/ordinary)" = '640:26:0:0:1' ]
     export_pool
     echo M3:ordinary-named-replay-verified;;
+first)
+    import
+    /bin/check-write first /child/subdir/ordinary
+    export_pool
+    echo M3:ordinary-named-first-verified;;
 folded)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

@@ -57,9 +57,9 @@ requires export to fail while a mount is live. It compares all member
 bytes after successful export. Unsupported options fail without starting
 a userspace owner.
 
-The write case uses `--single-overwrite` instead of `--read-only` on
-both native import and mount. It allows one `O_DSYNC` overwrite of no
-more than 4 KiB within an existing extent. It does not cover durable
+The write case uses `--range-writes` instead of `--read-only` on
+both native import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
+4 KiB and within an existing extent. It does not cover durable
 metadata or full `fsync` after the write. To fold a pending intent, export
 and import with the FUSE owner. A fresh native mount refuses the pending
 intent until FUSE recovery completes. The test exercises clean handoff

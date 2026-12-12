@@ -23,7 +23,8 @@ static void content(int fd, const char *want)
 int main(int argc, char **argv)
 {
     static const char old[] = "ordinary named filesystem\n";
-    static const char new[] = "ordinary fresh filesystem\n";
+    static const char first[] = "ordinary fresh filesystem\n";
+    static const char new[] = "Ordinary frZYh FSlesystem\n";
     int fd, buffered;
 
     REQUIRE(argc == 3);
@@ -34,12 +35,24 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
-    if (!strcmp(argv[1], "fault")) {
+    if (!strcmp(argv[1], "first")) {
+        content(buffered, first);
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "fault") || !strcmp(argv[1], "partial")) {
         char byte;
         content(buffered, old);
         fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
         REQUIRE(fd >= 0);
-        REQUIRE(pwrite(fd, "fresh", 5, 9) == -1 && errno == EIO);
+        if (!strcmp(argv[1], "partial")) {
+            REQUIRE(pwrite(fd, "fresh", 5, 9) == 5);
+            REQUIRE(fdatasync(fd) == 0);
+            content(buffered, first);
+            REQUIRE(pwrite(fd, "ZY", 2, 11) == -1 && errno == EIO);
+        } else {
+            REQUIRE(pwrite(fd, "fresh", 5, 9) == -1 && errno == EIO);
+        }
         REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
         REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == EIO);
         REQUIRE(fdatasync(fd) == -1 && errno == EIO);
@@ -59,6 +72,14 @@ int main(int argc, char **argv)
     REQUIRE(pwrite(fd, "bad", 3, sizeof(old) - 2) == -1 && errno == EOPNOTSUPP);
     content(buffered, old);
     REQUIRE(pwrite(fd, "fresh", 5, 9) == 5);
+    REQUIRE(fdatasync(fd) == 0);
+    content(buffered, first);
+    REQUIRE(pwrite(fd, "ZY", 2, 11) == 2);
+    content(buffered, "ordinary frZYh filesystem\n");
+    REQUIRE(pwrite(fd, "FS", 2, 15) == 2);
+    content(buffered, "ordinary frZYh FSlesystem\n");
+    for (unsigned i = 3; i < 32; ++i)
+        REQUIRE(pwrite(fd, i & 1 ? "O" : "o", 1, 0) == 1);
     REQUIRE(fdatasync(fd) == 0);
     content(buffered, new);
     REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == ENOSPC);

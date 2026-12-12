@@ -81,23 +81,25 @@ fn verify_root(
     }
     let namespace = envelope::verify(&held.objects(), reference.id, &root, auth)?;
     let writer = if writable {
-        let objects = held.objects();
-        for name in [
-            &wire::intent_entry_name(0)[..],
-            &wire::intent_data_name(0)[..],
-        ] {
-            if objects
-                .read_raw_optional(envelope::metadata_key(reference.id, name), 4096)?
-                .is_some()
-            {
-                return Err(ordinary::unsupported());
+        for entry in 0..write::MAX_RANGES as u64 {
+            for name in [
+                &wire::intent_entry_name(entry)[..],
+                &wire::intent_data_name(entry)[..],
+            ] {
+                if held
+                    .index
+                    .contains(envelope::metadata_key(reference.id, name))
+                {
+                    return Err(ordinary::unsupported());
+                }
             }
         }
         Some(write::Writer::new(
             ordinary::append::RawAppend::from_held(&held)?,
             reference.id,
             &root,
-        ))
+            namespace.max_data_version(),
+        )?)
     } else {
         None
     };

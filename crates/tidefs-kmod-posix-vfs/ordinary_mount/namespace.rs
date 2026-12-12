@@ -370,6 +370,14 @@ impl Edge {
 }
 
 impl Namespace {
+    pub(super) fn max_data_version(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|(_, inode)| inode.data_version)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn overwrite_base(&self, n: u64, start: u64, len: usize) -> Result<u64> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         // This lane allocates no new extents and cannot clear privilege bits.

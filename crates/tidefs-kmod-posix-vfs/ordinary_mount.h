@@ -165,7 +165,7 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 	return rc;
 }
 
-/* The single-range writer commits data synchronously. It neither grows a
+/* The bounded range writer commits data synchronously. It neither grows a
  * file nor allocates a hole, and the recoverer owns fold/retirement. */
 static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {

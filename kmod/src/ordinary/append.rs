@@ -41,13 +41,13 @@ impl RawAppend {
         })
     }
 
-    /// One overwrite from an empty head. Reserve both writes and all
-    /// replacement buffers before starting, then seal payload and entry
-    /// before writing the 8-byte head. Once [started], any error fences the
-    /// caller until recovery. The caller must not append through this cursor twice.
+    /// Extend the published head by one entry. Stage both writes before
+    /// issuing I/O, then seal the payload and entry before writing the head.
+    /// A failed started operation fences the caller; only a fully successful
+    /// append advances the cursor.
     #[inline(never)]
-    pub(crate) fn publish_one(
-        &self,
+    pub(crate) fn publish_range(
+        &mut self,
         member: &Member,
         objects: [([u8; 32], &[u8]); 3],
         started: &mut bool,
@@ -117,7 +117,11 @@ impl RawAppend {
         }
         *started = true;
         synchronize(member, self.position, &prefix, &mut readback)?;
-        synchronize(member, c.at, &publication, &mut readback)
+        synchronize(member, c.at, &publication, &mut readback)?;
+        self.position = c.range.end_offset;
+        self.sequence = seq + 3;
+        self.records += 3;
+        Ok(())
     }
 }
 
