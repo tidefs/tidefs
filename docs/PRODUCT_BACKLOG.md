@@ -10985,6 +10985,10 @@ batch and lost both on durable writes. The read-heavy sequence recovered
 the extra write cost; the whole-file phase did not. No OpenZFS gate or
 production change.
 
+**Taken — shared execution redesign:** test one seal for the private
+content-unit pilot. Bind logical digests in the existing dependent
+parent encoder without replacing the Pool seal or recovery order.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
