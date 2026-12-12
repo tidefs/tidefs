@@ -12163,6 +12163,12 @@ checkpoint publication, other commit work, and final sync cost about
 spent 145 of 174 ms in the content batch. All eight runs reopened exactly.
 The timed intervals do not justify skipping any check. No runtime change.
 
+**Taken — snajpagent, bound receipt digest preparation for fresh streams.**
+Try moving only the unkeyed payload digest for large ordinary raw
+singleton batches to the existing Store checksum lane. Keep placement,
+record framing, authority and readback unchanged. Compare the mounted
+stream against the inline path before accepting any runtime change.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
