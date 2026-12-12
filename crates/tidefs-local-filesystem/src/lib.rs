@@ -3035,28 +3035,38 @@ impl SharedPoolDatasetOwner {
         })();
         let Some(read) = prepared else { return (owner, None); };
         drop(owner);
-        let Some(mut retained) = read.read_for_direct_io().ok().flatten() else {
+        let Some((mut retained, receipt)) = read.read_confirmed().ok().flatten() else {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
-        let tail = (|| {
+        let (cold, tail) = (|| {
             let record = owner.inode(inode).ok()?;
             if owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
                 || !Self::plain_member_file(&owner, &record)
                 || record.nlink == 0
                 || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
-                || owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none()
+                || size >= record.size
             {
-                // A cold capacity check must still authenticate all old rows.
                 return None;
             }
-            owner.mounted_content_reader().capture_shrink_tail(&record, size, &retained).ok().flatten()
-        })();
-        let Some(tail) = tail else { return (owner, Some(retained)); };
+            let reader = owner.mounted_content_reader();
+            if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
+                Some((reader.capture_cold_allocation(&record, &retained, &receipt), None))
+            } else {
+                Some((None, reader.capture_shrink_tail(&record, size, &retained).ok().flatten()))
+            }
+        })().unwrap_or_default();
+        if cold.is_none() && tail.is_none() {
+            return (owner, Some(retained));
+        }
         drop(owner);
         // Failure leaves the original guarded read authoritative.
-        let _ = retained.read_shrink_tail(tail);
+        if let Some(plan) = cold {
+            let _ = retained.read_cold_allocation(plan, size);
+        } else if let Some(tail) = tail {
+            let _ = retained.read_shrink_tail(tail);
+        }
         (self.borrow_mut(), Some(retained))
     }
 
@@ -13665,7 +13675,7 @@ impl PoolDatasetOwner {
         &mut self,
         inode_id: InodeId,
         size: u64,
-        retained: Option<&RetainedPatchManifest>,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.truncate_file_by_inode_with_target(
             inode_id,
@@ -13680,7 +13690,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         target: &str,
         size: u64,
-        retained: Option<&RetainedPatchManifest>,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("truncate file by inode")?;
         let kind = self.inode(inode_id)?.kind();
@@ -13720,7 +13730,7 @@ impl PoolDatasetOwner {
         if has_pending_content && size != old_effective_size {
             // Plan against the requested EOF before discarding bytes or
             // publishing a larger last chunk. A refusal preserves the file.
-            self.resize_buffered_epoch(inode_id, size, retained)?;
+            self.resize_buffered_epoch(inode_id, size, retained.as_deref())?;
         }
         // Keep an ordinary buffered write plus its following truncate in the
         // same open content epoch. Explicit durability, clean close, writeback
@@ -16281,9 +16291,19 @@ impl PoolDatasetOwner {
         overlay_bytes: &[u8],
         new_size: u64,
         allow_holes: bool,
-        retained: Option<&RetainedPatchManifest>,
+        mut retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let old_record = record.clone();
+        // Only a clean truncate supplies detached capacity verification.
+        // Recheck the whole old image before letting either admission
+        // check use it as an ordinary authenticated allocation entry.
+        if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {
+            if let Some(entries) = retained.as_deref_mut().and_then(|m| {
+                self.mounted_content_reader().take_current_cold_allocation(&old_record, m)
+            }) {
+                self.filesystem.authenticated_content_allocation_cache.record_live_entries(&old_record, entries);
+            }
+        }
         let planned_tick = next_generation_after(self.filesystem.state.generation);
         let mut planned_record = record.clone();
         planned_record.size = new_size;
@@ -16292,7 +16312,7 @@ impl PoolDatasetOwner {
         // The detached layout is only a planning input. The writer still
         // checks its predecessor while it owns the Pool.
         let fresh;
-        let old_layout = match retained.and_then(|m| {
+        let old_layout = match retained.as_deref().and_then(|m| {
             self.mounted_content_reader().current_patch_layout(inode_id, &old_record, m)
         }) {
             Some(layout @ ContentLayout::Chunked(_)) => layout,
@@ -16344,7 +16364,7 @@ impl PoolDatasetOwner {
         record.data_version = tick;
         record.metadata_version = tick;
         Self::advance_subtree_revision(&mut record);
-        let shrink_tail = retained.and_then(|m| {
+        let shrink_tail = retained.as_deref().and_then(|m| {
             self.mounted_content_reader().current_shrink_tail(&old_record, m)
         });
         let result = {

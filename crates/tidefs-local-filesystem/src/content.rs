@@ -748,6 +748,18 @@ pub(crate) struct RetainedPatchManifest {
     predecessor: MountedPatchPredecessor,
     birth: RawReceiptIdentity,
     shrink_tail: Option<VerifiedShrinkTail>,
+    cold_allocation: Option<VerifiedColdAllocation>,
+}
+
+pub(crate) struct ColdAllocationRead {
+    rows: Vec<ContentChunkRef>,
+    births: Vec<(ObjectKey, RawReceiptIdentity)>,
+    read: PreparedMemberReads,
+}
+
+struct VerifiedColdAllocation {
+    births: Vec<(ObjectKey, RawReceiptIdentity)>,
+    entries: BTreeMap<ObjectKey, u64>,
 }
 
 struct VerifiedShrinkTail {
@@ -757,6 +769,33 @@ struct VerifiedShrinkTail {
 }
 
 impl RetainedPatchManifest {
+    pub(crate) fn read_cold_allocation(&mut self, plan: ColdAllocationRead, size: u64) -> Option<()> {
+        let ContentLayout::Chunked(layout) = &self.predecessor.layout else { return None; };
+        let inode = self.predecessor.inode_id;
+        let grain = u64::from(layout.chunk_size);
+        let tail = (size % grain != 0).then_some(size / grain);
+        let ColdAllocationRead { rows, births, read } = plan;
+        // The extra read is the manifest's exact receipt and payload, not a row.
+        let checked = read.read_map(None, |index, bytes, _| {
+            let Some(row) = rows.get(index) else { return Some(None); };
+            let (chunk, _) = try_validate_chunk_bytes_with_get(inode, row, &bytes, |_| Ok(None)).ok().flatten()?;
+            Some((tail == Some(row.chunk_index)).then_some(chunk.bytes))
+        })?;
+        let mut shrink_tail = None;
+        for (index, result) in checked.into_iter().enumerate() {
+            if let Some(bytes) = result.ok().flatten()? {
+                shrink_tail = Some(VerifiedShrinkTail {
+                    row: rows[index].clone(), birth: births[index].1, bytes,
+                });
+            }
+        }
+        let entries = crate::allocation::content_allocation_entries_for_layout(inode, &self.predecessor.layout)
+            .ok()?.into_iter().map(|(key, len)| (self.predecessor.keyspace.scope(key), len)).collect();
+        self.cold_allocation = Some(VerifiedColdAllocation { births, entries });
+        self.shrink_tail = shrink_tail;
+        Some(())
+    }
+
     pub(crate) fn read_shrink_tail(&mut self, captured: CapturedChunkPredecessor) -> Result<()> {
         if let CapturedChunkPredecessor::Materialized { reference, birth, payload } = captured {
             if let Some(bytes) = payload.decode(self.predecessor.inode_id, &reference)? {
@@ -787,10 +826,14 @@ impl InitialPatchManifestRead {
     }
 
     pub(crate) fn read_for_direct_io(self) -> Result<Option<RetainedPatchManifest>> {
-        let Some((bytes, _)) = self.read.read_with_receipt_confirmation()? else {
+        Ok(self.read_confirmed()?.map(|(manifest, _)| manifest))
+    }
+
+    pub(crate) fn read_confirmed(self) -> Result<Option<(RetainedPatchManifest, PlacementReceipt)>> {
+        let Some((bytes, receipt)) = self.read.read_with_receipt_confirmation()? else {
             return Ok(None);
         };
-        Ok(Some(self.manifest.verify_layout(&bytes)?))
+        Ok(Some((self.manifest.verify_layout(&bytes)?, receipt)))
     }
 }
 
@@ -809,6 +852,7 @@ impl PatchManifestRead {
             },
             birth: self.birth,
             shrink_tail: None,
+            cold_allocation: None,
         })
     }
 }
@@ -1040,6 +1084,44 @@ impl<'a> MountedContentReadAuthority<'a> {
             manifest: PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() },
             read,
         }))
+    }
+
+    pub(crate) fn capture_cold_allocation(
+        &self,
+        record: &InodeRecord,
+        retained: &RetainedPatchManifest,
+        receipt: &PlacementReceipt,
+    ) -> Option<ColdAllocationRead> {
+        let inode = record.inode_id;
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(inode, record, retained)? else { return None; };
+        // The member plan has room for seven data rows and their parent.
+        let mut rows = Vec::new();
+        let mut births = Vec::new();
+        let mut keys = Vec::new();
+        for row in layout.chunks.iter().filter(|row| !row.is_hole()) {
+            if rows.len() == 7 || row.placement_receipt_generation == 0 {
+                return None;
+            }
+            let key = self.keyspace.content_chunk(inode, row.data_version, row.chunk_index);
+            let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+            keys.push((key, row.placement_receipt_generation, plain_content_frame_len(row)));
+            births.push((key, birth));
+            rows.push(row.clone());
+        }
+        let read = self.pool.prepare_member_reads_with_metadata(&keys, receipt).ok().flatten()?;
+        Some(ColdAllocationRead { rows, births, read })
+    }
+
+    pub(crate) fn take_current_cold_allocation(
+        &self,
+        record: &InodeRecord,
+        retained: &mut RetainedPatchManifest,
+    ) -> Option<BTreeMap<ObjectKey, u64>> {
+        self.current_patch_layout(record.inode_id, record, retained)?;
+        let allocation = retained.cold_allocation.take()?;
+        allocation.births.iter().all(|&(key, birth)| {
+            self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(birth)
+        }).then_some(allocation.entries)
     }
 
     pub(crate) fn capture_shrink_tail(
