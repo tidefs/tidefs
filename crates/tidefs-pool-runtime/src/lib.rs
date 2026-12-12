@@ -3915,6 +3915,12 @@ struct VerifiedVolumeLeaf<'data> {
 
 impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
     pub fn read(self) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
+        self.read_with_release(|| {})
+    }
+
+    /// Notify the caller after the member walk drops its pin, including a
+    /// declined observation. Leaf decoding uses only the owned result.
+    pub fn read_with_release(self, released: impl FnOnce()) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
         let Self { write, ranges, read } = self;
         let verified = (|| {
             let select = |bytes: &[u8], level, slots: [bool; 2], _| {
@@ -3930,7 +3936,9 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
                 }
                 Some(references)
             };
-            let (root, branches, children) = read.read_two_paths(write.volume.root.geometry.map_level(), select)?;
+            let path = read.read_two_paths(write.volume.root.geometry.map_level(), select);
+            released();
+            let (root, branches, children) = path?;
             let mut leaves = [None, None];
             for ((range, child), slot) in ranges.into_iter().zip(children).zip(&mut leaves) {
                 let Some(range) = range else { continue; };

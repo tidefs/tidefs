@@ -1187,10 +1187,8 @@ fn apply_standalone_volume_edit(
         LocalVolumeLeafAdmission::Pinned(pinned) => {
             let admission = guard.standalone_checkpoint_admission();
             drop(guard);
-            let read = pinned.read();
-            // Its pin is gone. Wake a blocked checkpoint before waiting for
-            // open admission, then revalidate the edit against live births.
-            admission.read_stage_finished();
+            let read = pinned.read_with_release(|| admission.read_stage_finished());
+            // Only the live owner may validate the observed births.
             guard = lock_standalone_media(runtime)?;
             read.finish(&guard).map_err(map_pool_runtime_error)?
         }
