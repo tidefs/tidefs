@@ -7906,6 +7906,10 @@ impl VfsEngine for VfsLocalFileSystem {
             return self.fs.punch_open_handle(inode, offset, length, self.timestamp_policy)
                 .map_err(|error| map_errno(&error));
         }
+        if op == (Op::Zero { keep_size: true }) {
+            return self.fs.zero_range_open_handle(inode, offset, length, self.timestamp_policy)
+                .map_err(|error| map_errno(&error));
+        }
         let mut fs = self.fs.borrow_mut();
         let timestamp = match op {
             Op::Allocate => {
@@ -7919,14 +7923,13 @@ impl VfsEngine for VfsLocalFileSystem {
                 TimestampUpdate::MetadataChange
             }
             Op::Punch => unreachable!("punch uses the scoped file mutation"),
-            Op::Zero { keep_size } => {
-                if !keep_size {
-                    if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
-                        fs.truncate_file_by_inode(inode, end)
-                            .map_err(|e| map_errno(&e))?;
-                    }
+            Op::Zero { keep_size: true } => unreachable!("keep-size zero uses the mounted range path"),
+            Op::Zero { keep_size: false } => {
+                if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
+                    fs.truncate_file_by_inode(inode, end)
+                        .map_err(|e| map_errno(&e))?;
                 }
-                fs.zero_range_by_inode(inode, offset, length)
+                fs.zero_range_by_inode(inode, offset, length, None)
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::Write
             }

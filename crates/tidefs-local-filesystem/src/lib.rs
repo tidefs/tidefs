@@ -3194,6 +3194,46 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    fn zero_range_open_handle(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        length: u64,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
+        let owner = self.lock_selected();
+        let grain = u64::from(content_chunk_size());
+        let plan = (|| {
+            if !self.supports_open_read() || length == 0 || offset % grain != 0
+                || length % grain != 0 || owner.has_buffered_file_state(inode)
+                || owner.inode_has_pending_sync_work(inode)
+            {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if !Self::plain_member_file(&owner, &record) || record.nlink == 0
+                || length > record.size.saturating_sub(offset)
+            {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
+        })();
+        let (owner, retained) = if let Some(plan) = plan {
+            drop(owner);
+            let retained = plan.read_for_direct_io().ok().flatten();
+            (self.lock_selected(), retained)
+        } else {
+            (owner, None)
+        };
+        // Keep the existing Pool-wide withdrawal on mutable access.
+        let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
+        owner.zero_range_by_inode(inode, offset, length, retained.as_ref())?;
+        let _ = owner.apply_timestamp_update(
+            inode, tidefs_inode_attributes::timestamp::TimestampUpdate::Write, timestamp,
+        );
+        Ok(())
+    }
+
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
         let owner = self.lock_selected();
         // The adapter's pre-flush and this final check run separately. A
@@ -9403,9 +9443,8 @@ impl PoolDatasetOwner {
         ranges
     }
 
-    fn content_range_has_materialized_data(
-        &self,
-        inode_id: InodeId,
+    fn layout_range_has_materialized_data(
+        layout: &ContentLayout,
         record: &InodeRecord,
         offset: u64,
         length: u64,
@@ -9414,7 +9453,6 @@ impl PoolDatasetOwner {
             return Ok(false);
         }
         let effective_length = record.size.saturating_sub(offset).min(length);
-        let layout = self.read_committed_content_layout(inode_id, record)?;
         match layout {
             ContentLayout::Inline(content) => {
                 let start = usize::try_from(offset)
@@ -9439,7 +9477,7 @@ impl PoolDatasetOwner {
                     return Ok(false);
                 };
                 for chunk_index in first_chunk..=last_chunk {
-                    if find_chunk_in_manifest(&manifest, chunk_index)
+                    if find_chunk_in_manifest(manifest, chunk_index)
                         .is_some_and(|chunk_ref| !chunk_ref.is_hole())
                     {
                         return Ok(true);
@@ -14335,7 +14373,7 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.zero_range_by_inode_with_target(inode_id, path, offset, length)
+        self.zero_range_by_inode_with_target(inode_id, path, offset, length, None)
     }
 
     pub(crate) fn zero_range_by_inode(
@@ -14343,12 +14381,14 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.zero_range_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -14358,6 +14398,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("zero file range by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14387,13 +14428,26 @@ impl PoolDatasetOwner {
         // Zero range is a new content-version boundary. Materialize the
         // complete accepted write epoch first so the zeroing operation and
         // later writeback cannot publish from different Pool base records.
+        let retained = retained.filter(|_| {
+            !self.has_buffered_file_state(inode_id) && !self.inode_has_pending_sync_work(inode_id)
+                && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
+        });
         self.flush_write_buffer(inode_id)?;
         let record = self.committed_inode_record(inode_id)?;
         let record_size = record.size;
         let (data_bytes, _reserved_bytes) =
             self.accounted_extent_bytes(inode_id, offset, effective_length);
-        let materialized_data =
-            self.content_range_has_materialized_data(inode_id, &record, offset, effective_length)?;
+        let verified_layout = retained.and_then(|manifest| {
+            self.mounted_content_reader().current_whole_chunk_punch_layout(
+                &record, manifest, offset, effective_length,
+            )
+        });
+        let materialized_data = if let Some(layout) = verified_layout {
+            Self::layout_range_has_materialized_data(layout, &record, offset, effective_length)?
+        } else {
+            let layout = self.read_committed_content_layout(inode_id, &record)?;
+            Self::layout_range_has_materialized_data(&layout, &record, offset, effective_length)?
+        };
         let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, effective_length);
         let unaccounted_hole_bytes =
             reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
@@ -14508,7 +14562,7 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
-            verified_layout: None,
+            verified_layout,
             verified_edges: [None, None],
             new_record: &updated,
             hole_offset: offset,
