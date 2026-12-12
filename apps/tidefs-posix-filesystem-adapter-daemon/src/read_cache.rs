@@ -449,9 +449,8 @@ mod tests {
     #[test]
     fn shared_budget_releases_evictions_invalidation_and_last_mount_handle() {
         use tidefs_cache_core::GovernorConfig;
-        let mut sample = ReadCache::new(1);
-        sample.insert(1, b"sample", 0);
-        let weight = 6 + sample.table_bytes() as u64;
+        let sample = ReadCache::new(1);
+        let weight = 6 + sample.prepare_tables().unwrap().bytes as u64;
         let budget = Governor::new(GovernorConfig {
             total_budget_bytes: 2 * weight,
             data_cache_fraction: 1.0,

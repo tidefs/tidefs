@@ -38,7 +38,7 @@ check_host_fuse() {
     }
     case "$1" in
         reserved)
-            grep -Fq '"dataset_id":"00000000000000000000000000000000","retained_bytes":65536' /fuse-compact.json ||
+            grep -Eq '"dataset_id":"00000000000000000000000000000000","retained_bytes":65[5-9][0-9][0-9]' /fuse-compact.json ||
                 { cat /fuse-status.json; fail 'no charged FUSE payload'; };;
         bypassed)
             grep -Fq '"mounted_read_cache":{"dataset_limit_bytes":0,"datasets":[],"limit_bytes":0,"retained_bytes":0}' /fuse-compact.json ||
