@@ -7726,6 +7726,15 @@ impl LocalObjectStore {
             .ok_or(StoreError::InvalidOptions {
                 reason: "prepublication record range overflows u64",
             })?;
+        // A later append can replace an old terminator. Only the live
+        // append stop must still be zero in this post-barrier readback.
+        if records_end == self.current_offset
+            && self.prepublication_readback_bytes[records_len..] != [0; RECORD_HEADER_LEN]
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: RAW_TAIL_TERMINATOR_CHANGED,
+            });
+        }
         let mut pending_records = Vec::new();
         let mut relative = 0usize;
         while relative < records_len {
