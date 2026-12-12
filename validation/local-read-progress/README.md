@@ -97,6 +97,14 @@ committed chunks. Use `--expect-wait` on the baseline and `--require-overlap`
 on the candidate. `shrink-cold-removed` holds the read of a chunk beyond
 the new EOF instead; the allocation check must still verify that row.
 
+Use `--overwrite-admission shrink-cold-owner-loss --require-overlap`
+for the same held read beyond the new EOF. After the unrelated writer
+syncs, the runner kills its disposable Pool owner without releasing the
+read. It requires the truncate to report a disconnect and a fresh import
+to recover both the synced write and the exact pre-truncate file. Add
+`--primary-reader --sibling-writer` to reverse the mount roles. This checks
+process loss before truncate mutation, not loss of device power.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
