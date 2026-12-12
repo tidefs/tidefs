@@ -12127,6 +12127,11 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
+**Taken — shared execution redesign:** test one bounded verified
+manifest entry on ordinary read-only singleton FUSE. Bind reuse to the
+same imported Pool and exact selected inode, payload, and receipt.
+Keep chunk verification and compare against the uncached route and OpenZFS.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
