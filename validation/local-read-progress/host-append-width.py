@@ -68,7 +68,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'rename': 'warm'}.get(operation, 'payload')
+            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -148,9 +148,11 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                     assert 4.5 <= time.monotonic() - begun <= 8
                     assert a.wait(timeout=3) == 0 and active[0].poll() is None
                     assert provider.poll() is None
-                    second_read = request(0, 'read')
+                    second_read = request(0, 'read-fenced')
                     start(second_read)
                     expect(second_read, b'exact\n')
+                    expect(second_read, b'fenced close\n')
+                    assert second_read.wait(timeout=3) == 0
                     print('fsync expired and retry returned EIO before release; live owner still served exact guard bytes', flush=True)
                 active[0].kill()
                 assert active[0].wait(timeout=3) == -signal.SIGKILL
@@ -249,7 +251,9 @@ def actor(operation, path):
     import mmap
     import sys
     path = Path(path)
-    fd = os.open(path, {'read': os.O_RDONLY | os.O_DIRECT, 'read-loss': os.O_RDONLY | os.O_DIRECT, 'rename': os.O_RDONLY}.get(operation, os.O_RDWR))
+    flags = os.O_RDONLY | os.O_DIRECT if operation.startswith('read') else (
+        os.O_RDONLY if operation == 'rename' else os.O_RDWR)
+    fd = os.open(path, flags)
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
@@ -289,7 +293,11 @@ def actor(operation, path):
         try:
             os.close(fd)
         except OSError as error:
-            assert operation in ('owner-loss', 'read-loss', 'deadline') and error.errno in disconnected
+            if operation == 'read-fenced':
+                assert error.errno == errno.EIO
+                print('fenced close', flush=True)
+            else:
+                assert operation in ('owner-loss', 'read-loss', 'deadline') and error.errno in disconnected
 
 
 if __name__ == '__main__':
