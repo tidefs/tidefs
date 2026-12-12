@@ -118,6 +118,13 @@ the single-path overlap and fault cases. Add `--flush-pair-boundary branch`
 and omit `--require-overlap` to check that two paths at the same depth
 still use the guarded path.
 
+To hold packing instead, use `instrument.py SOURCE flush-pack` from
+`validation/mounted-volume-preparation` on disposable source copies. Run
+`--hold-serial-pack --flush-primary --flush-map-level 4
+--flush-pair-boundary branch --write-sibling`; add `--require-overlap`
+only on the candidate. Keep `--hold-volume-map` on the uninstrumented
+guarded-read and damaged-map controls.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
