@@ -68,7 +68,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / {'read': 'guard', 'rename': 'warm'}.get(operation, 'payload')
+            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -112,7 +112,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            guard = None if owner_loss and not read_progress else request(0, 'read')
+            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
             mutation = request(0, 'rename') if read_progress and not owner_loss else None
             a = request(0, 'owner-loss' if owner_loss else 'sync')
             b = request(1, 'sync')
@@ -146,6 +146,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                 assert active[0].wait(timeout=3) == -signal.SIGKILL
                 expect(a, b'disconnected\n')
                 assert a.wait(timeout=3) == 0
+                if guard:
+                    assert guard.wait(timeout=3) == 0
                 sp.run(['umount', points[0]], check=True, timeout=5)
 
                 def digest():
@@ -236,7 +238,7 @@ def actor(operation, path):
     import mmap
     import sys
     path = Path(path)
-    fd = os.open(path, {'read': os.O_RDONLY | os.O_DIRECT, 'rename': os.O_RDONLY}.get(operation, os.O_RDWR))
+    fd = os.open(path, {'read': os.O_RDONLY | os.O_DIRECT, 'read-loss': os.O_RDONLY | os.O_DIRECT, 'rename': os.O_RDONLY}.get(operation, os.O_RDWR))
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
@@ -267,7 +269,7 @@ def actor(operation, path):
         try:
             os.close(fd)
         except OSError as error:
-            assert operation == 'owner-loss' and error.errno in disconnected
+            assert operation in ('owner-loss', 'read-loss') and error.errno in disconnected
 
 
 if __name__ == '__main__':
