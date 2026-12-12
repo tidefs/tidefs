@@ -510,6 +510,13 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
+**Taken — session 926a, authoritative ublk pack recycle destination.**
+Before retiring an owned, unmarked bank pack, reject an incompatible stage
+at that same destination without changing either inode or the member.
+Check retry and physical reuse on the original attachment, and recover the
+exact live and snapshot bytes separately after owner loss. This covers the
+local pack-bank writer only, not auxiliary/S3 custody or ordinary ublk sync.
+
 **An unrelated stage no longer blocks eligible authoritative bank recycling.**
 When no existing pack matches and no vacant slot is usable, `recycle-one`
 can still consider a pack owned by this writer and unreferenced by both
