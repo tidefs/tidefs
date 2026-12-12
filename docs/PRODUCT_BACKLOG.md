@@ -15105,10 +15105,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, split dispatch and completion on the saved canonical span.**
-Use the pinned Linux ublk build and its unchanged control. Attribute the
-copy to the kernel slot and completion submission without per-frame probes.
-Do not change the carrier, backend, or authority checks.
+**The kernel-slot write was a small part of the remaining ublk handoff.**
+The [tag-matched carrier trace](../validation/auxiliary-pack-zvol/README.md#split-the-carrier-time-around-the-backend)
+put the slot write at 15 µs of 126 µs outside the backend on the saved
+128 KiB span build. Client entry to fetch and commit submission to
+client return were larger. The trace does not isolate scheduling or
+qualify a new transfer mechanism. No runtime change.
 
 **The bounded member span shortened the backend, not verification.**
 A [separate Linux trace](../validation/auxiliary-pack-zvol/README.md#separate-backend-time-after-batching-member-reads)

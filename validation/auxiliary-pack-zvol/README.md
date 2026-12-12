@@ -295,6 +295,61 @@ remain unchanged. This is not a new zvol comparison.
 The summary SHA-256 is
 `dc1ca8af32d47d3feb2346546e9d12ce97a554be8ff5794847864a42b4310e6a`.
 
+#### Split the carrier time around the backend
+
+In the saved span build, the kernel-slot write took about 15 µs of the
+126 µs outside the backend. The two larger intervals were client entry
+to the fetch completion (45 µs) and commit submission to client return
+(43 µs). Eliminating the slot-write syscall alone would not remove either
+interval. Keep the existing payload and completion checks.
+
+This separate run uses the same member-only TideFS binaries and warm
+128 KiB workload as the [backend trace](#separate-backend-time-after-batching-member-reads).
+It joins the exact data-queue descriptor and slot offset to the queue tag,
+then matches that tag and ring to the request's fetch completion and
+`COMMIT_AND_FETCH_REQ` submission. The completion event marks the fetch
+that supplies this request, not completion of this request's read. The
+runner requires one complete slot write, an ordered trace, and exact
+client bytes. It does not instrument the verifier. On an isolated Linux
+QA guest with ublk and tracefs, run:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-carrier.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/new-scratch --samples 1024 --trials 3
+```
+
+On Linux `7.0.0-44-generic`, six batches checked 6,144 exact traced
+requests and another 12,288 untraced reads before and after the probes.
+These are medians of batch means in µs per request. Column medians need
+not sum to the median total.
+
+| Interval | Unchanged member | Bounded span |
+| --- | ---: | ---: |
+| Client entry to fetch completion event | 44.2 | 45.1 |
+| Fetch completion event to backend entry | 6.4 | 6.6 |
+| Backend | 249.3 | 207.2 |
+| Backend exit to slot-write entry | 15.9 | 13.0 |
+| Slot-write syscall | 17.9 | 15.3 |
+| Slot-write return to commit submission | 3.1 | 3.1 |
+| Commit submission to client return | 63.2 | 43.2 |
+| Total outside the backend | 150.4 | 125.7 |
+
+Across three pairs, the span saved 41–45 µs inside the backend. The
+commit-to-return window was 14–20 µs shorter even though the span did
+not change the carrier. Do not assign that difference to faster kernel
+completion: the window includes submission processing, scheduling,
+completion, and client return. The probe reduced throughput by 4–11%
+versus its untraced neighbors. These numbers do not separate kernel CPU
+from wakeup delay, compare with a zvol, or qualify a carrier change.
+
+For this workload, prioritize a matched handoff comparison or
+low-overhead backend CPU sampling before moving to a new slot-transfer
+mechanism. The evidence does not justify removing verification or
+increasing the span. No runtime or cache policy changed. The summary
+SHA-256 is `0c8d7cc28ad9d0e55eebf5f0a1e49e10672541715ad5fd03ac724bf51a03fe0b`.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
