@@ -11773,6 +11773,10 @@ confirmed that expired replies retain their slots until transfer
 retirement. Replacing a lost worker process did not restore the old
 mount's raw pin capacity. Protected reclaim at depth four remains open.
 
+**Taken — shared execution redesign:** test scheduled protected-file
+reclaim with four hosted reads in flight. Check each parked reply,
+refusal of the fifth read, and recovery of the original handles.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
