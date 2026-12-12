@@ -707,19 +707,19 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                     }
                     None => None,
                 };
-                if runtime.try_publish_combined_filesystem_checkpoint(&updates[0], reclaim, &entries)? {
-                    *queue = candidate;
-                    return Ok(FilesystemStatePublication {
-                        root: signed,
-                        inode_writes: writes.inodes,
-                        directory_write_ids: writes.directories,
-                        extent_map_write_ids: writes.extent_maps,
-                        sealed_metadata,
-                    });
+                if !runtime.try_publish_combined_filesystem_checkpoint(&updates[0], reclaim, &entries)? {
+                    runtime.publish_filesystem_checkpoint_fallback(&updates[0], reclaim, &entries)?;
                 }
+                *queue = candidate;
+                return Ok(FilesystemStatePublication {
+                    root: signed,
+                    inode_writes: writes.inodes,
+                    directory_write_ids: writes.directories,
+                    extent_map_write_ids: writes.extent_maps,
+                    sealed_metadata,
+                });
             }
-            // The quote declined before writing. Retain the old metadata
-            // barrier before installing or writing the ordinary queue.
+            // Oversized queue candidates retain the existing unbounded path.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
         }
         enqueue(&mut queue);

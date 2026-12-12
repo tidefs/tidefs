@@ -540,6 +540,7 @@ pub struct DatasetRootUpdate<'a> {
 
 /// The filesystem supplies an immutable queue index and the new pages it names.
 /// The Pool publishes the index with the same selector as the semantic roots.
+#[derive(Clone, Copy)]
 pub struct FilesystemReclaimQueueUpdate<'a> {
     pub dataset_id: DatasetId,
     pub index: &'a [u8],
@@ -1812,6 +1813,34 @@ impl PoolRuntime {
         }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)
+    }
+
+    /// If combined publication declined before staging, price the fallback
+    /// as one append. Without held Data credit, an exact metadata closure
+    /// can use the commit reserve; it cannot stage just its dependencies.
+    pub fn publish_filesystem_checkpoint_fallback(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<()> {
+        if !self.can_protect_ordinary_root()
+            || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
+        {
+            return Err(PoolRuntimeError::CorruptRoot("filesystem fallback lost its singleton authority"));
+        }
+        let (next, mut entries) = self.next_metadata_with_roots_and_reclaim(
+            std::slice::from_ref(update), reclaim,
+        )?;
+        let floor = next.file_reservations.total.max(self.root.file_reservations.total);
+        let protected = self.held_payload_with_grants(floor)?;
+        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        self.validate_root_publication(&next)?;
+        self.publish_root_with_required_dependencies(
+            next, &entries, (protected != 0).then_some(protected),
+        )?;
+        self.pending_metadata = None;
+        Ok(())
     }
 
     fn next_metadata_with_roots_and_reclaim<'a>(
