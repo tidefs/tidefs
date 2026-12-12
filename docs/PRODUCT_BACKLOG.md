@@ -32213,11 +32213,32 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — session six, standalone ublk dirty FLUSH map verification.**
-Reuse the bounded pinned map verifier already used by mounted FLUSH. A
-sibling named volume must make progress during a held map read. Keep
-capacity, live predecessor checks, and durable publication under the Pool
-owner. Leave mounted, mirrored, and clustered paths unchanged.
+**Installed — standalone dirty ublk FLUSH lets a sibling sync during a map read.**
+The [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#hold-the-predecessor-map-during-a-dirty-flush)
+held the exact predecessor map read. The `bc1e6f5b7` control blocked the
+sibling's write and `fsync`; the installed `173272823` let them finish
+while the primary FLUSH was still pending. Both volumes reopened byte-exact.
+With a damaged map, FLUSH returned `EIO` without advancing the selector.
+Restoring the byte let the same descriptor sync the staged overwrite
+without issuing the write again. The same package passed the clean span-leaf
+control and recovered both sibling volumes after a KVM cut following their
+acknowledged sparse flushes.
+
+The shared pinned verifier drops the pin before reacquiring the owner and
+rechecks the import, selected volume and observed node births. It starts no
+new pin during a reserved checkpoint turn. Capacity and durable publication
+stay under the owner; mounted, mirrored and clustered paths are unchanged.
+Rocq checked `DirtyVolumeMap.v` and `LeasedRawRead.v`; the hold and KVM tests
+exercise Linux, not physical power loss or OpenZFS-class throughput.
+
+| Installed evidence | SHA-256 or NAR hash |
+| --- | --- |
+| CLI | `971214776c437748259ed72a09adccec16c65afba03cb20669a4b6a4fbf36d73` |
+| Package NAR | `sha256-GlTDmv5qznRbsuQX9wehvMn7Or52xu4U84tdVWBmq3A=` |
+| Held FLUSH: control | `474d807524d99ccc6fe6a8ecdfa1c19b4f2920c8280c9bb946893d0fa047cf1a` |
+| Held FLUSH: overlap | `896cfdf632973d93a3c8b793acd10b1c66fa25e0066675b937ee4171b947d930` |
+| Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
+| Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then
