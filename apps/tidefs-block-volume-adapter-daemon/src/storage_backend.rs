@@ -434,16 +434,20 @@ pub struct StandalonePoolRuntime {
     owner: Mutex<PoolRuntime>,
     ready: Mutex<ReadyVolumeFlush>,
     pack_before_wait: bool,
+    pack_populated_before_wait: bool,
 }
 
 impl StandalonePoolRuntime {
     pub fn new(runtime: PoolRuntime) -> Self {
         // An import-time hint for private packing, never publication authority.
         let pack_before_wait = runtime.can_protect_coupled_raw_root();
+        // A complete mirror uses guarded map reads even after packing.
+        let pack_populated_before_wait = pack_before_wait && !runtime.can_protect_ordinary_root();
         Self {
             owner: Mutex::new(runtime),
             ready: Mutex::new(ReadyVolumeFlush::Idle),
             pack_before_wait,
+            pack_populated_before_wait,
         }
     }
 
@@ -1337,7 +1341,7 @@ fn flush_ready_volume(
     drop(ready);
     let mut leader = ReadyFlushLeader(Some(&runtime.ready));
     let leader_dataset = volume.dataset_id();
-    let early = if runtime.pack_before_wait && volume.has_empty_flush_map() {
+    let early = if runtime.pack_before_wait && (volume.has_empty_flush_map() || runtime.pack_populated_before_wait) {
         volume.prepare_local_flush()
     } else {
         None
