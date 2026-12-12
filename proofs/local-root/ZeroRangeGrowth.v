@@ -64,3 +64,29 @@ Print Assumptions no_growth_on_failed_stage.
 Print Assumptions extending_gap_reads_zero_without_new_charge.
 Print Assumptions extending_write_zeros_only_the_range_and_new_tail.
 Print Assumptions crossing_growth_preserves_old_prefix.
+
+Section Allocate.
+Context {Byte : Type} (zero : Byte).
+Definition allocate (admitted staged : bool) (old : @Image Byte) first count :=
+  if admitted && staged then
+    image (Nat.max (eof old) (first + count))
+      (fun pos => if pos <? eof old then bytes old pos else zero)
+      (fun pos => covers first count pos || charged old pos)
+  else old.
+
+Theorem failed_allocate_preserves_file_and_charge admitted old first count :
+  allocate admitted false old first count = old.
+Proof. now destruct admitted. Qed.
+
+Theorem succeeded_allocate_preserves_accepted_bytes old first count pos :
+  pos < eof old -> bytes (allocate true true old first count) pos = bytes old pos.
+Proof. intros H; cbn [allocate andb bytes]; now rewrite (proj2 (Nat.ltb_lt _ _) H). Qed.
+
+Theorem succeeded_allocate_charges_only_requested_range old first count pos :
+  covers first count pos = false ->
+  charged (allocate true true old first count) pos = charged old pos.
+Proof. intros H; cbn [allocate andb charged]; now rewrite H. Qed.
+End Allocate.
+Print Assumptions failed_allocate_preserves_file_and_charge.
+Print Assumptions succeeded_allocate_preserves_accepted_bytes.
+Print Assumptions succeeded_allocate_charges_only_requested_range.
