@@ -145,7 +145,7 @@ def compare(control, candidate, work, trials):
                     result, rows, stamps = run_load(disk, data, packs)
                 if packs is not None:
                     report = log.read_text()
-                    match = re.search(r'^auxiliary pack reads=(\d+) fallbacks=0 .* retired=(\d+) .* error=None$', report, re.M)
+                    match = re.search(r'^auxiliary pack reads=(\d+) fallbacks=0 retired=(\d+) .* error=None$', report, re.M)
                     assert match and int(match[1]) > 0 and int(match[2]) == UPDATES + 1, report
                     assert not pack_names(packs), report
                 if arm == 'zvol':
