@@ -10832,10 +10832,12 @@ final unit after reopen. No ordinary manifest or FUSE change.
 builds the same witness without a second member read. A failed seal gives
 no witness and fences retry. No change to ordinary mounted reads or writes.
 
-**Taken — shared execution redesign:** trace actual raw member read
-requests for the selected plain-unit fixture against strict reads of
-the same allocation and a 128 KiB control. Private disposable Linux
-measurement only; no FUSE, manifest or seal policy change.
+**Private trial — member read amplification.** In the
+[Linux trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#member-read-amplification),
+a 4 KiB read within one unit of a 1 MiB allocation requested 87% fewer
+member bytes than a strict read of the same allocation. The 128 KiB
+control and whole-allocation reads saved no payload bytes. No mounted
+throughput claim.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

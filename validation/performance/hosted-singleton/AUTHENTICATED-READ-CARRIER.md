@@ -102,3 +102,49 @@ as another. Include cold reopen and strict scrub in the correctness checks.
 | Focused Linux trial | `1c40e4375ef77ad3a3bc874cd2ad5881898b5d53` |
 | Focused Linux log | `43940a84c2ded2117eb99159e869ff78a4ed293c8f7a7c7098c271cb165e012c` |
 | Coq log | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
+## Member read amplification
+
+For an interior 4 KiB read of a 1 MiB allocation, the unit path requested
+134,977 member bytes, down from 1,053,467 on the strict path (87.2% less).
+A 4 KiB read straddling a unit boundary requested 266,049 bytes (74.7%
+less). Neither the 128 KiB allocation control nor the whole-allocation
+read saved payload bytes. The unit path used three frame reads instead of
+two in every case.
+
+| Plain allocation | Requested range | Strict frame bytes | Unit frame bytes | Strict member bytes | Unit member bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 128 KiB | 4 KiB, interior | 131,296 | 131,296 | 135,963 | 134,977 |
+| 128 KiB | Whole allocation | 131,296 | 131,296 | 135,963 | 134,977 |
+| 1 MiB | 4 KiB, interior | 1,048,800 | 131,296 | 1,053,467 | 134,977 |
+| 1 MiB | 4 KiB, crossing a unit boundary | 1,048,800 | 262,368 | 1,053,467 | 266,049 |
+| 1 MiB | Whole allocation | 1,048,800 | 1,048,800 | 1,053,467 | 1,052,481 |
+
+Each comparison read the same object after opening the disposable raw
+singleton read-only. Both modes admitted the same selected root, held the
+raw lease through the check, reconfirmed the root, and compared the reply
+with the submitted bytes. The strict mode used `Pool::get_with_current_receipt`
+before slicing. Each sample included 11 member reads for strict mode and
+10 for unit mode. The 986-byte difference outside the frame reflects the
+fixture's different receipt checks; it is not a payload saving or proof
+of equivalent scrub coverage.
+
+Three Linux `strace -f -yy` runs produced identical counts. The
+`selected_plain_group_member_read_amplification` test emits `AMP-BEGIN`
+and `AMP-END` on standard error. Count successful positioned reads on the
+case's `member.img` between those markers; the frame total counts reads
+inside the named object's frame, and the member total includes receipt
+and root checks. These are bytes requested at the system call boundary,
+not physical media traffic or timing. The 128 KiB raw-object control
+matches the default allocation grain; it is not a mounted filesystem run.
+
+The next comparison should use ordinary mounted reads with the same large
+layout, retain the default layout as a control, and account for witness
+publication, metadata, and whole-file reads. Keep full-object verification
+for scrub and recovery.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Linux trial | `948e34a2ba994ec7126d9db0c26c067c2e3969e2` |
+| First trace | `07b5f5b20aac8c9bc3cbb2257ddb3814ef219ca2dbcfb9e78d68cd43bdd3311a` |
+| Identical parsed CSV from three runs | `4374cd5fa252ce3c39b84517311774a3a1843d096716bf4be993f819806616fe` |
