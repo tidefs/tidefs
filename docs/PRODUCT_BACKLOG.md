@@ -1635,6 +1635,15 @@ same mount and after reimport.
   fix without weakening the barriers. The representative source slice
   stopped at its 210-second extraction watchdog before the OpenZFS arm;
   it yielded no matched ratio or latency sample.
+- **The copy-chain row mostly replaces existing files.** The pinned row
+  generates 36 renames to vacant names and 144 replacements. Its copy
+  witness made another five vacant renames and 15 replacements in a
+  separate syscall trace on tmpfs. Together those counts match the 200
+  mounted callbacks. The mounted trace did not record per-call identity or
+  latency by shape. A shortcut for vacant destinations alone would leave
+  most rename calls on the current path. Any replacement shortcut must
+  preserve the overwritten inode while handles are open and recover the
+  exact acknowledged namespace after a cut.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -1647,6 +1656,7 @@ same mount and after reimport.
 | Forwarded `syncfs` and cold recovery | `298906f9712884dd9f06e6ea3b60d665e3e72329e8e7f4931cf1566651317e1c` |
 | Matched xfstests row (six runs) | `c929e9759cd5c81603ce3813d8334ae6dfb1214e5fe743ee6812bdc7f2b458f3` |
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
+| Copy-chain rename shape analysis | `8d819a3fca2f9ccf9e7684545dd45120890441f4b9e7d23ca13d717362c4200a` |
 
 ### Combined installed ublk root and peer-cache checks
 
