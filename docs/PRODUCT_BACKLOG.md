@@ -5600,6 +5600,15 @@ the selected prefix. Evidence manifest SHA-256:
 The 32-range bound still applies across remounts. Native fold and raw
 reclamation remain open; the VM test does not qualify physical power loss.
 
+**Taken — session b851, M3 native VFS fold into the ordinary root.**
+Build the smallest native fold of an admitted range log into the same
+receipted filesystem graph and selected Pool root used by FUSE. Begin
+with an existing plain file in a singleton and test cold handoff on the
+same member. Retire a covered log only after the new root is durable;
+check both sides of publication with a VM cut or lower I/O failure.
+No alternate format, userspace writer, or raw window reclamation in
+this slice. Coordinate before changing the native block publisher.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
