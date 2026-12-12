@@ -23,7 +23,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::coherency_profile::CoherencyProfile;
-use crate::read_cache::ReadCacheStats;
+use crate::read_cache::{ReadCacheSample, ReadCacheStats};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -772,7 +772,7 @@ impl SecondaryFilesystemMount {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
         // Fold once, after the last callback and before releasing the registry.
         *retired_reads = retired_reads.zip(self.dataset_replacement.read_cache_stats())
-            .map(|(retired, last)| retired.plus(last));
+            .map(|(retired, last)| retired.plus(last.activity));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if let Some(read_only) = self.primary_read_only {
@@ -824,15 +824,18 @@ impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
-    fn read_cache_stats(&self, admin: &LiveOwnerAdmin) -> Option<ReadCacheStats> {
-        let mut total = self.retired_reads?;
+    fn read_cache_stats(&self, admin: &LiveOwnerAdmin) -> Option<ReadCacheSample> {
+        let mut total = ReadCacheSample {
+            activity: self.retired_reads?,
+            ..ReadCacheSample::default()
+        };
         // The managed root is already in mounts (or currently unmounted).
         // Only a separate primary carrier needs the original adapter.
         if self.primary_mount.is_some() {
-            total = total.plus(admin.primary_read_cache_stats()?);
+            total.include(admin.primary_read_cache_stats()?);
         }
         for mount in &self.mounts {
-            total = total.plus(mount.dataset_replacement.read_cache_stats()?);
+            total.include(mount.dataset_replacement.read_cache_stats()?);
         }
         Some(total)
     }
@@ -3322,7 +3325,7 @@ fn pool_status_owner_busy() -> LivePoolAdminResponse {
 }
 
 impl LiveOwnerAdmin {
-    fn primary_read_cache_stats(&self) -> Option<ReadCacheStats> {
+    fn primary_read_cache_stats(&self) -> Option<ReadCacheSample> {
         match self {
             Self::Fuse { dataset_replacement, .. } => dataset_replacement.read_cache_stats(),
             #[cfg(feature = "block-volume")]
@@ -3335,7 +3338,7 @@ fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
-    read_stats: Option<ReadCacheStats>,
+    read_stats: Option<ReadCacheSample>,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
@@ -3448,7 +3451,8 @@ fn pool_status(
             });
             status[name]["datasets"] = serde_json::Value::Array(datasets);
             if category == DataCache {
-                status[name]["activity"] = json!(read_stats);
+                status[name]["activity"] = json!(read_stats.map(|s| s.activity));
+                status[name]["residency"] = json!(read_stats.map(|s| s.residency));
             } else if let Some(stats) = arc {
                 status[name]["activity"] = json!(stats.activity);
                 status[name]["residency"] = json!(stats.residency);
@@ -3486,9 +3490,10 @@ fn pool_status(
             let arc = inode_stats.as_ref().filter(|_| category == InodeState);
             if category == DataCache {
                 if let Some(stats) = read_stats {
-                    let _ = write!(text, "\n    activity since import: {stats}");
+                    let _ = write!(text, "\n    activity since import: {}", stats.activity);
+                    let _ = write!(text, "\n    payload now: {}", stats.residency);
                 } else {
-                    text.push_str("\n    activity since import: unavailable");
+                    text.push_str("\n    activity since import: unavailable\n    payload now: unavailable");
                 }
             } else if let Some(stats) = arc {
                 let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);

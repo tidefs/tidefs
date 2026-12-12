@@ -104,6 +104,19 @@ class Pool:
             assert activity[key] == value, (expected, activity)
         return activity
 
+    def payload_residency(self, files=0, file_bytes=0, windows=0, window_bytes=0):
+        # No concurrent I/O here: the live cache sample and the separate
+        # governor charge must agree down to the retained tables.
+        cache = self.status()['mounted_read_cache']
+        now = cache['residency']
+        assert (now['whole_files'], now['whole_file_bytes']) == (files, file_bytes), cache
+        assert (now['windows'], now['window_bytes']) == (windows, window_bytes), cache
+        assert now['table_bytes'] + file_bytes + window_bytes == cache['retained_bytes'], cache
+        text = self.status(text=True)
+        fields = text.split('payload now: ', 1)[1].splitlines()[0].split()
+        assert all(f'{key}={value}' in fields for key, value in now.items()), (text, now)
+        return now
+
     def assert_status(self, admission, has_payload):
         status = self.status()
         assert status['mounted_cache_host_admission'] == admission, status
@@ -231,6 +244,8 @@ def read_window(cli, scratch, mode):
                           fill_bytes=0 if control else page)
             used = pool.status()['mounted_read_cache']['retained_bytes']
             assert used == 0 if control else page < used <= page + 1024, used
+            if not control:
+                print('window residency:', pool.payload_residency(windows=1, window_bytes=page))
             samples = []
             for _ in range(256):
                 start = time.perf_counter_ns()
@@ -711,18 +726,23 @@ def sibling_budget(cli, scratch):
                 assert retained({ROOT: after_replace, dataset: len(quiet_data)}) == before
                 pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2,
                               evictions=1, evicted_bytes=size)
+                both = pool.payload_residency(count + 1, after_replace + len(quiet_data))
 
             pool.ctl('fs', 'umount', target)
             assert not mounted(quiet) and mounted(pool.mnt)
             assert_locked(policy / 'slot-0', True)
             retained({ROOT: after_replace})
             pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2)
+            root = pool.payload_residency(count, after_replace)
+            assert root['table_bytes'] < both['table_bytes'], (both, root)
+            print('payload before and after detach:', json.dumps([both, root]))
             pool.ctl('fs', 'mount', target, quiet, '--read-only')
             assert mounted(quiet)
             retained({ROOT: after_replace})
             with (quiet / 'keep').open('rb', buffering=0) as reopened:
                 assert reopened.read(len(quiet_data)) == quiet_data
                 pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 3)
+                assert pool.payload_residency(count + 1, after_replace + len(quiet_data)) == both
                 retained({ROOT: after_replace, dataset: len(quiet_data)})
         pool.export()
         assert_locked(policy / 'slot-0', False)

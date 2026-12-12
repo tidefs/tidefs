@@ -46,7 +46,7 @@ pub struct ReadCache {
     last_window_miss: Option<(u64, u32, u32, u64)>,
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
-    pub(crate) stats: ReadCacheStats,
+    stats: ReadCacheStats,
 }
 
 // Written under the existing adapter lock. Only status and unmount combine
@@ -87,6 +87,44 @@ impl fmt::Display for ReadCacheStats {
         write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
             self.hits, self.misses, self.hit_bytes, self.fills, self.fill_bytes,
             self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)
+    }
+}
+
+/// A live gauge. Neither payloads nor tables survive in the retired total.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct ReadCacheResidency {
+    whole_files: u64,
+    whole_file_bytes: u64,
+    windows: u64,
+    window_bytes: u64,
+    table_bytes: u64,
+}
+
+impl fmt::Display for ReadCacheResidency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "whole_files={} whole_file_bytes={} windows={} window_bytes={} table_bytes={}",
+            self.whole_files, self.whole_file_bytes, self.windows, self.window_bytes, self.table_bytes
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReadCacheSample {
+    pub(crate) activity: ReadCacheStats,
+    pub(crate) residency: ReadCacheResidency,
+}
+
+impl ReadCacheSample {
+    pub(crate) fn include(&mut self, mount: Self) {
+        self.activity = self.activity.plus(mount.activity);
+        let now = &mut self.residency;
+        now.whole_files += mount.residency.whole_files;
+        now.whole_file_bytes += mount.residency.whole_file_bytes;
+        now.windows += mount.residency.windows;
+        now.window_bytes += mount.residency.window_bytes;
+        now.table_bytes += mount.residency.table_bytes;
     }
 }
 
@@ -205,6 +243,25 @@ impl ReadCache {
                 governor.release_for_partition(*dataset, BudgetCategory::DataCache, bytes as u64);
             }
         }
+    }
+
+    pub(crate) fn sample(&self) -> ReadCacheSample {
+        // Sample entry metadata only at status time, not on the read path.
+        // The mounted table holds at most 256 entries. Never touch payloads.
+        let mut residency = ReadCacheResidency {
+            table_bytes: self.table_bytes() as u64,
+            ..ReadCacheResidency::default()
+        };
+        for entry in self.data.values() {
+            if entry.complete {
+                residency.whole_files += 1;
+                residency.whole_file_bytes += entry.bytes.len() as u64;
+            } else {
+                residency.windows += 1;
+                residency.window_bytes += entry.bytes.len() as u64;
+            }
+        }
+        ReadCacheSample { activity: self.stats, residency }
     }
 
     pub(crate) fn table_bytes(&self) -> usize {
@@ -731,6 +788,27 @@ mod tests {
         assert_eq!(cache.used_bytes(), 0);
         cache.clear();
         assert_eq!(cache.repeated_window(1, base, 5, 4), None);
+    }
+
+    #[test]
+    fn a_replaced_window_is_not_a_second_copy() {
+        let mut cache = ReadCache::new(2);
+        cache.fill(1, Some(0), b"head", 1);
+        cache.insert(2, b"complete", 1);
+        let mixed = cache.sample();
+        assert_eq!(mixed.residency.window_bytes, 4);
+        assert_eq!(mixed.residency.whole_file_bytes, 8);
+        cache.insert(1, b"header", 1);
+        let whole = cache.sample();
+        assert_eq!(whole.activity.fills, 3);
+        assert_eq!(whole.residency.whole_files, 2);
+        assert_eq!(whole.residency.whole_file_bytes, 14);
+        assert_eq!(whole.residency.windows, 0);
+        cache.clear();
+        let empty = cache.sample();
+        assert_eq!(empty.residency.table_bytes, 0);
+        assert_eq!(empty.residency.whole_file_bytes, 0);
+        assert_eq!(empty.activity.fills, 3);
     }
 
     #[test]

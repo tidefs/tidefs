@@ -220,3 +220,27 @@ Proof.
 Qed.
 Print Assumptions complete_requires_exact_eof.
 Print Assumptions header_cannot_shorten_a_larger_read.
+
+(* At status time the adapter classifies each resident copy once. This
+   projection of payload lengths excludes the two retained tables. *)
+Definition payload_row := (bool * nat)%type.
+Definition payload_weight (rows : list payload_row) :=
+  fold_right Nat.add 0 (map snd rows).
+Definition payload_class (complete : bool) (rows : list payload_row) :=
+  payload_weight (filter (fun row => Bool.eqb (fst row) complete) rows).
+
+Theorem complete_and_window_bytes_partition_payload rows :
+  payload_class true rows + payload_class false rows = payload_weight rows.
+Proof.
+  unfold payload_class, payload_weight. induction rows as [|[tag size] rest IH];
+    [reflexivity|]. destruct tag; simpl; lia.
+Qed.
+
+(* Only the activity component of a departing mount can be retired. *)
+Definition resident_sample (live : list nat) := fold_right Nat.add 0 live.
+Theorem detach_releases_residency released left right :
+  resident_sample (left ++ right) + released =
+  resident_sample (left ++ released :: right).
+Proof. unfold resident_sample. induction left; simpl; lia. Qed.
+Print Assumptions complete_and_window_bytes_partition_payload.
+Print Assumptions detach_releases_residency.

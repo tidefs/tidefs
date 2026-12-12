@@ -138,6 +138,11 @@ Both repeat the first 4 KiB of a 2 MiB file and check that a 12 KiB
 read at offset zero returns all three pages. The new build must serve
 all 256 forced header probes from one copy before the larger read.
 
+The header and interior window checks compare current payload counts
+and bytes in text and JSON. `--siblings` checks whole files before and
+after child unmount and refill. With no concurrent readers, the retained
+payload and table bytes must add up to the Pool charge.
+
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
 clean Linux pages while keeping its descriptor open, then reads one more

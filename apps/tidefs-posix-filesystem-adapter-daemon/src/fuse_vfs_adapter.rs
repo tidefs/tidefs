@@ -931,8 +931,8 @@ impl DatasetReplacementHandle {
             .is_ok_and(|mut cache| cache.donate(recipient, growth))
     }
 
-    pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheStats> {
-        self.page_cache.try_lock().ok().map(|cache| cache.stats)
+    pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheSample> {
+        self.page_cache.try_lock().ok().map(|cache| cache.sample())
     }
 
     const INCOMPLETE_OBSERVATIONS: &str = "snapshot rollback refused: mounted kernel invalidation history is incomplete; export the Pool, then retry with --devices";

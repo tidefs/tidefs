@@ -292,6 +292,12 @@ attempts. A first partial read makes no fill attempt. `evictions` and
 another dataset in the same Pool. `invalidations` counts entries discarded by
 explicit invalidation or a cache clear. Byte counters exclude table overhead.
 
+To see what the Pool holds now, check `mounted_read_cache.residency`.
+`whole_files` and `whole_file_bytes` cover complete files. `windows` and
+`window_bytes` cover partial copies, including headers. `table_bytes`
+counts the retained index and eviction queue. Unmounting a child drops
+its entries from these totals but preserves its activity counters.
+
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain one window per inode instead of a whole file. A read-only
 handle must repeat a miss at the same offset, length and generation.
@@ -335,8 +341,9 @@ Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,
 and reset on a new owner. The inode counters are sampled under the
 Pool owner lock. Payload counters are sampled separately per mount;
-if any are unavailable, `mounted_read_cache.activity` is `null`, not a
-partial total. Neither sample is atomic with the memory charges.
+if any are unavailable, both `activity` and `residency` under
+`mounted_read_cache` are `null`. The owner samples memory charges
+separately, so totals can differ during I/O.
 
 Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
 Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
