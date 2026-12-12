@@ -18545,6 +18545,20 @@ record and its original receipt, the unchanged location of a pinned record
 and the absence of both retired objects. This case does not establish that
 the entire 96 MiB replacement workload fits.
 
+After the idle drain change, a fresh rebuild on Linux 7.0.0-44 again
+recovered both 4 MiB prefixes, the volume and both balances. File 0 then
+returned `ENOSPC` at byte 4,562,944. A separate replay of a saved rebuilt
+pair timed out before confirming full spend. Neither run passed both cuts.
+
+The [bounded relocation rule](design/pool-writeback-and-reuse.md#keep-both-append-windows-usable-after-replacement)
+now covers verified current pairs on either member. On a copy of the
+previously stopped pair at byte 5,836,800, one checkpoint retired 977 of
+982 file entries and raised the smaller append credit from 3,032,585 to
+3,653,703 bytes. Without the change neither member could install a plan.
+The 16 MiB rebuild check also moved a live 2 MiB record on both members
+and read it back cold with the original receipt. These results establish
+progress at a blocked checkpoint, not completion of both grants.
+
 **Both 96 MiB arms still fail on the same offline-installed package.**
 On December 12, 2026, the disconnected install of `tidefs/tidefs@6af5a2d98`
 used Linux 7.3.8 and included the wider survivor window and cold-read checks.
