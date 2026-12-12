@@ -10614,7 +10614,7 @@ impl Pool {
 
     /// A cheap hint; the funded refill rechecks all shape and credit rules.
     #[must_use]
-    pub fn singleton_checkpoint_needs_receipt_refill(&self, dependencies: usize) -> bool {
+    pub fn checkpoint_needs_receipt_refill(&self, dependencies: usize) -> bool {
         self.checkpoint_refill_last(dependencies).is_some()
     }
 
@@ -10626,45 +10626,27 @@ impl Pool {
             })
     }
 
-    /// If this ordinary raw singleton prefix is short of receipt generations,
-    /// price its full append and the extra marker before changing authority.
-    /// The caller still uses the normal shared publisher, which revalidates
-    /// the member frontier after the separate reservation barrier.
-    pub fn refill_receipts_for_single_raw_checkpoint(
+    /// If a bounded direct raw checkpoint is short of receipt generations,
+    /// fund the full append and an extra marker on every member first. The
+    /// ordinary shared publisher rechecks the plan after the marker barrier.
+    pub fn refill_receipts_for_raw_checkpoint(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         len: usize,
         protected_data: u64,
         uncertain: &mut bool,
     ) -> Result<()> {
-        let count = entries.len() + 1;
         let Some(last) = self.checkpoint_refill_last(entries.len()) else {
             return Ok(());
         };
         if !self.can_append_checkpoint_after_retirement(entries, len, protected_data, None, true)? {
             return Ok(());
         }
-        // Unlike the general writer, take this path only if adding the
-        // marker cannot move the bounded prefix to another span.
-        let store = self.devices[0].store();
-        let receipt = self.placement_receipt_record_bytes()?;
-        let marker =
-            store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64);
-        let bound = entries.iter().fold(
-            marker
-                .saturating_add(store.payload_append_cost(len as u64))
-                .saturating_add(receipt.saturating_mul(count as u64)),
-            |bytes, (_, payload)| {
-                bytes.saturating_add(store.payload_append_cost(payload.len() as u64))
-            },
-        );
-        if store.can_share_raw_checkpoint_prefix(bound) {
-            *uncertain = true;
-            self.extend_receipt_generation_reservation(
-                pool_keys_wire::generation_reservation_end(last),
-            )?;
-            *uncertain = false;
-        }
+        *uncertain = true;
+        self.extend_receipt_generation_reservation(
+            pool_keys_wire::generation_reservation_end(last),
+        )?;
+        *uncertain = false;
         Ok(())
     }
 
@@ -10679,7 +10661,8 @@ impl Pool {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
-        let bounded_combined = retirement.is_none() && !allow_receipt_refill;
+        let bounded_combined = retirement.is_none();
+        let refill = bounded_combined && allow_receipt_refill;
         let empty_retirement = retirement.is_some() && entries.is_empty();
         let roster: &[usize] = if (bounded_combined || empty_retirement)
             && self.has_complete_raw_protection_mirror()
@@ -10730,11 +10713,9 @@ impl Pool {
             Err(StoreError::NoSpace) => return Ok(false),
             Err(error) => return Err(error),
         };
-        if plan.predecessor.is_none() {
-            return Ok(false);
-        }
+        let Some(predecessor) = plan.predecessor.as_ref() else { return Ok(false); };
         let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
-        Ok(roster.iter().all(|idx| {
+        let fits = roster.iter().all(|idx| {
             let member = &self.devices[*idx];
             let store = member.store();
             let Some((capacity, free)) = store.pool_member_append_capacity() else {
@@ -10751,6 +10732,11 @@ impl Pool {
             let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
                 .and_then(|spent| spent.checked_add(bodies))
                 .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return false; };
+            if refill && !store.can_share_raw_checkpoint_prefix(spent) {
+                // The funded marker and both checkpoint phases must fit in
+                // this settled span. The mirror also charges its old handoff.
+                return false;
+            }
             let mut retirement_seals = 0;
             if retirement.is_some() {
                 // Every appended record consumes at least a zero-payload
@@ -10775,7 +10761,11 @@ impl Pool {
             spent.checked_add(retirement_seals)
                 .and_then(|bytes| bytes.checked_add(protected_data))
                 .is_some_and(|total| total <= data_append_credit(capacity, free))
-        }))
+        });
+        if fits && refill && roster == [0, 1] {
+            self.verify_mirror_checkpoint_predecessor(predecessor)?;
+        }
+        Ok(fits)
     }
 
     /// Prepare a root's immutable objects and publish the planned root under
