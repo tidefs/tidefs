@@ -4224,6 +4224,11 @@ fn committed_extent_usage(state: &FileSystemState) -> Result<Option<(u64, u64)>>
     Ok(Some((data, unwritten)))
 }
 
+enum ZeroRangeLayout<'a> {
+    KeepSize(Option<(&'a RetainedPatchManifest, Option<&'a BoundaryRows>)>),
+    Extend(Option<&'a RetainedPatchManifest>),
+}
+
 fn accounted_extent_bytes(
     allocator: &ExtentAllocator,
     inode_id: InodeId,
@@ -14460,7 +14465,13 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.zero_range_by_inode_with_target(inode_id, path, offset, length, None)
+        self.zero_range_by_inode_with_target(
+            inode_id,
+            path,
+            offset,
+            length,
+            ZeroRangeLayout::KeepSize(None),
+        )
     }
 
     pub(crate) fn zero_range_by_inode(
@@ -14475,7 +14486,23 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
-            retained,
+            ZeroRangeLayout::KeepSize(retained),
+        )
+    }
+
+    fn zero_range_extending_by_inode(
+        &mut self,
+        inode_id: InodeId,
+        offset: u64,
+        length: u64,
+        retained: Option<&RetainedPatchManifest>,
+    ) -> Result<InodeRecord> {
+        self.zero_range_by_inode_with_target(
+            inode_id,
+            &format!("inode:{}", inode_id.get()),
+            offset,
+            length,
+            ZeroRangeLayout::Extend(retained),
         )
     }
 
@@ -14485,7 +14512,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
-        retained: Option<(&RetainedPatchManifest, Option<&BoundaryRows>)>,
+        layout: ZeroRangeLayout<'_>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("zero file range by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14501,175 +14528,207 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
-        if length == 0 {
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        // Clamp to file size — zeroing past EOF is a no-op
-        if offset >= logical_size {
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        let effective_length = (logical_size.saturating_sub(offset)).min(length);
+        let effective_length = match layout {
+            ZeroRangeLayout::KeepSize(_) => length.min(logical_size.saturating_sub(offset)),
+            ZeroRangeLayout::Extend(_) => length,
+        };
         if effective_length == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
-        // Zero range is a new content-version boundary. Materialize the
-        // complete accepted write epoch first so the zeroing operation and
-        // later writeback cannot publish from different Pool base records.
-        let retained = retained.filter(|_| {
-            effective_length == length && !self.has_buffered_file_state(inode_id)
-                && !self.inode_has_pending_sync_work(inode_id)
-                && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
-        });
+        let end = offset
+            .checked_add(effective_length)
+            .ok_or(FileSystemError::SizeOverflow {
+                requested: u64::MAX,
+            })?;
+        // Finish already accepted target writes before planning a new image.
         self.flush_write_buffer(inode_id)?;
         let record = self.committed_inode_record(inode_id)?;
-        let record_size = record.size;
-        let (data_bytes, _reserved_bytes) =
-            self.accounted_extent_bytes(inode_id, offset, effective_length);
-        let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |(manifest, edges)| {
-            let reader = self.mounted_content_reader();
-            if let Some(edges) = edges {
-                return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
-                    .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
-            }
-            (reader.current_whole_chunk_punch_layout(&record, manifest, offset, effective_length), [None, None])
-        });
-        let materialized_data = if let Some(layout) = verified_layout {
-            Self::layout_range_has_materialized_data(layout, &record, offset, effective_length)?
-        } else {
-            let layout = self.read_committed_content_layout(inode_id, &record)?;
-            Self::layout_range_has_materialized_data(&layout, &record, offset, effective_length)?
-        };
-        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, effective_length);
-        let unaccounted_hole_bytes =
-            reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
-                sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })
-            })?;
-        let newly_allocated_bytes = unaccounted_hole_bytes;
-        let will_mutate_capacity_or_content =
-            newly_allocated_bytes > 0 || data_bytes > 0 || materialized_data;
-        if will_mutate_capacity_or_content {
-            self.begin_range_mutation(
-                "zero file range",
-                newly_allocated_bytes,
-                newly_allocated_bytes + data_bytes,
-            )?;
-        }
-
-        if data_bytes == 0 && !materialized_data {
-            if newly_allocated_bytes > 0 {
-                let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-                for (range_offset, range_length) in &reservation_ranges {
-                    let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-                        inode_id.0,
-                        *range_offset,
-                        *range_length,
-                        None,
-                        birth_txg,
-                    );
+        let grows = end > record.size;
+        let reader = self.mounted_content_reader();
+        let (verified_layout, verified_edges) = match layout {
+            ZeroRangeLayout::KeepSize(Some((manifest, edges)))
+                if effective_length == length
+                    && !self.has_buffered_file_state(inode_id)
+                    && !self.inode_has_pending_sync_work(inode_id)
+                    && record.nlink != 0
+                    && SharedPoolDatasetOwner::plain_member_file(self, &record) =>
+            {
+                if let Some(edges) = edges {
+                    reader
+                        .current_punch_edges(&record, manifest, edges, offset, effective_length)
+                        .map_or((None, [None, None]), |(layout, edges)| {
+                            (Some(layout), edges)
+                        })
+                } else {
+                    (
+                        reader.current_whole_chunk_punch_layout(
+                            &record,
+                            manifest,
+                            offset,
+                            effective_length,
+                        ),
+                        [None, None],
+                    )
                 }
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .accumulate_delta(SpaceDelta::new_reservation(newly_allocated_bytes));
-                self.filesystem.state.dirty_extent_maps.insert(inode_id);
             }
-            self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
-            self.filesystem
-                .writeback_range_tracker
-                .lock()
-                .expect("locked")
-                .clear_range(inode_id, offset, effective_length);
-            let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-                let _frame = buf.append(
-                    tidefs_intent_log::IntentLogRecord::Fallocate {
-                        ino: inode_id.get(),
-                        offset,
-                        length: effective_length,
-                        mode: FALLOC_FL_ZERO_RANGE as i32,
-                    },
-                    0,
-                );
-            });
-            if newly_allocated_bytes > 0 {
-                return self.commit_mutation(record);
+            ZeroRangeLayout::Extend(Some(manifest)) => (
+                reader.current_confirmed_resize_layout(&record, manifest),
+                [None, None],
+            ),
+            _ => (None, [None, None]),
+        };
+        let fresh;
+        let old_layout = match verified_layout {
+            Some(layout) => layout,
+            None => {
+                fresh = self.read_committed_content_layout(inode_id, &record)?;
+                &fresh
             }
+        };
+        let materialized_data = Self::layout_range_has_materialized_data(
+            old_layout,
+            &record,
+            offset,
+            effective_length,
+        )?;
+        let (data_bytes, _) = self.accounted_extent_bytes(inode_id, offset, effective_length);
+        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, effective_length);
+        let hole_bytes = Self::range_bytes(&reservation_ranges)?;
+        let new_unwritten =
+            hole_bytes
+                .checked_add(data_bytes)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })?;
+        let replaces_data = data_bytes != 0 || materialized_data;
+        if !grows && !replaces_data && hole_bytes == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
 
-        let data_to_unwritten_bytes = data_bytes;
-        let reserved_delta = data_to_unwritten_bytes.saturating_add(newly_allocated_bytes);
-        if data_to_unwritten_bytes > 0 || reserved_delta > 0 {
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        self.begin_range_mutation("zero file range", hole_bytes, new_unwritten)?;
+        let (updated, trim, allocation) = if grows || replaces_data {
+            let tick = next_generation_after(self.filesystem.state.generation);
+            let mut updated = record.clone();
+            updated.size = record.size.max(end);
+            updated.data_version = tick;
+            updated.metadata_version = tick;
+            Self::advance_subtree_revision(&mut updated);
+            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+            let pool_store = self.store.pool_mut().pool_store_mut();
+            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+            let staged = punch_hole_content(PunchHoleContent {
+                store: &mut content_store,
+                inode_id,
+                old_record: &record,
+                verified_layout: Some(old_layout),
+                verified_edges,
+                new_record: &updated,
+                hole_offset: offset,
+                hole_length: effective_length,
+                #[cfg(feature = "quorum-write")]
+                quorum_store: self.filesystem.quorum_store.as_mut(),
+                compression_policy: &self.filesystem.content_compression_policy,
+            })
+            .and_then(|written| {
+                self.rewrite_side_state_after_content_write(
+                    inode_id,
+                    old_layout,
+                    record.size == 0,
+                    &updated,
+                    &written,
+                )
+            });
+            let (trim, allocation) = match staged {
+                Ok(staged) => staged,
+                Err(error) => {
+                    // No inode or extent points to the failed candidate. Release
+                    // this request's charge, not the earlier accepted group.
+                    self.filesystem.dataset_capacity.record_free(hole_bytes);
+                    if opened_group {
+                        self.discard_mutation_delta();
+                    }
+                    self.filesystem.mutation_recorded_commit_group_write = was_recorded;
+                    return Err(error);
+                }
+            };
+            let actual = self.bump_generation();
+            debug_assert_eq!(actual, tick);
+            self.mark_inode_metadata_dirty(inode_id);
+            Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
             self.filesystem
-                .state
-                .space_accounting
-                .accumulate_delta(SpaceDelta {
-                    logical_used_delta: -(data_to_unwritten_bytes as i64),
-                    reserved_delta: reserved_delta as i64,
-                    ..SpaceDelta::ZERO
-                });
+                .inode_cache
+                .borrow_mut()
+                .invalidate(inode_id);
+            self.mark_inode_content_dirty(inode_id);
+            (updated, trim, allocation)
+        } else {
+            (record, RewriteTrimPlan::default(), None)
+        };
+
+        let birth = self.filesystem.commit_group.current_commit_group().0;
+        if replaces_data {
+            let _ = self
+                .extent_allocator
+                .free_extent(inode_id.0, offset, effective_length);
+            let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
+                inode_id.0,
+                offset,
+                effective_length,
+                None,
+                birth,
+            );
+        } else {
+            for (start, len) in reservation_ranges {
+                let _ = self
+                    .filesystem
+                    .extent_allocator
+                    .allocate_unwritten_extent(inode_id.0, start, len, None, birth);
+            }
         }
-        let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = self
-            .extent_allocator
-            .free_extent(inode_id.0, offset, effective_length);
-        let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-            inode_id.0,
-            offset,
-            effective_length,
-            None,
-            birth_txg,
-        );
+        self.filesystem
+            .state
+            .space_accounting
+            .accumulate_delta(SpaceDelta {
+                logical_used_delta: -(data_bytes as i64),
+                reserved_delta: new_unwritten as i64,
+                ..SpaceDelta::ZERO
+            });
+        self.filesystem.state.dirty_extent_maps.insert(inode_id);
         self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
         self.filesystem
             .writeback_range_tracker
             .lock()
             .expect("locked")
             .clear_range(inode_id, offset, effective_length);
-        // Intent-log: record zero_range for crash-recovery replay.
-        let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-            let _frame = buf.append(
+        if let Some(buf) = &self.filesystem.intent_log_buffer {
+            if grows {
+                let _ = buf.append(
+                    tidefs_intent_log::IntentLogRecord::Truncate {
+                        ino: inode_id.get(),
+                        new_size: updated.size,
+                    },
+                    0,
+                );
+            }
+            let _ = buf.append(
                 tidefs_intent_log::IntentLogRecord::Fallocate {
                     ino: inode_id.get(),
                     offset,
                     length: effective_length,
                     mode: FALLOC_FL_ZERO_RANGE as i32,
                 },
-                0, // txg_id assigned by TxgCoordinator at drain time
+                0,
             );
-        });
-        self.filesystem.state.dirty_extent_maps.insert(inode_id);
-        let tick = self.bump_generation();
-        let mut updated = record.clone();
-        updated.data_version = tick;
-        updated.metadata_version = tick;
-        Self::advance_subtree_revision(&mut updated);
-        let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        let pool_store = self.store.pool_mut().pool_store_mut();
-        let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-        updated.size = record_size;
-        punch_hole_content(PunchHoleContent {
-            store: &mut content_store,
-            inode_id,
-            old_record: &record,
-            verified_layout,
-            verified_edges,
-            new_record: &updated,
-            hole_offset: offset,
-            hole_length: effective_length,
-            #[cfg(feature = "quorum-write")]
-            quorum_store: self.filesystem.quorum_store.as_mut(),
-            compression_policy: &self.filesystem.content_compression_policy,
-        })?;
-        self.mark_inode_metadata_dirty(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        self.mark_inode_content_dirty(inode_id);
-        self.commit_mutation(updated)
+        }
+        let committed = self.commit_content_rewrite(updated, trim)?;
+        if let Some(entries) = allocation {
+            self.filesystem
+                .authenticated_content_allocation_cache
+                .record_live_entries(&committed, entries);
+        }
+        Ok(committed)
     }
 
     /// Collapse a range of bytes within the file, shifting subsequent data

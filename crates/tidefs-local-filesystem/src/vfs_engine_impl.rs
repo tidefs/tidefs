@@ -7931,11 +7931,7 @@ impl VfsEngine for VfsLocalFileSystem {
             Op::Punch => unreachable!("punch uses the scoped file mutation"),
             Op::Zero { keep_size: true } => unreachable!("keep-size zero uses the mounted range path"),
             Op::Zero { keep_size: false } => {
-                if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
-                    fs.truncate_file_by_inode_with_manifest(inode, end, retained.as_mut())
-                        .map_err(|e| map_errno(&e))?;
-                }
-                fs.zero_range_by_inode(inode, offset, length, None)
+                fs.zero_range_extending_by_inode(inode, offset, length, retained.as_ref())
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::Write
             }

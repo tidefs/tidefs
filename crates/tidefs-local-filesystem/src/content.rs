@@ -4828,7 +4828,7 @@ fn punch_boundary_indices(offset: u64, length: u64, eof: u64, grain: u64) -> Opt
 
 pub(crate) fn punch_hole_content<S: ContentWriteStore>(
     request: PunchHoleContent<'_, S>,
-) -> Result<()> {
+) -> Result<ContentWriteOutcome> {
     let PunchHoleContent {
         store,
         inode_id,
@@ -4851,92 +4851,121 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         }
     };
 
-    // Handle inline content: zero the hole range in-place and re-encode.
-    if let ContentLayout::Inline(ref content) = old_layout {
-        let mut bytes = content.bytes.clone();
-        let hole_start = usize::try_from(hole_offset).unwrap_or(bytes.len());
-        let hole_end =
-            usize::try_from(hole_offset.saturating_add(hole_length)).unwrap_or(bytes.len());
-        let hole_start = hole_start.min(bytes.len());
-        let hole_end = hole_end.min(bytes.len());
-        if hole_start < hole_end {
-            bytes[hole_start..hole_end].fill(0);
+    let chunk_size = old_layout.write_chunk_size();
+    let hole_end = hole_offset.saturating_add(hole_length);
+    let zero = |chunk_start: u64, bytes: &mut [u8]| {
+        let len = bytes.len() as u64;
+        let first = hole_offset.saturating_sub(chunk_start).min(len) as usize;
+        let last = hole_end.saturating_sub(chunk_start).min(len) as usize;
+        bytes[first..last].fill(0);
+    };
+    if let ContentLayout::Inline(content) = old_layout {
+        if old_record.size == new_record.size {
+            let mut bytes = content.bytes.clone();
+            zero(0, &mut bytes);
+            let key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
+            let encoded = encode_content(new_record, &bytes);
+            store.put_with_receipt(key, &encoded)?;
+            return Ok(ContentWriteOutcome {
+                layout: decode_content_layout(&encoded)?,
+                // Inline rewrites retain the existing deferred trim path.
+                has_persisted_receipt_authority: false,
+                checked_batch_chunks: Vec::new(),
+            });
         }
-        let key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
-        let encoded = encode_content(new_record, &bytes);
-        let _ = store.put_with_receipt(key, &encoded)?;
-        return Ok(());
     }
 
-    let ContentLayout::Chunked(ref old_manifest) = old_layout else {
-        unreachable!("punch_hole: expected Chunked layout after handling Inline");
-    };
-
-    let chunk_size = old_manifest.chunk_size as u64;
-    let hole_end = hole_offset.saturating_add(hole_length);
-    let total_chunks = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
-
-    // Retain materialized chunks that do NOT overlap the hole range, or adjust
-    // partial overlaps. Missing manifest entries are already sparse zeroes, so
-    // walking only live entries avoids an O(total file chunks) scan for tiny
-    // holes in large sparse files.
-    let mut chunks = Vec::new();
-    for old_ref in &old_manifest.chunks {
-        if old_ref.chunk_index >= total_chunks {
-            continue;
+    let write_chunk = |store: &mut S,
+                       index,
+                       bytes: &[u8],
+                       #[cfg(feature = "quorum-write")] quorum_store: &mut Option<
+        &mut tidefs_quorum_write_runtime::QuorumObjectStore,
+    >|
+     -> Result<ContentChunkRef> {
+        let encoded = encode_content_chunk(new_record, index, bytes, compression_policy)?;
+        let checksum = checksum64(&encoded);
+        let key = content_chunk_object_key_for_version(
+            new_record.inode_id,
+            new_record.data_version,
+            index,
+        );
+        let receipt = store.put_with_receipt(key, &encoded)?;
+        #[cfg(feature = "quorum-write")]
+        if let Some(qs) = quorum_store {
+            let _ = qs.quorum_put(store.physical_key(key), &encoded);
         }
-        let chunk_index = old_ref.chunk_index;
-        let chunk_start = chunk_index * chunk_size;
-        let chunk_end = (chunk_start + u64::from(old_ref.len)).min(new_record.size);
-
-        if chunk_end <= hole_offset || chunk_start >= hole_end {
-            chunks.push(old_ref.clone());
-        } else if chunk_start >= hole_offset && chunk_end <= hole_end {
-            // Chunk is entirely within the hole: drop it entirely.
-            // The read path will return zeros for this missing chunk.
-        } else if !old_ref.is_hole() {
-            // Chunk partially overlaps the hole: read the chunk, zero the
-            // hole bytes, and write a modified chunk under the new data version.
-            let mut modified = match verified_edges.into_iter().flatten()
-                .find(|(row, bytes)| *row == old_ref && bytes.len() == row.len as usize)
-            {
-                Some((_, bytes)) => bytes.to_vec(),
-                None => read_content_chunk_from_write_store(store, inode_id, old_ref)?.bytes,
-            };
-            let zero_start = hole_offset.saturating_sub(chunk_start);
-            let zero_start_idx = usize::try_from(zero_start).unwrap_or(0);
-            let zero_end = (hole_end.saturating_sub(chunk_start)).min(modified.len() as u64);
-            let modified_len = modified.len();
-            let zero_end_idx = usize::try_from(zero_end).unwrap_or(modified_len);
-            if zero_start_idx < zero_end_idx && zero_start_idx < modified_len {
-                for b in &mut modified[zero_start_idx..zero_end_idx.min(modified_len)] {
-                    *b = 0;
+        Ok(ContentChunkRef {
+            chunk_index: index,
+            data_version: new_record.data_version,
+            len: bytes.len() as u32,
+            checksum,
+            placement_receipt_generation: receipt.generation,
+        })
+    };
+    let mut chunks = Vec::new();
+    match old_layout {
+        ContentLayout::Inline(content) => {
+            // Growing inline content must not allocate the sparse gap as an
+            // inline body. Turn only old bytes into chunks and keep holes absent.
+            for (index, old) in content.bytes.chunks(chunk_size as usize).enumerate() {
+                let index = index as u64;
+                let len = content_chunk_len(chunk_size, new_record.size, index)? as usize;
+                let mut bytes = old.to_vec();
+                bytes.resize(len, 0);
+                zero(content_chunk_start(chunk_size, index)?, &mut bytes);
+                if bytes.iter().any(|&byte| byte != 0) {
+                    chunks.push(write_chunk(
+                        store,
+                        index,
+                        &bytes,
+                        #[cfg(feature = "quorum-write")]
+                        &mut quorum_store,
+                    )?);
                 }
             }
-            let encoded =
-                encode_content_chunk(new_record, chunk_index, &modified, compression_policy)?;
-            let checksum = checksum64(&encoded);
-            let key = content_chunk_object_key_for_version(
-                new_record.inode_id,
-                new_record.data_version,
-                chunk_index,
-            );
-            let chunk_receipt = store.put_with_receipt(key, &encoded)?;
-            #[cfg(feature = "quorum-write")]
-            if let Some(ref mut qs) = quorum_store {
-                let _ = qs.quorum_put(store.physical_key(key), &encoded);
+        }
+        ContentLayout::Chunked(old_manifest) => {
+            let total_chunks = content_chunk_count(chunk_size, new_record.size)?;
+            // Walk only rows present in the authenticated predecessor. Once
+            // the old tail crosses a chunk boundary, its stored length changes.
+            for old_ref in &old_manifest.chunks {
+                let index = old_ref.chunk_index;
+                if index >= total_chunks {
+                    continue;
+                }
+                let start = content_chunk_start(chunk_size, index)?;
+                let len = content_chunk_len(chunk_size, new_record.size, index)?;
+                let old_end = start + u64::from(old_ref.len.min(len));
+                let overlaps = start < hole_end && hole_offset < old_end;
+                if overlaps && hole_offset <= start && old_end <= hole_end {
+                    continue;
+                }
+                if old_ref.is_hole() {
+                    chunks.push(ContentChunkRef::hole(index, len));
+                } else if !overlaps && len == old_ref.len {
+                    chunks.push(old_ref.clone());
+                } else {
+                    let mut bytes = match verified_edges
+                        .into_iter()
+                        .flatten()
+                        .find(|(row, bytes)| *row == old_ref && bytes.len() == row.len as usize)
+                    {
+                        Some((_, bytes)) => bytes.to_vec(),
+                        None => {
+                            read_content_chunk_from_write_store(store, inode_id, old_ref)?.bytes
+                        }
+                    };
+                    bytes.resize(len as usize, 0);
+                    zero(start, &mut bytes);
+                    chunks.push(write_chunk(
+                        store,
+                        index,
+                        &bytes,
+                        #[cfg(feature = "quorum-write")]
+                        &mut quorum_store,
+                    )?);
+                }
             }
-            chunks.push(ContentChunkRef {
-                chunk_index,
-                data_version: new_record.data_version,
-                len: modified.len() as u32,
-                checksum,
-                placement_receipt_generation: chunk_receipt.generation,
-            });
-        } else {
-            // Existing sparse marker partially overlaps the hole. Keep the
-            // marker so sparse tail-length metadata survives unchanged.
-            chunks.push(old_ref.clone());
         }
     }
 
@@ -4944,17 +4973,17 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: old_manifest.chunk_size,
+        chunk_size,
         chunks,
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
     let manifest_encoded = encode_content_manifest_sparse(&manifest);
-    let _ = store.put_with_receipt(manifest_key, &manifest_encoded)?;
+    let receipt = store.put_with_receipt(manifest_key, &manifest_encoded)?;
     #[cfg(feature = "quorum-write")]
     if let Some(ref mut qs) = quorum_store {
         let _ = qs.quorum_put(store.physical_key(manifest_key), &manifest_encoded);
     }
-    Ok(())
+    Ok(ContentWriteOutcome::chunked(manifest, receipt))
 }
 
 pub(crate) fn retained_content_chunk_ref(
