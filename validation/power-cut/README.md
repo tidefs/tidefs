@@ -816,6 +816,16 @@ startup record, or disk, and the member hash must stay unchanged. Restore
 the node, verify the previously synced pages, then write, sync, detach,
 and reattach to verify the new pages.
 
+Use `--ordinary-ublk-startup released-record` to kill a standalone owner
+just before it removes its published record, after Linux deletes the disk
+and the Pool releases its claim. Sync a file through FUSE, then kill the
+FUSE owner without rebooting. An unrelated disk reusing the old number
+must stay exact and keep its disk sequence when attach refuses. Once that
+disk closes, attach must allocate a fresh disk and read the full 8 MiB
+volume exactly. Check clean export and then the FUSE file in a fresh guest.
+`released-record-blocked` checks the old package's refusal after the slot
+is gone. These are owner cuts, not a physical power-loss test.
+
 Use `--ordinary-ublk-startup queue-refused` to reject zero and out-of-range
 queue settings. A standalone refusal must not change the member, label,
 claim or startup record. Both standalone and mounted owners refuse

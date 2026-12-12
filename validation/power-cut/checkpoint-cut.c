@@ -186,6 +186,21 @@ int rename(const char *old, const char *new)
     return real(old, new);
 }
 
+/* Leave the published record on tmpfs after disk deletion and Pool release. */
+int unlink(const char *path)
+{
+    int (*real)(const char *) = dlsym(RTLD_NEXT, "unlink");
+    if (!real) _exit(70);
+    const char *basename = strrchr(path, '/');
+    if (basename && !strncmp(path, "/run/tidefs/pools/", sizeof("/run/tidefs/pools/") - 1) &&
+        !strcmp(basename, "/ublk-disk") && real("/arm-ublk-record-unlink") == 0) {
+        int marker = open("/ublk-record-unlink-held", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (marker < 0 || close(marker)) _exit(71);
+        if (kill(getpid(), SIGSTOP)) _exit(72);
+    }
+    return real(path);
+}
+
 static _Thread_local int short_export_fd = -1;
 static _Thread_local int export_rollback_fd = -1;
 

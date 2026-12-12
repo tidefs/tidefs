@@ -1335,7 +1335,7 @@ def main():
     modes.add_argument('--ordinary-ublk-queue-loss',
                        choices=('check', 'baseline', 'stop-baseline', 'stop-check'),
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
@@ -2046,6 +2046,20 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
+        if opts.ordinary_ublk_startup in ('released-record', 'released-record-blocked'):
+            other = dst / 'unrelated.raw'
+            with other.open('xb') as image:
+                image.truncate(128 << 20)
+            blocked = opts.ordinary_ublk_startup == 'released-record-blocked'
+            result = 'old-retry-blocked' if blocked else 'reopened-exact'
+            boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, members=(other,),
+                 expect=('M2:ublk-shutdown-cut-after-claim-release',
+                         'M2:ublk-shutdown-refused-occupied-slot-without-change',
+                         f'M2:ublk-shutdown-{result}'))
+            if not blocked:
+                boot(opts, 'volume-fence-startup-released-record-cold', disk,
+                     expect=('M2:ublk-shutdown-fuse-reopened-exact',))
+            return
         if opts.ordinary_ublk_startup == 'cross-name':
             boot(opts, 'volume-fence-startup-cross-name-cut', disk,
                  cut_when=('M2:ublk-cross-name-seed-acked',))

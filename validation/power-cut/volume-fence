@@ -1030,6 +1030,93 @@ startup-cross-name-reopen)
     echo M2:ublk-cross-name-reopened-exact
     exit 0
     ;;
+startup-released-record|startup-released-record-blocked)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    export LD_PRELOAD=/checkpoint-cut.so
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 A
+    prior=$($bb cat /sys/class/block/ublkb0/diskseq)
+    set -- /run/tidefs/pools/*
+    [ "$#" = 1 ] && [ -d "$1" ]
+    claim=/run/tidefs/import/${1##*/}
+    record="$1/ublk-disk"
+    [ -f "$claim" ] && [ -f "$record" ]
+    $bb cp "$record" /prior-ublk-record
+    : > /arm-ublk-record-unlink
+    kill -TERM "$owner"
+    tries=0
+    until [ -f /ublk-record-unlink-held ]; do
+        kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+    done
+    [ ! -e "$claim" ] && [ ! -e /dev/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    kill -KILL "$owner"; rc=0; wait "$owner" || rc=$?; [ "$rc" = 137 ]
+    $bb cmp -s "$record" /prior-ublk-record
+    echo M2:ublk-shutdown-cut-after-claim-release
+
+    mount_pool
+    m2-consumer fuse-seed /mnt
+    $bb grep -Eq '^[0-9]+ ' "$claim"
+    kill -KILL "$owner"; rc=0; wait "$owner" || rc=$?; [ "$rc" = 137 ]
+    $bb umount /mnt
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=ACTIVE'
+    $bb cp "$claim" /prior-fuse-claim
+    $bb cmp -s "$record" /prior-ublk-record
+
+    # Reuse the kernel number for a different Pool and verify a refused
+    # attach neither resumes nor deletes that disk nor changes our member.
+    tidefsctl pool create other --no-mount --devices /dev/vdb
+    tidefsctl volume create other/data --size 8388608 --devices /dev/vdb
+    tidefsctl block attach other/data --devices /dev/vdb --queue-depth 8 >/sibling.log 2>&1 & other=$!
+    tries=0
+    until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /sibling.log && [ -b /dev/ublkb0 ]; do
+        if ! kill -0 "$other"; then wait "$other"; fi
+        tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
+    done
+    occupied=$($bb cat /sys/class/block/ublkb0/diskseq)
+    [ "$occupied" != "$prior" ]
+    m2-consumer volume-sibling-write /dev/ublkb0 B
+    before=$($bb sha256sum /dev/vda)
+    refuse_released_record() {
+        rc=0
+        $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >/retry.log 2>&1 || rc=$?
+        [ "$rc" = 1 ]
+        $bb grep -F 'recorded ublk disk still requires same-boot recovery' /retry.log
+        $bb cmp -s "$record" /prior-ublk-record
+        $bb cmp -s "$claim" /prior-fuse-claim
+        [ "$before" = "$($bb sha256sum /dev/vda)" ]
+    }
+    refuse_released_record
+    [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$occupied" ]
+    m2-consumer volume-receipt-check /dev/ublkb0 B
+    kill -TERM "$other"; wait "$other"
+    [ ! -e /dev/ublkb0 ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    echo M2:ublk-shutdown-refused-occupied-slot-without-change
+
+    if [ "$phase" = startup-released-record-blocked ]; then
+        refuse_released_record
+        echo M2:ublk-shutdown-old-retry-blocked
+        exit 0
+    fi
+    attach
+    reopened=$($bb cat /sys/class/block/ublkb0/diskseq)
+    [ "$reopened" != "$prior" ] && [ "$reopened" != "$occupied" ]
+    m2-consumer volume-receipt-check /dev/ublkb0 A
+    close_disk
+    [ ! -e "$claim" ] && [ ! -e "$record" ] && [ ! -e /sys/class/ublk-char/ublkc0 ]
+    tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+    echo M2:ublk-shutdown-reopened-exact
+    exit 0
+    ;;
+startup-released-record-cold)
+    mount_pool --read-only
+    m2-consumer fuse-first-readonly /mnt
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    echo M2:ublk-shutdown-fuse-reopened-exact
+    exit 0
+    ;;
 startup-*)
     cut=${phase#startup-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
