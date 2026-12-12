@@ -35109,6 +35109,27 @@ mod tests {
         assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
         assert_eq!(short_write.read.bytes - exact.read.bytes, read_bytes);
         assert_eq!(short_write.read.reads - exact.read.reads, 2);
+        // A mixed stage may verify an exact existing pair, but only the
+        // absent pair is allowed to enter the funded append.
+        let mixed = (ObjectKey::from_name(b"fresh half of mixed stage"), b"new".as_slice());
+        let reused_birth = pool.raw_replacement_pair(existing.0).unwrap();
+        let mut mixed_credit = grant;
+        let before_mixed = pool.raw_primary_store().raw_member_next_record().unwrap();
+        let mixed_generation = pool.next_placement_receipt_generation;
+        eprintln!("rebake-window: mixed seal begin");
+        let mixed_receipts = pool.stage_canonical_replacement_dependencies(
+            selected, &[existing, mixed], 0, &mut mixed_credit,
+        ).unwrap().expect("funded fresh pair with exact reuse").placements;
+        eprintln!("rebake-window: mixed seal end");
+        assert_eq!(mixed_receipts[0], first[0]);
+        assert_eq!(mixed_receipts[1].generation, mixed_generation);
+        assert_eq!(pool.raw_replacement_pair(existing.0), Some(reused_birth));
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(before_mixed + 2));
+        assert_eq!(pool.next_placement_receipt_generation, mixed_generation + 1);
+        assert_eq!(mixed_credit.writes, grant.writes - 1);
+        assert_eq!(mixed_credit.data_barriers, grant.data_barriers - 1);
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+
         let next = pool.next_placement_receipt_generation;
         let ceiling = pool.reserved_placement_receipt_generation_through;
         // Treat the previous reservations as burned without issuing thousands
@@ -35128,8 +35149,14 @@ mod tests {
         assert_eq!(pool.stats().total_write_ops, writes);
 
         pool.next_placement_receipt_generation = ceiling + 1;
+        let before_retry = credit;
+        eprintln!("rebake-window: all-existing seal begin");
         let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut credit)
             .unwrap().expect("exact retry needs no new receipt");
+        eprintln!("rebake-window: all-existing seal end");
+        assert_eq!(credit.writes, before_retry.writes);
+        assert_eq!(credit.write_bytes, before_retry.write_bytes);
+        assert_eq!(credit.data_barriers, before_retry.data_barriers - 1);
         assert_eq!(retry.placements, first);
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.next_placement_receipt_generation, ceiling + 1);
@@ -35169,6 +35196,8 @@ mod tests {
         let reopened = Pool::open(config, properties, &options).unwrap();
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"predecessor");
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, existing.0).unwrap().unwrap().1, first[0]);
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, mixed.0).unwrap(),
+            Some((mixed.1.to_vec(), mixed_receipts[1].clone())));
     }
 
     #[test]
