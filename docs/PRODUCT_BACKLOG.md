@@ -4325,6 +4325,19 @@ exactly. Compare the native read path with the shared ordinary Pool
 format before proposing a narrowly scoped first native handback. No
 compatibility conversion, userspace proxy, or change to the pinned lane.
 
+Installed baseline at `tidefs/tidefs@6e45573be8df4f371af3495c474f3dbc586e230f`:
+three fresh KVM boots used the offline Nix package, its Linux 7.0 kernel,
+and its native VFS module. FUSE synced a file in a nested directory of an
+ordinary 64 MiB singleton named filesystem and exported the Pool. Explicit
+`pool import --owner kernel --no-mount` returned the unimplemented-owner
+error. The existing pinned native `mount(2)` probe, supplied with the
+ordinary Pool, member and dataset IDs and a placeholder digest, returned
+`EINVAL`, not the pinned stale-root error. Neither attempt changed the
+member's SHA-256. A fresh FUSE owner recovered the file bytes, length and
+mode and the enclosing directory mode. This reproduces the admission gap;
+it does not qualify native interoperability or physical power loss.
+Manifest SHA-256: `12350163ce013596c6f87253d338623c9f824a9ba04ac1307020019a542f96a4`.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
