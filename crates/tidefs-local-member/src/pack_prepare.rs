@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Physical preparation of one member-scoped immutable pack. The exclusive store owner
 //! supplies the expected immutable frame. No member root, grants, or unlink.
+use crate::pack::prepare_error;
 use super::*;
 use rustix::fs::{linkat, openat, AtFlags, Mode, OFlags, CWD};
 use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
@@ -27,18 +28,20 @@ pub(super) fn create_stage(
             OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )
-        .map_err(io::Error::from)?,
+        .map_err(|error| prepare_error(error.into()))?,
     );
     let mut custody = None;
     for part in include!("pack_prepare_order.in") {
         match part {
             Part::Body => {
                 for (i, (_, bytes)) in frames.iter().enumerate() {
-                    inode.write_all_at(bytes, (1 + i as u64) * BLOCK)?;
+                    inode
+                        .write_all_at(bytes, (1 + i as u64) * BLOCK)
+                        .map_err(prepare_error)?;
                 }
             }
-            Part::Header => inode.write_all_at(header, 0)?,
-            Part::Sync => inode.sync_all()?,
+            Part::Header => inode.write_all_at(header, 0).map_err(prepare_error)?,
+            Part::Sync => inode.sync_all().map_err(prepare_error)?,
             Part::Link => {
                 // Pin the create-time inode read-only before it has a name.
                 // A failed reopen leaves no stage, and nothing fallible

@@ -261,6 +261,32 @@ Theorem reuse_prefers_matching_then_vacant A (slot : A) vacant recycled :
   choose_slot None (Some slot) recycled = Some slot.
 Proof. split; reflexivity. Qed.
 
+(* Only explicit recycle can visit one occupied candidate after an
+   anonymous allocation refusal. An unknown/linked outcome never qualifies.
+   Nomination does not grant unlink; the same marks and custody still apply. *)
+Definition capacity_retry replacing recycle anonymous_capacity :=
+  negb replacing && recycle && anonymous_capacity.
+
+Theorem capacity_retry_does_not_repeat recycle anonymous_capacity :
+  capacity_retry true recycle anonymous_capacity = false.
+Proof. reflexivity. Qed.
+
+Theorem capacity_retry_keeps_retirement_checks replacing recycle anonymous_capacity
+  clear may_retire member exact :
+  capacity_retry replacing recycle anonymous_capacity = true ->
+  recycle_candidate recycle clear may_retire = true ->
+  retire_ok may_retire member exact clear = true ->
+  replacing = false /\ recycle = true /\ anonymous_capacity = true /\
+  clear = true /\ may_retire = true /\ member = true /\ exact = true.
+Proof.
+  unfold capacity_retry, recycle_candidate, retire_ok, retire_checks; simpl.
+  repeat rewrite andb_true_iff; rewrite negb_true_iff; intuition.
+Qed.
+
+Print Assumptions capacity_retry_does_not_repeat.
+Print Assumptions capacity_retry_keeps_retirement_checks.
+Redirect "authority_capacity_retry" Eval vm_compute in "!replacing && recycle && anonymous_capacity".
+
 (* An empty result from placement (not a storage error) permits one
    reselection in the bank. This takes only the existing-entry route: exact
    inode custody, barriers and verification are still required by publish. *)

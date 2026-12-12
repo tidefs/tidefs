@@ -162,7 +162,7 @@ fn is_capacity_error(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
 }
 
-fn prepare_error(error: io::Error) -> Error {
+pub(super) fn prepare_error(error: io::Error) -> Error {
     // Only the Linux temporary file is anonymous.
     if cfg!(target_os = "linux") && is_capacity_error(&error) {
         return Error::AnonymousPackCapacity(error);

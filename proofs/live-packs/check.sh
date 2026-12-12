@@ -42,6 +42,7 @@ check authority_source_rank crates/tidefs-local-member/src/authority_source_rank
 check authority_match_fallback crates/tidefs-local-member/src/authority_match_fallback.in
 check authority_stage_candidate crates/tidefs-local-member/src/authority_stage_candidate.in
 check authority_recycle_candidate crates/tidefs-local-member/src/authority_recycle_candidate.in
+check authority_capacity_retry crates/tidefs-local-member/src/authority_capacity_retry.in
 check authority_stage_obsolete crates/tidefs-local-member/src/authority_stage_obsolete.in
 check authority_unlink crates/tidefs-local-member/src/authority_unlink.in
 check pack_prepare_order crates/tidefs-local-member/src/pack_prepare_order.in

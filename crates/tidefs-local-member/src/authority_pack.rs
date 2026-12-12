@@ -247,8 +247,8 @@ impl AuthorityPack {
         &self,
         p: &FramePlacement,
         frames: &[(FrameRef, [u8; FRAME_BYTES])],
-        recycle: bool,
-        marks: Option<u16>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] recycle: bool,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] marks: Option<u16>,
         #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] cut: RootStamp,
     ) -> Result<Option<u8>, Error> {
         let r = &p.frame;
@@ -266,92 +266,48 @@ impl AuthorityPack {
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        let matching = matching_slot(&slots, r);
+        if let Some(i) = matching_slot(&slots, r) {
+            return self.confirm_entry(&slots, i, r).map(Some);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error::UnsupportedBacking);
         #[cfg(target_os = "linux")]
-        let header = matching.is_none().then(|| {
-            crate::pack_header::encode(self.id.pool, self.id.member, frames)
-        }).transpose()?;
-        let mut chosen = matching;
-        let mut obstructed = false;
-        if chosen.is_none() {
-            // Prefer a new slot. Before touching any occupied one, require
-            // its own stage to be usable just as for a vacant slot.
-            'select: for replacing in [false, true] {
-                for (i, slot) in slots.iter().enumerate() {
-                    let ordinal = i as u8;
-                    let candidate = match &slot.published {
-                        None => !replacing,
-                        Some(e) => {
-                            let clear = unmarked(marks, ordinal);
-                            let may_retire = e.may_retire;
-                            replacing && include!("authority_recycle_candidate.in")
-                        }
+        {
+            let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
+            let install = |slot: &mut Slot, ordinal: u8| -> Result<(), Error> {
+                let name = name(count, ordinal);
+                let unmarked = unmarked(marks, ordinal);
+                if let Some(e) = slot.published.as_mut() {
+                    // Every attempt uses the current retained graph under the owner
+                    // lock; in-memory custody never makes a marked slot available.
+                    let session = recycle && self.writer && e.may_retire;
+                    let same_member = p.identity == self.id;
+                    let named = Self::named(&self.dir, &name);
+                    let exact = if e.unlinked {
+                        // Only this writer's successful unlink can enter this branch.
+                        // Do not unlink again or use an absent name as proof of custody.
+                        let absent = match named {
+                            Ok(_) => false,
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                            Err(e) => return Err(e.into()),
+                        };
+                        absent && e.inode.metadata()?.nlink() == 0
+                    } else {
+                        same_inode(&e.inode, &named?)?
                     };
-                    if !candidate {
-                        continue;
+                    if !include!("authority_unlink.in") {
+                        return Err(Error::InvalidPack);
                     }
-                    #[cfg(target_os = "linux")]
-                    let stage_available = self.stage_available(
-                        slot, count, ordinal, header.as_ref().expect("no matching pack"), frames,
-                    )?;
-                    #[cfg(not(target_os = "linux"))]
-                    let stage_available = true;
-                    if !stage_available {
-                        obstructed = true;
-                        continue;
+                    if !e.unlinked {
+                        rustix::fs::unlinkat(&self.dir, name.as_str(), rustix::fs::AtFlags::empty())
+                            .map_err(io::Error::from)?;
+                        e.unlinked = true;
                     }
-                    chosen = Some(i);
-                    break 'select;
+                    self.dir.sync_all()?;
+                    slot.published = None;
                 }
-            }
-        }
-        let Some(i) = chosen else {
-            return if obstructed { Err(Error::InvalidPack) } else { Ok(None) };
-        };
-        let ordinal = i as u8;
-        let name = name(count, ordinal);
-        let unmarked = unmarked(marks, ordinal);
-        let slot = &mut slots[i];
-        if let Some(e) = slot.published.as_mut().filter(|e| e.unlinked || !e.pages.contains(&r.digest)) {
-            // Every attempt uses the current retained graph under the owner
-            // lock; in-memory custody never makes a marked slot available.
-            let session = recycle && self.writer && e.may_retire;
-            if !session || !unmarked {
-                return Ok(None);
-            }
-            let same_member = p.identity == self.id;
-            let named = Self::named(&self.dir, &name);
-            let exact = if e.unlinked {
-                // Only this writer's successful unlink can enter this branch.
-                // Do not unlink again or use an absent name as proof of custody.
-                let absent = match named {
-                    Ok(_) => false,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-                    Err(e) => return Err(e.into()),
-                };
-                absent && e.inode.metadata()?.nlink() == 0
-            } else {
-                same_inode(&e.inode, &named?)?
-            };
-            if !include!("authority_unlink.in") {
-                return Err(Error::InvalidPack);
-            }
-            if !e.unlinked {
-                rustix::fs::unlinkat(&self.dir, name.as_str(), rustix::fs::AtFlags::empty())
-                    .map_err(io::Error::from)?;
-                e.unlinked = true;
-            }
-            self.dir.sync_all()?;
-            slot.published = None;
-        }
-        if slot.published.is_none() {
-            #[cfg(not(target_os = "linux"))]
-            return Err(Error::UnsupportedBacking);
-            #[cfg(target_os = "linux")]
-            {
                 let stage = stage_name(count, ordinal);
-                let header = header.as_ref().expect("vacant or recycled slot has a proposal");
-                let header_digest = blake3::hash(header);
+                let header_digest = blake3::hash(&header);
                 if let Some(owned) = slot.staged.as_mut() {
                     // A retry can request a different group without publishing
                     // a new root. Compare the create-time plan, not bytes read
@@ -370,7 +326,7 @@ impl AuthorityPack {
                 let inode = match Self::named(&self.dir, &stage) {
                     Ok(inode) => inode,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && slot.staged.is_none() => {
-                        let inode = crate::pack_prepare::create_stage(&self.dir, &stage, header, frames)?;
+                        let inode = crate::pack_prepare::create_stage(&self.dir, &stage, &header, frames)?;
                         slot.staged = Some(OwnedStage { inode, cut, header_digest, unlinked: false });
                         Self::named(&self.dir, &stage)?
                     }
@@ -388,7 +344,7 @@ impl AuthorityPack {
                     false
                 };
                 let promoted = (|| -> Result<_, Error> {
-                    crate::pack_prepare::seal_stage(&self.dir, &inode, header, frames)?;
+                    crate::pack_prepare::seal_stage(&self.dir, &inode, &header, frames)?;
                     let pages = Self::inspect_pages(&inode, self.id, count)?;
                     // The directory must stay under exclusive operator custody.
                     if !same_inode(&inode, &Self::named(&self.dir, &stage)?)? {
@@ -421,9 +377,49 @@ impl AuthorityPack {
                     may_retire,
                     unlinked: false,
                 });
+                Ok(())
+            };
+            let mut capacity = None;
+            let mut obstructed = false;
+            // Prefer a vacant slot, then nominate at most one occupied slot.
+            // A capacity refusal before the new stage is linked does not
+            // change any root or leave an uncertain stage to reconcile.
+            'select: for replacing in [false, true] {
+                for (i, slot) in slots.iter_mut().enumerate() {
+                    let ordinal = i as u8;
+                    let candidate = match &slot.published {
+                        None => !replacing,
+                        Some(e) => {
+                            let clear = unmarked(marks, ordinal);
+                            let may_retire = e.may_retire;
+                            replacing && include!("authority_recycle_candidate.in")
+                        }
+                    };
+                    if !candidate {
+                        continue;
+                    }
+                    if !self.stage_available(slot, count, ordinal, &header, frames)? {
+                        obstructed = true;
+                        continue;
+                    }
+                    match install(slot, ordinal) {
+                        Ok(()) => return self.confirm_entry(&slots, i, r).map(Some),
+                        Err(error) => {
+                            let anonymous_capacity = matches!(error, Error::AnonymousPackCapacity(_));
+                            if include!("authority_capacity_retry.in") {
+                                capacity = Some(error);
+                                continue 'select;
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
             }
+            if let Some(error) = capacity {
+                return Err(error);
+            }
+            if obstructed { Err(Error::InvalidPack) } else { Ok(None) }
         }
-        self.confirm_entry(&slots, i, r).map(Some)
     }
 }
 fn matching_slot(slots: &[Slot], r: &FrameRef) -> Option<usize> {
