@@ -253,6 +253,13 @@ on the baseline or `--hold-read-decode overlap` on the candidate. Check
 the exact read reply after releasing the decode gate and the unchanged
 primary bytes after reopening.
 
+To hold payload range assembly instead, instrument with
+`instrument-leaf-wake.py SOURCE payload`. Run `--primary-blocks 8
+--exhaust-while-pinned --resume-at 222` without `--hold-volume-leaf`.
+Add `--hold-payload-assembly wait` on the baseline or
+`--hold-payload-assembly overlap` on the candidate. The fixture holds
+the exact seeded allocation read before holding assembly.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:
