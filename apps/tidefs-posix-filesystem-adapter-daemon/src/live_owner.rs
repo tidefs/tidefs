@@ -23,6 +23,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::coherency_profile::CoherencyProfile;
+use crate::read_cache::ReadCacheStats;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -319,6 +320,7 @@ impl PoolExportCompletion {
                 root_profile,
                 exit_on_unmount,
                 mounts: initial.into_iter().collect(),
+                retired_reads: Some(ReadCacheStats::default()),
                 first_close_error: None,
             }));
         }
@@ -753,8 +755,15 @@ impl SecondaryFilesystemMount {
         Ok(())
     }
 
-    fn close(self, primary: &SharedPoolDatasetOwner) -> Result<(), String> {
+    fn close(
+        self,
+        primary: &SharedPoolDatasetOwner,
+        retired_reads: &mut Option<ReadCacheStats>,
+    ) -> Result<(), String> {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
+        // Fold once, after the last callback and before releasing the registry.
+        *retired_reads = retired_reads.zip(self.dataset_replacement.read_cache_stats())
+            .map(|(retired, last)| retired.plus(last));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if let Some(read_only) = self.primary_read_only {
@@ -779,6 +788,7 @@ struct SecondaryFilesystemMounts {
     root_profile: Option<CoherencyProfile>,
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
+    retired_reads: Option<ReadCacheStats>,
     // Once detached, the carrier can't retry its final close. Keep the error
     // in the Pool owner's custody until shutdown, even after closing siblings.
     first_close_error: Option<String>,
@@ -786,6 +796,19 @@ struct SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
+    fn read_cache_stats(&self, admin: &LiveOwnerAdmin) -> Option<ReadCacheStats> {
+        let mut total = self.retired_reads?;
+        // The managed root is already in mounts (or currently unmounted).
+        // Only a separate primary carrier needs the original adapter.
+        if self.primary_mount.is_some() {
+            total = total.plus(admin.primary_read_cache_stats()?);
+        }
+        for mount in &self.mounts {
+            total = total.plus(mount.dataset_replacement.read_cache_stats()?);
+        }
+        Some(total)
+    }
+
     fn visible_dataset_paths(&self) -> (Option<String>, BTreeMap<[u8; 16], String>) {
         let mut paths = BTreeMap::new();
         if self.mounts.is_empty() && self.primary_mount.is_none() {
@@ -912,7 +935,7 @@ impl SecondaryFilesystemMounts {
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
             let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
-            if let Err(error) = mount.close(&self.primary) {
+            if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
                 self.first_close_error.get_or_insert_with(|| {
                     format!("close {carrier} filesystem '{dataset}': {error}")
                 });
@@ -967,7 +990,7 @@ impl SecondaryFilesystemMounts {
 
     fn close_mount(&mut self, index: usize, dataset: &str) -> Result<(), String> {
         let mount = self.mounts.remove(index);
-        if let Err(error) = mount.close(&self.primary) {
+        if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
             let error = format!("close filesystem '{dataset}': {error}");
             self.first_close_error.get_or_insert_with(|| error.clone());
             return Err(error);
@@ -1544,23 +1567,35 @@ fn dispatch_request(
     };
 
     #[cfg(target_os = "linux")]
+    let mut read_stats = None;
+    #[cfg(not(target_os = "linux"))]
+    let read_stats = matches!(request.command, LivePoolAdminCommand::PoolStatus)
+        .then(|| admin.primary_read_cache_stats()).flatten();
+    #[cfg(target_os = "linux")]
     let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
-                Ok(mounts) if mounts.root_profile.is_some() => {
-                    let mut current = manifest.clone();
-                    current.mountpoint = mounts.mounts.iter()
-                        .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
-                        .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
-                    Some(current)
+                Ok(mounts) => {
+                    if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
+                        read_stats = mounts.read_cache_stats(admin);
+                    }
+                    mounts.root_profile.map(|_| {
+                        let mut current = manifest.clone();
+                        current.mountpoint = mounts.mounts.iter()
+                            .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
+                            .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
+                        current
+                    })
                 }
-                Ok(_) => None,
                 Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
                 Err(std::sync::TryLockError::Poisoned(_)) => {
                     return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
                 }
             }
         } else {
+            if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
+                read_stats = admin.primary_read_cache_stats();
+            }
             None
         }
     } else {
@@ -1571,7 +1606,7 @@ fn dispatch_request(
 
     match request.command {
         LivePoolAdminCommand::PoolStatus => pool_status(
-            &request, manifest, admin,
+            &request, manifest, admin, read_stats,
             #[cfg(feature = "block-volume")]
             block_export,
         ),
@@ -3253,10 +3288,21 @@ fn pool_status_owner_busy() -> LivePoolAdminResponse {
     )
 }
 
+impl LiveOwnerAdmin {
+    fn primary_read_cache_stats(&self) -> Option<ReadCacheStats> {
+        match self {
+            Self::Fuse { dataset_replacement, .. } => dataset_replacement.read_cache_stats(),
+            #[cfg(feature = "block-volume")]
+            Self::StandaloneBlock { .. } => None,
+        }
+    }
+}
+
 fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
+    read_stats: Option<ReadCacheStats>,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
@@ -3356,6 +3402,9 @@ fn pool_status(
                 "retained_bytes": used, "limit_bytes": limit,
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets,
             });
+            if category == DataCache {
+                status[name]["activity"] = json!(read_stats);
+            }
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
@@ -3386,6 +3435,13 @@ fn pool_status(
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             use std::fmt::Write;
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
+            if category == DataCache {
+                if let Some(stats) = read_stats {
+                    let _ = write!(text, "\n    activity since import: {stats}");
+                } else {
+                    text.push_str("\n    activity since import: unavailable");
+                }
+            }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
             }

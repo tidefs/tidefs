@@ -914,6 +914,10 @@ impl KernelCacheInvalidator for fuser::Notifier {
 }
 
 impl DatasetReplacementHandle {
+    pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheStats> {
+        self.page_cache.try_lock().ok().map(|cache| cache.stats)
+    }
+
     const INCOMPLETE_OBSERVATIONS: &str = "snapshot rollback refused: mounted kernel invalidation history is incomplete; export the Pool, then retry with --devices";
 
     pub(crate) fn install_kernel_cache_invalidator(&self, notifier: fuser::Notifier) {

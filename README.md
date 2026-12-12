@@ -281,6 +281,22 @@ it a `null` value and reports the reason under `carrier_statfs_error` or
 `physical_capacity_error`. A successful status query does not certify data
 integrity; use scrub to check it.
 
+On a live FUSE owner, `tidefsctl pool status tank` also reports whole-file
+read-cache activity since import (`mounted_read_cache.activity` with `--json`).
+`hits` and `misses` count daemon probes, not application reads: Linux page
+hits and reads that bypass this cache count as neither. `hit_bytes` counts
+bytes served, even for short reads. `fills` and `fill_bytes` count accepted
+whole-file copies; `refused_fills` counts rejected attempts, not partial
+reads that never attempted a fill. `evictions` and `evicted_bytes` measure
+capacity removals. `invalidations` counts retained entries discarded by
+explicit invalidation or a cache clear. Byte counters exclude table overhead.
+
+Compare two samples from the same owner to see activity over an interval.
+Counters saturate at the unsigned 64-bit maximum, include detached mounts,
+and reset on a new owner. Each mount is sampled separately from the memory
+charges. If a mount's counters cannot be sampled, the pool activity is
+unavailable (`null`), not a partial total.
+
 Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
 Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
 for exact byte counts. You can put `--units` before or after a subcommand;

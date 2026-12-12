@@ -88,3 +88,53 @@ Proof. unfold reserve. now rewrite Nat.ltb_lt. Qed.
 
 Print Assumptions full_host_denies_retention_and_preserves_read.
 Print Assumptions mounted_admission_stays_within_host_limit.
+
+(* Account the actual probe, not the request size or a later backing read.
+   Bypassed requests never probe. Cap each statistic independently. *)
+Definition hit_delta (reply : option (list nat)) :=
+  match reply with Some data => (1, length data) | None => (0, 0) end.
+
+Theorem served_bytes_are_current cached live offset size result :
+  generation cached <= generation live ->
+  (generation cached = generation live -> bytes cached = bytes live) ->
+  cache_reply cached (generation live) offset size = Some result ->
+  hit_delta (cache_reply cached (generation live) offset size) =
+    (1, length (range (bytes live) offset size)).
+Proof.
+  intros Order Agree Hit. rewrite Hit.
+  rewrite (current_complete_view_is_exact cached live offset size result Order Agree Hit).
+  reflexivity.
+Qed.
+
+Theorem stale_probe_no_hit cached current offset size :
+  generation cached < current ->
+  hit_delta (cache_reply cached current offset size) = (0, 0).
+Proof. intro H. now rewrite (completed_mutation_refuses_previous_eof _ _ _ _ H). Qed.
+
+(* Under the mount registry lock each counter belongs either to a mounted
+   adapter or to the joined total. Never publish a partial sum as a sample. *)
+Definition pool_sample (cap retired : nat) (probes : list (option nat)) :=
+  fold_left (fun total probe =>
+    match total, probe with
+    | Some a, Some b => Some (Nat.min cap (a + b))
+    | _, _ => None
+    end) probes (Some retired).
+
+Theorem join_preserves_sample cap retired joined rest :
+  pool_sample cap retired (Some joined :: rest) =
+  pool_sample cap (Nat.min cap (retired + joined)) rest.
+Proof. reflexivity. Qed.
+
+Theorem incomplete_sample_unavailable cap retired probes :
+  In None probes -> pool_sample cap retired probes = None.
+Proof.
+  unfold pool_sample. generalize (Some retired). induction probes as [|p ps IH];
+    intros total Missing; [contradiction|].
+  destruct Missing as [->|Missing]; simpl; [|now apply IH].
+  destruct total; simpl; clear IH; induction ps; auto.
+Qed.
+
+Print Assumptions served_bytes_are_current.
+Print Assumptions stale_probe_no_hit.
+Print Assumptions join_preserves_sample.
+Print Assumptions incomplete_sample_unavailable.
