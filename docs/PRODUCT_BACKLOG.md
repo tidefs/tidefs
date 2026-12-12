@@ -24896,6 +24896,20 @@ Captures in the raw-release handoff: `linux-runtime-placement-mapped-data-recove
 `linux-runtime-placement-mounted-data.tar.gz`, and
 `linux-runtime-placement-mounted-first-write.tar.gz`.
 
+A later private Strict FUSE build selected the pending shrink before
+admitting new data. On the 256 MiB loop member, an immediate 128 KiB
+`O_DIRECT` write after zero truncate survived `fsync`, owner loss, and
+both read-only and writable imports. Bytes, inode metadata, and the ACL
+and xattr guard matched. The same build failed the sustained copy test
+on copy two. Adding exact metadata retirement reduced the short count
+from 33 to nine, but moving the reclaim cursor past the next shrink's
+newly queued data made the first write fail again. Keep both tests; do
+not infer sustained capacity or native support from the focused pass.
+The current work is to serve queued data before spending control space
+on old metadata and to quote the actual placement paths. Captures:
+`linux-runtime-placement-mounted-pressure-shrink.tar.gz` and
+`linux-runtime-placement-mounted-metadata-drain.tar.gz`.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
