@@ -531,15 +531,15 @@ framework is a deliverable.
   just the first flush or a counter of eliminated sync calls.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
-     derived path in `DatasetCatalog::rename` before mutation.
-     **Taken — session six, acceptance specification only:** trace the
-     offline and mounted volume rename cases for derived snapshot names.
-     Catalog implementation remains open. Extend the
-     [named identity case](../validation/local-dataset-identity/README.md)
-     with `v@s` following `v` to a 253-byte base (fits) and a 254-byte base
-     (refuse). Cross 4096 bytes with a descendant. Check collision refusal,
-     unchanged IDs and names on error, exact snapshot access and unrelated
-     native opens after cold reopen. This source finding needs carrier checks.
+     derived path in `DatasetCatalog::rename` before mutation. Run the
+     [255/256-byte snapshot case](../validation/local-volume-snapshot-identity/README.md#refuse-an-overlong-snapshot-name-on-source-rename)
+     offline and mounted. Also check `v@s` with 253- and 254-byte bases.
+     For the path boundary, build 15 parent components of 255 bytes each,
+     then move a dataset with child `x` there under a 254-byte leaf (4096
+     bytes through `/x`) or a 255-byte leaf (4097, refuse). Preserve the
+     [named identity checks](../validation/local-dataset-identity/README.md),
+     collision refusal and unrelated native opens after cold reopen. The
+     fix and installed reproduction remain open.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
