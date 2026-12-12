@@ -2071,8 +2071,10 @@ accepts an existing bundle against an independently selected signer and
 revision. It publishes only a new private profile after checking the
 imported closure, programs and both native modules. The gate repeated all
 three local recovery histories with the `d9d221b2` payload and refused two
-signed but inconsistent bundles without exposing a profile. No official
-release signature or broader Product Contract qualification is implied.
+signed but inconsistent bundles without exposing a profile. The clean
+published `6af5a2d98` package repeated all eight refusals and the three
+recovery histories on the shipped Linux 7.3.8 kernel. No official release
+signature or broader Product Contract qualification is implied.
 
 ### Local recovery and sustained reads on `fc2b756d`
 

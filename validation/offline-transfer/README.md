@@ -151,3 +151,20 @@ correctly signed bundles after import: one with mismatched closure metadata
 and one with swapped module roots. Neither rejection exposed a profile. The
 operator gate log SHA-256 is
 `5d085abf4702b42f1b055800e67fd6e695fb4607f028ed57c251637b4eb660c6`.
+
+The clean published revision
+`tidefs/tidefs@6af5a2d983f469cf221576d8e28c934e4dd9c346` repeated the
+operator install on December 12, 2026. A disconnected, empty receiver
+rejected all six invalid inputs before import and both signed inconsistent
+bundles before profile publication. A second empty store accepted that
+revision, verified the 28-path closure and matching Linux `7.3.8` modules,
+and passed all three mounted recovery histories. Signing used a disposable
+key. This does not qualify official distribution, clustered I/O, physical
+power loss, or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `5f870bc60a2379ff5fc083c07436fb18a6da0df3614dd79c88806b2e6454b5c6` |
+| Transferred archive (71,590,798 bytes) | `92faf36eac2f7f45b387773090ec6fd9c3d31d747e58d80e63536512b6c5f2fc` |
+| Identical producer and receiver closure manifests | `993d2f9e8ee1720243d77743b99d24ef95d646b0a84043da80290291f5c6c35f` |
+| Receiver runtime hash list | `197fac91d3663febd61fa71c768b1bac6bb6be14e8f817ccf152168b09859046` |
