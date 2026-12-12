@@ -2781,6 +2781,9 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
+**Taken — snajpagent, omit false retirement of absent mirrored predecessors.**
+Keep strict reads and the existing close-error and sync contracts.
+
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
