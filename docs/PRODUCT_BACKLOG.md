@@ -633,9 +633,14 @@ framework is a deliverable.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
-   - **Taken — session six, design and model only:** specify per-target
-     scrub coverage and stale repair refusal for files and volumes. No
-     claim on worker scheduling, member rebuild or carrier implementation.
+   - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
+     below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
+     and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
+     to the mixed Pool. Stop after the first good copy, repeat its completion,
+     then damage the other copy. Distinguish incomplete from degraded in
+     text and JSON. Require unchanged media under read-only inspection.
+     Race repair with a new receipt for identical bytes. Cut before and after
+     selection. Reopen and verify the live view, snapshot and exact births.
 3. **Choose targets without a global scan.** After policy binding and
    per-member admission, implement [target search](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#find-targets-without-scanning-the-fleet)
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace

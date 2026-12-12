@@ -232,6 +232,60 @@ meets the policy and preserves every retained view before changing locators.
 Read-only inspection never repairs. Quorum without placement, or surviving
 bytes without current serving authority, cannot authorize a writer.
 
+### Report what scrub actually checked
+
+Keep the [volume walk](../crates/tidefs-pool-runtime/src/volume_scrub.rs)
+and [file walk](../crates/tidefs-local-filesystem/src/content.rs) responsible
+for their own logical structure. A volume payload referenced by two leaves
+can count twice in the walk. Neither that count nor a file receipt alone
+proves that two physical copies passed. Preserve the [Pool mirror check](../crates/tidefs-local-object-store/src/pool/mod.rs)
+that requires both distinct targets and the expected digest. Move the
+choice of checks from the Pool default to each pinned reference.
+
+Start each object with its authenticated receipt and expected role list.
+Reject a missing or contradictory binding before reasoning about targets.
+Keep one result per exact slot, keyed by receipt identity, role, member
+incarnation and physical birth. A repeated completion cannot fill another
+slot. Report verified, damaged, missing and unchecked separately. A timeout
+is unchecked, not proof of damage. Preserve the I/O error. If a parent
+cannot be decoded, report the unwalked subtree as incomplete, not zero
+missing targets. A completed check describes the pinned view, not a newer
+live root or the state of a disk after the check.
+
+For each required failure case, including no loss, remove the affected
+slots. Count distinct usable shard indices twice: first among verified
+slots, then among verified **or unchecked** slots. For a mirror every copy
+has the same index and the decode threshold is one.
+
+| Result against the decode threshold | What the report can say |
+| --- | --- |
+| Verified count reaches it | Enough verified inputs for this case. Still check reconstructed bytes and the rest of the dependency path. |
+| Even the second count falls short | Insufficient inputs from this placement in this case. A hypothetical loss is not a present outage. |
+| Otherwise | Unknown. Finish checking the remaining slots or report incomplete coverage. |
+
+[PartialScrub.v](../proofs/local-root/PartialScrub.v) checks both bounds for
+one fixed receipt. They are exact for the shard-count test when each unknown
+can independently pass or fail. Project a device or site loss onto **all**
+its slots. One good mirror copy and one unchecked copy suffice now but not
+to prove survival of losing the good one. Full scrub success requires every
+expected target and logical check to pass, not just enough for decode.
+
+Use small slot masks per active object. Stream a bounded number of objects;
+batch physical reads by member and offset within the existing service limits.
+If the exact-result cache fills, reread and count the extra I/O. Report
+logical references, target checks and actual reads separately. Do not claim
+a global unique-byte total from a bounded cache.
+
+**Repair is a separate write.** Before spending space, bind the verified
+source and damaged target to the selected receipt. Stage a replacement at a
+fresh birth. Under the selecting owner, compare the exact old binding again
+and recheck topology, writer authority and retained views before publication.
+An overwrite with identical bytes and a new receipt still invalidates the
+proposal. Discard stale work only after terminal I/O and reconciliation of
+any uncertain selection. Follow [retirement by physical birth](../proofs/local-root/EcRepairRetirement.v)
+for the old targets. Report the new placement only after selection and
+verification; do not rewrite the original scrub result as clean.
+
 ## Find targets without scanning the fleet
 
 The [planner](../crates/tidefs-placement-planner/src/lib.rs) currently builds
