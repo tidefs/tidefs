@@ -521,6 +521,9 @@ framework is a deliverable.
      replacement arms](../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror)
      through the second cut. Check actual refill and mixed latency. Do not
      buy a safe refusal by making the last usable space inaccessible.
+  4. **Taken — session six, design and model only:** specify when a refused
+     maintenance step can leave an older spend runnable. No claim on either
+     recovery arm, queue pricing or carrier code.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into
