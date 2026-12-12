@@ -3297,6 +3297,7 @@ struct HostedRead {
 
 #[cfg(target_os = "linux")]
 struct HostedReadReply {
+    verified: Option<Vec<u8>>,
     read: tidefs_local_filesystem::PendingOpenFileRead,
     handle: EngineFileHandle,
     ino: u64,
@@ -4027,12 +4028,25 @@ impl FuseVfsAdapter {
             }
             return;
         }
-        let result = match pending.read.poll() {
-            Ok(None) => { lane.pending = Some(pending); return; }
-            Ok(Some(bytes)) => Ok(bytes),
-            Err(error) => Err(error),
+        let result = match pending.verified.take() {
+            Some(bytes) => Ok(bytes),
+            None => match pending.read.poll() {
+                Ok(None) => { lane.pending = Some(pending); return; }
+                Ok(Some(bytes)) => Ok(bytes),
+                Err(error) => Err(error),
+            },
         };
-        let current = lane.owner.open_file_read_is_current(&pending.read);
+        let (current, result) = match result {
+            Ok(bytes) => {
+                let Some(current) = lane.owner.open_file_read_reply_ready(&mut pending.read) else {
+                    pending.verified = Some(bytes);
+                    lane.pending = Some(pending);
+                    return;
+                };
+                (current, Ok(bytes))
+            }
+            Err(error) => (false, Err(error)),
+        };
         let reply = pending.reply.take().unwrap();
         if pending.abort.is_aborted() {
             reply.reply_errno(Errno::EINTR);
@@ -10526,7 +10540,7 @@ impl Filesystem for FuseVfsAdapter {
             match self.post_hosted_read(ino, fh, offset, size, lock_owner) {
                 Ok(Some((handle, read))) => {
                     self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {
-                        read, handle, ino, fh, reply: Some(reply), abort,
+                        read, handle, ino, fh, reply: Some(reply), abort, verified: None,
                         deadline: std::time::Instant::now() + Duration::from_secs(2),
                     });
                     return;

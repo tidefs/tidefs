@@ -2446,7 +2446,13 @@ pub type LocalFileSystem = PoolDatasetOwner;
 
 struct OpenFileRead {
     record: InodeRecord,
-    source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleReclaimMutation {
+    VolumeRelease,
+    Checkpoint,
+    ProtectedFiles,
 }
 
 #[derive(Clone)]
@@ -2454,6 +2460,9 @@ struct OpenReadView {
     dataset: [u8; 16],
     bindings: [Option<(u64, u64)>; 2],
     read: Arc<OpenFileRead>,
+    source: Option<Arc<tidefs_local_object_store::pool::DetachedMemberSource>>,
+    #[cfg(target_os = "linux")]
+    reclaim_join: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 
 /// Clean direct I/O admitted through one exact engine handle and raw pin.
@@ -2463,12 +2472,17 @@ pub struct PendingOpenFileRead {
     pending: content::PendingChunkRead,
     binding: (u64, u64),
     dataset: [u8; 16],
+    reclaim_join: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 
 #[cfg(target_os = "linux")]
 impl PendingOpenFileRead {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.pending.readiness()
+        use std::os::fd::AsFd;
+        match &self.reclaim_join {
+            Some(join) => join.as_fd(),
+            None => self.pending.readiness(),
+        }
     }
 
     /// Check whether an abandoned read has returned custody to the owner.
@@ -2528,10 +2542,80 @@ impl SharedPoolOwnerGuard<'_> {
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
         let open_reads = self.open_reads;
-        self.owner.idle_reclaim_slice_with_barrier(
+        #[cfg(target_os = "linux")]
+        let preserve = self.owner.mounted_dataset_id() == ROOT_DATASET_ID
+            && self.owner.store.pool().has_single_raw_checkpoint_inventory()
+            && content::pilot_content_units_enabled()
+            && std::env::var_os("TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN").is_some_and(|value| value == "1");
+        #[cfg(target_os = "linux")]
+        let mount = self.owner.dataset_mount_id();
+        #[cfg(target_os = "linux")]
+        let mut join = None;
+        let result = self.owner.idle_reclaim_slice_with_barrier(
             max_items, max_checks, max_checks, max_check_time,
-            || { open_reads.lock().unwrap().fill(None); },
-        )
+            |_kind| {
+                let mut views = open_reads.lock().unwrap();
+                #[cfg(target_os = "linux")]
+                if preserve && _kind == IdleReclaimMutation::ProtectedFiles
+                    && views.iter().flatten().any(|view| view.dataset == ROOT_DATASET_ID)
+                {
+                    if let Ok((reader, writer)) = std::os::unix::net::UnixStream::pair() {
+                        let reader = Arc::new(reader);
+                        for slot in views.iter_mut() {
+                            let Some(view) = slot else { continue; };
+                            if view.dataset == ROOT_DATASET_ID {
+                                view.source = None;
+                                view.reclaim_join = Some(Arc::clone(&reader));
+                            } else {
+                                *slot = None;
+                            }
+                        }
+                        join = Some(writer);
+                        return;
+                    }
+                }
+                views.fill(None);
+            },
+        );
+        #[cfg(target_os = "linux")]
+        if let Some(writer) = join {
+            self.finish_protected_read_join(result.is_ok(), mount);
+            // Wake the dispatcher only after the joined views settle.
+            drop(writer);
+        }
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_protected_read_join(&self, success: bool, mount: u64) {
+        let owner = &self.owner;
+        let source = if success && !owner.mutation_requires_reopen()
+            && owner.mounted_dataset_id() == ROOT_DATASET_ID && owner.dataset_mount_id() == mount
+            && owner.store.pool().has_single_raw_checkpoint_inventory()
+        {
+            owner.store.pool().detached_member_source().ok().flatten().map(Arc::new)
+        } else {
+            None
+        };
+        // The Pool owner still excludes mutation and new view publication.
+        // Compare the exact clean inode, then reopen admission for surviving
+        // bindings. A concurrent RELEASE may only remove a binding.
+        let mut views = self.open_reads.lock().unwrap();
+        for slot in views.iter_mut() {
+            let Some(view) = slot else { continue; };
+            if view.reclaim_join.is_none() { continue; }
+            let record = &view.read.record;
+            let inode = record.inode_id;
+            if source.is_some() && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+                && SharedPoolDatasetOwner::member_read_record(owner, inode).ok().flatten().as_ref() == Some(record)
+            {
+                view.source = source.clone();
+                view.reclaim_join = None;
+            } else {
+                *slot = None;
+            }
+        }
     }
 
     /// Sustained mixed traffic may not leave time for the idle worker.
@@ -2550,7 +2634,7 @@ impl SharedPoolOwnerGuard<'_> {
         for _ in 0..8 {
             let turn = owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX,
-                || { open_reads.lock().unwrap().fill(None); },
+                |_| { open_reads.lock().unwrap().fill(None); },
             )?;
             if !turn.preparing { break; }
         }
@@ -2605,7 +2689,7 @@ impl SharedPoolOwnerGuard<'_> {
         for _ in 0..8 {
             let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX,
-                || { open_reads.lock().unwrap().fill(None); },
+                |_| { open_reads.lock().unwrap().fill(None); },
             ) else {
                 // The completed file sync is still valid. Idle reclaim has
                 // fenced the owner if a later durable handoff is uncertain.
@@ -2967,7 +3051,10 @@ impl SharedPoolDatasetOwner {
         *slot = Some(OpenReadView {
             dataset: self.dataset,
             bindings: [Some((handle, generation)), None],
-            read: Arc::new(OpenFileRead { record, source: Arc::new(source) }),
+            read: Arc::new(OpenFileRead { record }),
+            source: Some(Arc::new(source)),
+            #[cfg(target_os = "linux")]
+            reclaim_join: None,
         });
     }
 
@@ -3009,7 +3096,7 @@ impl SharedPoolDatasetOwner {
                 return Ok(None);
             };
             // Withdrawal serializes with admission, not with disk reads.
-            let Some(reader) = view.read.source.pin() else { return Ok(None); };
+            let Some(reader) = view.source.as_ref().and_then(|source| source.pin()) else { return Ok(None); };
             (Arc::clone(&view.read), reader)
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
@@ -3031,15 +3118,20 @@ impl SharedPoolDatasetOwner {
             return Ok(None);
         };
         let Some(pending) = plan.post_single_chunk(directory, fence).map_err(map)? else { return Ok(None); };
-        Ok(Some(PendingOpenFileRead { view, pending, binding: (handle, generation), dataset: self.dataset }))
+        Ok(Some(PendingOpenFileRead { view, pending, binding: (handle, generation), dataset: self.dataset, reclaim_join: None }))
     }
 
-    /// Recheck that no write, close or topology change withdrew this exact view.
+    /// Recheck the exact view and handle. A protected reclaim turn parks
+    /// an already verified reply on its completion descriptor.
     #[cfg(target_os = "linux")]
-    pub fn open_file_read_is_current(&self, read: &PendingOpenFileRead) -> bool {
-        read.dataset == self.dataset && self.open_file_reads.lock().unwrap()[self.open_read_slots()]
-            .iter().flatten().any(|view| view.dataset == self.dataset
-                && Arc::ptr_eq(&view.read, &read.view) && view.bindings.contains(&Some(read.binding)))
+    pub fn open_file_read_reply_ready(&self, read: &mut PendingOpenFileRead) -> Option<bool> {
+        let views = self.open_file_reads.lock().unwrap();
+        let view = views[self.open_read_slots()].iter().flatten().find(|view| {
+            read.dataset == self.dataset && view.dataset == self.dataset
+                && Arc::ptr_eq(&view.read, &read.view) && view.bindings.contains(&Some(read.binding))
+        });
+        read.reclaim_join = view.and_then(|view| view.reclaim_join.clone());
+        read.reclaim_join.is_none().then_some(view.is_some())
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,
@@ -7981,7 +8073,7 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
-        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_checks, max_check_time, || {})
+        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_checks, max_check_time, |_| {})
     }
 
     fn idle_reclaim_slice_with_barrier(
@@ -7990,7 +8082,7 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_visits: usize,
         max_check_time: Duration,
-        mut before_mutation: impl FnMut(),
+        mut before_mutation: impl FnMut(IdleReclaimMutation),
     ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work()
             || self.store.raw_mirror_checkpoint_waits_for_payload_claims()
@@ -8000,7 +8092,7 @@ impl PoolDatasetOwner {
         if self.store.has_mounted_volume_reclaim_work() {
             let operation = "resume mounted volume release";
             self.ensure_mutation_allowed(operation)?;
-            before_mutation();
+            before_mutation(IdleReclaimMutation::VolumeRelease);
             match self.store.resume_mounted_volume_reclaim(max_items) {
                 Ok(entries_drained) if entries_drained != 0 => {
                     return Ok(IdleReclaimSlice { entries_drained, ..IdleReclaimSlice::default() });
@@ -8079,7 +8171,7 @@ impl PoolDatasetOwner {
                     }
                 }
             }
-            before_mutation();
+            before_mutation(IdleReclaimMutation::Checkpoint);
             match self
                 .store
                 .checkpoint_mounted_raw_retirement(
@@ -8144,7 +8236,7 @@ impl PoolDatasetOwner {
             if protection.pool_generation == pool_generation {
                 self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
-                before_mutation();
+                before_mutation(IdleReclaimMutation::ProtectedFiles);
                 return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys), false)
                 {
                     Ok(stats) => Ok(IdleReclaimSlice {
