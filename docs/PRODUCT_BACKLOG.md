@@ -12913,6 +12913,11 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
+**Taken — snajpagent, check cold `4+2` authority with absent members.**
+Use an existing selected Pool and typed root on Linux loop members. Contrast
+receipt-backed payload reconstruction with cold read-only composition. Do
+not relax import, placement, or automatic recovery in this fixture.
+
 **Raw `4+2` body reads distinguish rack pairs from a shared feed.**
 On six Linux loop members, the ordinary Pool read reconstructed the
 exact object for each two-shard rack case. It returned an integrity
