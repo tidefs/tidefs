@@ -5714,11 +5714,12 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
-**Taken — detach FUSE ZERO_RANGE growth verification (snajpagent):**
-use the bounded resize preparation when zeroing starts at or beyond a
-clean, chunk-aligned EOF. Keep the existing guarded truncate and reservation
-order. Hold the second manifest read and verify the resulting gap, EOF and
-reserved block count on reopen. In-place and overlapping zeroing stay guarded.
+**FUSE ZERO_RANGE growth can verify the old manifest outside the Pool
+lock.** With seven cold chunks and a reservation starting past a clean,
+chunk-aligned EOF, an unrelated writer synced during the second manifest
+read. The baseline and the crossing-EOF control waited. Reopen verified the
+old bytes, zero-filled gap, new EOF and a block charge for just the requested
+range. Truncate and reservation still run under the lock in that order.
 
 **FUSE KEEP_SIZE reservations at or beyond a clean, chunk-aligned EOF
 can confirm the manifest outside the Pool lock.** An unrelated writer
