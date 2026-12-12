@@ -69,6 +69,49 @@ parity. Leaf I/O still holds the owner on populated reads.
 | Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
 | Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
+## Hold an interior map node
+
+The unshipped two-level experiment uses one shared raw pin for up to
+two map nodes and one leaf. It
+rechecks every observed identity under the same Pool owner before
+using the result. It retains no map between requests. The mounted and
+clustered paths do not change.
+
+On `experiment/two-level-ublk-map`, add `--two-level-map` to
+`--hold-volume-map --primary-blocks 8` or `--hold-volume-map --absent-leaf`.
+The fixture holds the exact interior node of a 257 MiB primary volume.
+Use `--require-overlap` for the candidate. The sibling direct read
+finished during the hold for both candidate runs and waited in both
+control runs. Both builds refused populated reads and inner holes when
+the interior node was damaged, without changing the caller buffer. A
+hole at a missing root edge still returned zeros. Root damage caused
+all three paths to refuse. Both restored and reopened with exact bytes.
+
+For timing, use 1 GiB loop members for both carriers and the same 257 MiB
+volume geometry. Seed and sync the same 512 KiB and reopen and warm it
+for each batch. Run 4,096 random 4 KiB direct reads in each of three
+rotated orders: zvol/control/candidate, candidate/zvol/control, then
+control/candidate/zvol. The reference used `ashift=12`, 4 KiB volume
+blocks, checksums on, compression off, `primarycache=all`, and
+`sync=standard`. All reads returned exact bytes on Linux `7.0.0-44-generic`
+with OpenZFS 2.4.1 kernel modules.
+
+| Arm | Run 1 IOPS / p95 | Run 2 IOPS / p95 | Run 3 IOPS / p95 | Median IOPS / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 2,385 / 0.606 ms | 1,880 / 0.984 ms | 2,045 / 0.627 ms | 2,045 / 0.627 ms |
+| Candidate | 2,340 / 0.644 ms | 1,910 / 0.667 ms | 1,994 / 0.635 ms | 1,994 / 0.644 ms |
+| OpenZFS zvol | 12,855 / 0.092 ms | 11,187 / 0.123 ms | 13,310 / 0.105 ms | 12,855 / 0.105 ms |
+
+Throughput varied beyond 5% in every arm. The handoff established
+sibling progress, not an uncontended speedup. It missed the OpenZFS
+target and stays off `master`.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Control CLI, `tidefs/tidefs@5b3b89fbe` | `7ad7a246b41cb301ec66914298c2857f7b25d9e897dc86d769d5ba689bb0f5dd` |
+| Candidate CLI, `tidefs/tidefs@e08277f35` | `c14d650102bff6321bb321dfee8f64ce8770cb8141325fa059231c065484f717` |
+| Matched timing log | `e7249c6c21b46717432466ed2a739ce96a237c839ba30fca7b969d9a553d593a` |
+
 ## Hold the span leaf
 
 Use `--hold-volume-leaf --primary-blocks 8` for a 32 KiB data read, or

@@ -31260,11 +31260,14 @@ byte and reopening returned exact data. The [carrier test](../validation/standal
 sets the acceptance boundary for a combined map and leaf read. No runtime
 behavior changed.
 
-**Taken — Pool cache delivery:** verify clean two-level standalone named
-ublk reads outside the Pool owner lock for one bounded radix path. Hold
-an exact interior node and prove sibling progress, fresh damage refusal,
-and exact reopen. Preserve the existing read and receipt fallback, with
-no retained map, mounted-path, or clustered authority change.
+**Not shipped — verify a two-level standalone ublk map off-owner.**
+The experiment let a sibling read finish while the primary read held an
+interior node. The control waited. Both builds refused damaged mappings
+and reopened with exact bytes. In the [matched warm comparison](../validation/standalone-volume-read-progress/README.md#hold-an-interior-map-node),
+the candidate reached 16% of OpenZFS zvol throughput at 6.1× its p95
+latency. Timing varied beyond 5%; no speedup is established. The runtime
+and fixture remain at `tidefs/tidefs@c9d43f62f` on
+`experiment/two-level-ublk-map`.
 
 **Clean standalone named ublk reads verify a small level-zero map off-owner.**
 The export pins the exact node and receipt for a fresh read. Before using
