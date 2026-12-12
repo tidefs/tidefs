@@ -38065,12 +38065,19 @@ per attempt). After a third cut between root copies, recovery repaired only
 the missing sector. All three journal/member pairs verified one edit. A
 separate member test left every byte unchanged when one frame was missing.
 
-**Taken — session 6952, bound interruption loss across different edits.**
-Keep a warm append refill within one window of the last selected frontier
-when an edit crosses the old seal. Check two cuts at different overwrites
-on the same raw voter and exact-fit replay. Scope: `tidefs-local-member`
-filesystem batch and window, local allocator proofs, cluster protocol and
-clustered filesystem validation. Establish the per-cut cost for admission.
+**Clustered FUSE cuts on different edits.** On `554fe7415`, cutting a
+six-frame overwrite that crossed an append seal stranded 34 frames. The
+voter now caps the refill at 32 frames from the start of the edit. The
+[raw VM test](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
+cut overwrites six and seven on the same voter. Each cost 32 frames plus
+one allocator. After a further cut between root copies, all three members
+verified the seven edits and the replacement mount read the synced bytes.
+
+We timed 96 mounted overwrite and sync pairs per run on one Linux host
+using development builds (four runs each, ABBA then BAAB). Throughput
+ranged from 15.6 to 20.9 pairs/s before and 9.3 to 22.4 after. The 95th
+percentile ranged from 64 to 89 ms before and 54 to 186 ms after. The
+spread leaves the cost of more frequent refills unresolved.
 
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).

@@ -299,6 +299,18 @@ retry’s frames intact, use the exact remaining space and pass the same
 backup-only cut and sector repair check. This tests VM loss, not physical
 power loss or a guarantee of space before the quorum commits.
 
+To interrupt two different edits, run `machine.py` with `--raw-members
+--overwrite --replay-cut --repair-full-window --split-replay-cut`. After
+five synced overwrites, only two frames remain in the first window. Cut
+the sixth overwrite before the backup root is written. Its refill must
+leave at most 32 frames at risk, including the two already submitted.
+Restart the same voter and check that replay takes seven frames and skips
+the abandoned region. Cut the seventh overwrite on that voter at the same
+point. Check its journal against the first six edits, then run the exact-fit
+replay and root repair checks. Each member starts with 108 frames after
+enrollment: 42 for the seven edits and 33 for each of the two interruptions.
+This tests the cost of replay. Bootstrap does not yet withhold that reserve.
+
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
 any member bytes. Existing file descriptors, sync, cold readback and grant

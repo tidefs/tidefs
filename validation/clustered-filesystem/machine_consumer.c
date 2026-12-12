@@ -69,10 +69,12 @@ static int rejected(const char *op, ssize_t rc)
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
+                                      && strcmp(argv[3], "split")
                                       && strcmp(argv[3], "warm-reply")
                                       && strcmp(argv[3], "minority")))
         return 2;
     int reuse = argc == 4 && !strcmp(argv[3], "reuse");
+    int split = argc == 4 && !strcmp(argv[3], "split");
     int warm_reply = argc == 4 && !strcmp(argv[3], "warm-reply");
     int minority = argc == 4 && !strcmp(argv[3], "minority");
     enum edit operation = RENAME;
@@ -101,15 +103,20 @@ int main(int argc, char **argv)
     if (minority && dir < 0)
         return 5;
     marker("FS-READY-WRITE");
-    if (reuse) {
+    if (reuse || split) {
         if (operation != OVERWRITE || lost || require_command("WARM\n"))
             return 11;
-        for (int i = 1; i <= 7; ++i) {
+        for (int i = 1; i <= (split ? 5 : 7); ++i) {
             char data[6] = {'P', 'R', 'E', 'F', 'I', '0' + i};
             if (pwrite(fd, data, sizeof(data), AT) != sizeof(data) || fsync(fd))
                 return 11;
         }
-        marker("FS-REUSE-WARM");
+        marker("FS-PREFIX-SYNCED");
+        if (split) {
+            if (require_command("CROSS\n") || pwrite(fd, "PREFI6", 6, AT) != 6 || fsync(fd))
+                return 11;
+            marker("FS-CROSS-SYNCED");
+        }
     }
     if (warm_reply) {
         if (operation != OVERWRITE || !lost || require_command("WARM\n")
