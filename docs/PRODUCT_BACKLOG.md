@@ -11402,10 +11402,11 @@ open, versus sixteen out of sixteen with open/read/close. This is a
 read-view eligibility limit, separate from the two completion slots.
 The ordinary latency gap spans both `pread` and open/close.
 
-**Taken — shared execution redesign:** test private read views tied to
-admitted requests instead of idle open files. Require exact hosted
-reads across sixteen held-open files at depth two, with the original
-slot and custody bounds. This does not claim inode ARC or publication work.
+**Private mounted trial — request-scoped read views.** The [first
+prototype](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#request-scoped-view-trial)
+routed all sixteen held-open reads with one client. A traced two-client
+run returned fourteen `EAGAIN` replies. Twelve untraced runs returned
+exact bytes. Resolve the two-client refusal before reconsidering the route.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

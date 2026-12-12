@@ -816,3 +816,44 @@ Internal handoff and worker phase costs have not been attributed yet.
 | 72 duration rows | `827bb0887a5ef2ecd6a8a00076cf3e202ef78dcf1ba0f07b0293171f2a837eb7` |
 | Four routing controls | `ecb4d2cb76cf35679b823571250aad36fff562c3a19727b4cc16873bfdb9bcd9` |
 | Final fixture smoke bracket | `d7081db92f6d021ba3d88841467130adeb239c12f64b6b1509d48ad45a782a21` |
+
+## Request-scoped view trial
+
+The first prototype removed idle handles from the two-slot budget.
+One client routed all sixteen held-open files through the host service.
+The two-client traced run failed qualification: two reads reached the
+service and returned exact bytes, and fourteen returned `EAGAIN`.
+The same binary with request views off routed two and returned all
+sixteen exact with the existing fallback.
+
+| Held-open trace | Sealed host replies | Exact caller replies | `EAGAIN` |
+| --- | ---: | ---: | ---: |
+| Open-owned views, one client | 2 | 16 | 0 |
+| Request-owned views, one client | 16 | 16 | 0 |
+| Open-owned views, two clients | 2 | 16 | 0 |
+| Request-owned views, two clients | 2 | 2 | 14 |
+
+Three untraced rounds covered ordinary and held-open reads at both
+client counts. All 192 reads returned exact bytes, with no `EAGAIN`.
+Those rows do not prove which path served each read. Every routing and
+untraced trial reopened with exact file bytes. The separately mounted
+controls passed two-slot overlap, saturation, worker exit, signal
+interruption, and deadline with a write on another Pool. Four Rocq
+lemmas checked registration identity in an abstract model.
+
+The prototype tries the live Pool lock to acquire a request view and
+raw pin. It releases that lock before selecting the manifest and
+receipt, but the FUSE dispatcher still performs those reads. Busy
+admission and raw pin refusal can both return `EAGAIN`. The run did
+not identify which condition caused the two-client refusals. Add
+branch-level refusal evidence and a worker-route count that does not
+stop the service on each system call. Keep the candidate off master.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Request-view prototype | `55991aaf936e7d07fc02434ab1ce1ee1439a092b` |
+| Trial fixtures and proof | `c0684cfeaa3ad4cc79758cff4c76f31ee48ab1ea` |
+| Linux CLI | `d420390dff4d63f0f0a0c668a9018f01dc01f6af4941a3c396986a9daf649afa` |
+| Untraced rows | `b8707418612de7cb2fa23f6f1127a7f03156e7e3af9a6cc53d36b59b341a2087` |
+| Trace failure and setup | `847049c54f57c3787a7f1d6664d42b012e2b1cb9be9ca6ccc376b287c0a2ba3c` |
+| Lifetime controls | `3b28b3c7114d6619c07e09c90034cbdbe18ff6b8ca6dcc196f24e28106048408` |
