@@ -216,6 +216,33 @@ or an external mount racing the check.
 | Control export timeout | `008e9fae02e1b0274eacfd58f90c77a1d5240cd80ed9bd2bfb5a479f40a20e56` |
 | Installed refusal and retry | `09549e11dda4816506248f5be81f6a69a7cadc85ed272577ffc39e4753c8f5d5` |
 
+### ublk drain deadline admission
+
+Run `named-ublk-drain-deadline` with the installed package in a private
+mount namespace. The mounted owner and offline named attach reject zero,
+301 seconds, and `u64::MAX`. The offline refusals leave the full member
+image unchanged. Direct-image serve also rejects `u64::MAX` without
+creating the requested backing file. Neither carrier leaves a ublk slot
+behind. A mounted attachment at one second writes and syncs a block,
+exports, then reopens the exact bytes on a fresh attachment at 300 seconds.
+
+The `tidefs/tidefs@73df26c92` control started a real disk with 301 seconds
+and drained it on client exit. The test did not submit the overflowing value
+to the control. The default package from `tidefs/tidefs@9052530a` passed on
+Linux `7.0.0-44-generic`. FUSE bind-mount export refusal and the mixed
+allocation-receipt overlap gate also passed on that package.
+`ServePreflight.v` checks the range and refusal-before-open model, not the
+kernel's stop behavior or the elapsed time of every shutdown stage.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `487f60769ce18ef6c85eddcc8088d5fa12e3930c5153cdcced93cad43280094e` |
+| Installed CLI | `feb07ae67f7b80b79a2200533a8aa9091a8c4a0c50ffc477d6a9b55bb5063405` |
+| Installed block daemon | `e26d9714eb9fe0d2722f25f0a0b39de69f069d1e9f0042480a89d6a6188ccf36` |
+| Installed package NAR | `sha256-lASDF3ehKydql4ZjNQn63ftnuD8tpDd+OQH48i7goh0=` |
+| Control admitted 301 seconds | `9d3640ccc1cc073b1c24b3e05eb650abe290333bc9190a4f0280e07275fd7490` |
+| Installed refusal and reopen | `6367121485bc62d7fc6727798ee4a2559ba4487db358a8e0c8776c3d1db5a957` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount
