@@ -10759,10 +10759,12 @@ Untouched damage still failed strict whole-record verification. Connect
 this reader to a selected mounted mapping before measuring throughput.
 Ordinary FUSE, scrub, and the write publisher are unchanged.
 
-**Taken — shared execution redesign:** bind plain-unit witnesses to a
-verified raw dependency before selecting the parent. Private singleton
-fixture only. No ordinary filesystem manifest, `KEEP_SIZE`, or FUSE
-read change in this slice.
+**Private trial — bind unit witnesses before parent selection.** The
+[Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#bind-witnesses-before-parent-selection)
+derives digests from the exact sealed plain frame. A damaged dependency
+or receipt prevents parent construction; the predecessor stays selected.
+The reader checks the selected receipt generation and accepts a short
+final unit after reopen. No ordinary manifest or FUSE change.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

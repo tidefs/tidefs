@@ -36,3 +36,37 @@ costs in the matched comparison as well as read throughput.
 | Source base | `bc1e6f5b7156fe14cda2f4db7242a2d88149636d` |
 | Linux trial tip | `8ea67bcf77ece98c32ee43495a6808afd6a08b9c` |
 | Linux test log | `748710b093c4808a0cd9558610f3ab041b912c4d69fce19aea5e8e1017e73ada` |
+
+## Bind witnesses before parent selection
+
+The fixture seals the dependency through the existing Pool path. It checks
+the strict placement receipt and verifies the retained raw frame against
+the submitted bytes. It derives the envelope and unit digests from that
+verified frame, then records them with the exact location, length, and
+receipt generation in the fixture root. This version deliberately pays for
+an extra full read of the dependency; it is a correctness trial, not an
+optimized writer.
+
+A different submitted payload, damaged framing, and a damaged dependency
+receipt all refused witness construction. The predecessor stayed selected.
+A damaged receipt also prevented new partial-read admission. After
+read-only reopen, a range crossing into the 819-byte final unit returned
+exact bytes and a range past the end refused. All three focused Linux tests
+passed. The object-store library suite on the preceding test revision
+reported 1,386 passes, two ignored, and the same three known failures:
+receiptless multi-device deletion, absent-segment capacity accounting, and
+the short-payload error label.
+
+The fixture still uses the existing root publisher. It has no production
+filesystem consumer and does not qualify live reply rights, changed
+publication cost, or throughput for ordinary mounts. The default 128 KiB
+filesystem chunk already matches the trial's unit size. Start with a
+larger plain chunk when evaluating whether partial-unit verification saves
+work, and include the default layout as a control.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Focused Linux trial tip | `d81874d041283730f061c73e6e72b6b303e69a34` |
+| Focused Linux test log | `11a5e9947d94b1fc0be5012de13d6cd3aab6a06d00465eeab37ee6197ba1facd` |
+| Preceding library-suite tip | `70bc99c2fbea5431875e51acb8d9f26898b6c1c2` |
+| Library-suite log | `b084e38c85738445872ed00c6b92d55993aa255dc52dbc11a54f72422e5c9177` |
