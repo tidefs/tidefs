@@ -35,6 +35,7 @@ RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
 DEEP_RADIX_BOUNDARY = 256 * OUTER_RADIX_BOUNDARY
 FIFTH_LEVEL_BOUNDARY = 256 * DEEP_RADIX_BOUNDARY
+SIXTH_LEVEL_BOUNDARY = 256 * FIFTH_LEVEL_BOUNDARY
 RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
 SHARED_PREFIX_WRITES = (BOUNDARY, 2 * BOUNDARY)
 DISJOINT_PREFIX_WRITES = (3 * OUTER_RADIX_BOUNDARY, 4 * OUTER_RADIX_BOUNDARY)
@@ -502,11 +503,14 @@ def scenario(cli, work, mode):
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
     five_level_edit = mode.startswith('plan-wide-committed-leaf-five-level-')
+    six_level_edit = mode.startswith('plan-wide-committed-leaf-six-level-')
     split_outer = mode.startswith(('plan-wide-committed-leaf-cross-outer-',
-                                   'plan-wide-committed-leaf-five-level-shared-'))
+                                   'plan-wide-committed-leaf-five-level-shared-',
+                                   'plan-wide-committed-leaf-six-level-over-budget-'))
     split_deep = mode.startswith(('plan-wide-committed-leaf-cross-deep-',
                                   'plan-wide-committed-leaf-five-level-over-budget-'))
-    split_edit_branch = split_deep or split_outer or mode.startswith('plan-wide-committed-leaf-cross-branch-')
+    split_edit_branch = (split_deep or split_outer or six_level_edit
+                         or mode.startswith('plan-wide-committed-leaf-cross-branch-'))
     wide_kind = ('plan-wide-deep-fresh' if split_deep else
                  'plan-wide-outer-fresh' if split_outer else
                  'plan-wide-branch-fresh' if split_edit_branch else
@@ -1107,7 +1111,8 @@ def scenario(cli, work, mode):
                 if mode == 'plan-committed-leaf-five-level-serial':
                     size = FIFTH_LEVEL_BOUNDARY + 2 * BLOCK
                 if split_edit_branch:
-                    size = (FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
+                    size = (SIXTH_LEVEL_BOUNDARY + BOUNDARY if six_level_edit
+                            else FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
                             else wide_start + 32 * BLOCK + BOUNDARY)
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
@@ -1682,6 +1687,9 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-five-level-shared-serial',
                                              'plan-wide-committed-leaf-five-level-shared-overlap',
                                              'plan-wide-committed-leaf-five-level-over-budget-serial',
+                                             'plan-wide-committed-leaf-six-level-shared-serial',
+                                             'plan-wide-committed-leaf-six-level-shared-overlap',
+                                             'plan-wide-committed-leaf-six-level-over-budget-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
