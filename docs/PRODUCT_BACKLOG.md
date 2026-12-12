@@ -516,7 +516,11 @@ framework is a deliverable.
   cut after the first selector. Verify each file sync and FLUSH against its
   own covered prefix. Improve sustained durable throughput and p95, not
   just the first flush or a counter of eliminated sync calls.
-- **Bound metadata per edit.** Extend the wide-directory and manifest work
+- **Bound metadata per edit.**
+  **Taken — session six, design and model only:** specify how a rename
+  reaches publication without rebuilding unrelated index or catalog pages.
+  No claim on directory, rename, manifest or carrier implementation.
+  Extend the wide-directory and manifest work
   from [directory pages](../crates/tidefs-local-filesystem/src/directory_table/disk.rs)
   through [manifest pages](../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs)
   to [catalog publication](../crates/tidefs-pool-runtime/src/pool_root_wire.rs).
