@@ -2183,6 +2183,13 @@ pub enum LivePoolAdminArg {
     Object(BTreeMap<String, LivePoolAdminArg>),
 }
 
+/// The authenticated Pool integrity check is full-scope on either carrier.
+pub fn integrity_check_limit_error(records: Option<u64>, bytes: Option<u64>) -> Option<&'static str> {
+    (records.is_some() || bytes.is_some()).then_some(
+        "pool integrity-check does not support --max-records or --max-bytes; omit both to run the full check",
+    )
+}
+
 /// Typed live-owner response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

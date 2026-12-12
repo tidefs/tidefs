@@ -3741,6 +3741,15 @@ impl SharedPoolDatasetOwner {
     ) -> LivePoolAdminResponse {
         let max_records = args.get("max_records").and_then(Value::as_u64);
         let max_bytes = args.get("max_bytes").and_then(Value::as_u64);
+        if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+            return if wants_json {
+                live_admin_report_json(2, json!({
+                    "pool": pool, "pass": false, "state_source": "live-owner", "error": error,
+                }))
+            } else {
+                live_admin_error(2, error)
+            };
+        }
         let backing_dir_arg = live_admin_optional_arg(args, "backing_dir").map(ToString::to_string);
         let device_arg_count = args
             .get("devices")
@@ -3818,8 +3827,8 @@ impl SharedPoolDatasetOwner {
                 "owner_state": "mounted PoolDatasetOwner",
                 "offline_inputs_ignored": backing_dir_arg.is_some() || device_arg_count > 0,
                 "requested_limits": {
-                    "max_records": max_records,
-                    "max_bytes": max_bytes,
+                    "max_records": null,
+                    "max_bytes": null,
                     "applied": false,
                     "reason": "current live verifier API is full-scope",
                 },
@@ -3917,18 +3926,6 @@ impl SharedPoolDatasetOwner {
                 out,
                 "\n  offline args: ignored by live owner (backing_dir={} devices={device_arg_count})",
                 backing_dir_arg.as_deref().unwrap_or("-"),
-            );
-        }
-        if max_records.is_some() || max_bytes.is_some() {
-            let _ = write!(
-                out,
-                "\n  limits:       requested max_records={} max_bytes={} (not applied; live verifier is full-scope)",
-                max_records
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                max_bytes
-                    .map(|value| units.display(value).to_string())
-                    .unwrap_or_else(|| "-".to_string()),
             );
         }
         if verifier.production_fsck_required {

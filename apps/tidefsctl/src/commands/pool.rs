@@ -277,11 +277,11 @@ pub enum PoolCommand {
         #[arg(long = "json")]
         json: bool,
 
-        /// Maximum number of records to check
+        /// Unsupported for a full Pool integrity check; omit this option
         #[arg(long = "max-records")]
         max_records: Option<u64>,
 
-        /// Maximum bytes to check
+        /// Unsupported for a full Pool integrity check; omit this option
         #[arg(long = "max-bytes")]
         max_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
@@ -1424,6 +1424,14 @@ fn handle_pool_integrity_check(
     max_bytes: Option<u64>,
     devices: Option<Vec<PathBuf>>,
 ) {
+    if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+        if json {
+            println!("{}", serde_json::json!({"pool": pool, "pass": false, "error": error}));
+        } else {
+            eprintln!("tidefsctl: {error}");
+        }
+        process::exit(2);
+    }
     let device_paths = devices.filter(|devices| !devices.is_empty());
     let live_args = super::live_owner::live_admin_args([
         (
@@ -1443,14 +1451,6 @@ fn handle_pool_integrity_check(
                 ),
                 None => LivePoolAdminArg::Null,
             },
-        ),
-        (
-            "max_records",
-            super::live_owner::live_admin_optional_u64(max_records),
-        ),
-        (
-            "max_bytes",
-            super::live_owner::live_admin_optional_u64(max_bytes),
         ),
     ]);
 
@@ -1546,9 +1546,9 @@ fn handle_pool_integrity_check(
     };
     let passed = report.passed();
     if json {
-        print_offline_integrity_json(&pool, device_paths.len(), max_records, max_bytes, &report);
+        print_offline_integrity_json(&pool, device_paths.len(), &report);
     } else {
-        print_offline_integrity_text(&pool, device_paths.len(), max_records, max_bytes, &report);
+        print_offline_integrity_text(&pool, device_paths.len(), &report);
     }
     if !passed {
         process::exit(1);
@@ -1575,8 +1575,6 @@ fn exit_offline_integrity_error(pool: &str, device_count: usize, json: bool, err
 fn print_offline_integrity_text(
     pool: &str,
     device_count: usize,
-    max_records: Option<u64>,
-    max_bytes: Option<u64>,
     report: &OfflinePoolIntegrityReport,
 ) {
     let verifier = &report.verifier;
@@ -1620,17 +1618,6 @@ fn print_offline_integrity_text(
         crate::output::bytes(report.filesystem.object_store.live_bytes),
         report.filesystem.object_store.segment_count,
     );
-    if max_records.is_some() || max_bytes.is_some() {
-        println!(
-            "  limits:        requested max_records={} max_bytes={} (not applied; authenticated Pool verifier is full-scope)",
-            max_records
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            max_bytes
-                .map(|value| crate::output::bytes(value).to_string())
-                .unwrap_or_else(|| "-".to_string()),
-        );
-    }
     for issue in &verifier.issues {
         println!(
             "    - severity={} slot={:?} tx={:?} {}",
@@ -1660,8 +1647,6 @@ fn print_offline_integrity_text(
 fn print_offline_integrity_json(
     pool: &str,
     device_count: usize,
-    max_records: Option<u64>,
-    max_bytes: Option<u64>,
     report: &OfflinePoolIntegrityReport,
 ) {
     let verifier = &report.verifier;
@@ -1717,8 +1702,8 @@ fn print_offline_integrity_json(
         "inspection_state": "read-only",
         "device_count": device_count,
         "requested_limits": {
-            "max_records": max_records,
-            "max_bytes": max_bytes,
+            "max_records": null,
+            "max_bytes": null,
             "applied": false,
             "reason": "authenticated Pool verifier is full-scope",
         },
