@@ -70,12 +70,12 @@ For this slice, validate the bounded selected descriptor, head, ordered
 records and exact operand births. Do not search append history by sequence
 or key. Treat a gap, damaged covered operand, mismatched stream birth, or
 unpriced member as an error. Compare the selected filesystem root's exact
-coverage to the durable log head. An unrelated Pool commit must carry the
-stream descriptor and the current coverage forward; a newer Pool
-generation alone covers nothing. Count records beyond the covered prefix as
-unfinished. Keep a retirement hold on covered intervals whose log space has
-not been retired. Do not spend room reserved for later log advances just
-because the current head does not yet need it. Prepared attempts are not
+coverage to the durable log head. Where an unrelated Pool commit is allowed,
+it must carry the stream descriptor and current coverage forward. A newer
+Pool generation alone covers nothing. Count records beyond the covered
+prefix as unfinished. Keep a retirement hold on covered intervals whose
+log space has not been retired. Do not spend room reserved for later log
+advances just because the current head does not yet need it. Prepared attempts are not
 replay authority, but their bytes still occupy space until safe reuse.
 
 Reconstruct the persistent per-member hold before constructing a writable
@@ -173,6 +173,64 @@ reclaim alongside a hold that leaves neither enough unheld append space.
 Verify both queues stay pending and new claims cannot consume the hold;
 then retire the ingest debt and show that both queues can finish and
 reopen cleanly. The two measured costs are not admission constants.
+
+### Keep the descriptor in the selected Pool closure
+
+For the first singleton, select at most one bounded ingest descriptor as
+a required dependency of the [canonical Pool root](../../crates/tidefs-pool-runtime/src/pool_root_wire.rs),
+not as an optional dataset property. Bind the reference to the exact descriptor birth and
+digest using the existing Pool read authority. Keep the filesystem's
+coverage bound to its exact semantic root. A Pool-wide hold must be
+discoverable before opening a dataset or resuming either cleanup queue.
+An absent dependency, wrong birth, or failed read must not look like a
+selected root with no stream. Count the descriptor, its protected inputs,
+and the retirement reference in reachability and reclaim decisions as
+long as an admissible root still needs them. This is a placement and
+ownership decision, not a byte layout for the shared root wire.
+
+| State in the selected root | What an unrelated edit may do |
+| --- | --- |
+| Reservation, no completion assigned | Carry the exact descriptor and coverage unchanged. It cannot convert or release the hold. |
+| Exact completion assigned | Wait. Carrying the descriptor into a new Pool root would replace the completion's assigned predecessor, even if the filesystem payload is identical. |
+| Exact completion selected, retirement pending | Carry the exact completion and retirement reference unchanged. Do not retain the old write permission or release any space still needed for retirement. |
+| Exact retirement selected and prior I/O custody ended | Omit the descriptor when the existing retention rules no longer need its objects or ranges. |
+
+After completion, a later root must retain proof of the exact selected
+completion. A newer root generation, by itself, is not that proof.
+
+Keep the reservation separate from the exact assignment. Reserve the
+workspace before staging the bounded stream, but do not pin the Pool's
+root while waiting for more input. Assign only a closed group with its
+exact inputs and enough reserved resources to finish and retire it. If
+the group or its dependencies change before assignment, reprice under the
+current owner or keep direct placement. After assignment, use the
+existing selector to settle that exact completion; do not replace the
+predecessor just to unblock a sibling. If the last retirement is unclear,
+keep its hold and resolve strict recovery first.
+
+A reservation with no acknowledged work still needs an explicit close.
+Stop further log-head advances, verify that the durable head contains no
+uncovered effects, and wait for outstanding I/O custody to end. Only a
+selected successor can return the hold; do not infer cancellation from
+disconnect, timeout, or loss of the in-memory writer.
+
+[RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)
+checks that any sequence of admitted unrelated edits leaves the exact
+descriptor and its hold unchanged, that an assigned predecessor cannot
+be replaced by such an edit, and that release after completion needs
+exact retirement and ended custody. The model assumes the protected
+projection is verified; it does not implement that check, or define
+cancellation of a reservation before any reply.
+
+**Is this good enough?** One descriptor reference keeps ordinary root
+edits from copying a log, and does not add a per-write selector barrier.
+The exact assignment can still make all writers wait on one group. Test
+the charged wait on a cheap singleton and the effect on unrelated writers
+at checkpoint scale. Do not extend the singleton's Pool-wide stall to a
+wide Pool. If the assigned window erases the batching benefit at the same
+durability floor, keep the direct path rather than accepting a longer
+stall. Compare the whole stage, finish, and retirement path, not just the
+reply latency.
 
 ### Refuse incompatible writers before cleanup
 

@@ -13023,9 +13023,11 @@ Import refuses disagreement about persistent bits across selected members.
 The live administrative-offline flag can still clear. No ingest bit is
 allocated and no reader gains support for a new format.
 
-**Taken — snajpagent, bind the ingest hold to the selected root.**
-Specify descriptor retention and the exact-predecessor assignment
-boundary. No changes to the shared root wire, grant transfer, or selectors.
+**The selected Pool root retains the ingest descriptor.**
+The [singleton design and model](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+separate a reservation that unrelated edits can carry from an exact
+assignment that pins its predecessor. Release after completion requires
+selected retirement and ended custody. No runtime or wire change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

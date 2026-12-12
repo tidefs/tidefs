@@ -268,3 +268,75 @@ Theorem rewriting_either_guarded_copy_preserves_refusal guard first_copy keep :
 Proof. intros ->. destruct first_copy, keep; reflexivity. Qed.
 
 Print Assumptions rewriting_either_guarded_copy_preserves_refusal.
+
+(* Exact identities stand for authenticated references, not generations
+   taken alone. The protected projection binds the dataset root, coverage,
+   roster and policy that an unrelated edit must leave unchanged. *)
+Record stream_hold := StreamHold {
+  descriptor_birth : nat;
+  protected_projection : nat;
+  held_bytes : nat
+}.
+
+Inductive selected_stream :=
+| NoHold
+| Reserved (hold : stream_hold)
+| Assigned (hold : stream_hold) (predecessor : nat)
+| AwaitingRetirement (hold : stream_hold) (completion : nat).
+
+Definition carry_unrelated stream unchanged : option selected_stream :=
+  match stream with
+  | NoHold => Some NoHold
+  | Assigned _ _ => None
+  | Reserved _ | AwaitingRetirement _ _ =>
+      if unchanged : bool then Some stream else None
+  end.
+
+Definition release_hold stream observed_completion retired custody_ended :=
+  match stream with
+  | AwaitingRetirement _ completion =>
+      if (completion =? observed_completion) && retired && custody_ended
+      then NoHold else stream
+  | _ => stream
+  end.
+
+Theorem unrelated_edits_preserve_exact_descriptor stream :
+  forall edits next,
+    fold_left (fun current unchanged =>
+      match current with
+      | Some state => carry_unrelated state unchanged
+      | None => None
+      end) edits (Some stream) = Some next ->
+    next = stream.
+Proof.
+  induction edits as [|unchanged rest IH]; intros next H.
+  - now injection H.
+  - simpl in H. destruct stream; destruct unchanged; simpl in H;
+      try solve [apply IH; exact H];
+      assert (Closed : forall xs : list bool,
+        fold_left (fun current unchanged =>
+          match current with
+          | Some state => carry_unrelated state unchanged
+          | None => None
+          end) xs None = None)
+      by (induction xs; simpl; auto);
+      rewrite Closed in H; discriminate.
+Qed.
+
+Theorem unrelated_edit_cannot_replace_the_assigned_predecessor hold predecessor unchanged :
+  carry_unrelated (Assigned hold predecessor) unchanged = None.
+Proof. reflexivity. Qed.
+
+Theorem releasing_a_selected_hold_requires_exact_retirement stream observed retired ended :
+  stream <> NoHold -> release_hold stream observed retired ended = NoHold ->
+  exists hold, stream = AwaitingRetirement hold observed /\ retired = true /\ ended = true.
+Proof.
+  destruct stream as [|hold|hold predecessor|hold completion]; simpl; try congruence.
+  destruct ((completion =? observed) && retired && ended) eqn:H; [|discriminate].
+  intros _ _. repeat rewrite andb_true_iff in H.
+  destruct H as [[Exact Retired] Ended]. apply Nat.eqb_eq in Exact. subst. eauto.
+Qed.
+
+Print Assumptions unrelated_edits_preserve_exact_descriptor.
+Print Assumptions unrelated_edit_cannot_replace_the_assigned_predecessor.
+Print Assumptions releasing_a_selected_hold_requires_exact_retirement.
