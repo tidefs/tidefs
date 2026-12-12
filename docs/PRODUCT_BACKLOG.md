@@ -6004,11 +6004,21 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
-**Taken — session six, preserve allocation on failed ordinary FUSE fallocate.**
-An injected read error while extending a short tail returned `EIO` but
-left 4 MiB reserved after reopen. Stage the resize before applying the
-reservation. The ordinary FUSE `mode=0` path is in scope; raw append-limit
-reclamation and shared block admission are not.
+**Installed — failed FUSE allocation leaves no reserved blocks.**
+The installed `tidefs/tidefs@5f2e82f6e` control returned `EIO` on a
+short-tail read, then reopened the 4 KiB file with 8,200 instead of 8
+512-byte blocks. `tidefs/tidefs@93ad07d93` admits capacity before staging,
+but applies the extent map and quota only after staging succeeds. Refusal
+releases this request's capacity without discarding earlier accepted work.
+Ordinary allocation and `KEEP_SIZE` share the same reservation path.
+
+The exact default package from `tidefs/tidefs@5a30527c4` passed the
+[allocation failure and zero-range gate](../validation/fuse-zero-range-growth/)
+on Linux `7.0.0-44-generic`. The failed syscall preserved the original
+size, blocks, bytes, and an earlier sibling write after clean export and
+reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
+This covers pre-publication I/O refusal and orderly reopen, not physical
+power loss.
 
 **Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
 `tidefs/tidefs@bac65af25` admits the range and stages its content before
