@@ -19001,10 +19001,12 @@ returned exact bytes, and cold reopen kept the predecessor and snapshot.
 The fixture still withdraws views before admitted selection. No release
 path changed.
 
-**Taken — snajpagent, choose the first operational signed rebake carrier.**
-Specify how an exported singleton can run one verified move without
-registering the current blocking seal on the mounted idle scheduler.
-Do not change import, export, or mounted queue behavior in this slice.
+**Start operational signed rebake under exclusive Pool custody.**
+The [first carrier design](design/deferred-service-budget.md#run-the-first-signed-move-under-exclusive-pool-custody)
+uses one funded move on an exported singleton, without registering its
+blocking seal as mounted idle work. It specifies exact-member custody,
+uncertain-outcome recovery, and a separate release result. No command
+or serving path changed.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)

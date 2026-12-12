@@ -189,6 +189,73 @@ a non-preemptible delay bound.
 Loop trial log SHA-256:
 `0d350e857662bbfdc9a35acb83f6358a8550fb39051c7340f6f334b63bb51bcd`.
 
+## Run the first signed move under exclusive Pool custody
+
+Do not register the serial signed rebake as mounted idle work. The
+current mounted reclaim scheduler limits items and planning time, but
+cannot interrupt a synchronous member barrier. On the private mounted
+carrier, an unrelated 4 KiB read waited for the held first dependency
+seal in all four trials. The [hold](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#hold-the-first-dependency-barrier-on-a-mounted-owner)
+was before the barrier syscall, not a latency measurement. The scoped
+read-view work protects some reads; it does not bound writes waiting on
+the same frontier or a read waiting on the same physical queue.
+
+Start with one explicitly requested move of one chunk on an exported,
+plain raw singleton. This is a proposed operator path, not an enabled
+command. It brings the signed publication path into a real consumer
+without changing the serving scheduler or weakening the acknowledgment
+floor. It is not a fallback for mounted requests.
+
+1. **Admit the exact member.** Under the ordinary Pool import claim,
+   check the selected labels on the retained member handle. Refuse an
+   active or recovering carrier, pending provider custody, uncertain
+   labels or selectors, or unsupported topology. Do not route an
+   already-imported request to the live daemon. Reuse the deferred-label
+   import and exact-member open machinery; the path-reopening offline
+   dataset wrapper is not a substitute. Its unconditional export after
+   the operation is not the error path for a fenced owner either.
+2. **Do one funded move.** Resolve one dataset, inode, range, and
+   predecessor from the authenticated root. Derive the new layout and
+   signed successor from those exact bytes; the operator does not supply
+   receipts or a signed replacement blob. Preserve file bytes, holes,
+   inode attributes, namespace, and snapshots. Cap the work by the
+   existing source, staging, validation, and selection credits; include
+   retained old and new occupancy. Keep the two staging seals and the
+   existing selector and final barrier. Run the first command in its
+   existing process, with bounded scratch and no new worker or queue.
+3. **Report what was selected.** A clean refusal before possible write
+   issue leaves the predecessor. If unselected staging wrote bytes, keep
+   that occupancy charged; do not report no effect or retry automatically.
+   After an uncertain write, stop on the existing reopen fence. Resolve
+   prior I/O custody, then use strict fresh recovery to compare exact
+   predecessor and successor references. A recovered successor is a
+   recovery result, not retroactive success for the interrupted request.
+   A clean success requires verified selection, final seal, and normal
+   release of the import claim. Report a failed release separately from
+   a failed move so the operator does not repeat a selected operation.
+
+Test this path through the real import owner on a disposable Linux
+member. Try it while another owner holds the Pool, and replace the
+member's pathname after admission: refusal or all work on the retained
+member are the only allowed outcomes. Include exact-fit and one-short
+credit, a cut after each staging seal and before final selector readback,
+and a failed release after verified selection. Check the exact file, holes,
+guard, snapshot, selected receipt and outstanding occupancy on fresh
+read-only import. Count time from exclusive admission to normal release,
+and report it as service downtime, not improved foreground latency.
+
+**Is this good enough?** It is a useful first correctness carrier and
+does not impose a separate device or permanent copy on cheap hardware.
+It is not a competitive online tiering design: taking a Pool offline
+per chunk would lose to a system that can move work without stopping
+service. Do not scale this path by widening its exclusive scope or
+silently invoking it from the mounted scheduler. The online successor
+must keep eligible reads independent and place its seals on a proven
+independent route or under an actual blocking bound. Compare at the same
+durability and availability floor; report downtime and withheld capacity
+alongside bytes and throughput. No OpenZFS, Ceph, or scale result follows
+from an offline move.
+
 ## When a floor does not fit
 
 On a healthy queue, service durable drain from its reserved share with

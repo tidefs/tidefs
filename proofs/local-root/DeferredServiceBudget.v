@@ -146,3 +146,38 @@ Proof. reflexivity. Qed.
 
 Print Assumptions serial_seal_requires_each_call_floor.
 Print Assumptions another_balance_cannot_fund_a_missing_staging_barrier.
+
+(* The first operator path does not buy tail isolation with an idle sample.
+   It holds exclusive custody of an exported Pool with settled authority. *)
+Definition admits_offline_move exported exclusive no_carrier no_provider settled funded :=
+  exported && exclusive && no_carrier && no_provider && settled && funded.
+
+Theorem offline_move_requires_exclusive_settled_custody
+    exported exclusive no_carrier no_provider settled funded :
+  admits_offline_move exported exclusive no_carrier no_provider settled funded = true ->
+  exported = true /\ exclusive = true /\ no_carrier = true /\ no_provider = true /\
+  settled = true /\ funded = true.
+Proof. unfold admits_offline_move. now rewrite !andb_true_iff; tauto. Qed.
+
+Inductive offline_move_result := NotSelected | Uncertain | VerifiedSealed.
+Inductive offline_reply := NoSelection | ResolveBeforeRetry | SelectedReleasePending | MoveComplete.
+
+Definition report_offline_move result (released : bool) :=
+  match result with
+  | NotSelected => NoSelection
+  | Uncertain => ResolveBeforeRetry
+  | VerifiedSealed => if released then MoveComplete else SelectedReleasePending
+  end.
+
+Theorem failed_release_reports_the_selected_move :
+  report_offline_move VerifiedSealed false = SelectedReleasePending.
+Proof. reflexivity. Qed.
+
+Theorem offline_success_requires_seal_and_release result released :
+  report_offline_move result released = MoveComplete ->
+  result = VerifiedSealed /\ released = true.
+Proof. destruct result, released; simpl; intuition discriminate. Qed.
+
+Print Assumptions offline_move_requires_exclusive_settled_custody.
+Print Assumptions failed_release_reports_the_selected_move.
+Print Assumptions offline_success_requires_seal_and_release.
