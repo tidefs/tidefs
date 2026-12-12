@@ -65,6 +65,11 @@ impl CacheState {
         if self.limit == 0 || self.payload(pool, &frame).is_some() {
             return;
         }
+        if self.frames.capacity() < self.limit {
+            // Only a published, retained fill needs an entry table. Reserve
+            // the configured limit once, not the maximum for every reader.
+            self.frames.reserve_exact(self.limit - self.frames.len());
+        }
         // Drop the sole owner before allocating payload for a replacement.
         if self.frames.len() == self.limit {
             let front = &self.frames[0];
@@ -87,7 +92,7 @@ impl Default for VolumeCache {
     fn default() -> Self {
         Self {
             state: Mutex::new(CacheState {
-                frames: VecDeque::with_capacity(CACHE_FRAMES),
+                frames: VecDeque::new(),
                 limit: CACHE_FRAMES,
             }),
         }
@@ -108,6 +113,10 @@ impl VolumeCache {
         }
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
         state.limit = limit;
+        if limit == 0 {
+            state.frames = VecDeque::new();
+            return Ok(());
+        }
         while state.frames.len() > limit {
             state.frames.pop_front();
         }
@@ -355,5 +364,41 @@ impl Drop for PreparedRead<'_> {
         if let Some(pin) = self.pin.take() {
             let _ = pin.complete();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
+
+    #[test]
+    fn entry_table_follows_admitted_fills_and_zero_limit() {
+        let cache = VolumeCache::default();
+        let capacity = || cache.state.lock().unwrap().frames.capacity();
+        assert_eq!(capacity(), 0);
+        let pool = [1; 16];
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([2; 16]),
+            dataset: DatasetId([3; 16]),
+            version: 1,
+            ordinal: 7,
+        };
+        let bytes = [42; 64];
+        let frame = tidefs_canonical_frame::encode_into(key, &bytes, &mut [0; FRAME_BYTES]).unwrap();
+        cache.set_frame_limit(0).unwrap();
+        cache.state.lock().unwrap().insert(pool, frame, None, || panic!("retention denied"));
+        assert_eq!(capacity(), 0);
+
+        cache.set_frame_limit(2).unwrap();
+        assert_eq!(capacity(), 0);
+        cache.state.lock().unwrap().insert(pool, frame, None, || Box::new(bytes));
+        assert_eq!(capacity(), 2);
+        cache.state.lock().unwrap().insert(pool, frame, None, || panic!("already present"));
+        assert_eq!(capacity(), 2);
+        cache.set_frame_limit(0).unwrap();
+        assert_eq!(capacity(), 0);
+        assert!(cache.state.lock().unwrap().payload(pool, &frame).is_none());
     }
 }

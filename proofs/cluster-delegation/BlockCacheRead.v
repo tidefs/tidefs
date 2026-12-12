@@ -68,6 +68,26 @@ Proof.
   - apply Nat.eqb_neq in E. apply Nat.lt_eq_cases in Bound as [Less | Equal]; auto; contradiction.
 Qed.
 
+(* The entry table starts empty. It expands only at an admitted fill and
+   is dropped when retention is disabled. A nonzero limit alone allocates
+   nothing; raising the limit need not move existing entries yet. *)
+Definition table_after_fill open staged duplicate limit capacity :=
+  if allocate_fill open staged duplicate limit then Nat.max limit capacity else capacity.
+Definition table_after_limit limit capacity :=
+  if limit =? 0 then 0 else capacity.
+
+Theorem bypass_never_allocates_table open staged duplicate :
+  table_after_fill open staged duplicate 0 0 = 0.
+Proof. now destruct open, staged, duplicate. Qed.
+
+Theorem fill_without_publication_keeps_table staged duplicate limit capacity :
+  table_after_fill false staged duplicate limit capacity = capacity.
+Proof. reflexivity. Qed.
+
+Theorem disabling_retention_releases_table capacity :
+  table_after_limit 0 capacity = 0.
+Proof. reflexivity. Qed.
+
 (* A one-frame cache keeps a resident fragment already used by this exact
    block. Otherwise it admits at most the first verified staged miss. *)
 Definition single_slot_fill open paired (staged : list nat) :=
