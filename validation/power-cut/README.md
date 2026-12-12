@@ -986,19 +986,25 @@ The unfunded release must append nothing. Cold reopen checks the exact
 surviving volume names, both write prefixes and a full guard block in a
 retained named volume.
 
-### Mounted release behind an oversized plan
+### Large mounted named-volume release
 
 Run `--mixed-release-cursor --mixed-release-oversized` on a disposable
-128 MiB singleton. It queues a release whose plan exceeds the idle scan
-budget, then a smaller release, while the primary ublk holds an unsynced
-write. Neither destroy may hand off any objects at that point. After
-syncing the primary, the mounted worker must retire objects from the
-smaller plan; then the same file and block descriptors must sync and read
-back additional data. The host kills the guest and a new boot verifies
-those bytes and the saved file snapshot before export. This does not
-exercise live retirement of the oversized plan itself or prove physical
-reuse under pressure; the separate 16 MiB test below does that for one
-bounded plan.
+128 MiB singleton, or add `--mixed-release-mirror` for a two-member mirror.
+It releases a volume with more objects than one idle scan can check, then
+releases a smaller victim while the primary ublk holds an unsynced write.
+The Pool selects several bounded plans but hands off no objects while the
+write holds credit. After the write syncs, both pending counts must reach
+zero. The original file and block descriptors then sync and verify more
+data. A separate boot verifies those bytes and the saved file snapshot.
+This tests live drain, not physical reuse under pressure; the 16 MiB test
+below checks that separately for a bounded plan.
+
+Add `--mixed-release-seal-cut before` or `--mixed-release-seal-cut first`
+to the singleton to stop at the next serial descriptor. The first test
+stops before writing either span selector; the second stops after the first
+selector's real `fdatasync`. The host verifies the expected selector pair
+(`2/2` or `2/3`) before a separate boot checks the acknowledged prefix,
+untouched holes, saved file snapshot, and absent released volumes.
 
 Use `--mixed-release-cursor --mixed-release-scrub` to park the head on a
 real read pin instead of the scan limit. The installed owner pauses a live
