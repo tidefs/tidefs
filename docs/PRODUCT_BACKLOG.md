@@ -445,12 +445,35 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, retire an unmarked authoritative bank pack without a move.**
-Use the canonical ublk Pool owner and its retained roots. Refuse when both
-roots still select the pack, then free one exact session-owned inode without
-requiring a new member frame. A full-tier control and separate recovery must
-show a new allocation succeeds on the original device. Not an auxiliary
-cache, raw checkpoint, S3, or ordinary write timing change.
+**Retire an unmarked authoritative bank pack without moving data.**
+On a standalone canonical ublk writer with a pack bank, use `tidefsctl
+block reclaim retire-one --socket PATH --instance ID` and poll the existing
+job status. The Pool checks both retained roots and all snapshots. It
+unlinks at most one exact session-owned inode and syncs the directory.
+The job does not change the root, require a data row to move, or recover
+retirement rights over inherited or permanent packs. `complete` confirms
+retirement, not that an independently held descriptor has released space.
+
+The Linux `7.0.0-44-generic` fixture refused retirement while the
+predecessor still used the old packs. A snapshot rotated the predecessor
+without writing a new data row. Retirement then left the member and root
+unchanged. At a 56 KiB ext4 project quota, `compact-one` still could not
+allocate until the held inode closed, releasing 16 KiB. It then allocated
+and synced a new pack on the original attachment. Independent recovery
+matched the live image and both snapshots; a separate guest boot after
+retirement recovered generation 12 with the retired name absent. The
+28 live cases and 11 guest cut/cold pairs passed.
+`AuthorityPlacement.Bank.retire_only_preserves_every_retained_edge`
+checks the nomination guard against the retained graph. The existing
+exact-inode guards and persistence assumptions still apply. No format,
+S3, shared named Pool, native placement, or durable-write timing change.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `9f292ec05590` | `be8bfb7b37cba159cd7e827df9a678f6dd9351603e2cd46f1199bc4de2fdf0ec` |
+| Optimized CLI | `83bc2accfe4448324dc3a48ca116c56bebce7505e7907e9cea08d954439a9a37` |
+| Live carrier log | `d54a5a758ad40d170674bea8c9066d058d1d68b5502d3cb313f19eb54cb0e775` |
+| 22-console manifest | `dfdf2affd04998f8bdf1db086f492396e1ae14b4b1d2a86c24fefd4d9e261071` |
 
 **A live coalesce can retry after its final directory sync fails.**
 The old ublk writer had no vacant slot after a failed sync of the renamed
@@ -487,8 +510,9 @@ socket (`2 <= N <= 17`). Poll the existing job status. The Pool merges two
 session-owned packs into a vacant slot and selects all moved rows in one
 root. It skips source slots still needed by a snapshot or another volume.
 `complete` confirms selection, not freed space: the predecessor still needs
-the old packs. After the predecessor rotates, `recycle-one` can retire an
-exact unmarked inode and attempt a fresh allocation. The merge requires
+the old packs. After the predecessor rotates, `retire-one` can retire an
+unmarked inode on its own, or `recycle-one` can retire one while attempting
+a fresh allocation. The merge requires
 room for the destination while both source packs are still present. Packs
 inherited across attach and permanent packs still cannot be retired.
 
