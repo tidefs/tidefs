@@ -7911,7 +7911,9 @@ impl VfsEngine for VfsLocalFileSystem {
                 .map_err(|error| map_errno(&error));
         }
         let (mut fs, mut retained) = match op {
-            Op::Allocate => self.fs.borrow_for_resize(inode, Some(end), Some(offset)),
+            Op::Allocate | Op::Zero { keep_size: false } => {
+                self.fs.borrow_for_resize(inode, Some(end), Some(offset))
+            }
             Op::Reserve => self.fs.borrow_for_resize(inode, None, Some(offset)),
             _ => (self.fs.borrow_mut(), None),
         };
@@ -7930,7 +7932,7 @@ impl VfsEngine for VfsLocalFileSystem {
             Op::Zero { keep_size: true } => unreachable!("keep-size zero uses the mounted range path"),
             Op::Zero { keep_size: false } => {
                 if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
-                    fs.truncate_file_by_inode(inode, end)
+                    fs.truncate_file_by_inode_with_manifest(inode, end, retained.as_mut())
                         .map_err(|e| map_errno(&e))?;
                 }
                 fs.zero_range_by_inode(inode, offset, length, None)
