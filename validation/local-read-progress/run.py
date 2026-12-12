@@ -215,7 +215,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     placed_b = row / "placed-b"
     os.mkfifo(release, 0o600)
     dual_cut = read_first and second_child
-    hold_sync = dual_cut or writer_manifest
+    manifest_blocker = writer_manifest and mode == "child"
+    hold_sync = dual_cut or manifest_blocker
     sync_arm, sync_ready, sync_release = (row / key for key in ("sync-arm", "sync-ready", "sync-release"))
     if hold_sync:
         os.mkfifo(sync_release, 0o600)
@@ -267,7 +268,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
 
     read_dir = mnt if mode == "same" or primary_reader else mnt / "child"
     write_dir = mnt / "sibling" if sibling_writer else mnt
-    other_dir = mnt / "other" if second_child or writer_manifest else mnt
+    other_dir = mnt / "other" if second_child or manifest_blocker else mnt
     blocker_path = other_dir / "blocker"
     writer_path = write_dir / "writer"
     second_path = read_dir / "readable"
@@ -307,10 +308,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             old_writer = PREFIX[:3 * CHUNK]
         files = [(read_dir / "readable", readable),
                  (writer_path, old_writer if active_worker_limit is None else b"")]
-        if second_child or writer_manifest:
+        if second_child or manifest_blocker:
             ok("dataset", "create", "filesystem", name + "/other")
             assert os.path.ismount(other_dir)
-            files.append((blocker_path, b"old") if writer_manifest
+            files.append((blocker_path, b"old") if manifest_blocker
                          else (other_dir / "readable", PREFIX + SECOND_PAYLOAD))
         if second_file:
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
@@ -360,9 +361,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer = start("write-A", writer_path)
         elif writer_manifest:
             writer = start("manifest-writer", writer_path)
-            blocker = start("write", blocker_path)
-            assert select([blocker.stdout], [], [], 5)[0]
-            assert blocker.stdout.readline() == b"open\n"
+            if manifest_blocker:
+                blocker = start("write", blocker_path)
+                assert select([blocker.stdout], [], [], 5)[0]
+                assert blocker.stdout.readline() == b"open\n"
         elif directory_sync == "dirty":
             (write_dir / "pending").mkdir()
             writer = start("dirsync", write_dir)
@@ -570,8 +572,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not select([reader.stdout], [], [], 0)[0], "held file operation replied before its manifest read"
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
-        if blocker:
-            assert not select([writer.stdout, blocker.stdout], [], [], 0)[0], "a held writer replied early"
+        if writer_manifest:
+            held = [writer.stdout] if blocker is None else [writer.stdout, blocker.stdout]
+            assert not select(held, [], [], 0)[0], "a held fsync replied early"
         if hold_sync:
             os.write(sync_gate, b"g")
         os.write(gate, b"g")
@@ -776,7 +779,7 @@ if __name__ == "__main__":
         parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *SHRINK),
                             help="hold a write or truncate at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
-                            help="hold the root writer's predecessor manifest and a sibling's member sync")
+                            help="hold file sync at the root writer's predecessor manifest; child also holds a sibling sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
         parser.add_argument("--nonzero-offset", action="store_true",
                             help="read a distinct range at 1 MiB, which cannot use the plan parked at open")
@@ -832,13 +835,13 @@ if __name__ == "__main__":
         if args.reader_manifest and (args.mode != "child" or not args.nonzero_offset or not args.read_first
                                      or args.second_child or args.sparse or args.active_worker_limit is not None):
             parser.error("--reader-manifest requires a single nonzero-offset child or primary read, read first")
-        if args.writer_manifest and (args.mode != "child" or not args.nonzero_offset
+        if args.writer_manifest and ((args.mode == "child") != args.nonzero_offset
                                      or not (args.require_overlap or args.expect_wait) or any((
                 args.read_first, args.replace_child_before_write, args.active_worker_limit is not None,
                 args.sibling_writer, args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,
                 args.second_child, args.second_file, args.append_writer, args.directory_sync, args.file_sync,
                 args.punch, args.placement, args.sparse, args.short_read, args.second_handle, args.primary_reader))):
-            parser.error("--writer-manifest requires child --nonzero-offset with --require-overlap or --expect-wait")
+            parser.error("--writer-manifest requires same or child --nonzero-offset, with an overlap verdict")
         if args.placement and any((args.require_overlap, args.read_first, args.replace_child_before_write,
                                   args.nonzero_offset, args.active_worker_limit is not None, args.sibling_writer,
                                   args.status_during_barrier, args.catalog_during_barrier, args.observe_capacity,

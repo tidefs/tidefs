@@ -2685,8 +2685,8 @@ impl Drop for PreparationPermit<'_> {
     }
 }
 
-// The permit covers both the captured input and encoded result. A prepared
-// flush can materialize bytes, but does not publish or satisfy a sync caller.
+// The permit covers the captured input and the encoded result. Encoding
+// never selects a root; materialization retains the existing commit policy.
 enum FileFlush<'a> {
     Materialized(bool),
     Captured(CapturedFileFlush<'a>),
