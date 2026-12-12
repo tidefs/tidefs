@@ -42,7 +42,7 @@ def addresses(cli):
 
 
 @contextlib.contextmanager
-def trace(cli, client, server, with_verify):
+def trace(cli, client, server, with_verify, extra_events=()):
     backend, verifier = addresses(cli)
     group = 'tdspan_' + uuid.uuid4().hex[:12]
     instance = TRACEFS / 'instances' / group
@@ -63,6 +63,8 @@ def trace(cli, client, server, with_verify):
             for call in ('enter', 'exit'):
                 enable('syscalls', f'sys_{call}_{suffix}', f'common_pid == {client}')
         enable('sched', 'sched_switch', f'prev_pid == {server} || next_pid == {server}')
+        for category, event, filter_ in extra_events:
+            enable(category, event, filter_)
         probes = [('backend', backend)]
         if with_verify:
             probes.append(('verify', verifier))
