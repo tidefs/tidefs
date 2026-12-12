@@ -12330,6 +12330,11 @@ reopen verified the file, inode, guard, selected root, and quoted
 receipt generations. Live-view installation and the FUSE reply are not
 tested. No runtime or cap change on master.
 
+**Taken — snajpagent, install the live owner state after fresh-file selection.**
+Privately test one admitted file and its extent/accounting edit against
+the existing commit cleanup and final sync. Do not change mounted FUSE
+dispatch, ready-close batching, or native and overwrite publication.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
