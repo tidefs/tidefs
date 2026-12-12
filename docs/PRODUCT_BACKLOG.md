@@ -2684,6 +2684,10 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
+**Taken — snajpagent, locate the foreground cost of mirrored FUSE extraction.**
+Count and time namespace, data, and final sync separately on disposable
+mounted Pools. Do not change the acknowledgment floor.
+
 The installed `tidefs/tidefs@9def3e67` CLI matched the empty receiver's
 binary. On Linux `7.4.0-070400rc6-generic`, a separate probe recorded a
 successful FUSE `syncfs` reply and recovered all 786,470 acknowledged bytes
