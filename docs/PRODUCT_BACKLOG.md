@@ -12032,6 +12032,11 @@ when both filesystems synced the same 16 MiB stream every 1, 4, or 16 MiB.
 All 24 runs reopened exactly. Keep the direct path and attribute the
 remaining wait without weakening sync or verification. No runtime change.
 
+**Taken — snajpagent, attribute short and long fresh-stream syncs.**
+On the existing singleton FUSE path, separate dependency batch work from
+root publication and final sync for 1 MiB and 16 MiB intervals. This is a
+private diagnostic, not the mounted overwrite or root-folding work.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
