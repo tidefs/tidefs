@@ -22619,12 +22619,19 @@ mod orphan_index_integration_tests {
             fs
         };
         let mut fs = open();
+        // A fresh raw checkpoint selects a paged queue. Keep an authenticated
+        // fallback slot so this exercises the existing inline format instead.
+        let bytes = fs.store.load_dataset_root(fs.object_keyspace().dataset_id(), DatasetRootKind::Filesystem).unwrap();
+        publish_root_commit(
+            fs.store.pool_mut().raw_primary_store_mut(),
+            &decode_root_commit(&bytes).unwrap(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
         fs.create_file("/keep", 0o640).unwrap();
         fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
         assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
-        assert!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().is_none());
         let already_absent = ReclaimObjectKey([0xc3; 32]);
         {
             let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
@@ -22638,6 +22645,7 @@ mod orphan_index_integration_tests {
             queue.insert(ReclaimQueueEntry::new(already_absent, -1, QueueFamily::Extent));
         }
         fs.persist_local_reclaim_queue(true).unwrap();
+        assert!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().is_none());
         let done = BTreeSet::from([already_absent]);
         let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
         assert!(exact.iter().any(|(key, _)| *key == already_absent));
