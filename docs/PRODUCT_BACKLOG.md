@@ -483,10 +483,27 @@ it models custody, not Linux disk behavior or physical power loss.
 Installed CLI SHA-256:
 `7c241ca9d967f503a126fd7b8ba4feee3e7b66eaa8b27fb0bd02a16e65ada809`.
 
-**Taken — session 926a, bounded plans for large named-volume release.**
-Use the existing selected Pool root and immutable reclaim plans to let a raw
-mounted owner drain a newly released volume larger than its per-plan scan
-budget. No on-disk framing or write acknowledgement change.
+**Large named-volume releases drain on a live raw Pool.**
+The selected root queues bounded immutable plans when a release exceeds the
+idle scan budget. The mounted owner protects held write credit and can retire
+root-only batches across an ordinary serial seal without changing the media
+format, replay epoch, or write acknowledgement. On Linux `7.0.0-44-generic`,
+a 1,067-object release and a second 22-object release drained on both the
+128 MiB singleton and the two-member mirror. The original FUSE and ublk
+handles then synced and checked additional bytes. Separate boots checked live
+bytes and the saved snapshot. Singleton cuts before the first serial selector
+and after its sync observed `2/2` and `2/3` respectively; both recovered the
+acknowledged prefix and exported cleanly. The basic, scrub-pin, and split mirror
+retirement controls also passed. This does not measure reuse at capacity or
+change ordinary durable-write latency.
+
+Tested source: `240c4972324e4aa86bd0beabc42d3d1bf09e69a3`.
+Installed CLI SHA-256:
+`e36bc71d74c9565f61e99ac9cbe1cc746d02074ba20d960cc9b83384cc040337`.
+14-console manifest SHA-256:
+`432380e33272cc04007a798992ad7bbe41055d13d38b5004843c103f21b00a8c`.
+Rocq checked serial replay epoch and gap budgeting in `InventorySealBudget.v`
+and bounded plan coverage in `VolumeHandleRetirement.v`.
 
 **Live Pool status shows the named-volume release queue.**
 `tidefsctl pool status POOL --json` reports `volume_reclaim.pending_plans`
