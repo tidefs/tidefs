@@ -2,11 +2,14 @@
 
 use std::{fs::File, ops::Range, os::unix::fs::FileExt};
 
-use super::{RawReadLease, authenticated_plain_units::{MAX_UNITS, PlainUnitWitness, UNIT}};
+use super::{
+    RawReadLease,
+    authenticated_plain_units::{MAX_UNITS, PlainUnitWitness, UNIT},
+};
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreOptions,
-    StoreError,
+    StoreError, placement_receipt_object_key,
 };
 
 const GROUP: usize = MAX_UNITS * UNIT;
@@ -185,9 +188,21 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         check();
         member.write_all_at(&byte, offset).unwrap();
     };
-    for offset in [inflight.location.record_offset + 11,
-                   inflight.location.payload_offset + GROUP as u64 + 20,
-                   inflight.location.payload_offset + UNIT as u64 + 6000] {
+    let (_, receipt_location) = pool
+        .raw_primary_store()
+        .raw_evidence_locations(
+            inflight.location.key,
+            placement_receipt_object_key(inflight.location.key),
+        )
+        .unwrap();
+    damage(receipt_location.payload_offset + 7, &|| {
+        assert!(AdmittedUnit::admit(&pool).is_none())
+    });
+    for offset in [
+        inflight.location.record_offset + 11,
+        inflight.location.payload_offset + GROUP as u64 + 20,
+        inflight.location.payload_offset + UNIT as u64 + 6000,
+    ] {
         damage(offset, &|| assert!(inflight.verify_range(cross.clone()).is_err()));
     }
     let untouched = 6 * UNIT + 123;
