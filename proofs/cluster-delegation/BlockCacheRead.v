@@ -137,8 +137,8 @@ Proof. rewrite complete_block_exact. intros [N [W P]]. repeat split; auto.
  intros r I. rewrite Forall_forall in W. specialize (W _ I). unfold captured in W.
  apply existsb_exists in W as [entries [E F]]. apply existsb_exists in F as [x [X Hx]].
  apply Nat.eqb_eq in Hx; subst x. eauto. Qed.
-(* A managed reader can ask the host for cache space only after the
-   initial source check. This check is not authority for any future fetch. *)
+(* An uncapped reader asks the host only after the initial source check.
+   This check is not authority for any future fetch. *)
 Definition admits_device source_ready stopping :=
   andb source_ready (negb stopping).
 
@@ -155,6 +155,25 @@ Theorem stopped_before_device_admits_nothing ready cache_enabled :
 Proof. destruct ready; reflexivity || (split; reflexivity). Qed.
 Print Assumptions host_slot_needs_ready_source.
 Print Assumptions stopped_before_device_admits_nothing.
+
+(* The capped path reserves locally first. Ordered admission can charge a
+   request, but cannot turn a plain read attempt into a charged one. *)
+Definition requests_cluster_charge positive_limit cache_enabled host_reserved :=
+  positive_limit && cache_enabled && host_reserved.
+Definition retains_capped source_ready stopping host_reserved charged :=
+  admits_device source_ready stopping && host_reserved && charged.
+
+Theorem no_host_slot_requests_plain_read positive_limit cache_enabled :
+  requests_cluster_charge positive_limit cache_enabled false = false.
+Proof. unfold requests_cluster_charge. now rewrite andb_false_r. Qed.
+
+Theorem capped_retention_needs_both_allowances ready stopping host charged :
+  retains_capped ready stopping host charged = true ->
+  ready = true /\ stopping = false /\ host = true /\ charged = true.
+Proof. destruct ready, stopping, host, charged; simpl; intuition discriminate. Qed.
+
+Print Assumptions no_host_slot_requests_plain_read.
+Print Assumptions capped_retention_needs_both_allowances.
 
 Theorem single_slot_snapshots_suffice h g root view a b : publishable h g root view=true ->
  complete_block h g root view (Some [a;b]) (captured [[a];[b]])=Some [a;b].
