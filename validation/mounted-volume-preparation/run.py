@@ -412,6 +412,7 @@ def scenario(cli, work, mode):
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
     destroy_error = mode == 'fuse-destroy-sync-error'
+    integrity_limits = mode == 'pool-integrity-limits'
     fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
@@ -633,6 +634,40 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
+            if integrity_limits:
+                def check_limits(route, source):
+                    for limits in (('--max-records', '0'), ('--max-bytes', '1'),
+                                   ('--max-records', '1', '--max-bytes', '1')):
+                        result = ctl('pool', 'integrity-check', pool, *route, *limits, '--json')
+                        assert result.returncode == 2, (source, limits, result)
+                        report = json.loads(result.stdout)
+                        assert report['pass'] is False and 'omit both' in report['error'], report
+                        assert 'verifier' not in report, report
+                    result = ctl('pool', 'integrity-check', pool, *route, '--max-bytes', '1')
+                    assert result.returncode == 2 and 'omit both' in result.stderr, result
+                    result = ctl('pool', 'integrity-check', pool, *route, '--json')
+                    assert result.returncode == 0, (source, result)
+                    report = json.loads(result.stdout)
+                    assert report['pass'] is True and report['state_source'] == source, report
+                    print(f'{source}: limits refused; full authenticated check passed', flush=True)
+
+                mount('live', attach=False)
+                seed = bytes(range(256)) * 64
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                check_limits((), 'live-owner')
+                export()
+                with image.open('rb') as f:
+                    before = hashlib.file_digest(f, 'sha256').digest()
+                check_limits(('--devices', member), 'offline-explicit-devices')
+                with image.open('rb') as f:
+                    assert hashlib.file_digest(f, 'sha256').digest() == before
+                mount('reopen', attach=False)
+                assert file.read_bytes() == seed
+                export()
+                print('offline inspection left the member unchanged; mounted reopen exact', flush=True)
+                return
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -1082,7 +1117,8 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('fuse-destroy-sync-error', 'fuse-abort-root', 'fuse-abort-child',
+        parser.add_argument('mode', choices=('pool-integrity-limits', 'fuse-destroy-sync-error',
+                                             'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',

@@ -10356,6 +10356,22 @@ mod tests {
     }
 
     #[test]
+    fn live_pool_integrity_check_refuses_limits_before_borrowing_filesystem() {
+        let (engine, _td) = temp_fs();
+        let _held = engine.fs.borrow_mut();
+        for args in [json!({"max_records": 0}), json!({"max_bytes": 1})] {
+            let response = live_pool_admin(&engine, "integrity-check", args.clone(), true);
+            assert_eq!(response["ok"], false, "{response}");
+            assert_eq!(response["json"]["pass"], false);
+            assert!(response["json"]["error"].as_str().unwrap().contains("omit both"));
+            assert!(response["json"].get("verifier").is_none());
+            let response = live_pool_admin(&engine, "integrity-check", args, false);
+            assert_eq!(response["exit_code"], 2, "{response}");
+            assert!(response["error"].as_str().unwrap().contains("omit both"));
+        }
+    }
+
+    #[test]
     fn live_pool_integrity_check_uses_mounted_owner_state() {
         let (engine, _td) = temp_fs();
         {
@@ -10373,8 +10389,6 @@ mod tests {
             json!({
                 "backing_dir": "/run/tidefs/pools/ignored-by-owner",
                 "devices": ["/dev/ignored-by-owner"],
-                "max_records": 4,
-                "max_bytes": 4096,
             }),
             true,
         );
