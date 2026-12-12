@@ -17321,7 +17321,7 @@ impl Pool {
             if data_append_credit(capacity, left) >= bytes { continue; }
             // A member's physical checkpoint is independent. A stopped pair
             // can keep the first move, but it never pays for a short peer.
-            let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
+            let Some(attempt) = store.begin_raw_grant_checkpoint(key, bytes) else { return Ok(false) };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
                 store.raw_mirror_omissions().clone(), &BTreeMap::new(), Some(bytes))? else { return Ok(false) };
             if store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 == 0 { return Ok(false); }

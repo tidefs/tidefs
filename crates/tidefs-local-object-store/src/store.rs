@@ -106,15 +106,16 @@ const RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER: usize = 8;
 #[derive(Debug)]
 struct RawCheckpointAttempts {
     frontier: (u64, u64),
-    retirements: Vec<[u8; 32]>,
+    ordinary_spent: bool,
+    requests: Vec<[u8; 32]>,
 }
 
 // Only the attempt made by this caller can be refunded; a prior no-fit
 // at the same frontier must still suppress repetition.
 pub(crate) struct RawCheckpointAttempt {
     frontier: (u64, u64),
-    previous: bool,
-    retirement: Option<[u8; 32]>,
+    previous_ordinary: Option<bool>,
+    request: Option<[u8; 32]>,
 }
 
 /// A tentative inventory under the caller's exclusive Pool ownership.
@@ -10234,7 +10235,8 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn raw_online_checkpoint_needed(&self) -> bool {
-        self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
+        self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent)
+            && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
     }
 
     pub(crate) fn raw_read_pins_active(&self) -> bool {
@@ -10247,7 +10249,7 @@ impl LocalObjectStore {
 
     fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
         self.raw_checkpoint_attempts().is_none_or(|attempt| {
-            attempt.retirements.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
+            attempt.requests.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
         }) && !self.raw_read_pins_active() && self.raw_online_checkpoint_has_pressure(demand)
     }
 
@@ -10293,15 +10295,23 @@ impl LocalObjectStore {
     pub(crate) fn begin_raw_online_checkpoint(
         &mut self, retirement: Option<[u8; 32]>,
     ) -> Option<RawCheckpointAttempt> {
-        self.begin_raw_checkpoint_for_request(retirement, raw_span::TARGET)
+        self.begin_raw_checkpoint_attempt(retirement, raw_span::TARGET, true)
     }
 
-    pub(crate) fn begin_raw_checkpoint_for_request(
-        &mut self, retirement: Option<[u8; 32]>, demand: u64,
+    pub(crate) fn begin_raw_grant_checkpoint(
+        &mut self, request: [u8; 32], demand: u64,
     ) -> Option<RawCheckpointAttempt> {
-        if let Some(request) = retirement {
+        // A no-fit for this exact demand does not establish that the
+        // ordinary checkpoint, with different retirement evidence, cannot fit.
+        self.begin_raw_checkpoint_attempt(Some(request), demand, false)
+    }
+
+    fn begin_raw_checkpoint_attempt(
+        &mut self, request: Option<[u8; 32]>, demand: u64, spend_ordinary: bool,
+    ) -> Option<RawCheckpointAttempt> {
+        if let Some(request) = request {
             if !self.raw_request_checkpoint_due(demand.max(raw_span::TARGET))
-                || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.retirements.contains(&request))
+                || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.requests.contains(&request))
             {
                 return None;
             }
@@ -10310,21 +10320,28 @@ impl LocalObjectStore {
         }
         let active = self.raw_span?;
         let frontier = (self.next_sequence, active.epoch());
-        let previous = self.raw_checkpoint_attempts().is_some();
-        if !previous {
-            self.raw_checkpoint_attempt = Some(RawCheckpointAttempts { frontier, retirements: Vec::new() });
+        let previous_ordinary = self.raw_checkpoint_attempts().map(|attempt| attempt.ordinary_spent);
+        if previous_ordinary.is_none() {
+            self.raw_checkpoint_attempt = Some(RawCheckpointAttempts {
+                frontier, ordinary_spent: false, requests: Vec::new(),
+            });
         }
-        self.raw_checkpoint_attempt.as_mut().unwrap().retirements.extend(retirement);
-        Some(RawCheckpointAttempt { frontier, previous, retirement })
+        let history = self.raw_checkpoint_attempt.as_mut().unwrap();
+        history.ordinary_spent |= spend_ordinary;
+        history.requests.extend(request);
+        Some(RawCheckpointAttempt { frontier, previous_ordinary, request })
     }
 
     pub(crate) fn refund_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
         let history = self.raw_checkpoint_attempt.as_mut().expect("begun checkpoint attempt");
         assert_eq!(history.frontier, attempt.frontier);
-        if !attempt.previous {
+        let Some(previous) = attempt.previous_ordinary else {
             self.raw_checkpoint_attempt = None;
-        } else if let Some(request) = attempt.retirement {
-            assert_eq!(history.retirements.pop(), Some(request));
+            return;
+        };
+        history.ordinary_spent = previous;
+        if let Some(request) = attempt.request {
+            assert_eq!(history.requests.pop(), Some(request));
         }
     }
 

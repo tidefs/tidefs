@@ -174,3 +174,43 @@ Proof. reflexivity. Qed.
 
 Print Assumptions late_reader_retry_preserves_prior_no_fit.
 Print Assumptions unmarked_reader_collision_keeps_existing_history.
+
+(* Grant geometry is stronger than ordinary checkpoint geometry. A no-fit
+   grant spends one request slot, not the independent ordinary turn. File
+   retirement still marks the ordinary turn once it inspects history. *)
+From Stdlib Require Import Lists.List Arith.PeanoNat Lia.
+
+Record turn_history := { ordinary_spent : bool; requests : list nat }.
+Definition ordinary_ready history := negb (ordinary_spent history).
+Definition use_request history request blocks_ordinary :=
+  {| ordinary_spent := ordinary_spent history || blocks_ordinary;
+     requests := cons request (requests history) |}.
+Definition request_ready history request limit :=
+  Nat.ltb (length (requests history)) limit &&
+  negb (existsb (Nat.eqb request) (requests history)).
+
+Theorem grant_refusal_keeps_independent_ordinary_turn history request :
+  ordinary_ready (use_request history request false) = ordinary_ready history.
+Proof. unfold ordinary_ready, use_request; simpl; now rewrite Bool.orb_false_r. Qed.
+
+Theorem grant_refusal_does_not_repeat_same_request history request cap :
+  request_ready (use_request history request false) request cap = false.
+Proof. unfold request_ready, use_request; simpl; rewrite Nat.eqb_refl. now destruct (Nat.ltb _ _). Qed.
+
+Theorem grant_refusal_still_spends_shared_request_budget history request cap :
+  length (requests history) + 1 >= cap ->
+  forall later, request_ready (use_request history request false) later cap = false.
+Proof.
+  intros H later. unfold request_ready, use_request; simpl.
+  assert (Nat.ltb (S (length (requests history))) cap = false) as short by (apply Nat.ltb_ge; lia).
+  now rewrite short.
+Qed.
+
+Theorem late_pin_preserves_both_turn_classes (old : option turn_history) tentative :
+  finish_attempt old tentative LateReaderPin = old.
+Proof. reflexivity. Qed.
+
+Print Assumptions grant_refusal_keeps_independent_ordinary_turn.
+Print Assumptions grant_refusal_does_not_repeat_same_request.
+Print Assumptions grant_refusal_still_spends_shared_request_budget.
+Print Assumptions late_pin_preserves_both_turn_classes.
