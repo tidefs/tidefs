@@ -4253,6 +4253,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded cold allocation check for clean FUSE truncate (snajpagent):**
+move strict verification of up to seven committed chunk rows off-owner on
+the first truncate after reopen. Recheck all births before using the result;
+keep larger files, refusal, tail install, reclaim and selection guarded.
+
 **Leased tail read for a clean partial FUSE truncate:** on primary and
 attached mounts, an unrelated writer synced during the held payload read
 of the chunk being shortened. The `099fb3518` baselines and the cold
