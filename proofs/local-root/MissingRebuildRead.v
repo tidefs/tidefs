@@ -164,17 +164,20 @@ Proof. destruct o,l,r; simpl; intuition discriminate. Qed.
 Print Assumptions deferred_name_vetoes_plan.
 Print Assumptions completed_file_requires_both_inventories.
 
-(* Consider both quotes before the first write. When the same immutable
-   name is still present on both members, a failed quote must not turn it
-   into a known split. This is not atomic installation: the first durable
-   selector still needs its omission witness if the second is interrupted. *)
-Definition admit_named_quotes (shared attempted_left attempted_right ready_left ready_right : bool) :=
-  negb (shared && attempted_left && attempted_right) || (ready_left && ready_right).
+(* Quiet, busy and refused members all lack a ready inventory. If both
+   still have a named object, plan both omissions before either write.
+   A cut between selectors still needs the durable omission witness. *)
+Definition admit_named_quotes (shared ready_left ready_right : bool) :=
+  negb shared || (ready_left && ready_right).
 Theorem refused_peer_preserves_shared_name l r :
-  l = false \/ r = false -> admit_named_quotes true true true l r = false.
+  l = false \/ r = false -> admit_named_quotes true l r = false.
 Proof. destruct l,r; simpl; intuition discriminate. Qed.
-Theorem prior_split_does_not_veto_peer a b l r :
-  admit_named_quotes false a b l r = true.
+Theorem prior_split_does_not_veto_peer l r :
+  admit_named_quotes false l r = true.
 Proof. reflexivity. Qed.
+Theorem shared_name_requires_ready_pair l r :
+  admit_named_quotes true l r = true <-> l = true /\ r = true.
+Proof. apply andb_true_iff. Qed.
 Print Assumptions refused_peer_preserves_shared_name.
 Print Assumptions prior_split_does_not_veto_peer.
+Print Assumptions shared_name_requires_ready_pair.

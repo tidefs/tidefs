@@ -17952,12 +17952,10 @@ impl Pool {
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
-        let mut attempted = 0;
         for (idx, (omissions, replacements)) in omissions.into_iter().zip(older_replacements).enumerate() {
             let store = self.devices[idx].store_mut();
             canonical.older_replacements = replacements;
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
-            attempted += 1;
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
                 &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], None)? else { continue; };
             if !named.iter().all(|key| already_retired.contains(key)
@@ -17967,11 +17965,10 @@ impl Pool {
             }
             plans.push((idx, attempt, plan));
         }
-        // A retired immutable page can recur in a later root. If both
-        // members tried and one refused, do not knowingly split that name:
-        // the next publication needs a strict read of both copies. Keep
-        // omission witnesses for cuts and independent member progress.
-        if shared_name && attempted == 2 && plans.len() != 2 {
+        // A later root can reuse an immutable page. Strict reads need both
+        // copies, so even a quiet or pinned peer must not be left behind.
+        // A cut between installations still requires omission witnesses.
+        if shared_name && plans.len() != 2 {
             return Ok((0, Vec::new()));
         }
         let mut bytes = 0u64;
