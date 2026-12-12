@@ -12034,10 +12034,15 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, defer signed rebake collection while the Pool owner is busy.**
-Use nonblocking acquisition at the acceptance boundary. Keep a ready
-result in its original slot until disposition, and refuse a busy view
-lock before selection. Do not register a mounted rebake service.
+**Signed rebake leaves a ready result in its slot while the Pool owner is busy.**
+In the Linux acceptance fixture, the busy owner keeps the result and
+worker permit in the same slot. Once the owner is available, a foreground
+demand sample discards the result. Selection also stops before issuing
+member I/O if the owner, writeback tracker, orphan index, or open-read
+view lock is busy. Two Linux loop traces showed zero member reads,
+writes, or barriers inside the marked contention windows. A demand
+discard left the old file and snapshot readable on reopen. Tested at
+`tidefs/tidefs@5d49fd4fc`. No mounted service is registered.
 
 **One live signed rebake attempt carries its credit through selection.**
 The Linux acceptance fixture keeps the same Pool capture from source

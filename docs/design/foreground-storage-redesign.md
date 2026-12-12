@@ -1828,8 +1828,14 @@ Within the wave, keep each raw pin and buffer until its I/O completes;
 keep returned buffers charged to the job until consumed or discarded.
 The signed Linux fixture now runs both waves on one thread, uses the
 optional permit with a configured two-slot host roster, and polls without
-waiting for a result. It rejects a second offer even after a result is
-ready, until the supervisor collects it. This is not a mounted supervisor.
+waiting for a result. A ready validation result retains its slot and
+permit if the owner is busy. The next collection checks demand with the
+owner held and discards the result if demand is visible. Selection tries
+the owner, quiescence, and read-view locks without waiting and resamples
+demand before it withdraws the view. This is not a mounted supervisor:
+the FUSE flag does not see kernel-queued or detached work, the issued
+seal and selection still hold the owner through member I/O, and cache
+accounting during install can still take the governor lock.
 Shutdown first closes admission, then discards ready results and joins
 cancelled work outside the Pool borrow.
 Cancellation cannot release a submitted request, undo a write, or break
