@@ -522,3 +522,56 @@ cut locations and limits fixed between competing implementations.
 | Raspberry Pi class, one local device, bounded RAM and cores | Cold empty trees to wide directories, sparse high offsets, memory pressure during sync, restart with cold cache | Metadata or scratch grows with address space, recovery needs the warm cache, or optional work prevents a sync. A capped VM is a budget test, not ARM hardware evidence. |
 | Large host with many queues and devices | One then many active datasets, uniform then one hot range, simultaneous barriers and refill under rebuild | Unrelated work waits on the held operation without a shared dependency, contention moves to a global counter, or debt grows past its limit. |
 | Multiple sites | Unequal capacities, slow links, concentrated writes, site loss during handoff, rejoin and repair under foreground load | Ordinary work fans out with uninvolved nodes, old and new writers can both commit, a site promise rests on one site's metadata, or rebuild starves foreground progress. Simulated sites do not prove physical isolation. |
+
+### Compare file and volume sync on the same mirror
+
+**Proposed extension, not a result.** A shared publisher can improve block
+throughput by making a file sync wait. The [mixed reuse test](../../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery)
+at `33b6a77fa` checks the data but issues its file and volume writes in one
+loop. The [zvol comparison](../../validation/sustained-mirror-zvol/README.md)
+times a standalone volume. Neither measures competing writers on one Pool.
+
+Keep both controls. Reuse the zvol fixture's matched guests, fresh mirror
+geometry and alternating trials. On TideFS mount FUSE and attach the named
+volume through that owner. On OpenZFS mount a filesystem and expose a zvol
+from the **same** mirror. Use identical logical sizes, guards, saved views,
+cache starting conditions and sync calls. Do not compare the 16 MiB reuse
+images with the larger zvol fixture. If one side needs larger members,
+resize both, reseed and check whether either actually reaches reuse.
+
+**Run the same trace twice on fresh media, with different endings.**
+Start two clients together, each with at most one outstanding operation.
+Give each its own aligned buffers. The current consumer's `expected` and
+`got` arrays are process globals and cannot be shared by concurrent fills.
+Split the [mixed consumer's](../../validation/power-cut/mixed-consumer.c)
+short trace by descriptor. Preserve each stream's order and contents:
+
+- 12,288 direct 4 KiB volume overwrites around 32 pages. After overwrite
+  8,192, also allocate page 48 and check that the clone still reads zero.
+- 1,536 buffered 4 KiB writes to file page zero.
+
+Use `pwrite` then `fsync` for **each** operation on both streams, including
+the extra allocation. Keep the original descriptors open. Never wait for
+eight volume replies before issuing the next file write.
+
+Record both start and finish times, operation counts and overlapping work.
+Report each stream's operations per second from the common start through
+its last sync and its own p95 from write start through sync return. Report
+the joint elapsed time to the last reply. Include the extra volume operation
+in the count: 12,289 volume samples, 1,536 file samples. If a quarter of
+file syncs stall, they affect less than 3% of all samples. A pooled p95
+could miss every one. No overlap means no evidence about interference.
+
+| Ending | What the consumer and host do | What this tells us |
+| --- | --- | --- |
+| Guest cut | Signal the host on the last successful sync, **before** final readback, timing output, close or export. Hold all descriptors until the host kills the guest. | Recovery after acknowledged writes, without allowing the final checks in the existing loop to drain writes first. Record the marker-to-kill delay. This is not a physical power cut. |
+| Clean drain | Keep the samples in memory. Time close, detach, unmount and export through confirmed completion. Report both the drain interval and all 13,825 operations divided by elapsed time from start through export. | Whether the gain survives normal shutdown. Charge any deferred work that still runs on import separately. Do not infer this cost from a killed guest. |
+
+Cold-open both endings. Verify the last value of every hot page, page 48,
+the guard ranges, clone and saved file. Verify rollback only after checking
+the live volume. Time import through first verified access separately from
+guest boot. Reject short I/O, missing completions, mismatches and timeouts;
+do not drop failed trials. Apply the performance gate to each stream in
+the clean run. Keep an improvement only if the other stream still meets
+the gate and the work has not moved to drain or reopen. This comparison
+does not replace the source-tree, standalone volume or timed xfstests runs.

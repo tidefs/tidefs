@@ -721,10 +721,6 @@ Use one exact installed revision for the affected [operator acceptance](#operato
 journeys. Keep the following as variations within those runs, not separate
 qualification programs. Extend the linked fixtures where a case is missing.
 
-**Taken — session six, design only:** specify a matched same-Pool FUSE
-and named volume load with separate crash and drain outcomes. No claim
-on the standalone zvol comparison, existing runners or QA hosts.
-
 - **Local:** start at [install](../README.md#install-the-pilot-package).
   Run the [source tree](#local-filesystem-repeat-the-source-tree-gate) and
   [durable volume](../validation/sustained-mirror-zvol/README.md) paths.
@@ -733,6 +729,10 @@ on the standalone zvol comparison, existing runners or QA hosts.
   Check normal drain, busy refusal, failed barriers, loss after success,
   reopen, status, scrub and clean export. Repeat through native and guest
   handoff when those readers change. Never infer one carrier from another.
+  For a shared-path speedup, extend the mixed consumer and matched zvol
+  guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
+  Check each writer's throughput and p95. Run the pre-readback guest cut
+  and clean export separately. Neither ending can substitute for the other.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
