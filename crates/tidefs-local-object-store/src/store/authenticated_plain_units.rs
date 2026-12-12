@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::{
     INTEGRITY_TRAILER_V2_LEN, LocalObjectStore, ObjectLocation, RECORD_FOOTER_LEN,
     RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RawPositionedIo, RawReadLease, Result,
-    StoreError, checked_record_range, decode_header, decode_footer, decode_integrity_trailer_v2,
+    StoreError, decode_header, decode_footer, decode_integrity_trailer_v2, record_wire,
     io_error, validate_location_header,
 };
 
@@ -54,7 +54,8 @@ impl RawReadLease {
             return Err(corrupt("invalid selected plain unit geometry"));
         }
         LocalObjectStore::validate_indexed_payload_offset(at)?;
-        let range = checked_record_range(RECORD_FORMAT_VERSION, at.payload_len, at.record_offset)?;
+        let range = record_wire::checked_record_range(RECORD_FORMAT_VERSION, at.payload_len, at.record_offset)
+            .ok_or_else(|| corrupt("selected plain record range overflows"))?;
         if range.end_offset > self.data_end {
             return Err(corrupt("selected plain record extends beyond the admitted member"));
         }
@@ -75,7 +76,9 @@ impl RawReadLease {
         }
         let footer_end = RECORD_HEADER_LEN + RECORD_FOOTER_LEN;
         decode_footer(envelope[RECORD_HEADER_LEN..footer_end].try_into().unwrap(), header, at.segment_id, range.footer_offset)?;
-        decode_integrity_trailer_v2(envelope[footer_end..].try_into().unwrap())?;
+        let trailer = decode_integrity_trailer_v2(envelope[footer_end..].try_into().unwrap())?;
+        record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, header.format_version)
+            .map_err(corrupt)?;
 
         let first = request.start / UNIT;
         let stop = request.end.div_ceil(UNIT);
