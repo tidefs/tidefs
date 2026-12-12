@@ -12120,10 +12120,12 @@ found lower throughput at one and two clients and higher p95 at all
 three tested client counts. Keep inline verification and leave the
 second verifier hop off master.
 
-**Taken — shared execution redesign:** refresh the ordinary buffered
-sequential FUSE baseline. Separate clean OpenZFS timing from member
-read traces. Locate work that can be removed under the exact selected
-view before moving more of it to shared workers.
+**Buffered reads still fetch the same manifest for each chunk.** A
+[matched Linux comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md)
+found 188 MiB/s on TideFS and 1,426 MiB/s on OpenZFS on the first pass
+after reopen. A separate trace reread the same manifest frame 512 times
+on each 64 MiB pass. Test bounded reuse under the exact selected view
+before moving more work to a shared read lane.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
