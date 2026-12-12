@@ -127,6 +127,12 @@ crossing a chunk boundary. Require overlap for the bounded cold file and
 for `grow-within-tail-warm`, which primes the allocation cache on a larger
 file. Use `grow-within-tail-large --expect-wait` to leave that cache cold.
 
+`grow-second-manifest` primes the allocation cache and holds the second
+read of the same manifest during aligned growth. Require overlap on the
+candidate and a wait on the baseline. `grow-second-manifest-cold
+--expect-wait` leaves the larger file's allocation cache cold. Both cases
+check the original bytes and the sparse extension after reopen.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle

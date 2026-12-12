@@ -4671,9 +4671,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detached second manifest read for warm aligned FUSE growth (snajpagent):**
-keep the independently verified second observation and recheck its exact
-birth at the writer; keep the guarded read on refusal or mismatch.
+**Detached second manifest read for warm aligned FUSE growth:** on primary
+and attached mounts, an unrelated writer synced during the held second
+manifest read. The `c931933bb` baselines and the larger cold-cache control
+waited. Reopen verified the old bytes and the sparse extension. The writer
+uses the second observation only if the receipt and layout agree and the
+exact birth is still current; otherwise it reads under the Pool lock.
 
 **Clean FUSE growth within a short committed tail:** an unrelated writer
 synced during the held tail read on both mounts with bounded cold
