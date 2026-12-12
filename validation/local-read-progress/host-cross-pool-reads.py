@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import secrets
+import shutil
 import signal
 from select import select
 import subprocess as sp
@@ -21,7 +22,7 @@ line, step, until = (helpers[key] for key in ('line', 'step', 'until'))
 length = helpers['LENGTH']
 
 
-def run(cli, worker, scratch, width, fault, reclaim):
+def run(cli, worker, scratch, width, fault, reclaim, verifier, verify_case):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
@@ -36,8 +37,11 @@ def run(cli, worker, scratch, width, fault, reclaim):
     def ctl(*args):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=15, check=True)
 
-    with tempfile.TemporaryDirectory(prefix='cross-', dir=scratch) as root:
-        root = Path(root)
+    with (tempfile.TemporaryDirectory(prefix='cross-', dir=scratch) as root,
+          tempfile.TemporaryDirectory(prefix='tide-verifier-', dir='/var/tmp') as service):
+        root, service = Path(root), Path(service)
+        verification = None
+        verify_uid = 62045
         members = [root / f'member-{i}' for i in range(2)]
         points = [root / f'mount-{i}' for i in range(2)]
         gate, lane = root / 'gate', root / 'lane'
@@ -62,6 +66,11 @@ def run(cli, worker, scratch, width, fault, reclaim):
                 if reclaim and i == 0:
                     config.update(TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN='1',
                                   TIDEFS_QA_UNIT_RECLAIM_RELEASE=str(release_reclaim))
+                if verification:
+                    config.update(TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN='1',
+                                  TIDEFS_EXPERIMENT_HOST_VERIFY_DIR=str(service / 'socket'),
+                                  TIDEFS_EXPERIMENT_HOST_VERIFY_PID=str(verification.pid),
+                                  TIDEFS_EXPERIMENT_HOST_VERIFY_UID=str(verify_uid))
             elif phase == 'reopened':
                 options.append('--read-only')
             proc = start([cli, 'pool', 'import', pools[i], '--foreground', '--mountpoint', points[i],
@@ -108,6 +117,24 @@ def run(cli, worker, scratch, width, fault, reclaim):
                 worker_env['TIDEFS_QA_CROSS_POOL_EXTENDED_HOLD'] = '1'
             provider = start([worker, lane, str(width)], worker_env, root / 'worker.log')
             until((lane / 'manifest-read').is_socket, provider)
+            if verifier:
+                service.chmod(0o711)
+                install = service / 'verifier'
+                shutil.copyfile(verifier, install)
+                install.chmod(0o755)
+                endpoint = service / 'socket'
+                endpoint.mkdir(mode=0o700)
+                os.chown(endpoint, verify_uid, verify_uid)
+                verification = start(['setpriv', f'--reuid={verify_uid}', f'--regid={verify_uid}',
+                                      '--clear-groups', '--no-new-privs', install, endpoint, '4', '--verify'],
+                                     env, root / 'verifier.log')
+                until((endpoint / 'unit-verify').is_socket, verification)
+                status = (Path('/proc') / str(verification.pid) / 'status').read_text()
+                assert f'Uid:\t{verify_uid}\t{verify_uid}\t{verify_uid}\t{verify_uid}' in status
+                assert 'CapEff:\t0000000000000000' in status
+                verification.send_signal(signal.SIGSTOP)
+                pid, stopped = os.waitpid(verification.pid, os.WUNTRACED)
+                assert pid == verification.pid and os.WIFSTOPPED(stopped)
             owners = [mount(i, 'active') for i in range(2)]
             assert len({provider.pid, *(owner.pid for owner in owners)}) == 3
             if reclaim:
@@ -130,7 +157,12 @@ def run(cli, worker, scratch, width, fault, reclaim):
 
             for i, proc in enumerate(a, 1):
                 step(proc, b'g')
-                until(lambda: len(held()) == i, provider, timeout=.6)
+                try:
+                    until(lambda: len(held()) == i, provider, timeout=.6)
+                except AssertionError:
+                    if select([proc.stdout], [], [], 0)[0]:
+                        print(f'unexpected actor output before worker hold: {proc.stdout.readline()!r}', flush=True)
+                    raise
             initial = held()
             assert len({key for key, _ in initial}) == width and len({thread for _, thread in initial}) == width
             assert all(key.startswith(f'{members[0].stat().st_ino}-') for key, _ in initial)
@@ -145,7 +177,39 @@ def run(cli, worker, scratch, width, fault, reclaim):
                 assert proc.wait(timeout=1) == 0
 
             worker_log = 'worker.log'
-            if reclaim:
+            if verification:
+                step(b, b'g')
+                (gate / initial[-1][0]).touch(exist_ok=False)
+                until(lambda: len(held()) == width + 1, provider, timeout=.6)
+                bkey, bthread = held()[-1]
+                assert bkey.startswith(f'{members[1].stat().st_ino}-') and bthread == initial[-1][1]
+                (gate / bkey).touch(exist_ok=False)
+                for key, _ in initial[:-1]:
+                    (gate / key).touch(exist_ok=False)
+                until(lambda: len([row for row in events(worker_log, 'QA_CROSS ') if row[0] == 'sealed'])
+                      == width + 1, provider, timeout=.6)
+                assert not select([p.stdout for p in (*a, b)], [], [], .08)[0]
+                before = held()
+                step(extra, b'g')
+                line(extra, b'error EAGAIN', timeout=.5)
+                assert extra.wait(timeout=1) == 0 and held() == before
+                if verify_case == 'loss':
+                    verification.kill()
+                    assert verification.wait(timeout=2) == -signal.SIGKILL
+                    for proc in (*a, b):
+                        expect_error(proc)
+                    retry = actor(0, 'leaf-0')
+                    step(retry, b'g')
+                    expect_error(retry)
+                    assert len(held()) == width + 2
+                    print('verifier loss failed five replies and retry without an inline fallback', flush=True)
+                else:
+                    verification.send_signal(signal.SIGCONT)
+                    exact(b, 'peer')
+                    for proc, name in zip(a, names[0]):
+                        exact(proc, name)
+                    print('stopped verifier did not hold read workers; resumed verifier returned five exact reads', flush=True)
+            elif reclaim:
                 def owner_events():
                     return events('active-0.log', 'QA_UNIT ')
 
@@ -259,7 +323,12 @@ def run(cli, worker, scratch, width, fault, reclaim):
                 log = events(f'active-{i}.log', 'QA_UNIT ')
                 posted = [row[1] for row in log if row[0] == 'post']
                 replied = [row[1] for row in log if row[0] == 'reply' and row[2:] == ['current', str(length)]]
-                if reclaim:
+                if verification:
+                    # The verifier CLI is clean; routing is checked from
+                    # gated worker offsets, not owner diagnostic markers.
+                    assert not posted and not replied
+                    assert len(held()) == width + 1 + (verify_case == 'loss')
+                elif reclaim:
                     assert len(posted) == (width * 2 if i == 0 else 0) and sorted(posted) == sorted(replied), log
                 elif fault:
                     want = width + (fault == 'deadline') if i == 0 else 0
@@ -274,7 +343,9 @@ def run(cli, worker, scratch, width, fault, reclaim):
             print(f'width={width}: owners {[owner.pid for owner in owners]}, worker {provider.pid}', flush=True)
             for row in history:
                 print(' '.join(row), flush=True)
-            if reclaim:
+            if verification:
+                print(f'verifier {verify_case}: exact bytes after read-only reopen', flush=True)
+            elif reclaim:
                 print('reclaim: exact bytes after read-only reopen', flush=True)
             elif fault:
                 print(f'{fault}: exact bytes after read-only reopen', flush=True)
@@ -303,7 +374,11 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--fault', choices=('deadline', 'loss'))
     mode.add_argument('--reclaim', action='store_true')
+    parser.add_argument('--verifier', type=lambda s: Path(s).resolve(strict=True))
+    parser.add_argument('--verify-case', choices=('progress', 'loss'))
     args = parser.parse_args()
+    if bool(args.verifier) != bool(args.verify_case) or (args.verifier and (args.fault or args.reclaim or args.width != 4)):
+        parser.error('verifier trial requires a verifier, a case and width four')
     if (args.fault or args.reclaim) and args.width != 4:
         parser.error('failure and reclaim trials require four worker slots')
-    run(args.cli, args.worker, args.scratch, args.width, args.fault, args.reclaim)
+    run(args.cli, args.worker, args.scratch, args.width, args.fault, args.reclaim, args.verifier, args.verify_case)
