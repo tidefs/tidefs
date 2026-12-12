@@ -410,6 +410,15 @@ not a TideFS quota or a cluster-wide limit.
 
 ## Charge a synced pack before it has a name
 
+Append `anonymous-sync-eio` or `anonymous-write-eio` to inject two Linux
+`EIO` failures while the follow worker writes or syncs an unnamed pack.
+The original pack and sibling remain readable, the authoritative member
+serves the new range, and the same ublk attachment must install and read a
+verified replacement after the fault clears. `anonymous-sync-eio-control`
+runs the sync case on the previous executable and requires the copy worker
+to stop after the first error. No name or receipt exists at the injected
+boundary; post-link failures use the separate custody tests.
+
 Append `anonymous-stage` to share a 20 KiB project limit between two
 auxiliary directories. The test pauses the first worker after a successful
 sync, before it links the pack. The unnamed 12 KiB inode fills the project

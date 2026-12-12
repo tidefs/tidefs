@@ -25121,10 +25121,26 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
-**Taken — Pool cache delivery:** recover auxiliary follow after a Linux
-write or sync `EIO` on an unnamed pack inode. Preserve published pack
-placements and the exact cut check. Verify recovery on the same ublk
-attachment; no change to authoritative packs or post-link custody.
+**Shipped — retry failed writes or syncs on unnamed auxiliary packs.**
+On Linux, `--pack-follow` retries `EIO` before link with the existing
+backoff. It drops the failed inode, preserves the installed placements,
+and checks the current cut before staging again. An error after link
+still requires the existing custody checks; one-shot copies do not retry.
+
+On Linux `7.0.0-44-generic`, the control stopped after the first injected
+sync error. The candidate recovered after two write errors or two sync
+errors on unnamed inodes. The same ublk device installed and read the
+new pack after the fault cleared, without another member write. The
+original pack and the sibling kept their inodes and served exact reads.
+Both members reopened without auxiliary packs configured and returned
+exact bytes. The [carrier test](../validation/auxiliary-project-quota/README.md) does not
+qualify physical NVMe failure recovery or performance.
+
+| Unnamed-stage fault log | SHA-256 |
+| --- | --- |
+| Sync control | `5273935b9d7c8d60cabc551c0ba3c57545a6ad48fcc49cc3721b5332166d4223` |
+| Sync retry | `87e0de74994e9f9fde1eb71b46e85c4947e296eee37252c684db877efdec41ec` |
+| Write retry | `069401100b0abedb152fbe8f661f12b85d5ddd69176b9375312f6e08cf54e44e` |
 
 **Shipped — canonical ublk bounds retries of an unreadable auxiliary header.**
 On Linux `7.0.0-44-generic`, a 64 KiB direct read across two packs made
