@@ -24,6 +24,10 @@ use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
 
 use crate::parser::{self, DatasetTarget, PropertyAssignment};
 
+#[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
+#[path = "filesystem_guest.rs"]
+mod guest;
+
 fn feature_available_in_current_build(feature: &FeatureName) -> bool {
     let is_data_policy = matches!(
         feature.as_str(),
@@ -62,6 +66,9 @@ pub enum DatasetCreateCommand {
 /// Subcommands for the Product Contract filesystem object.
 #[derive(Subcommand, Debug)]
 pub enum FilesystemCommand {
+    /// Serve one ordinary local filesystem to a preauthorized virtiofs peer.
+    #[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
+    Guest(guest::Args),
     /// Probe one canonical member through FUSE (development only)
     ProbeCanonicalFuse(super::mount::CanonicalFuseArgs),
     #[command(hide = true)]
@@ -634,6 +641,13 @@ fn route_filesystem_mount(
 /// Dispatch a Product Contract filesystem command.
 pub fn handle_filesystem(cmd: FilesystemCommand) {
     match cmd {
+        #[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
+        FilesystemCommand::Guest(args) => {
+            if let Err(error) = guest::run(args) {
+                eprintln!("tidefsctl filesystem guest: {error}");
+                process::exit(1);
+            }
+        }
         FilesystemCommand::ProbeCanonicalFuse(args) => super::mount::run_canonical_fuse_probe(args),
         FilesystemCommand::ProbeSelectedRoot(args) => super::mount::run_selected_root_fixture(args),
         FilesystemCommand::Mount { target, mountpoint, read_only, json } => {

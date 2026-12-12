@@ -34,7 +34,12 @@ impl<FS: Filesystem> GuestSession<FS> {
 
     /// Run one checked request, returning the packed reply or an empty buffer
     /// for FORGET. No asynchronous reply ever retains a guest address.
-    pub fn dispatch(&mut self, frame: &[u8], forget_lane: bool) -> io::Result<Vec<u8>> {
+    pub fn dispatch(
+        &mut self,
+        frame: &[u8],
+        forget_lane: bool,
+        capacity: usize,
+    ) -> io::Result<Vec<u8>> {
         const HEADER: usize = 40;
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "invalid guest FUSE frame");
         if !(HEADER..=self.max + 4096).contains(&frame.len()) {
@@ -71,6 +76,7 @@ impl<FS: Filesystem> GuestSession<FS> {
         }
         if reply.len() < 16
             || reply.len() > self.max + 4096
+            || reply.len() > capacity
             || u32::from_ne_bytes(reply[..4].try_into().unwrap()) as usize != reply.len()
             || reply[8..16] != frame[8..16]
         {

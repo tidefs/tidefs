@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::{prepare_mount, MountConfig, PreparedMount};
+use std::io;
+
+/// Serve one explicitly selected Pool filesystem with the same owner,
+/// access probe and POSIX callbacks as the host mount. The trusted caller
+/// must wait for the guest transport to release all memory before returning.
+pub fn run_named_guest(
+    mut config: MountConfig,
+    persona: (u32, u32),
+    serve: impl FnOnce(&mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>) -> io::Result<()>,
+) -> Result<(), String> {
+    if config.pool_uuid.is_none()
+        || config.pool_name.is_none()
+        || !config.mountpoint.as_os_str().is_empty()
+        || config.mount_authority.is_cluster_authorized()
+        || config.snapshot_name.is_some()
+        || config.dataset_path.is_none()
+        || config.block_devices.as_ref().is_none_or(Vec::is_empty)
+        || config.writeback_cache
+        || config.rebuild_only
+    {
+        return Err("named guest requires one ordinary local filesystem import".into());
+    }
+    let mut import = config
+        .import_owner
+        .take()
+        .ok_or("missing exclusive Pool claim")?;
+    let identity = &import.imported().config;
+    if config.pool_uuid != Some(identity.pool_uuid)
+        || config.pool_name.as_ref() != Some(&identity.pool_name)
+    {
+        import.release_for_recovery().map_err(|e| e.to_string())?;
+        return Err("named guest Pool does not match the admitted import".into());
+    }
+    let PreparedMount {
+        adapter,
+        shared_pool_owner,
+        ..
+    } = match prepare_mount(&config, Some(&mut import), false, false) {
+        Ok(started) => started,
+        Err(error) => return finish(Err(error), import.release_for_recovery()),
+    };
+    let mut guest = fuser::GuestSession::new(
+        adapter.for_guest_transport(),
+        persona.0,
+        persona.1,
+        128 * 1024,
+    );
+    let mut barrier_failed = false;
+    let served = serve(&mut |frame, forget, capacity| {
+        if barrier_failed {
+            return Err(io::Error::other("guest filesystem requires recovery"));
+        }
+        let reply = guest.dispatch(frame, forget, capacity)?;
+        if !forget && frame.len() >= 40 && reply.len() >= 16 {
+            let opcode = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+            let error = i32::from_le_bytes(reply[4..8].try_into().unwrap());
+            // FSYNC, FLUSH, FSYNCDIR or SYNCFS failed at the storage boundary.
+            // Unlike client errors, do not attempt a second implicit flush.
+            if matches!(opcode, 20 | 25 | 30 | 50) && error == -libc::EIO {
+                barrier_failed = true;
+                shared_pool_owner
+                    .borrow_mut()
+                    .fence_external_mutation_authority();
+            }
+        }
+        Ok(reply)
+    });
+    // The ring, mapping, and VMM connection have all gone away. Release the
+    // dispatcher's in-memory references before closing the ordinary owner.
+    let needs_recovery =
+        barrier_failed || served.is_err() || shared_pool_owner.borrow().mutation_requires_reopen();
+    if needs_recovery {
+        shared_pool_owner
+            .borrow_mut()
+            .fence_external_mutation_authority();
+    }
+    drop(guest);
+    if needs_recovery {
+        drop(shared_pool_owner);
+        let error = served.err().map_or_else(
+            || "guest filesystem requires recovery".into(),
+            |e| format!("serve named guest filesystem: {e}"),
+        );
+        return finish(Err(error), import.release_for_recovery());
+    }
+    let closed = shared_pool_owner
+        .borrow_mut()
+        .close_mounted()
+        .map_err(|e| format!("close guest filesystem owner: {e}"));
+    drop(shared_pool_owner);
+    let result = if closed.is_ok() {
+        import.export()
+    } else {
+        import.release_for_recovery()
+    };
+    finish(closed, result)
+}
+
+fn finish(
+    result: Result<(), String>,
+    release: Result<(), tidefs_pool_import::ImportError>,
+) -> Result<(), String> {
+    match (result, release) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(e)) => Err(format!("export guest Pool: {e}")),
+        (Err(e), Ok(())) => Err(e),
+        (Err(e), Err(release)) => Err(format!(
+            "{e}; additionally failed to release guest Pool: {release}"
+        )),
+    }
+}

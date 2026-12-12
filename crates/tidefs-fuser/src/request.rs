@@ -552,11 +552,24 @@ impl<'a> Request<'a> {
                 }
                 if let Some((_, _, max)) = se.guest {
                     config.set_max_write(max).map_err(|_| Errno::EINVAL)?;
+                    if x.max_readahead() > max {
+                        config.set_max_readahead(max).map_err(|_| Errno::EINVAL)?;
+                    }
                 }
                 // Call filesystem init method and give it a chance to return an error
                 se.filesystem
                     .init(self, &mut config)
                     .map_err(Errno::from_i32)?;
+                if se.guest.is_some() {
+                    // /dev/fuse-specific or deferred capabilities don't cross
+                    // this synchronous queue boundary.
+                    config.requested &= !(abi::consts::FUSE_ASYNC_READ
+                        | (1 << 7)
+                        | (1 << 8)
+                        | (1 << 9)
+                        | (1 << 15)
+                        | (1 << 16));
+                }
 
                 // Reply with our desired version and settings. If the kernel supports a
                 // larger major version, it'll re-send a matching init message. If it

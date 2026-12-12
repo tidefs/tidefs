@@ -678,6 +678,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::LiveOwner,
         summary: "merge compatible extent-map entries in a named mounted filesystem",
     },
+    #[cfg(all(feature = "virtiofs", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
+        path: "filesystem guest",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve one exclusively owned local filesystem to a preauthorized virtiofs peer",
+    },
     CommandSurface {
         path: "filesystem mount",
         class: CommandClass::PublicOperator,

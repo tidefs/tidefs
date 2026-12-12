@@ -3351,6 +3351,8 @@ pub struct FuseVfsAdapter {
     /// writeback flush service (#4657) can drain dirty ranges to storage.
     writeback_range_tracker:
         Option<Arc<Mutex<tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker>>>,
+    // The guest owner runs fallible close after the worker drops RAM.
+    guest_transport: bool,
     read_only: bool,
     /// When true, every write waits for the full fsync durability path before
     /// replying to the kernel, matching the FUSE `sync` mount option.
@@ -3457,6 +3459,7 @@ impl FuseVfsAdapter {
             writeback_cache: Arc::new(Mutex::new(WritebackInodeCache::new(1024))),
             background_scheduler: Arc::new(Mutex::new(None)),
             request_demand: None,
+            guest_transport: false,
             read_only: false,
             writeback_cache_enabled: false,
             writeback_cache_timeout: 60,
@@ -3755,6 +3758,12 @@ impl FuseVfsAdapter {
     #[must_use]
     pub fn with_suppress_dir_atime(mut self, suppress: bool) -> Self {
         self.suppress_dir_atime = suppress;
+        self
+    }
+
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    pub(crate) fn for_guest_transport(mut self) -> Self {
+        self.guest_transport = true;
         self
     }
 
@@ -9725,6 +9734,18 @@ impl Filesystem for FuseVfsAdapter {
         }
         perf |= CAP_SPLICE_WRITE | CAP_SPLICE_MOVE | CAP_SPLICE_READ | CAP_READDIRPLUS_AUTO;
 
+        if self.guest_transport {
+            // vhost-user does not offer host splice, DAX or cache notifications.
+            // One guest kernel owns its locks; no uncancellable daemon waiter.
+            let capabilities = CAP_POSIX_ACL | CAP_DO_READDIRPLUS | CAP_HANDLE_KILLPRIV | CAP_DONT_MASK;
+            if let Err(missing) = config.add_capabilities(capabilities) {
+                let _ = config.add_capabilities(capabilities & !missing);
+            }
+            #[cfg(target_os = "linux")]
+            let _ = config.request_syncfs();
+            return Ok(());
+        }
+
         match config.add_capabilities(required) {
             Ok(()) => eprintln!("tidefs-vfs: required FUSE caps negotiated (0x{required:08x})"),
             Err(rej) => {
@@ -9754,8 +9775,13 @@ impl Filesystem for FuseVfsAdapter {
         // Step 2: drain deferred forget entries before teardown
         self.drain_all_forget_refs();
 
-        // Step 3: drain writeback + sync + commit-group barrier
-        self.shutdown().map_err(|error| i32::from(error.raw()))
+        // A named guest closes through its Pool owner after both queues
+        // stop. A host mount still reports the fallible teardown result.
+        if self.guest_transport {
+            Ok(())
+        } else {
+            self.shutdown().map_err(|error| i32::from(error.raw()))
+        }
     }
 
     fn forget(&mut self, _req: &Request<'_>, ino: u64, nlookup: u64) {

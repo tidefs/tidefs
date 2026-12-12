@@ -23,6 +23,7 @@ block-volume = [
     "dep:tidefs-block-volume-adapter-ublk-control-runtime",
     "tidefs-posix-filesystem-adapter-daemon/block-volume",
 ]
+virtiofs = ["dep:tidefs-guest-ring", "rustix/event"]
 cluster = [
     "dep:tidefs-guest-ring",
     "rustix/event",
@@ -65,6 +66,7 @@ storage-intent = [
 ]
 full = [
     "block-volume",
+    "virtiofs",
     "cluster",
     "data-policy",
     "diagnostics",

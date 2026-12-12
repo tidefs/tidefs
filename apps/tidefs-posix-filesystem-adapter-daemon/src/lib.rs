@@ -86,6 +86,10 @@ pub mod fuse_flush_fsync;
 pub mod fuse_posix_lock;
 pub mod fuse_rename;
 pub mod fuse_vfs_adapter;
+#[cfg(all(target_os = "linux", target_endian = "little"))]
+mod named_guest;
+#[cfg(all(target_os = "linux", target_endian = "little"))]
+pub use named_guest::run_named_guest;
 pub mod handler_prelude;
 pub mod live_owner;
 pub mod lock_dispatch;
@@ -1671,12 +1675,19 @@ struct StartedMount {
     cluster_vfs_rpc_owner: Option<cluster_vfs_rpc_owner::ClusterVfsRpcOwnerHandle>,
 }
 
-fn start_mount(
+struct PreparedMount {
+    adapter: fuse_vfs_adapter::FuseVfsAdapter,
+    effective_mode: EffectiveMountMode,
+    dataset_id: Option<tidefs_dataset_lifecycle::DatasetId>,
+    shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+}
+
+fn prepare_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
     managed_root: bool,
-) -> Result<StartedMount, String> {
+) -> Result<PreparedMount, String> {
     use std::fs;
 
     use tidefs_dataset_lifecycle::DatasetId;
@@ -2109,6 +2120,19 @@ fn start_mount(
     adapter = adapter
         .with_timestamp_policy(adapter_timestamp_policy)
         .with_suppress_dir_atime(config.runtime.mount_options.suppress_dir_atime);
+    Ok(PreparedMount { adapter, effective_mode, dataset_id, shared_pool_owner })
+}
+
+fn start_mount(
+    config: &MountConfig,
+    import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    mount: bool,
+    managed_root: bool,
+) -> Result<StartedMount, String> {
+    use tidefs_local_filesystem::human::local_filesystem::StoreOptions;
+    let snapshot_export = config.snapshot_name.is_some();
+    let PreparedMount { mut adapter, effective_mode, dataset_id, shared_pool_owner } =
+        prepare_mount(config, import_owner, mount, managed_root)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
     let live_owner_engine = adapter.engine_handle();
