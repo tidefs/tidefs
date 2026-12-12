@@ -31626,11 +31626,31 @@ CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
 `--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
 `--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
 
-**Taken — snajpagent, mounted two-member mirror release cursor.**
-Test explicit named-volume destruction while the original ublk write holds
-credit. Verify automatic bounded cursor progress and cold live and snapshot
-reads through the existing Pool owner. Separate this from ordinary mirror
-overwrite retirement and the flush latency work.
+**Mounted two-member mirror resumes deferred named-volume release.**
+The prior build left 22 candidates pending after the original ublk write
+synced. The mounted Pool now budgets each deletion and its successor cursor
+on both members before starting a bounded turn. It keeps foreground append
+credit and detached read pins protected; the existing mirrored deletion
+handoff commits before the cursor advances. No new format or write barrier.
+
+On Linux `7.0.0-44-generic`, the original ublk and FUSE descriptors synced
+and verified new writes after the deferred release. A separate mirror run
+kept an earlier scrub pinned while the later plan drained, then verified all
+16 scrub payloads. A cut after the first member synced retirement recovered
+the acknowledged volume write, prior file and snapshot on a fresh boot.
+The live-success arms also survived fresh boots, as did the singleton
+allocation and split inventory-selector regression. The mirror has spare
+capacity; the singleton control, not the mirror, demonstrates necessary
+physical reuse. No ordinary ublk parity, native or clustered claim.
+
+`MirroredRawDeletion` checks the both-member admission and split-cut rules;
+the quote, raw framing and barriers remain runtime assumptions. Tested
+source `cb65e1a0527ce68890c0101249dc4659f3a3495b`, CLI SHA-256
+`885f59c806d2f2911c591ac97668635ee126d4b6303f46d9f5ab4e0079f338f4`,
+17-console manifest SHA-256
+`eecf0ab4265d410b4fad2c3b6c7383c8effdb42dd1d76dceb042e22d20c305d0`.
+Control console SHA-256:
+`382e9b5be74d4c235662de4ee74d81c8f8b9434d6737fc4f5894540983e4f123`.
 
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release

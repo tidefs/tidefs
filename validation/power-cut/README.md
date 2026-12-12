@@ -943,6 +943,22 @@ can resume and verify all 16 payload references. The pin and the original
 file and block descriptors stay open through that release. A separate boot
 checks the surviving live data and file snapshot after the guest cut.
 
+### Deferred release on a mounted two-member mirror
+
+Add `--mixed-release-mirror` to `--mixed-release-cursor` to run the same
+held-write workload with two direct raw members. Add `--mixed-release-scrub`
+to keep an earlier release pinned until the later release drains. The
+original FUSE and ublk descriptors verify new writes before the guest cut;
+a fresh guest verifies the live file, primary volume and file snapshot.
+
+Use `--mixed-release-mirror-cut` instead of `--mixed-release-scrub` to kill
+QEMU after the first member syncs the retirement prefix but before the
+second member retires its copies and the owner selects the successor
+cursor. The separate boot verifies the acknowledged primary volume,
+prior file bytes and snapshot, confirms that the victim name is gone, and
+exports the Pool. The mirror cases have spare space: they establish live
+retirement and recovery, not that retirement was necessary for the new write.
+
 ### Physical reuse after mounted named-volume release
 
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
