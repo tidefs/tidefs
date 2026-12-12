@@ -6739,6 +6739,14 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native same-directory vacant rename.**
+Unchanged xfstests `generic/001` first fails moving `small.5` to an absent
+`small.last`. Implement that regular-file move in the ordinary native VFS,
+using the selected predecessor and the same durable publication as native
+create. Recover only the exact old or new binding and retain file identity
+and data for existing descriptors. This excludes FUSE rename, replacement,
+unlink, cross-directory moves and a general performance claim.
+
 **M3 native create splits full indexed directory leaves.**
 Create and mkdir split by serialized row boundaries, rebalance the existing
 indexed tree and keep original page keys and receipts for untouched subtrees.
