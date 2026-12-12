@@ -111,8 +111,28 @@ This path covers a clean, plain 128 KiB direct read on a `noatime`
 singleton mount. The worker transfers the leased receipt and file frames;
 the owner verifies them before replying to FUSE. A separate Pool-level
 test rejected a corrupted payload after transfer. Buffered and transformed
-reads still use their existing paths. Mounted read cancellation, stale
-reads racing a write to the same file, and matched throughput remain open.
+reads still use their existing paths. Matched throughput remains open.
+
+### Mounted overwrite, truncate, interrupt, and worker loss
+
+The fixture held the read worker before its first member transfer. In
+separate runs an overwrite and a truncate of the same file synced while
+the read waited. When the worker finished, the owner returned `EAGAIN`
+instead of serving the withdrawn view. Live reads and read-only reopen
+returned the new bytes and length.
+
+A non-restarting `pread` returned `EINTR` after the worker finished. A
+retry on the same handle used the service and returned exact bytes. Killing
+the worker returned `EIO` and left the mount readable through its native
+path. No complete status means the owner cannot reclaim that worker's
+raw generation credit until reopen.
+
+The deadline returned `EIO` while the worker was still held. The mount
+served exact bytes through the native read path in the meantime. After
+the worker sent terminal status, the same owner admitted another hosted
+read. `HostedReadCustody.v` models this separation between replying to the
+caller and retiring the worker's raw pin. These tests do not qualify
+power-loss recovery or provider restart without a Pool reopen.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -144,3 +164,9 @@ reads racing a write to the same file, and matched throughput remain open.
 | Linux read worker, width fixture | `dea8f4bd6e52d68e9be44ae337e114607c280234019365909005ba13b5a4a6dd` |
 | Mounted read-width log | `91089131176812e5da495358aa5cecb1ca317e9c4b6cde1c9b7e33dd5c18997a` |
 | Pool read success and corruption log | `edddc39797d3192ec9bfc9a17acb09470ce473c03480678028f7491713b00bcc` |
+| Hosted read retirement runtime | `bb356c48cb0f5054c69970b317d0ac7d414b2e16` |
+| Hosted read lifetime fixture | `3f815592b3774c287d67502a44acffc7ce06e7df` |
+| Linux CLI, hosted read lifetime | `943a97ebec423e592c42a63d2d3185422dd7a5ee2596e2565b04924273f9e7b1` |
+| Linux worker, hosted read lifetime | `54add34e26b72ee16cf88282bae2ea49376940b1bfd3f1664073f5fc2a9fdafe` |
+| Mounted read lifetime log | `1a60d4a54ba5abfa69246ae510332ec633e18db97c6eacaa2458fa50c9049fcb` |
+| Rocq read custody model | `d2fb2ea4b21cdd017deb36601faa1d136a7db267` |
