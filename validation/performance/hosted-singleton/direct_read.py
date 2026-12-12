@@ -50,6 +50,12 @@ def cpu_ticks():
         return list(map(int, handle.readline().split()[1:9]))
 
 
+def direct_counters(pool):
+    stats = (Path('/proc/spl/kstat/zfs') / pool / 'iostats').read_text()
+    return {row[0]: int(row[2]) for line in stats.splitlines()
+            if (row := line.split()) and row[0] in ('direct_read_count', 'direct_read_bytes')}
+
+
 def timed(rows, clients):
     gate = Barrier(clients + 1)
 
@@ -112,10 +118,14 @@ def run(args):
                 process = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
                                     point, '-o', 'noatime', *options, '--devices', member],
                                    env=config, stdout=log, stderr=sp.STDOUT, start_new_session=True)
-                ready(lambda: os.path.ismount(point), process)
-                ready(lambda: sp.run([args.cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
-                                     stderr=sp.DEVNULL, timeout=2).returncode == 0, process)
-                return process
+                try:
+                    ready(lambda: os.path.ismount(point), process)
+                    ready(lambda: sp.run([args.cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
+                                         stderr=sp.DEVNULL, timeout=2).returncode == 0, process)
+                    return process
+                except BaseException:
+                    stop(process)
+                    raise
 
             def export_tide():
                 command(args.cli, 'pool', 'export', name, env=env)
@@ -130,11 +140,9 @@ def run(args):
                 if args.mode == 'zfs':
                     command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none', '-m', point,
                             '-O', 'atime=off', '-O', 'checksum=blake3', '-O', 'compression=off', '-O', 'dedup=off',
-                            '-O', 'recordsize=128K', '-O', 'sync=standard', '-O', 'direct=always', name, member)
+                            '-O', 'recordsize=128K', '-O', 'sync=standard', name, member)
                     imported = True
                     assert str(member) in command('zpool', 'status', '-P', name)
-                    result['zfs_direct'] = command('zfs', 'get', '-Ho', 'value', 'direct', name)
-                    assert result['zfs_direct'] == 'always'
                     assert Path('/sys/module/zfs/parameters/zfs_dio_enabled').read_text().strip() == '1'
                 else:
                     command(args.cli, 'pool', 'create', name, '--no-mount', '--file-devices', '--devices', member, env=env)
@@ -163,7 +171,11 @@ def run(args):
                     ready((runtime / 'manifest-read').is_socket, provider)
                     owner = mount(hosted=args.mode == 'hosted')
                 assert os.path.ismount(point)
+                before = direct_counters(name) if imported else None
                 result['first_read'] = timed(rows, args.clients)
+                if before is not None:
+                    result['zfs_dio'] = {field: value - before[field] for field, value in direct_counters(name).items()}
+                    assert result['zfs_dio'] == {'direct_read_count': ROWS, 'direct_read_bytes': ROWS * CHUNK}, result
                 if args.mode == 'zfs':
                     export_zfs()
                     imported = False
