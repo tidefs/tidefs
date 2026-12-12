@@ -12,9 +12,10 @@ unchanged.
 
 <a id="ordinary-local-virtiofs-handoff"></a>
 
-**Taken — restore the non-cluster FUSE build (snajpagent):** gate the
-cluster-only dataset field from shared mount preparation. Preserve its
-value for cluster builds and verify the ordinary Linux mount path.
+**Non-cluster FUSE build restored:** shared mount preparation carries the
+cluster RPC dataset field only when cluster support is enabled. The Linux
+non-cluster release build and mounted overlap/reopen check passed, as did
+the cluster-enabled adapter compile check.
 
 **M4: ordinary local named virtiofs works in the installed test.**
 The default Nix package from `tidefs/tidefs@ed68a42d38c4ba5e98aaaa554e3c5ff609009bda`
