@@ -85,6 +85,38 @@ and the separation between staged work and settlement. It assumes complete
 costs, actual reserved service and exact selection evidence. It does not
 establish any provider bound or verify a Linux repair path.
 
+## Reuse a rollback input only for the exact destination slot
+
+The current repair decodes through the old receipt, then the ordinary
+rewrite prices a placement and captures the prior value of each destination
+key. Those are different observations. The
+[rollback trial](../../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#restore-the-previous-slot-not-the-decoders-view)
+showed that a decode miss can mean either a vacant slot or a readable slot
+whose bytes disagree with the receipt. Rollback restores the prior value,
+not the reconstructed shard and not the decoder's filtered view.
+
+For a first reuse trial, use one plain raw `2+1` stripe under the same
+uninterrupted Pool owner. Carry only the already verified survivor buffers,
+without cloning or parking them across attempts. After the ordinary planner
+chooses a destination, let a survivor buffer stand in for its rollback read
+only if the exact member incarnation, shard key and live physical birth still
+match the observation. Bind the observation to the exact predecessor receipt
+and recheck it before replacement issue. Equal bytes or a matching shard
+index on another member are not a match. Keep the existing read for every
+uncovered destination, including a rejected decode input; a decode miss
+must never synthesize an absent rollback value.
+
+Use the existing capture path if any lookup, authority or custody check
+is unavailable. Resolve that before overwriting a shard, not by opening a
+fallback after a partial rewrite. Keep receipt rollback, sync, verification
+and obsolete-placement handoff unchanged. If retaining survivors exceeds the
+existing scratch budget, use the rereads rather than adding an unbounded
+cache or making ordinary reads keep more state. Measure a reduction in
+actual member reads and peak scratch through receipt publication on both
+successful and failed attempts before considering use. If the barriers still
+dominate under matched load, do not claim a recovery-time win from fewer
+read calls. This trial would not qualify a new mounted caller.
+
 ## Validate a bound without adding a repair mode
 
 The [raw `2+1` full-rewrite trace](../../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md)

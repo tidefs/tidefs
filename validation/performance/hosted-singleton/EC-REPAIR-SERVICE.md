@@ -87,3 +87,32 @@ power-loss test, or a matched OpenZFS/Ceph comparison.
 | Test-only diff against `tidefs/tidefs@c562b64a4` | `8b99b3f359b893dc6b6798b9bb17909d37a609085c8cf2e7d3822186ab4b2d4e` |
 | Release test binary | `f7f1ab6c0212720dfde4c6a1c89f0d0205da053c3758ede8b7a0dbce257a1fe0` |
 | Two-trial trace summary | `ee8541cac60482bc24b4e1bf12cdea505ec336636d771349d56a4aeaf6d923d4` |
+
+## Restore the previous slot, not the decoder's view
+
+A decoder treats both absent and digest-mismatched shards as unavailable.
+Rollback must distinguish them. The private
+`raw_erasure_rollback_preserves_absence_or_digest_mismatch` test injected
+the existing receipt-verification failure after rewriting the stripe.
+It compared two cases on a complete raw `2+1` roster:
+
+| State before repair | Result after the error and on read-only reopen |
+| --- | --- |
+| The parity slot is absent | The slot remains absent and the original receipt is current. |
+| The parity slot has a valid Store frame with bytes that disagree with the receipt digest | The slot contains the exact divergent bytes and the original receipt is current. |
+
+Both cases returned the exact logical object through ordinary reconstruction,
+but strict protection still refused. The second case did not inject a bad
+frame checksum or a read error. The fixture chose a placement in which the
+writer targeted the same member and parity key. The regular-file run and
+two fresh pairs of three 64 MiB Linux loop members per trial passed. Each
+case reopened without an extra sync after the fault. The test did not
+interrupt rollback, prove preservation of the old physical birth, or
+exercise a new reuse path.
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Private test source | `tidefs/tidefs@2299aa573` |
+| Test-only diff against `tidefs/tidefs@8c328bf88` | `f800c20503b0616f8a753bd829ccc9bcba7286d1666c4a467009ddfa8786c2db` |
+| Release test binary | `1d9afaf8922b5a108d168720606d088598e2075312c3ab14d74f220f82609e9f` |
+| Two Linux loop trials | `fc00b7f6ce6911827192bc7677e6a895ca657ed1d6d3dfac90ab6a4592699104` |
