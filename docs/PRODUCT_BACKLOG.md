@@ -19409,6 +19409,10 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** reproduce a refused buffered synchronous
+extension on unmodified mounted FUSE. Check whether the attempted bytes
+remain visible and whether the same owner can still sync and export.
+
 **Experimental — account for retained-root allocation summaries in mounted inode RAM.**
 `tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
 charges the snapshot root list and allocation rows to the mounted dataset.
