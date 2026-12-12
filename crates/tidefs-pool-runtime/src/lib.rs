@@ -3893,30 +3893,27 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
     pub fn read(self) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
         let Self { write, ranges, read } = self;
         let verified = (|| {
-            let (root, branch, children) = if write.volume.root.geometry.map_level() == 1 {
-                let index = ranges[0].as_ref()?.index;
-                let select = |bytes: &[u8], level| {
-                    let reference = select_volume_map_child(bytes, level, volume_map_digit(index, level)).ok()?;
-                    Some(reference.map(|node| (node.object_key, node.digest)))
-                };
-                let (root, branch, leaf) = read.read_grandchild(
-                    |bytes| select(bytes, 1), |bytes| select(bytes, 0),
-                )?;
-                (root, branch, [leaf, None])
-            } else {
-                let (root, children) = read.read_children(|bytes| {
-                    let node = volume_map_wire::Node::decode(bytes).ok()?;
-                    if node.level != 0 { return None; }
-                    let mut references = [None, None];
-                    for (digit, reference) in node.children() {
-                        for (range, slot) in ranges.iter().zip(&mut references) {
-                            if range.as_ref().is_some_and(|range| range.index == u64::from(digit)) {
-                                *slot = Some((ObjectKey::from_bytes32(reference.key), reference.digest));
-                            }
+            let select_leaves = |bytes: &[u8]| {
+                let node = volume_map_wire::Node::decode(bytes).ok()?;
+                if node.level != 0 { return None; }
+                let mut references = [None, None];
+                for (digit, reference) in node.children() {
+                    for (range, slot) in ranges.iter().zip(&mut references) {
+                        if range.as_ref().is_some_and(|range| volume_map_digit(range.index, 0) == digit) {
+                            *slot = Some((ObjectKey::from_bytes32(reference.key), reference.digest));
                         }
                     }
-                    Some(references)
-                })?;
+                }
+                Some(references)
+            };
+            let (root, branch, children) = if write.volume.root.geometry.map_level() == 1 {
+                let digit = volume_map_digit(ranges[0].as_ref()?.index, 1);
+                read.read_grandchildren(|bytes| {
+                    let reference = select_volume_map_child(bytes, 1, digit).ok()?;
+                    Some(reference.map(|node| (node.object_key, node.digest)))
+                }, select_leaves)?
+            } else {
+                let (root, children) = read.read_children(select_leaves)?;
                 (root, None, children)
             };
             let mut leaves = [None, None];
@@ -4070,7 +4067,9 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let mut fresh = self.fresh_leaf_ranges();
             let Some(first) = fresh.next() else { return Ok(None); };
             let second = fresh.next();
-            if (!mounted || level != 0) && second.is_some() {
+            if second.as_ref().is_some_and(|right| !mounted
+                || (level == 1 && volume_map_digit(first.index, 1) != volume_map_digit(right.index, 1)))
+            {
                 return Ok(None);
             }
             self.volume.check_flush_predecessor(runtime, false)?;
@@ -8013,21 +8012,27 @@ mod tests {
     }
 
     #[test]
-    fn planned_mounted_pinned_pair_drops_both_plans_when_the_second_birth_changes() {
+    fn planned_mounted_shared_branch_pair_discards_both_plans_when_second_birth_changes() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
-        let id = create_volume(&mut pool, "vol", 7);
+        let id = DatasetId::from_bytes([7; 16]);
+        let branch_start = 256 * u64::from(BLOCKS);
+        pool.create_volume("vol", id, (branch_start + 2 * u64::from(BLOCKS)) * BLOCK as u64,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = pool.open_volume_export("vol").unwrap();
-        let start = u64::from(BLOCKS) - 1;
+        let start = branch_start + u64::from(BLOCKS) - 1;
         let old = [1; 2 * BLOCK];
         volume.write_blocks(&pool, start, &old).unwrap();
         volume.flush(&mut pool).unwrap();
         let map = volume.root.map_root.unwrap();
-        let leaf = lookup_volume_map(pool.pool(), Some(map), 0, 1).unwrap().unwrap().object_key;
+        let leaf = lookup_volume_map(pool.pool(), Some(map), 1, 257).unwrap().unwrap().object_key;
         let replacement = [2; 2 * BLOCK];
+        let write = ClassifiedVolumeWrite::classify(&replacement);
+        assert!(matches!(volume.plan_local_write(branch_start - 1, write)
+            .pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
-            .plan_local_write(start, ClassifiedVolumeWrite::classify(&replacement))
+            .plan_local_write(start, write)
             .pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected two pinned leaves"); };
         let read = pinned.read();

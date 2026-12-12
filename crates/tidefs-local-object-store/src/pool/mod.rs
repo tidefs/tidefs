@@ -2354,33 +2354,39 @@ impl PreparedMemberNodeWalk {
         select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
     ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
+        Some((root, self.read_selected_children(select_children(&bytes)?, None)?))
+    }
+
+    fn read_selected_children(
+        &self,
+        selected: [Option<(ObjectKey, [u8; 32])>; 2],
+        branch: Option<ObjectKey>,
+    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; 2]> {
         let mut children = [None, None];
-        for (result, reference) in children.iter_mut().zip(select_children(&bytes)?) {
+        for (result, reference) in children.iter_mut().zip(selected) {
             if let Some((key, digest)) = reference {
+                if branch == Some(key) {
+                    return None;
+                }
                 *result = Some(self.read_edge(key, digest)?);
             }
         }
-        Some((root, children))
+        Some(children)
     }
 
-    /// Walk at most two edges, selecting each from its verified parent.
-    pub fn read_grandchild(
+    /// Read one branch and at most two leaves selected from that branch.
+    pub fn read_grandchildren(
         self,
         select_branch: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
-        select_leaf: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
-    ) -> Option<(ObservedMemberNode, Option<ObservedMemberNode>, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        select_leaves: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, Option<ObservedMemberNode>, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         let Some((branch_key, digest)) = select_branch(&bytes)? else {
-            return Some((root, None, None));
+            return Some((root, None, [None, None]));
         };
         let (branch, bytes) = self.read_edge(branch_key, digest)?;
-        let Some((leaf_key, digest)) = select_leaf(&bytes)? else {
-            return Some((root, Some(branch), None));
-        };
-        if leaf_key == branch_key {
-            return None;
-        }
-        Some((root, Some(branch), Some(self.read_edge(leaf_key, digest)?)))
+        let leaves = self.read_selected_children(select_leaves(&bytes)?, Some(branch_key))?;
+        Some((root, Some(branch), leaves))
     }
 
     fn read_edge(&self, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
