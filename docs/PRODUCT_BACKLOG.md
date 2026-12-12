@@ -30117,6 +30117,13 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, read each prepared mounted mirror root once.**
+Try matching both durable member payloads to the exact encoded root
+before the existing receipt selection. Keep the receipt authority,
+barriers, both selector checks, and cold recovery unchanged. Measure the
+same 4 KiB synchronized named ublk writes against the base and OpenZFS;
+do not ship on the read count alone.
+
 **Landed — one fewer selector flush per member for mounted mirrored ublk.**
 `92fbfa80b` seals the exact receipt witness during the existing strict
 prepare for bounded shared checkpoints with a predecessor reclaim row.
