@@ -25566,6 +25566,12 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
+**Taken — Pool cache delivery:** compare append-only auxiliary source unlock
+under real rebuild load. Rotate matched old runtime, prototype, member-only
+TideFS and a local OpenZFS zvol while exact QD1 reads overlap durable 4 KiB
+updates that rebuild one 8 MiB pack. Include rebuild completion, reader
+throughput and p95; keep the runtime experimental unless the gate passes.
+
 **Not shipped — stage append-only auxiliary sources outside the owner lock.**
 On Linux ublk, a held member read blocked foreground I/O on the old build.
 The prototype completed an exact read, write and flush on the same device
