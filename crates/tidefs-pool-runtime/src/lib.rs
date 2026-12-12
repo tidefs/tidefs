@@ -5670,17 +5670,6 @@ impl PoolVolume {
         true
     }
 
-    /// One member pin per export, with at most four map levels and the
-    /// same descendant limit as a serial flush.
-    pub fn pin_pair_flush_map(&self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMap> {
-        if self.root.geometry.map_level() > 3 {
-            return None;
-        }
-        // A failed observation is not a request outcome. The existing
-        // joint selection still authenticates the guarded predecessor.
-        self.pin_local_flush_map(runtime).ok().flatten()
-    }
-
     /// Select a bounded published map without reading member bytes.
     /// A refusal stays on the guarded capture path.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
@@ -11057,7 +11046,7 @@ mod tests {
 
     #[test]
     fn prepared_pair_declines_when_a_root_or_child_birth_changes() {
-        for level in [0, 1, 2, 3] {
+        for level in [0, 1, 2, 3, 4] {
             check_pair_flush_after_map_replacement(level);
         }
     }
@@ -11096,8 +11085,8 @@ mod tests {
             right.write_blocks(&owner, split, &[4; BLOCK]).unwrap();
         }
         assert!(owner.can_protect_ordinary_root());
-        let left_read = left.pin_pair_flush_map(&owner).unwrap();
-        let right_read = right.pin_pair_flush_map(&owner).unwrap();
+        let left_read = left.pin_local_flush_map(&owner).unwrap().unwrap();
+        let right_read = right.pin_local_flush_map(&owner).unwrap().unwrap();
         let left_read = left_read.read().unwrap();
         let right_read = right_read.read().unwrap();
         assert_eq!(left_read.children.len(), usize::from(level));
