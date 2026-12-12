@@ -13178,6 +13178,10 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
+**Taken — snajpagent, measure queued FUSE admission with real idle reclaim.**
+Use a fixed mounted overwrite and read wave, retained snapshot and full
+export. No release scheduler, pressure reclaim, or rebake change.
+
 **Keep the queued FUSE maintenance gate private.** In
 [two matched pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-private-scheduler-pilot-defers-before-dispatch),
 the scheduler deferred a test tick while a request waited on either the
