@@ -24,9 +24,8 @@ static int exact_member(int fd, const char *member) {
 
 /* A test-only gate before the real member sync. Do not stop the process:
  * requests on other FUSE sessions and the owner workers stay runnable. */
-static int stall_member(int fd, int second_gate) {
+static int stall_member_path(int fd, int second_gate, const char *member) {
     static atomic_flag taken[2] = {ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT};
-    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
     const char *arm = getenv(second_gate ? "TIDEFS_TEST_SYNC_ARM" : "TIDEFS_TEST_STALL_ARM");
     const char *ready = getenv(second_gate ? "TIDEFS_TEST_SYNC_READY" : "TIDEFS_TEST_STALL_READY");
     const char *release = getenv(second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
@@ -50,6 +49,10 @@ static int stall_member(int fd, int second_gate) {
     if (byte == 'e' && getenv("TIDEFS_TEST_STALL_FAIL_SYNC")) return 1;
     if (byte != 'g') _exit(192);
     return 0;
+}
+
+static int stall_member(int fd, int second_gate) {
+    return stall_member_path(fd, second_gate, getenv("TIDEFS_TEST_STALL_MEMBER"));
 }
 
 /* Observe only the unique payload witness on the exact member. B's marker
@@ -167,6 +170,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         int leaf = !strcmp(manifest, "volume-leaf");
         if (map || leaf || second_receipt || !strcmp(manifest, "receipt")) {
             const char *path = getenv((map || leaf) ? "TIDEFS_TEST_STALL_MAP_OFFSET" : "TIDEFS_TEST_STALL_RECEIPT_OFFSET");
+            const char *peer = map ? getenv("TIDEFS_TEST_STALL_MAP_PEER") : NULL;
+            if (peer && exact_member(fd, peer)) {
+                member = peer;
+                path = getenv("TIDEFS_TEST_STALL_MAP_PEER_OFFSET");
+            }
             const char *magic = map ? "TFSVMAP1" : leaf ? "TFSVSP01" : "TFSPRC3\0";
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, magic, 8) ? 96 : 0;
@@ -178,7 +186,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 static atomic_uint reads = 0;
                 if ((unsigned long long)offset + start == wanted
                     && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt
-                    && stall_member(fd, 0)) _exit(196);
+                    && stall_member_path(fd, 0, member)) _exit(196);
             }
             return result;
         }

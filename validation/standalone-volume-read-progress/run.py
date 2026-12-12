@@ -593,6 +593,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                                   TIDEFS_TEST_SYNC_RELEASE=str(sync_release),
                                   TIDEFS_TEST_STALL_MANIFEST='volume-map',
                                   TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
+                if pair_mirror:
+                    # The receipt can direct the guarded read to either copy.
+                    peer_allocation, _ = allocation_positions(images[1], payload('primary'))
+                    peer_node, _ = map_positions(images[1], peer_allocation, pair_map_level, bottom=True)
+                    peer_offset = row / 'pair-map-peer-offset'
+                    peer_offset.write_text(str(peer_node))
+                    probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
+                                      TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
             if hold_pair_encoding:
                 encoding = row / 'encoding'
                 encoding.mkdir()
