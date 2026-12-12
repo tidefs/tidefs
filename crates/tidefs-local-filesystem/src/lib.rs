@@ -2035,26 +2035,30 @@ mod background_scrubber_tests {
 #[derive(Debug)]
 struct BackgroundSchedulerRuntime {
     handle: Option<thread::JoinHandle<()>>,
-    cancel: Arc<AtomicBool>,
+    stop_signal: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl BackgroundSchedulerRuntime {
     /// Start the scheduler on a background thread ticking at `tick_interval`.
     ///
     /// The thread runs `scheduler.run_cycle()` in a loop, logging progress
-    /// after each tick. It stops when [`stop()`] is called or when the
-    /// runtime is dropped.
+    /// after each tick. The owning filesystem calls [`stop()`] before it closes.
     ///
     /// [`stop()`]: BackgroundSchedulerRuntime::stop
     fn start(mut scheduler: BackgroundScheduler, tick_interval: Duration) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_clone = Arc::clone(&cancel);
+        let stop_signal = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let worker_stop = Arc::clone(&stop_signal);
 
         let handle = thread::spawn(move || loop {
-            thread::sleep(tick_interval);
-            if cancel_clone.load(Ordering::Relaxed) {
-                break;
+            let (stopped, wake) = &*worker_stop;
+            // Only interrupt the idle wait, not waits inside a service tick.
+            let (stopped, _) = wake
+                .wait_timeout_while(stopped.lock().unwrap(), tick_interval, |stopped| !*stopped)
+                .unwrap();
+            if *stopped {
+                return;
             }
+            drop(stopped);
             let report = scheduler.run_cycle();
             if report.services_ran > 0 {
                 eprintln!(
@@ -2066,7 +2070,7 @@ impl BackgroundSchedulerRuntime {
 
         Self {
             handle: Some(handle),
-            cancel,
+            stop_signal,
         }
     }
 
@@ -2074,8 +2078,10 @@ impl BackgroundSchedulerRuntime {
     ///
     /// Safe to call multiple times; subsequent calls are no-ops.
     fn stop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
+            let (stopped, wake) = &*self.stop_signal;
+            *stopped.lock().unwrap() = true;
+            wake.notify_one();
             let _ = handle.join();
         }
     }
