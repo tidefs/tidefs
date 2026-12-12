@@ -445,6 +445,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, cut mounted mirror refill at its first inventory selector.**
+Use the existing two fixed 16 MiB raw members, FUSE/ublk writer, and named
+volume release. Stop before any refill write, verify both members' actual
+selector state, then check exact acknowledged bytes and refill on a separate
+boot. Do not change ordinary write acknowledgement or external placement.
+
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl
 block reclaim retire-one --socket PATH --instance ID` and poll the existing
