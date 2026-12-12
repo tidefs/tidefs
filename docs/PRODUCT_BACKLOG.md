@@ -2795,10 +2795,18 @@ with any single publisher stage. Session six retains publisher changes;
 qualify any reduction in the ordered publication stages with the
 unchanged sustained fixture and the mirrored failure cuts.
 
-**Taken — session 926a, outer block queue timing for serial mirrored ublk.**
-Measure guest exported-device FLUSH boundaries and observed member
-queue-to-issue time against OpenZFS using the existing disposable mirror
-fixture. This is diagnostic only; session six retains publisher changes.
+**Diagnostic — the caller-side ublk handoff is not a useful latency target.**
+A 64-write guest trace on the older `f3a1bd68f` CLI put 1,106.592 ms of
+1,117.043 ms of TideFS `fdatasync` time between issue and completion of
+exported-device FLUSH requests. Both arms recovered all 16,384 pages after
+separate guest cuts. The trace saw no member queue-insertion events on
+either carrier and no exported-device block requests on the zvol arm.
+It does not measure total member queue time. This older build was much
+slower than the sustained arm; use this only to bound work outside the
+exported TideFS FLUSH in the observed run, not to compare throughput.
+Keep the reduction work on the ordered publication path. No runtime change.
+Console and cold results SHA-256:
+`396995e50ed428b15692ecf9426b216285afb1e6d87bbaac596277d0678ba052`.
 
 <a id="combined-offline-local-recovery-on-0e301018"></a>
 ### Combined offline local recovery and refill on `0e301018`
