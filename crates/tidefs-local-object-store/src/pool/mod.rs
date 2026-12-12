@@ -8885,6 +8885,9 @@ impl Pool {
                     "tidefs: pending deletion for {:?} remains replayable after reopen: {error}",
                     handoff.receipt.object_key
                 );
+                if self.mutation_requires_reopen() {
+                    break;
+                }
             }
         }
     }
@@ -8895,14 +8898,111 @@ impl Pool {
     ) -> Result<bool> {
         let subject = pending.receipt.object_key;
         let key = placement_receipt_object_key(subject);
-        let newer = self.devices[0]
+        let current = self.devices[0]
             .get(key)?
             .map(|wire| decode_inventory_receipt(key, &wire))
-            .transpose()?
-            .filter(|receipt| {
-                receipt.object_key == subject && receipt.generation > pending.receipt.generation
-            });
+            .transpose()?;
+        if self.try_replay_raw_retirement(pending, current.as_ref())? {
+            return Ok(true);
+        }
+        let newer = current.filter(|receipt| {
+            receipt.object_key == subject && receipt.generation > pending.receipt.generation
+        });
         self.reconcile_committed_pending_deletion_with_successor(pending, newer)
+    }
+
+    /// Finish an exact committed raw retirement without publishing any
+    /// unrelated reclaim metadata. False is a pre-append refusal; callers
+    /// protecting an ingest hold must not use the unpriced legacy path.
+    fn try_replay_raw_retirement(
+        &mut self,
+        pending: &PoolPendingDeletion,
+        current: Option<&PlacementReceipt>,
+    ) -> Result<bool> {
+        let subject = pending.receipt.object_key;
+        let receipt_key = placement_receipt_object_key(subject);
+        if !pending.retire_raw
+            || pending.class != IoClass::Data
+            || pending.phase != PendingDeletionPhase::Committed
+            || subject == Self::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(subject)
+            || crate::store::is_pool_pending_deletion_key(subject)
+            || !self.has_single_raw_checkpoint_inventory()
+            || self.device_guids != self.durable_device_guids
+            || self.device_label_indices.as_slice() != [0]
+            || self.label_lifecycle.is_some()
+            || !self.devices[0].is_online_direct_member()
+            || pending.receipt_carrier_guids != self.device_guids
+            || pending.receipt.policy != self.properties.redundancy_policy
+            || pending.receipt.epoch != self.placement_epoch
+            || pending.receipt.targets.len() != 1
+            || pending.receipt.targets[0].device_guid != self.device_guids[0]
+            || current.is_some_and(|receipt| receipt != &pending.receipt)
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("replay committed raw retirement")?;
+        let handoff_key = pending.object_key();
+        let store = self.devices[0].store();
+        let payload_present = store.location_of(subject).is_some();
+        if store.location_of(handoff_key).is_none()
+            || (payload_present && store.raw_evidence_locations(subject, receipt_key).is_none())
+        {
+            return Ok(false);
+        }
+        let keys = [
+            payload_present.then_some(subject),
+            current.map(|_| receipt_key),
+            Some(handoff_key),
+        ];
+        let mut retire = [handoff_key; 3];
+        let mut count = 0;
+        for key in keys.into_iter().flatten() {
+            retire[count] = key;
+            count += 1;
+        }
+        let retire = &retire[..count];
+        let bytes = LocalObjectStore::checked_record_total_len_u64(0) * count as u64;
+        let Some(first) = store.raw_member_next_record() else {
+            return Ok(false);
+        };
+        if !store.can_append_raw_deletion_prefix(bytes)
+            || first.checked_add(count as u64).is_none_or(|end| end == u64::MAX)
+        {
+            return Ok(false);
+        }
+        if payload_present
+            && !self.devices[0].get(subject)?.is_some_and(|payload| {
+                payload.len() as u64 == pending.receipt.payload_len
+                    && digest32(&payload) == pending.receipt.targets[0].stored_digest
+            })
+        {
+            return Ok(false);
+        }
+
+        let store = self.devices[0].store_mut();
+        let result = (|| {
+            store.begin_prepublication_append_batch();
+            for &key in retire {
+                if !store.delete_and_retire_raw_current(key)? {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "committed retirement lost its admitted raw slot",
+                    });
+                }
+            }
+            store.sync_prepublication_batch()?;
+            store.verify_raw_retirement_prefix(first, retire)
+        })();
+        store.clear_prepublication_batch_readback();
+        if let Err(error) = result {
+            self.set_receipt_generation_authority_state(
+                ReceiptGenerationAuthorityState::RecoveryRequired,
+            );
+            self.canonical_root_selection_uncertain = true;
+            return Err(error);
+        }
+        self.pending_deletions.remove(&handoff_key);
+        Ok(true)
     }
 
     fn obsolete_physical_placements(
@@ -34782,10 +34882,21 @@ mod tests {
             };
             let probe = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
             verify(&probe);
+            let before = probe.raw_member_next_records();
             drop(probe);
             let recovered = Pool::open(config.clone(), properties.clone(), &options).unwrap();
             verify(&recovered);
             assert!(recovered.pending_deletions.is_empty(), "prefix at {offset}");
+            if offset >= retire {
+                let store = recovered.raw_primary_store();
+                let remaining_records = 6 - (offset - retire) / tombstone;
+                assert_eq!(store.strict_sync_calls, 0, "prefix at {offset}");
+                assert_eq!(
+                    store.raw_member_next_record(),
+                    Some(before[&recovered.device_guids[0]] + remaining_records),
+                    "prefix at {offset}",
+                );
+            }
             for key in [first, second].into_iter().take(absent) {
                 assert!(!recovered.raw_primary_store().contains_key(key), "prefix at {offset}");
                 assert!(!recovered.raw_primary_store().contains_key(placement_receipt_object_key(key)), "prefix at {offset}");

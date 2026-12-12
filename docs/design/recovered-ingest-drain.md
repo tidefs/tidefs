@@ -178,6 +178,21 @@ receipt lookup work per handoff, not total open time or append spending.
 The [slot model](../../proofs/local-root/SingleSlotReceiptCeiling.v) checks
 that the exact lookup finds the same successor as the validated inventory.
 
+For a committed raw retirement, singleton open can quote and append just
+the remaining payload, receipt, and handoff retirement records, in that
+order. It verifies the whole prefix after one batch barrier and only then
+forgets the handoff. The Linux prefix test checked the exact remaining
+record count at each cut and observed no full Pool-authority sync on the
+batched path. The [funding model](../../proofs/local-root/RawDeletionPrefixFunding.v)
+checks that a cut cannot increase this quote or move the handoff ahead of
+its remaining records. Linux log SHA-256:
+`93ea37510d306b69d26bdfe59f4b16bd52cff82e6c6eee8f5fa2e3ab3a5efaa4`.
+
+Ordinary open still has the legacy path for a clean refusal. A protected
+open must instead leave an unfunded handoff pending. Do not apply the
+short quote to ordinary deletion: that path can also append receipt-bound
+reclaim metadata.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or
