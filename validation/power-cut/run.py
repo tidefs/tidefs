@@ -151,7 +151,8 @@ def stage(opts, dst):
         if opts.mirror_grant_cut:
             source = 'mirror-grants.c'
             injector = None
-        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', here / source,
+        thread_flags = ('-pthread',) if source == 'mixed-consumer.c' else ()
+        run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-static', *thread_flags, here / source,
             '-o', out / 'bin/m2-consumer')
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
@@ -226,12 +227,16 @@ def run_guest(argv, dst, mode, seconds, cut_when=(), expect=(), forbid=(), conso
                 data = os.read(vm.stdout.fileno(), 65536)
                 if not data:
                     break
+                received = time.monotonic_ns()
                 log.write(data)
                 log.flush()
                 *lines, pending = (pending + data).split(b'\n')
                 seen.extend(raw.rstrip(b'\r').decode(errors='replace') for raw in lines)
                 if cut_when and all(any(line.startswith(m) for line in seen) for m in cut_when):
                     vm.kill()
+                    if mode == 'mixed-sustained-write:concurrent':
+                        delay = time.monotonic_ns() - received
+                        log.write(f'\nM2-host: marker read to SIGKILL sent {delay} ns\n'.encode())
                     if vm.wait(timeout=5) != -signal.SIGKILL:
                         raise RuntimeError(f'{mode}: no abrupt machine termination')
                     log.write(b'\nM2-host: SIGKILL QEMU at observed phase markers\n')
@@ -775,15 +780,21 @@ def mixed_sustained(opts):
         with member.open('xb') as image:
             image.truncate(16 << 20)
     profile = opts.mixed_sustained
-    counts = '65536 8192' if profile == 'long' else '12288 1536'
+    marker = {'long': 'M2:mixed-sustained-ack 65536 8192',
+              'short': 'M2:mixed-sustained-ack 12288 1536',
+              'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap='}[profile]
     pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
     scrub = ('M2:mixed-release-scrub-exact',)
     hold_to_cut = opts.mixed_sustained_pinned == 'cut'
-    boot(opts, f'mixed-sustained-write:{profile}', disk, members=peers,
-         cut_when=(f'M2:mixed-sustained-ack {counts}',),
-         expect=pinned + (scrub if opts.mixed_sustained_pinned == 'resume' else ()),
-         forbid=scrub if hold_to_cut else (),
-         extra_cmdline='tidefs_pinned_to_cut=1' if hold_to_cut else '')
+    seen = boot(opts, f'mixed-sustained-write:{profile}', disk, members=peers,
+                cut_when=(marker,),
+                expect=pinned + (scrub if opts.mixed_sustained_pinned == 'resume' else ()),
+                forbid=scrub if hold_to_cut else (),
+                extra_cmdline='tidefs_pinned_to_cut=1' if hold_to_cut else '')
+    if profile == 'concurrent':
+        overlap = next(line[len(marker):] for line in seen if line.startswith(marker))
+        if not overlap.isdecimal() or not 1 <= int(overlap) <= 1536:
+            raise RuntimeError(f'invalid file and volume overlap: {overlap!r}')
     for member in (disk, *peers):
         epoch, _ = verify_inventory_selectors(member)
         print(f'M2:mixed-sustained-selector {epoch}', flush=True)
@@ -1258,7 +1269,7 @@ def main():
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
                    help='with --mixed-release-reuse, cut before selection and after one selector')
     p.add_argument('--mixed-sustained-mirror', action='store_true',
-                   help='run the mixed sustained short gate on two direct raw members')
+                   help='run the mixed sustained gate on two direct raw members')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
                    help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
@@ -1308,7 +1319,7 @@ def main():
                        help='drain a deferred volume release with FUSE and ublk held open')
     modes.add_argument('--mixed-release-reuse', action='store_true',
                        help='prove physical reuse after deferred release against a retained victim')
-    modes.add_argument('--mixed-sustained', choices=('short', 'long'),
+    modes.add_argument('--mixed-sustained', choices=('short', 'long', 'concurrent'),
                        help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
                        help='bound mounted disk slot use across repeated owner losses')
@@ -1430,6 +1441,8 @@ def main():
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
         p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
+    if opts.mixed_sustained == 'concurrent' and not opts.mixed_sustained_mirror:
+        p.error('--mixed-sustained concurrent requires --mixed-sustained-mirror')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
         p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.

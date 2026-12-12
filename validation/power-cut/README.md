@@ -178,6 +178,33 @@ back the volume snapshot and verifies its bytes and hole. This checks
 reuse for a fixed working set under guest loss, not near-full replacement,
 physical power loss or OpenZFS throughput.
 
+### Cut before readback with two writers on one mirror
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --mixed-sustained concurrent --mixed-sustained-mirror
+```
+
+Use this case when changing shared Pool publication. The short and long
+controls alternate file and volume writes in one loop and read the results
+before the cut. Here two threads run the short trace independently, each
+with one outstanding write and `fsync`. They keep the same file, volume
+and clone descriptors open. The volume writer still checks the extra
+allocation at page 48 and the clone's hole midway through the run.
+
+The host requires `M2:mixed-concurrent-ack 12289 1536 synced overlap=N`.
+The first count includes the extra allocation. `N` counts ordinary volume
+overwrite intervals in which the consumer observed the file sync count
+advance. Zero fails the test. This checks concurrent client progress, not
+parallel device service or fairness. The consumer signals after both
+writers finish, before final readback or close. The console records the
+host delay from reading the complete marker to sending `SIGKILL`, not
+the delay from the guest's last sync to loss of power.
+
+The fresh guest also checks the file length and every untouched page of
+the live volume and clone. The [matched performance comparison](../../docs/design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror)
+needs a separate clean run with per-writer timing and export costs.
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,

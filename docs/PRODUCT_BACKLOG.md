@@ -792,10 +792,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
   guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
   Check each writer's throughput and p95. Run the pre-readback guest cut
   and clean export separately. Neither ending can substitute for the other.
-  - **Taken — session six, acceptance test only:** add concurrent file and
-    volume writers and cut before final readback in the existing
-    `validation/power-cut` sustained mirror case. No runtime, matched guest
-    performance, or installed hardware run claim.
+  - The [concurrent mirror cut](../validation/power-cut/README.md#cut-before-readback-with-two-writers-on-one-mirror)
+    now requires progress on both streams and cuts before final readback.
+    Run it on the installed build. The local regular-file rehearsal checked
+    the consumer and host marker only. Linux guest recovery, matched OpenZFS
+    runs and the timed clean ending remain open.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

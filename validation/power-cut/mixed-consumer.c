@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,12 +19,13 @@ static int prefix_warmed;
 static unsigned char got[PAGE] __attribute__((aligned(PAGE)));
 static unsigned char expected[PAGE] __attribute__((aligned(PAGE)));
 static void fail(const char *s) { perror(s); exit(1); }
-static void fill(unsigned key) {
+static void fill_page(unsigned char *data, unsigned key) {
     uint32_t x = key;
     for (size_t i = 0; i < PAGE; ++i) {
-        x ^= x << 13; x ^= x >> 17; x ^= x << 5; expected[i] = x;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5; data[i] = x;
     }
 }
+static void fill(unsigned key) { fill_page(expected, key); }
 static void put(int fd, int page, unsigned key) {
     fill(key); if (pwrite(fd, expected, PAGE, (off_t)page * PAGE) != PAGE) fail("pwrite");
 }
@@ -275,6 +278,24 @@ static void sustained_put(int fd, int page, unsigned key) {
     barrier(fd);
 }
 
+struct file_churn {
+    int fd;
+    unsigned count;
+    atomic_uint synced;
+};
+
+static void *churn_file(void *arg) {
+    struct file_churn *file = arg;
+    unsigned char data[PAGE] __attribute__((aligned(PAGE)));
+    for (unsigned i = 0; i < file->count; ++i) {
+        fill_page(data, 0x20000 + i);
+        if (pwrite(file->fd, data, PAGE, 0) != PAGE) fail("concurrent file pwrite");
+        barrier(file->fd);
+        atomic_store(&file->synced, i + 1);
+    }
+    return NULL;
+}
+
 static int sustained(int argc, char **argv) {
     const char *verb = argv[1] + strlen("sustained-");
     if (argc == 3 && !strcmp(verb, "saved-file")) {
@@ -300,7 +321,9 @@ static int sustained(int argc, char **argv) {
         sustained_put(v, 0, 0x5ffff);
         return close(v) != 0;
     }
-    if (argc != 5 || (strcmp(argv[4], "long") && strcmp(argv[4], "short"))) return 2;
+    if (argc != 5) return 2;
+    const int concurrent = !strcmp(argv[4], "concurrent");
+    if (!concurrent && strcmp(argv[4], "long") && strcmp(argv[4], "short")) return 2;
     const unsigned count = !strcmp(argv[4], "long") ? 65536 : 12288;
     int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
     if (!strcmp(verb, "churn")) {
@@ -309,9 +332,20 @@ static int sustained(int argc, char **argv) {
         const int pinned = access("/sustained-pinned", F_OK) == 0;
         const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
+        struct file_churn file = { .fd = f, .count = count / 8, .synced = 0 };
+        pthread_t writer;
+        unsigned overlap = 0;
+        if (concurrent) {
+            if (pinned || pinned_to_cut) return 2;
+            int rc = pthread_create(&writer, NULL, churn_file, &file);
+            if (rc) { errno = rc; fail("start file writer"); }
+        }
         for (unsigned i = 0; i < count; ++i) {
+            unsigned before = concurrent ? atomic_load(&file.synced) : 0;
             sustained_put(v, i % 32, 0x10000 + i);
-            if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
+            if (concurrent) {
+                if (atomic_load(&file.synced) > before) ++overlap;
+            } else if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
             if (i + 1 == 8192) {
                 sustained_put(v, 48, 0x3ffff);
                 sustained_check(v, 48, 0x3ffff);
@@ -322,10 +356,23 @@ static int sustained(int argc, char **argv) {
                         fail("finish detached scrub");
                 }
             }
-            if (i % 2048 == 2047) {
+            if (!concurrent && i % 2048 == 2047) {
                 printf("M2:mixed-progress %u\n", i + 1);
                 fflush(stdout);
             }
+        }
+        if (concurrent) {
+            int rc = pthread_join(writer, NULL);
+            if (rc) { errno = rc; fail("join file writer"); }
+            if (!overlap) {
+                fputs("no file sync observed during a volume overwrite\n", stderr);
+                return 1;
+            }
+            // Count the extra allocation. No final readback, close or drain before the cut.
+            printf("M2:mixed-concurrent-ack %u %u synced overlap=%u\n",
+                   count + 1, atomic_load(&file.synced), overlap);
+            fflush(stdout);
+            for (;;) pause();
         }
         for (int p = 0; p < 32; ++p) sustained_check(v, p, 0x10000 + count - 32 + p);
         sustained_check(v, 48, 0x3ffff);
@@ -339,6 +386,20 @@ static int sustained(int argc, char **argv) {
     if (!strcmp(verb, "live")) {
         int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
         int f = sustained_open("/mnt/data", O_RDONLY);
+        if (concurrent) {
+            struct stat st;
+            if (fstat(f, &st)) fail("stat recovered file");
+            if (st.st_size != PAGE) {
+                fputs("wrong recovered file length\n", stderr);
+                return 1;
+            }
+            // The guest creates a 1 MiB volume. Check every untouched page.
+            for (int p = 32; p < (1 << 20) / PAGE; ++p) {
+                if (p == 48) continue;
+                sustained_check(v, p, 0);
+                sustained_check(clone, p, 0);
+            }
+        }
         for (int p = 0; p < 32; ++p) sustained_check(v, p, 0x10000 + count - 32 + p);
         sustained_check(v, 48, 0x3ffff);
         sustained_check(f, 0, 0x20000 + count / 8 - 1);

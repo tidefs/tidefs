@@ -12,6 +12,7 @@ mode=${1%%:*}; order=${1#*:}
 case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-loss-to-ublk|owner-loss-cold|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
+    sustained-write:concurrent|sustained-cold:concurrent) :;;
     sustained-*) exit 2;;
     *:file-first|*:volume-first) :;;
     *) exit 2;;
