@@ -122,3 +122,37 @@ Qed.
 
 Print Assumptions resident_refill_keeps_the_ledger_bounded.
 Print Assumptions refused_backing_growth_keeps_the_previous_charge.
+
+(* A history record is a signal for the target weight, never a resident
+   inode. Count misses once even if both histories carry the key. *)
+Definition hit_count (inode : nat) (recent frequent : lane) :=
+  match lookup inode recent, lookup inode frequent with
+  | None, None => 0
+  | _, _ => 1
+  end.
+Definition history_count (inode : nat) (recent frequent history : lane) :=
+  match hit_count inode recent frequent, lookup inode history with
+  | 0, Some _ => 1
+  | _, _ => 0
+  end.
+
+Theorem history_signal_requires_miss : forall inode recent frequent history,
+  history_count inode recent frequent history = 1 ->
+  lookup inode recent = None /\ lookup inode frequent = None /\
+  hit_count inode recent frequent = 0.
+Proof.
+  intros. unfold history_count, hit_count in *.
+  destruct (lookup inode recent); destruct (lookup inode frequent);
+    try discriminate; auto.
+Qed.
+
+(* Fold each counter separately under the Pool owner lock. A detached
+   engine moves from the live sum to retired exactly once. *)
+Definition arc_add (cap a b : nat) := Nat.min cap (a + b).
+Theorem detach_preserves_activity : forall cap retired selected rest,
+  arc_add cap retired (arc_add cap selected rest) =
+  arc_add cap (arc_add cap retired selected) rest.
+Proof. unfold arc_add. intros. lia. Qed.
+
+Print Assumptions history_signal_requires_miss.
+Print Assumptions detach_preserves_activity.

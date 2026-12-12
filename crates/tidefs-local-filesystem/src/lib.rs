@@ -312,6 +312,7 @@ mod fuse_statfs;
 mod helpers;
 mod inode_authority;
 mod inode_cache;
+pub use inode_cache::InodeArcActivity;
 mod transaction_inodes;
 mod intent_log;
 mod namespace;
@@ -2199,6 +2200,7 @@ pub struct PoolDatasetOwner {
     store: PoolRuntime,
     filesystem: Box<FilesystemDatasetEngine>,
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
+    retired_inode_activity: InodeArcActivity,
     buffered_read_manifest: RefCell<content::BufferedReadManifest>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
@@ -3546,7 +3548,9 @@ impl SharedPoolDatasetOwner {
         owner.select_attached_filesystem(secondary.dataset);
         let result = owner.close_selected_filesystem(false);
         owner.select_attached_filesystem(previous);
-        owner.parked_filesystems.remove(&secondary.dataset);
+        if let Some(engine) = owner.parked_filesystems.remove(&secondary.dataset) {
+            owner.retired_inode_activity.include(&engine.inode_cache.borrow());
+        }
         if let Ok(mut last) = self.last_dataset_space.lock() {
             last.remove(&DatasetId::from_bytes(secondary.dataset));
         }
@@ -4423,6 +4427,17 @@ impl PoolDatasetOwner {
         let previous = std::mem::replace(&mut self.filesystem, next);
         self.parked_filesystems
             .insert(previous.mounted_dataset_id, previous);
+    }
+
+    /// Sample every attached ARC once, without changing the selected dataset.
+    #[must_use]
+    pub fn inode_arc_activity(&self) -> InodeArcActivity {
+        let mut total = self.retired_inode_activity;
+        total.include(&self.filesystem.inode_cache.borrow());
+        for engine in self.parked_filesystems.values() {
+            total.include(&engine.inode_cache.borrow());
+        }
+        total
     }
 
     /// Whether this stable dataset has an attached filesystem engine.
@@ -6473,6 +6488,7 @@ impl PoolDatasetOwner {
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
+            retired_inode_activity: InodeArcActivity::default(),
             buffered_read_manifest: RefCell::default(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),

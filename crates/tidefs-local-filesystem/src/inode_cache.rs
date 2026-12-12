@@ -376,6 +376,47 @@ impl Ghosts {
     }
 }
 
+/// Pool-wide inode ARC probes. History signals are misses, not hits.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct InodeArcActivity {
+    hits: u64,
+    misses: u64,
+    t1_hits: u64,
+    t2_hits: u64,
+    b1_hits: u64,
+    b2_hits: u64,
+    insertions: u64,
+    evictions: u64,
+    budget_refusals: u64,
+}
+
+impl InodeArcActivity {
+    // Read the existing counters only at status or detach, not on lookups.
+    pub(crate) fn include(&mut self, cache: &InodeCache) {
+        self.hits = self.hits.saturating_add(cache.hits);
+        self.misses = self.misses.saturating_add(cache.misses);
+        self.t1_hits = self.t1_hits.saturating_add(cache.t1_hits);
+        self.t2_hits = self.t2_hits.saturating_add(cache.t2_hits);
+        self.b1_hits = self.b1_hits.saturating_add(cache.b1_hits);
+        self.b2_hits = self.b2_hits.saturating_add(cache.b2_hits);
+        self.insertions = self.insertions.saturating_add(cache.insertions);
+        self.evictions = self.evictions.saturating_add(cache.evictions);
+        self.budget_refusals = self.budget_refusals.saturating_add(cache.admission_rejected_budget);
+    }
+}
+
+impl std::fmt::Display for InodeArcActivity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "hits={} misses={} t1_hits={} t2_hits={} b1_hits={} b2_hits={} \
+             insertions={} evictions={} budget_refusals={}",
+            self.hits, self.misses, self.t1_hits, self.t2_hits, self.b1_hits, self.b2_hits,
+            self.insertions, self.evictions, self.budget_refusals
+        )
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct InodeCache {
     policy: InodeCachePolicy,
@@ -396,7 +437,6 @@ pub(crate) struct InodeCache {
     b2_hits: u64,
     evictions_from_t1: u64,
     evictions_from_t2: u64,
-    #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
     admission_rejected_budget: u64,
     admission_rejected_reserve: u64,
     admission_rejected_dirty_state: u64,

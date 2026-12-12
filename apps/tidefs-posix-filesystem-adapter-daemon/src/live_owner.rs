@@ -3342,7 +3342,7 @@ fn pool_status(
         return live_admin_typed_error(err);
     }
 
-    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, release_debt) = match admin {
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_activity, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -3360,6 +3360,7 @@ fn pool_status(
                 statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
+                Some(owner.inode_arc_activity()),
                 owner.pool_runtime().volume_reclaim_debt(),
             )
         }
@@ -3370,6 +3371,7 @@ fn pool_status(
                 runtime.publication_requires_reopen(),
                 None,
                 runtime.physical_capacity(),
+                None,
                 None,
                 runtime.volume_reclaim_debt(),
             ),
@@ -3435,9 +3437,11 @@ fn pool_status(
                 "retained_bytes": used, "limit_bytes": limit,
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets,
             });
-            if category == DataCache {
-                status[name]["activity"] = json!(read_stats);
-            }
+            status[name]["activity"] = if category == DataCache {
+                json!(read_stats)
+            } else {
+                json!(inode_activity)
+            };
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
@@ -3474,6 +3478,8 @@ fn pool_status(
                 } else {
                     text.push_str("\n    activity since import: unavailable");
                 }
+            } else if let Some(stats) = inode_activity {
+                let _ = write!(text, "\n    inode ARC since import: {stats}");
             }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);

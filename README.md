@@ -299,11 +299,20 @@ victim must cover all extra bytes and leave the donor at least as large
 as the recipient. Busy mounts and unsuitable victims are skipped. The
 read still returns the verified data even when no copy can be retained.
 
+`mounted_inode_cache.activity` reports inode lookups across the Pool's
+filesystems. `t1_hits` (recent) and `t2_hits` (frequent) count resident
+records served. A `b1_hits` or `b2_hits` signal means only a record of a
+previous eviction remained. These lookups count as `misses`, **not**
+`hits`. `budget_refusals` counts rejected inode ARC budget requests,
+not failed filesystem operations. The memory totals also cover other
+inode-related caches; the lookup counters cover only the inode ARC.
+
 Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,
-and reset on a new owner. Each mount is sampled separately from the memory
-charges. If a mount's counters cannot be sampled, the pool activity is
-unavailable (`null`), not a partial total.
+and reset on a new owner. The inode counters are sampled under the
+Pool owner lock. Whole-file counters are sampled separately per mount;
+if any are unavailable, `mounted_read_cache.activity` is `null`, not a
+partial total. Neither sample is atomic with the memory charges.
 
 Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
 Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
