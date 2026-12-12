@@ -797,6 +797,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     fresh guest verified live and saved data and rollback. This checks
     guest loss before final readback. Matched OpenZFS runs and the timed
     clean ending remain open.
+  - **Taken — session six:** time the same two writers, clean export and
+    cold access in `validation/power-cut` on the installed TideFS build.
+    This does not claim the OpenZFS arm or a runtime change.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
