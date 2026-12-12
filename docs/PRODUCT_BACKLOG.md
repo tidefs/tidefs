@@ -5721,6 +5721,11 @@ read. The baseline and the crossing-EOF control waited. Reopen verified the
 old bytes, zero-filled gap, new EOF and a block charge for just the requested
 range. Truncate and reservation still run under the lock in that order.
 
+**Taken — detach FUSE KEEP_SIZE reservation after a short final chunk (snajpagent):**
+use the existing bounded manifest verification only when the reservation
+starts at or past EOF. Do not retain tail payload for a size-preserving
+rewrite. Verify unchanged EOF, tail bytes, and exact reserved blocks.
+
 **FUSE KEEP_SIZE reservations at or beyond a clean, chunk-aligned EOF
 can confirm the manifest outside the Pool lock.** An unrelated writer
 synced during the second manifest read with seven cold data chunks. Eight
