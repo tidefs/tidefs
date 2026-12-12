@@ -1631,3 +1631,72 @@ results. Retain the mounted failure and paired OpenZFS checks.
 | Diagnostic worker | `c0347a8680eb3148adc3c2aea9b911ae841dff169179e20cd38fa1f088aa5e2c` |
 | Paired trace archive | `e06704b579350b31baeba3f4b0af3efb04b68c03daa531a4bcad16cdb1a5784c` |
 | Validated summary | `c6a4267b23b226b0d19432607f82ee5dc1437d5e3c78b4d7c51b313c040af6ba` |
+
+## Verifier binding and handoff
+
+A separate verifier added 92.5 µs median round-trip time in a
+one-job-at-a-time Linux probe. The owner spent 13.0 µs submitting the
+descriptor. The extra hop does not justify a synchronous change. An
+asynchronous candidate would have to recover that cost through overlap.
+
+| Span | Median (µs) | p95 (µs) |
+| --- | ---: | ---: |
+| Map and hash in the owner | 142.9 | 172.0 |
+| Submit descriptor on a connected socket | 13.0 | 25.4 |
+| Submit and collect the verifier result | 236.3 | 295.1 |
+| Paired difference, verifier minus owner | 92.5 | 155.0 |
+
+Both arms used fresh sealed anonymous files, the same 128 KiB byte
+range, and the same pinned BLAKE3 implementation. The verifier arm
+reused a connected Unix socket and passed only the anonymous file.
+Six runs each returned 512 exact digests. The probe refused an
+unsealed file, wrong range, substituted file, stale request ID, and
+wrong digest. It does not exercise Pool admission, FUSE, worker loss,
+production isolation, or multiple outstanding jobs. The numbers are
+not mounted throughput or an OpenZFS comparison.
+
+### Mounted experiment boundary
+
+The existing read worker can transfer bytes but cannot attest to their
+identity. The owner may delegate hashing only to a verifier whose
+identity it established independently of the transfer service. Pin the
+verifier to a supervised service instance and restrict its access to
+sealed anonymous files. The probe checks the identity of its own child;
+it does not establish that production isolation. Another root-owned
+socket alone does not provide it. A claimed digest, even one accompanied
+by matching metadata, is not evidence that an untrusted peer hashed
+the bytes.
+
+Keep the original output descriptor live in the owner and pass the
+verifier that descriptor, not a path or a peer-supplied replacement.
+Match verifier identity, live request, object, sealed size, and exact
+byte range before comparing the digest with the owner's selected unit.
+The verifier receives no raw member or import fence. The owner retains
+the selected receipt, framing and prefix checks, current generation,
+handle recheck, and final reply. A matching digest does not authorize
+publication or physical reuse.
+
+Use a bounded nonblocking attempt after transfer retirement. Check
+that another Pool makes progress while a verifier job is held and that
+a verifier does not occupy a read worker while waiting. A timed-out
+caller cannot reclaim a verifier credit while the job remains outstanding.
+Worker and verifier retirement are separate. Do not substitute inline
+verification after an accepted job loses its result. Refuse missing,
+late, or mismatched results. Preserve the existing rules for raw pins,
+protected reclaim, export, and reopen.
+
+The Rocq model checks exact result binding and separates transfer
+retirement from verifier-credit release. It assumes correct kernel and
+verifier behavior. Before any runtime promotion, exercise swapped and
+corrupt output, verifier loss, saturation, deadline, reclaim and exact
+reopen on real mounts. Compare one, two, and four clients with the
+unchanged inline baseline and OpenZFS. If asynchronous overlap does not
+pay for the extra hop, retain inline verification or test an equivalent
+hash implementation instead.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Probe and Rocq model | `253fdd4d4f9772569f29fc2b2aeee88ad9a0cd73` |
+| Linux probe binary | `c26a3ba09c336d502e95c19bc6a29113baf5f3e9d3ae8390ffd4408e085585dd` |
+| Six paired-run archive | `a5d5dc13b014d78f40b7b3c813bd2020a8c89eee5e4a1304f55bf71f423becbc` |
+| Validated summary | `5bc63dc7a15d3f0bf3c27ddab234b05812b2f97ce99cc333312f4ca8218dfca7` |

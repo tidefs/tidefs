@@ -11907,6 +11907,12 @@ separated about 5 µs of page touch from about 90 µs of remaining hash
 time. Keep lazy mapping. The next design must remove hash work from the
 serial completion path without trusting a transfer worker's assertion.
 
+**Private trial — a second verifier hop costs a hash.** The
+[sealed-descriptor probe](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#verifier-binding-and-handoff)
+added 93 µs median at one outstanding job. Do not put that round trip
+on the serial completion path. Test overlap and verifier identity before
+considering a mounted change.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
