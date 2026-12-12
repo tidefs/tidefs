@@ -457,3 +457,14 @@ Definition fresh_edit_pair parent left right (verified guarded : option (nat * n
 Theorem stale_second_leaf_discards_the_whole_pair parent left verified guarded :
   fresh_edit_pair parent left (Some false) verified guarded = guarded.
 Proof. now destruct parent, left as [[]|]. Qed.
+
+(* A missing branch certifies a hole. A present branch must still match
+   even when its selected leaf is absent. *)
+Definition fresh_edit_path parent branch child verified guarded :=
+  fresh_edit_leaf true true (flush_branch_current parent branch) child verified guarded.
+
+Theorem stale_branch_reprices_edit parent child verified guarded reserve left old next :
+  admit_private_and_fresh true
+    (fresh_edit_path parent (Some false) child verified guarded) reserve left old next =
+  admit_private_and_fresh true guarded reserve left old next.
+Proof. now destruct parent, child as [[]|]. Qed.
