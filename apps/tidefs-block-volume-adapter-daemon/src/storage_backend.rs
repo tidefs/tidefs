@@ -1377,22 +1377,19 @@ fn flush_standalone_volume<'a>(
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
         let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
-        if let Some(pinned) = pinned {
+        if pinned.is_some() || (volume.can_prepare_bounded_local_flush() && guard.can_protect_coupled_raw_root()) {
             drop(guard);
-            let read = pinned.read();
-            // Wake a waiting checkpoint once the read has dropped its pin,
-            // before taking the owner again to verify and publish.
-            admission.read_stage_finished();
-            if let Some(read) = read {
-                let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
-                let mut guard = lock_pool_runtime(runtime)?;
-                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            if let Some(pinned) = pinned {
+                let read = pinned.read();
+                admission.read_stage_finished();
+                if let Some(read) = read {
+                    let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
+                    let mut guard = lock_pool_runtime(runtime)?;
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
             }
-            guard = lock_pool_runtime(runtime)?;
-        } else if volume.can_prepare_bounded_local_flush() && guard.can_protect_coupled_raw_root() {
-            // Without a pin, the committed map remains guarded. Private
-            // packing still needs neither the Pool owner nor append credit.
-            drop(guard);
+            // A missing or declined observation leaves the map read to the
+            // live owner. The private dirty leaves can still be packed here.
             if let Some(prepared) = volume.prepare_local_flush() {
                 let mut guard = lock_pool_runtime(runtime)?;
                 return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
