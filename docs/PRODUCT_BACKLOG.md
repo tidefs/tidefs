@@ -13003,6 +13003,10 @@ found that ordinary native admission checks the mask before receipt
 recovery, but the userspace Pool export and administrative label builder
 both dropped an admitted test bit. No runtime or format change.
 
+**Taken — snajpagent, preserve persistent incompatibility in Pool labels.**
+Retain the selected persistent mask in the common label writer while
+allowing the live offline flag to clear. No new supported feature bit.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
