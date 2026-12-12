@@ -5664,34 +5664,44 @@ mod tests {
     }
 
     #[test]
-    fn unclaimed_owner_rejects_live_and_stale_import_records_without_changes() {
+    fn fresh_carrier_replaces_dead_ordinary_claim_only_without_provider() {
         let dir = tempfile::tempdir().unwrap();
-        let dev_path = dir.path().join("device0");
-        write_test_label(&mut File::create(&dev_path).unwrap(), "cold_block");
+        let member = dir.path().join("member");
+        write_test_label(&mut File::create(&member).unwrap(), "cold_block");
         let lock_dir = dir.path().join("locks");
-        let devices = std::slice::from_ref(&dev_path);
+        let devices = std::slice::from_ref(&member);
         let owner = pool_import_owned(devices, &lock_dir, false, None).unwrap();
         let uuid = owner.imported().config.pool_uuid;
         let lock = lock_dir.join(hex_uuid(&uuid));
-        let media = fs::read(&dev_path).unwrap();
+        let media = fs::read(&member).unwrap();
+        let live = fs::read_to_string(&lock).unwrap();
+        assert!(matches!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
+            Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert_eq!(fs::read_to_string(&lock).unwrap(), live);
+        let provider = owner.retain_member_io().unwrap();
+        drop(owner);
+        // Simulate process death while an independently held provider pins
+        // the same predecessor inode. Only its last close permits takeover.
         let dead_pid = i32::MAX as u32;
         assert!(!Path::new(&format!("/proc/{dead_pid}")).exists());
-        for pid in [std::process::id(), dead_pid] {
-            let record = format!("{}\n", process_fixture(pid));
-            fs::write(&lock, &record).unwrap();
-            assert!(matches!(
-                pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
-                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
-            ));
-            assert_eq!(fs::read_to_string(&lock).unwrap(), record);
-            assert_eq!(fs::read(&dev_path).unwrap(), media);
-        }
-        // A reboot clears the boot-local lock without changing ACTIVE media.
-        drop(owner);
-        fs::remove_file(&lock).unwrap();
+        let stale = format!("{}\n", process_fixture(dead_pid));
+        fs::write(&lock, &stale).unwrap();
+        assert!(matches!(
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
+            Err(ImportError::MemberIoInFlight { pool_uuid }) if pool_uuid == uuid
+        ));
+        assert_eq!(fs::read_to_string(&lock).unwrap(), stale);
+        assert_eq!(fs::read(&member).unwrap(), media);
+        drop(provider);
+        let new_owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        assert_eq!(fs::read_to_string(&lock).unwrap(), format!("carrier {live}"));
+        new_owner.export().unwrap();
+        assert!(!lock.exists());
+        assert_eq!(fs::read(&member).unwrap(), media);
         assert!(pool_import_owned_for_carrier(devices, &lock_dir, [0; 16], None).is_err());
         assert!(!lock.exists());
-        assert_eq!(fs::read(&dev_path).unwrap(), media);
         pool_import_owned_for_carrier(devices, &lock_dir, uuid, None)
             .unwrap()
             .export()

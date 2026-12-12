@@ -320,6 +320,20 @@ opener closes, require the disk and control slot to disappear. Export
 normally, boot a second guest, and verify both changed pages and all
 untouched bytes. This check needs a kernel with `TRY_STOP_DEV`.
 
+## Recover standalone ublk after FUSE owner loss
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-loss-to-ublk
+```
+
+The guest syncs a FUSE file and a mounted ublk volume, kills the shared
+owner, and holds the old block descriptor open. It leaves boot-local
+ownership records alone. An explicit `block attach --devices` must serve the
+synced volume on a new incarnation while the old descriptor still rejects
+I/O. The standalone owner exports; a fresh guest checks the exact file and
+volume through FUSE and ublk. This tests same-boot process loss, not physical
+power loss.
+
 ## Local owner handoff while the old export reply drains
 
 ```sh

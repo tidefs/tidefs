@@ -49,7 +49,7 @@ def mixed_guest(opts):
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
             or opts.joined_root_close or opts.underwidth_root_close
             or opts.clean_ublk_flush or opts.owner_handoff
-            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
+            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_loss_to_ublk or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
 
@@ -1289,6 +1289,8 @@ def main():
                        help='bound mounted disk slot use across repeated owner losses')
     modes.add_argument('--mixed-loss', action='store_true',
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
+    modes.add_argument('--mixed-loss-to-ublk', action='store_true',
+                       help='recover a killed FUSE owner directly as standalone ublk in the same boot')
     modes.add_argument('--mixed-drain', choices=('active', 'exported'),
                        help='test mounted Pool labels after a failed ublk drain')
     modes.add_argument('--owner-handoff', choices=('fuse', 'ublk'),
@@ -1675,6 +1677,16 @@ def main():
         return
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)
+        return
+    if opts.mixed_loss_to_ublk:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'mixed-owner-loss-to-ublk:volume-first', disk,
+             expect=('M2:mixed-old-disk-rejects-io', 'M2:standalone-seed-exact',
+                     'M2:standalone-fuse-loss-exported'))
+        boot(opts, 'mixed-owner-loss-cold:volume-first', disk,
+             expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_loss:
         disk = dst / 'singleton.raw'

@@ -9,7 +9,7 @@ fi
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]; [ -c /dev/fuse ]
 mode=${1%%:*}; order=${1#*:}
-case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
+case "$mode" in grant-seed|grant-resume|grant-final|release-live|release-cold|sustained-write|sustained-cold|handoff-fuse|handoff-ublk|seed|interrupt|advance|selected|final|refuse|target-refuse|target-recover|busy-export|owner-loss|owner-loss-to-ublk|owner-loss-cold|owner-retire|drain-fail|drain-recover|shutdown-fail|shutdown-recover|secondary-close-fail|secondary-close-recover|root-close-clean|root-close-fail|root-close-recover|underwidth-clean|underwidth-fault|underwidth-recover|clean-ublk-clean|clean-ublk-fault|span-seed|span-verify|pressure-fill|pressure-resize|pressure-reopen|pressure-hold-fuse|pressure-hold-ublk|pressure-hold-catalog|pressure-hold-property|pressure-hold-destroy|pressure-hold-volume-destroy|pressure-hold-create|pressure-hold-snapshot|pressure-hold-volume|pressure-hold-clone|pressure-hold-resize|pressure-hold-filesystem-snapshot|pressure-reopen-fuse|pressure-reopen-ublk) :;; *) exit 2;; esac
 case "$mode:$order" in
     sustained-write:short|sustained-write:long|sustained-cold:short|sustained-cold:long) :;;
     sustained-*) exit 2;;
@@ -75,7 +75,7 @@ if [ "$mode" = grant-seed ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 117440512 --devices "$@"
 fi
-if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = root-close-clean ] || [ "$mode" = root-close-fail ] || [ "$mode" = underwidth-clean ] || [ "$mode" = underwidth-fault ] || [ "$mode" = clean-ublk-clean ] || [ "$mode" = clean-ublk-fault ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
+if [ "$mode" = release-live ] || [ "$mode" = seed ] || [ "$mode" = handoff-fuse ] || [ "$mode" = handoff-ublk ] || [ "$mode" = busy-export ] || [ "$mode" = drain-fail ] || [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ] || [ "$mode" = root-close-clean ] || [ "$mode" = root-close-fail ] || [ "$mode" = underwidth-clean ] || [ "$mode" = underwidth-fault ] || [ "$mode" = clean-ublk-clean ] || [ "$mode" = clean-ublk-fault ] || [ "$mode" = span-seed ] || [ "$mode" = owner-loss ] || [ "$mode" = owner-loss-to-ublk ] || [ "$mode" = owner-retire ] || [ "$pressure_seed" = yes ]; then
     tidefsctl pool create "$pool" --no-mount --redundancy "$redundancy" --devices "$@"
     tidefsctl volume create "$pool/v" --size 8388608 --devices "$@"
     if [ "$mode" = shutdown-fail ] || [ "$mode" = secondary-close-fail ]; then
@@ -370,7 +370,7 @@ elif [ "$mode" = release-cold ]; then
         /release-cursor refill
         m2-consumer release-resume "$order"
     fi
-elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
+elif [ "$mode" = owner-loss ] || [ "$mode" = owner-loss-to-ublk ] || [ "$mode" = owner-retire ]; then
     m2-consumer busy-seed "$order"
     losses=1; [ "$mode" != owner-retire ] || losses=5
     while [ "$losses" -gt 0 ]; do
@@ -383,7 +383,6 @@ elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
         # The helper inherits the original fd. SIGKILL bounds a hung old I/O.
         $bb timeout -s KILL 3 m2-consumer old-disk "$order" || rc=$?
         [ "$rc" = 0 ] || { echo "M2:mixed-old-disk-did-not-retire-io rc=$rc"; exit 1; }
-        exec 9<&-
         # Normal unmount of the now-disconnected FUSE mount is only local cleanup.
         $bb umount /mnt
         # Linux may keep a dead control slot even though the old disk rejects I/O.
@@ -391,6 +390,29 @@ elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
         if [ -e "/sys/class/ublk-char/ublkc$id" ]; then
             echo M2:mixed-dead-control-slot-retained
         fi
+        if [ "$mode" = owner-loss-to-ublk ]; then
+            uuid=$($bb sed -n 's/^  pool_guid=//p' /layout.log | $bb tr -d -)
+            runtime=/run/tidefs/pools/$uuid
+            [ -f /run/tidefs/import/"$uuid" ]; [ -f "$runtime/owner.json" ]; [ -S "$runtime/owner.sock" ]
+            tidefsctl block attach "$pool/v" --devices "$@" 9<&- >/owner.log 2>&1 & owner=$!
+            i=0
+            while :; do
+                new=$($bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p' /owner.log)
+                if [ -n "$new" ] && [ -b "$new" ]; then break; fi
+                if ! kill -0 "$owner"; then wait "$owner"; fi
+                i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep .05
+            done
+            [ "$($bb cat "/sys/block/${new#/dev/}/diskseq")" != "$before" ]
+            $bb timeout -s KILL 3 m2-consumer old-disk "$order"
+            exec 9<&-
+            M2_MIXED_DISK="$new" m2-consumer standalone-seed "$order"
+            kill -TERM "$owner"; wait "$owner"
+            [ ! -e "$new" ]; [ ! -e /run/tidefs/import/"$uuid" ]
+            tidefsctl pool scan --devices "$@" | $bb grep -q 'pool_state=EXPORTED'
+            echo M2:standalone-fuse-loss-exported
+            exit 0
+        fi
+        exec 9<&-
         mount_owner "$@"
         attach
         [ "$($bb cat "$diskseq")" != "$before" ]
@@ -427,6 +449,8 @@ elif [ "$mode" = owner-loss ] || [ "$mode" = owner-retire ]; then
         echo M2:mixed-live-sibling-preserved
     fi
     m2-consumer advance "$order"
+elif [ "$mode" = owner-loss-cold ]; then
+    m2-consumer verify-seed "$order"
 elif [ "$mode" = drain-fail ]; then
     m2-consumer busy-seed "$order"
     : > /fail-mixed-drain-sync
