@@ -45,3 +45,19 @@ Theorem no_incomplete_reserved_mount mounted v3 primary backup agrees :
 Proof. destruct mounted, v3, primary, backup, agrees; simpl; intuition congruence. Qed.
 
 Print Assumptions no_incomplete_reserved_mount.
+
+(* The selected root records a dataset ID and its immutable birth. A
+   binding grants only the admitted relative interval; it has no writer. *)
+Definition exact_binding (dataset birth stored_dataset stored_birth : nat) :=
+  dataset = stored_dataset /\ birth = stored_birth.
+
+Theorem same_id_different_birth_has_no_binding dataset old_birth new_birth :
+  old_birth <> new_birth -> ~ exact_binding dataset new_birth dataset old_birth.
+Proof. unfold exact_binding. intuition congruence. Qed.
+
+Theorem selected_adjacent_intent_ranges_do_not_overlap a a_len b b_len p :
+  a + a_len <= b -> interval a (a + a_len) p -> ~ interval b (b + b_len) p.
+Proof. unfold interval. lia. Qed.
+
+Print Assumptions same_id_different_birth_has_no_binding.
+Print Assumptions selected_adjacent_intent_ranges_do_not_overlap.
