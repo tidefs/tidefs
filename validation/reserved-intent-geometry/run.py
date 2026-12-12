@@ -17,10 +17,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 for name in ('old', 'current', 'stamper', 'scratch'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
 parser.add_argument('--bindings', type=lambda s: Path(s).resolve(strict=True))
+parser.add_argument('--fail-transfer', type=lambda s: Path(s).resolve(strict=True))
 args = parser.parse_args()
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
 assert args.old != args.current and args.scratch.is_dir()
+assert args.bindings or not args.fail_transfer
 env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
 env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
 name = 'qaintent' + secrets.token_hex(4)
@@ -164,6 +166,7 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                                                     TIDEFS_QA_INTENT_POOL=name, **opts))
                 assert bound.returncode == 0, (bound.stdout, bound.stderr)
                 print(bound.stdout, flush=True)
+                return bound.stderr
 
             check_bindings()
             mount(args.current)
@@ -174,6 +177,24 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             before = sha()
             check_bindings(TIDEFS_QA_INTENT_CHECK_RECREATED='1')
             assert sha() == before
+            if args.fail_transfer:
+                baseline = root / 'before-transfer.img'
+                shutil.copyfile(image, baseline)
+                for fault, witness in [('short', 'INTENT SHORT PWRITE'),
+                                       ('barrier', 'INTENT FDATASYNC EIO')]:
+                    stderr = check_bindings(LD_PRELOAD=str(args.fail_transfer), TIDEFS_QA_INTENT_FAULT=fault,
+                                            TIDEFS_QA_INTENT_MEMBER=str(image),
+                                            TIDEFS_QA_INTENT_ARM=str(root / 'transfer.armed'))
+                    assert stderr.count(witness) == 1, stderr
+                    with baseline.open('rb') as prior, image.open('rb') as actual:
+                        prior.seek(start)
+                        actual.seek(start)
+                        expected = bytearray(prior.read(end - start))
+                        changed = 1024 if fault == 'short' else 4096
+                        expected[:changed] = b'\x61' * changed
+                        assert actual.read(end - start) == expected
+                    shutil.copyfile(baseline, image)
+                assert sha() == before
         exported = sha()
         mount(args.current, readonly=True)
         assert entry.read_bytes() == successor

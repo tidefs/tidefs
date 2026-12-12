@@ -209,6 +209,45 @@ mod tests {
             assert_eq!(kind, DatasetType::Filesystem);
             (id, birth)
         };
+        if let Ok(fault) = std::env::var("TIDEFS_QA_INTENT_FAULT") {
+            let mut owner = PoolRuntime::open_block_devices(&metadata, devices, &name, policy, &opts).unwrap();
+            let generation = owner.generation();
+            let (id, birth, extent) = owner.root.intent_extents.values()
+                .find(|extent| extent.offset == 0)
+                .map(|&extent| (extent.dataset_id, extent.creation_txg, extent)).unwrap();
+            let arm = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_ARM").unwrap());
+            assert_eq!(arm, root.join("transfer.armed"));
+            fs::File::create_new(&arm).unwrap();
+            let (operation, kind) = match fault.as_str() {
+                "short" => ("write reserved intent extent", std::io::ErrorKind::WriteZero),
+                "barrier" => ("sync reserved intent extent", std::io::ErrorKind::Other),
+                _ => panic!("unknown reserved transfer fault"),
+            };
+            let bytes = [0x61; ALIGN as usize];
+            use tidefs_local_object_store::StoreError;
+            assert!(matches!(owner.write_sync_reserved_intent(id, birth, 0, &bytes),
+                Err(PoolRuntimeError::Store(StoreError::Io { operation: actual, source, .. }))
+                if actual == operation && if fault == "short" { source.kind() == kind }
+                    else { source.raw_os_error() == Some(5) }));
+            assert!(!arm.exists());
+            let after = fs::read(&member).unwrap();
+            assert!(owner.publication_requires_reopen());
+            assert!(matches!(owner.write_sync_reserved_intent(id, birth, 0, &bytes),
+                Err(PoolRuntimeError::PublicationRequiresReopen)));
+            assert!(matches!(owner.replace_pool_properties(owner.pool_properties().clone()),
+                Err(PoolRuntimeError::PublicationRequiresReopen)));
+            assert!(owner.finish_local_carrier_sync().is_err());
+            assert_eq!(fs::read(&member).unwrap(), after);
+            drop(owner);
+            let cold = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+            assert_eq!(cold.generation(), generation);
+            assert_eq!(cold.reserved_intent_extent(id, birth), Some(extent));
+            let mut control = [0; ALIGN as usize];
+            cold.read_reserved_intent(id, birth, extent.length - ALIGN, &mut control).unwrap();
+            assert_eq!(control, [0x53; ALIGN as usize]);
+            println!("{fault}: failed transfer fenced the owner; cold reopen selected the exact prior Pool root");
+            return;
+        }
         if std::env::var_os("TIDEFS_QA_INTENT_CHECK_RECREATED").is_some() {
             let owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
             let find = |leaf| owner.root.catalog.list_all().into_iter().find(|(path, ..)| {
