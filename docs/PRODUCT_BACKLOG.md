@@ -2795,6 +2795,35 @@ with any single publisher stage. Session six retains publisher changes;
 qualify any reduction in the ordered publication stages with the
 unchanged sustained fixture and the mirrored failure cuts.
 
+<a id="combined-offline-local-recovery-on-0e301018"></a>
+### Combined offline local recovery and refill on `0e301018`
+
+The empty offline receiver verified the package at
+`tidefs/tidefs@0e30101826b94863a69cf31ccd014c772640dae0`. Six of eight
+mounted cases passed with the installed CLI on Linux `7.0.0-44-generic`:
+
+| Operator path | Result |
+| --- | --- |
+| FUSE zero-range growth | Two unfunded requests returned `ENOSPC` without changing the prior EOF, allocation, or bytes. Both funded requests and the pending sibling reopened exactly. |
+| Unnamed auxiliary pack failure | Two injected write errors and, separately, two injected sync errors left the original packs and quota intact. The same ublk attachment recovered after the fault cleared, and both members read back exactly after reopen. |
+| Mounted ublk edit while a FUSE sync waits or proceeds | The sync completed while the second leaf of a three-level map was held. It waited in the four-level control at this revision. Both cases reopened exact. |
+| Two mounted FLUSH callers | Neither replied early. Both replied before the guest was killed, the selector advanced once from 6 to 7, and all cold bytes matched. |
+| Near-full FUSE refill, Strict and Writeback | **Failed in both profiles.** On separate 256 MiB loop members each filled 257,687,552 bytes and 61 complete files. After successful truncation, pass two stopped at 3,145,728 bytes with no complete file and 62 short. Neither reached the cold check. |
+
+This confirms the refill failure persists with the integrated local fixes.
+Session three owns raw placement and session five owns mounted demand.
+Keep the same six-pass and cold-recovery gate for the combined fix.
+These local runs do not qualify physical power loss, clustered rejoin,
+or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `dda067ec5fecefbcabc9c07f7faa4adf6e7ded283ca00b52f8796e954ca1d221` |
+| Empty receiver manifest | `51d87e6bc594c98ab5c47cd528bec941b45473715e2acfbcf53e1e5dd1a1d308` |
+| Combined run | `48578a3e9cf9b489a61ee1249ba96d0f3c9119c212bb22cf2b5b163a336499c5` |
+| Strict refill log | `db4be90b8afd2b880a6e7cdb8181ddeefd42503768d5b8899408fcc1cd56692a` |
+| Writeback refill log | `c674d856672647cc231dcfa706a44e43cbfa57a096fdd895cfa0afc0a93bef29` |
+
 <a id="combined-offline-local-recovery-on-b9c0b688"></a>
 ### Combined offline local recovery on `b9c0b688`
 
