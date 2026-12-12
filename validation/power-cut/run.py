@@ -82,7 +82,7 @@ def stage(opts, dst):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
             if not (opts.mixed_mirror or opts.mirror_grant_cut or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
-                    or opts.underwidth_root_close):
+                    or opts.underwidth_root_close or opts.mixed_release_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             if opts.mixed_release_cursor or opts.mixed_release_reuse or opts.mixed_sustained_pinned:
@@ -1217,6 +1217,8 @@ def main():
                    help='jq executable for the mirror rebuild guest')
     modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
                        help='cut a Linux guest during a missing-member rebuild')
+    p.add_argument('--mixed-release-mirror', action='store_true',
+                   help='run the mounted release cursor on two direct raw members')
     p.add_argument('--mixed-release-oversized', action='store_true',
                    help='with --mixed-release-cursor, queue an oversized plan before the victim')
     p.add_argument('--mixed-release-scrub', action='store_true',
@@ -1377,6 +1379,8 @@ def main():
         p.error('--observe-mirror-receipt-body requires --mirror-receipt-body or --mirror-root')
     if opts.expect_native_checkpoint_refusal and not opts.ordinary_native_checkpoint:
         p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
+    if opts.mixed_release_mirror and not opts.mixed_release_cursor:
+        p.error('--mixed-release-mirror requires --mixed-release-cursor')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
@@ -1489,19 +1493,21 @@ def main():
         mixed_release_reuse(opts)
         return
     if opts.mixed_release_cursor:
-        disk = dst / 'singleton.raw'
-        with disk.open('xb') as image:
-            image.truncate(128 << 20)
+        disk = dst / 'release-a.raw'
+        peers = (dst / 'release-b.raw',) if opts.mixed_release_mirror else ()
+        for member in (disk, *peers):
+            with member.open('xb') as image:
+                image.truncate(128 << 20)
         cmdline = 'tidefs_release_oversized=1' if opts.mixed_release_oversized else ''
         extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ()
         if opts.mixed_release_scrub:
             cmdline = 'tidefs_release_scrub=1'
             extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')
-        boot(opts, 'mixed-release-live:volume-first', disk, extra_cmdline=cmdline,
+        boot(opts, 'mixed-release-live:volume-first', disk, members=peers, extra_cmdline=cmdline,
              cut_when=('M2:mixed-release-live-exact',),
              expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
                      'M2:mixed-release-drained ') + extra)
-        boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
+        boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
              expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_sustained:
