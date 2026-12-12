@@ -7552,7 +7552,7 @@ exact predecessor and reserves capacity before applying either edit.
 
 **Taken — same-budget six-level mounted ublk edits (snajpagent):** keep the
 nine-object cap at the deepest supported map depth. Check a held second leaf
-with three shared interior nodes and an over-budget control on Linux.
+with four shared interior nodes and an over-budget control on Linux.
 
 **Five-level mounted ublk edits can verify shared paths outside the Pool
 lock.** Count distinct prefixes before pinning and keep the nine-object cap.
