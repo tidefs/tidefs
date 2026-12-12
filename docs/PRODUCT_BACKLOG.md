@@ -27061,6 +27061,19 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Landed — keep whole-record copy lanes free for a raw checkpoint.**
+After the existing bounded search misses, try the smallest staging gap
+that can hold the descriptor and inventory. On a 64 MiB Linux loop member,
+the previous planner refused a 4,325,376-byte successor window. The
+new planner used a two-sector gap for metadata, moved four complete
+384 KiB frames and selected the window without lowering the recovery
+reserve. An exact pin still made the grant refuse. Read-only reopen
+recovered the appended replacement, the four relocated frames, and the
+prior replay write; the retired pair stayed absent. All 45 focused
+checkpoint tests passed. Rocq checked the gap arithmetic and the staged
+range conditions, not the Rust planner or Linux I/O. This is one missed
+fit, not sustained full-member reuse or a mounted refill result.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:

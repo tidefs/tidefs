@@ -663,8 +663,11 @@ fn scattered_checkpoint_window(
         if lanes.iter().map(|(len, _)| len).sum::<u64>() < metadata.checked_add(bytes)? { return None; }
         lanes.sort_unstable_by(|a, b| b.cmp(a));
         sources.sort_unstable_by(|a, b| b.cmp(a));
-        for &(len, descriptor) in lanes.iter().take(4) {
-            if len < metadata { break; }
+        let eligible = &lanes[..lanes.partition_point(|&(len, _)| len >= metadata)];
+        // If the wide lanes are needed for whole frames, try consuming the
+        // smallest remaining lane that can hold the descriptor and inventory.
+        let fallback = eligible.get(4..).and_then(|rest| rest.last());
+        for &(len, descriptor) in eligible.iter().take(4).chain(fallback) {
             let mut free: BTreeSet<_> = lanes.iter().copied().collect();
             free.remove(&(len, descriptor));
             free.insert((len - metadata, descriptor + metadata));

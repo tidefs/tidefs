@@ -109,3 +109,23 @@ Theorem activation_scatter_keeps_exact_floor_and_strict_growth old new direct fl
 Proof. lia. Qed.
 Print Assumptions scattered_stage_preserves_predecessor_and_successor.
 Print Assumptions activation_scatter_keeps_exact_floor_and_strict_growth.
+
+(* The small descriptor-only lane need not be large enough for a copy.
+   Consuming it instead of a copy lane keeps the complete frame payable.
+   The existing scattered-stage theorem protects both physical addresses. *)
+Definition descriptor_fallback {A : Type} (large small : option A) :=
+  match large with Some plan => Some plan | None => small end.
+
+Theorem descriptor_fallback_keeps_a_working_plan {A} (p : A) small :
+  descriptor_fallback (Some p) small = Some p.
+Proof. reflexivity. Qed.
+
+Theorem descriptor_only_lane_avoids_a_missed_whole_frame small large control frame :
+  0 < control -> control <= small -> small < frame -> frame <= large ->
+  large - control < frame ->
+  control <= small /\ frame <= large /\
+  ~ (control <= large /\ (frame <= large - control \/ frame <= small)).
+Proof. lia. Qed.
+
+Print Assumptions descriptor_fallback_keeps_a_working_plan.
+Print Assumptions descriptor_only_lane_avoids_a_missed_whole_frame.

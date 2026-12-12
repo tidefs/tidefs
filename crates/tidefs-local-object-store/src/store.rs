@@ -17299,6 +17299,130 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_stages_descriptor_in_a_smaller_gap() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut member = image;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_SCATTERED_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(64 << 20);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let cold = || LocalObjectStore::open_block_device_read_only_existing(&member, options.clone(), id.pool_guid, id.device_guid).unwrap();
+        let writer = open();
+        let step = 384 * 1024;
+        let at = |tile: u64| raw_span::DATA_START + tile * step;
+        let descriptor = at(12);
+        let replay = at(22);
+        let mut index = StoreIndex::default();
+        let mut history = StoreHistory::default();
+        let mut fixture = |name: &'static [u8], start: u64, end: u64, fill: u8| {
+            let key = ObjectKey::from_name(name);
+            let payload = vec![fill; (end - start - RECORD_OVERHEAD_BYTES) as usize];
+            let loc = ObjectLocation { key, segment_id: 0, record_offset: start,
+                payload_offset: start + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: writer.next_sequence + index.len() as u64, payload_checksum: checksum64(&payload) };
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: None, raw_receipt_prepared: false, kind: RecordKind::Put,
+                sequence: loc.sequence, key, payload_len: loc.payload_len, payload_checksum: loc.payload_checksum,
+                compression_algorithm: 0 };
+            LocalObjectStore::write_inventory_only_put(&writer.current_file, &member, loc, header, &payload).unwrap();
+            index.insert(key, loc);
+            history.insert(key, vec![loc]);
+            loc
+        };
+        let old_body = fixture(b"old body", at(0), at(2), 0x11);
+        let bridges = [
+            (fixture(b"bridge A", at(2), at(3), 0x21), 0x21),
+            (fixture(b"bridge B", at(4), at(5), 0x22), 0x22),
+            (fixture(b"bridge C", at(6), at(7), 0x23), 0x23),
+            (fixture(b"bridge D", at(8), at(9), 0x24), 0x24),
+        ];
+        let old_receipt = fixture(b"old receipt", at(9), at(11), 0x33);
+        let fixed = [
+            fixture(b"fixed window fence", at(11), descriptor, 0x55),
+            fixture(b"after current inventory", descriptor + 2 * raw_span::ALIGN, at(13), 0x60),
+            fixture(b"lane separator A", at(14), at(15), 0x61),
+            fixture(b"lane separator B", at(16), at(17), 0x62),
+            fixture(b"lane separator C", at(18), at(19), 0x63),
+            fixture(b"before tiny metadata gap", at(20), at(21), 0x64),
+            fixture(b"before replay", at(21) + 2 * raw_span::ALIGN, replay, 0x65),
+            fixture(b"end of member", replay + raw_span::ALIGN, writer.capacity_bytes(), 0x66),
+        ];
+        let next = writer.next_sequence + index.len() as u64;
+        let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
+        let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
+        assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, replay..replay + raw_span::ALIGN, inventory).unwrap();
+        transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        writer.current_file.sync_data().unwrap();
+        transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        drop(writer);
+
+        let mut owner = open();
+        let tail = ObjectKey::from_name(b"retained current replay prefix");
+        owner.put(tail, b"prior durable write").unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        let predecessor = owner.raw_span.unwrap();
+        assert_ne!(predecessor.epoch(), 0);
+        assert!(!predecessor.has_empty_checkpoint(owner.current_offset));
+        let (capacity, left_before) = owner.pool_member_append_capacity().unwrap();
+        assert_eq!(data_append_credit(capacity, left_before), 0);
+        let retiring = [(old_body.key, old_receipt.key)];
+        // Each whole frame needs a 384 KiB lane. The descriptor plus inventory
+        // fit in the two-sector gap, too small for any of the four copies.
+        let target = at(0)..at(11);
+        let required = (target.end - target.start) - (capacity / 32).min(raw_span::TARGET) - RECORD_HEADER_LEN_U64;
+        let plan = |held: &[ObjectLocation]| owner.plan_raw_checkpoint_with_omissions(
+            held, true, &[], &retiring, None, false, BTreeMap::new(), &BTreeMap::new(), Some(required),
+        ).unwrap();
+        let mut pins = fixed.to_vec();
+        pins.push(bridges[0].0);
+        assert!(plan(&pins).is_none(), "a pinned bridge is not a copy source");
+        let selected = plan(&fixed).expect("the narrower descriptor gap leaves all four copy lanes whole");
+        assert_eq!((selected.transition.next.start, selected.transition.next.end), (target.start, target.end));
+        let selector = selected.transition.next.selector_bytes();
+        assert_eq!(u64::from_le_bytes(selector[16..24].try_into().unwrap()), at(21));
+        let moved: BTreeMap<_, _> = selected.copies.iter().copied().collect();
+        assert_eq!(moved.keys().copied().collect::<BTreeSet<_>>(), bridges.iter().map(|(loc, _)| *loc).collect());
+        let before = cold();
+        assert_eq!(before.location_of(old_body.key), Some(old_body));
+        assert_eq!(before.location_of(old_receipt.key), Some(old_receipt));
+        for (src, _) in bridges { assert_eq!(before.location_of(src.key), Some(src)); }
+        drop(before);
+        let mut released = Vec::new();
+        assert!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap().0 > 0);
+        assert_eq!(released, [old_body.key]);
+        let (_, remaining) = owner.pool_member_append_capacity().unwrap();
+        assert!(data_append_credit(capacity, remaining) >= required);
+        let replacement = ObjectKey::from_name(b"admitted in the newly selected window");
+        let bytes = vec![0x99; (required - RECORD_OVERHEAD_BYTES) as usize];
+        owner.put(replacement, &bytes).unwrap();
+        assert_eq!(owner.location_of(replacement).unwrap().record_offset, target.start);
+        assert_eq!(data_append_credit(capacity, owner.pool_member_append_capacity().unwrap().1), 0);
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+        let after = cold();
+        assert!(after.raw_span.unwrap().epoch() > predecessor.epoch());
+        assert!(after.version_locations_of(old_body.key).is_empty());
+        assert!(after.version_locations_of(old_receipt.key).is_empty());
+        for loc in fixed { assert_eq!(after.location_of(loc.key), Some(loc)); }
+        for (src, fill) in bridges {
+            assert_eq!(after.location_of(src.key), Some(moved[&src]));
+            assert_eq!(after.get(src.key).unwrap().unwrap(), vec![fill; src.payload_len as usize]);
+        }
+        assert_eq!(after.get(tail).unwrap().as_deref(), Some(b"prior durable write".as_slice()));
+        assert_eq!(after.get(replacement).unwrap().unwrap(), bytes);
+        eprintln!("RAW-CHECKPOINT-SMALL-DESCRIPTOR-GAP-PASS");
+    }
+
+    #[test]
     fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
         raw_checkpoint_relocation_case(false, false);
     }
