@@ -13077,6 +13077,10 @@ fresh receipt. Keep the existing digest-only check for ordinary dataset
 dependencies, but require exact receipt identity for ingest. No runtime
 or wire change.
 
+**Taken — snajpagent, refuse wrong ingest receipt with both startup queues pending.**
+Exercise the closed singleton startup using a fixture descriptor under the
+selected root. No product format, selector, or writable admission change.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
