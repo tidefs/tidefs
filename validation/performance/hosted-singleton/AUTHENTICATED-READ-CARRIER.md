@@ -671,8 +671,9 @@ The first-unit route remains private. The result does not establish
 sustained or cold-media throughput, host-wide fairness, or behavior
 outside the qualified request. The [deadline trial](#deadline-custody-and-write-progress) covers retained
 credit while a second Pool writes. The [signal trial](#signal-interrupt)
-checks the same retention after a FUSE interrupt. Test these read slots
-under a held write before widening admission.
+checks the same retention after a FUSE interrupt. The [held append
+trial](#two-reads-during-a-held-append) covers two reads on the writing
+mount.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -741,3 +742,31 @@ runtime did not change.
 | Fixture revision | `e86c78971260a58272afebef5f1de58f59e23471` |
 | Fixture bytes | `19a1127b84112980b61571133966153a698e2a8a74d9c6b04287fc4865c353fc` |
 | Paired signal and deadline log | `30428a968ef6f0f7459d717383b3bff760e8133c61fdca81b262c7153c80f6df` |
+
+## Two reads during a held append
+
+Two ordinary direct reads on the writing mount returned exact bytes
+before the hosted append resumed. Both were first-unit requests to the
+host read service, at distinct member offsets. With one read worker,
+the second read waited until the fixture released the first worker.
+With two read workers, the second read returned before that release.
+Both configurations used the same two-slot mount and executable.
+
+The fixture held the append before transfer into the member and kept its
+`fsync` outstanding through both read replies. A rename on that mount
+waited until the append resumed. Another Pool process completed its
+hosted append and `fsync` through the other write worker while the first
+append stayed held. After export and read-only import, both Pools held
+the exact payloads and guard files, and the rename persisted.
+
+Three paired Linux runs passed. This covers reads of disjoint clean
+files, not a read of the writer's dirty range. It does not establish a
+throughput improvement or broaden the eligible request class. The
+fixture changed; the runtime did not.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `fd2c49cd8a4b7ac4ebf836a9f7faa7cc560a74da` |
+| Fixture revision | `77306df2ef9b67de43e76183b7dea00dc4a55ab3` |
+| Fixture bytes | `22cb5e5ad797c74f8d9bcc26aa2c70c08e1e567d952556e056d2f38b84ab1d67` |
+| Three paired runs | `0b876e4d3035493aa69d114a3a5b7560b0f4281f694b69f0c117af660b9d74d2` |
