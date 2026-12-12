@@ -6710,6 +6710,13 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native create in indexed directories.**
+The unchanged xfstests `generic/001` exceeds an inline directory's byte
+budget when creating `sub/i00.0`. Use the existing authenticated directory
+page format for native create and mkdir, preserving untouched pages and
+recovering the same namespace after a selector cut. Scope excludes rename,
+unlink, new media formats and FUSE writer changes.
+
 **M3 native buffered EOF writes up to 128 KiB per transaction.** A
 larger `writev` returned 128 KiB, advanced the offset by exactly that much,
 and preserved the old prefix across a chunk boundary. Cold native/FUSE
