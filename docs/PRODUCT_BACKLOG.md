@@ -19193,6 +19193,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, fund a repeated window under Pool pressure.**
+Use the mounted owner's cold sibling exchange for the same refused
+read range. Limit the victim size and check exact bytes, first refusal,
+unchanged charges for a different range and reuse after unmount.
+
 **Mounted FUSE remembers interleaved reads of four files.** In four
 alternating debug pairs against `tidefs/tidefs@5608fdf1f`, the
 [mounted check](../validation/mounted-ram-admission/README.md) measured
