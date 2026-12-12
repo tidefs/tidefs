@@ -102,7 +102,12 @@ PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SHORT_TAIL: (6 * CHUNK + 4096, 3 * CHUNK),
                    PUNCH_SHORT_TAIL_WHOLE: (7 * CHUNK, CHUNK),
                    PUNCH_SHORT_TAIL_BUFFERED: (7 * CHUNK, CHUNK)}
-ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK), "zero-range-partial": (4096, CHUNK)}
+ZERO_RANGE_EDGES = {"zero-range-partial": 0, "zero-range-partial-right": CHUNK,
+                    "zero-range-clipped": 0}
+ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK),
+                        "zero-range-partial": (4096, CHUNK),
+                        "zero-range-partial-right": (4096, CHUNK),
+                        "zero-range-clipped": (4096, len(PAYLOAD))}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -404,6 +409,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                        PUNCH_SHORT_TAIL: 6 * CHUNK}.get(overwrite_admission, 0)
             witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
             readable = readable[:witness_offset] + SHRINK_TAIL_WITNESS + readable[witness_end:]
+        if overwrite_admission in ZERO_RANGE_EDGES:
+            witness_offset = offset + ZERO_RANGE_EDGES[overwrite_admission]
+            witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
+            readable = readable[:witness_offset] + SHRINK_TAIL_WITNESS + readable[witness_end:]
         if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_ZERO_BATCH):
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
@@ -480,7 +489,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE, PUNCH_CONFLICT,
-                                   *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
+                                   *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
+                                   *ZERO_RANGE_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
@@ -908,6 +918,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in ZERO_RANGE_ADMISSION:
                     delta, length = ZERO_RANGE_ADMISSION[overwrite_admission]
                     start = offset + delta
+                    length = min(length, len(readable) - start)
                     expected_read = readable[:start] + bytes(length) + readable[start + length:]
                     assert second_path.stat().st_blocks == original_blocks
                 if punch_mode == "reader":
