@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select and authenticate an ordinary named filesystem and examine its namespace.
 mod content;
+mod create;
 mod directory;
 mod envelope;
 mod fold;
-mod mkdir;
 mod namespace;
 mod write;
 
@@ -46,7 +46,7 @@ fn verify_root_once(
     writable: bool,
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
-    create: Option<(&mkdir::Create<'_>, &mut bool)>,
+    create: Option<(&create::Create<'_>, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = if writable {
@@ -105,7 +105,7 @@ fn verify_root_once(
     if held.prepared.is_some() {
         let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
         if ranges.is_empty() {
-            mkdir::recover(&held, row, reference, &root, &state, key, started)?;
+            create::recover(&held, row, reference, &root, &state, key, started)?;
         } else {
             let file = ranges
                 .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
@@ -118,7 +118,7 @@ fn verify_root_once(
         if !owned || !writable || !ranges.is_empty() {
             return Err(ordinary::unsupported());
         }
-        let graph = mkdir::plan(&held, reference, &root, &state, request, key, None)?;
+        let graph = create::plan(&held, reference, &root, &state, request, key, None)?;
         use ordinary::publish::{self, WriteBase};
         let mut base = WriteBase::from_held(held, row, reference)?;
         publish::publish(member, &mut base, &graph, started, &mut false, |_| Ok(()))?;
@@ -440,11 +440,12 @@ unsafe extern "C" fn tidefs_ordinary_namespace_ready(mount: *const c_void) -> i3
 }
 
 #[no_mangle]
-unsafe extern "C" fn tidefs_ordinary_mkdir(
+unsafe extern "C" fn tidefs_ordinary_create(
     mount: *const c_void,
     parent: u64,
     name: *const u8,
     len: usize,
+    directory: bool,
     mode: u32,
     uid: u32,
     gid: u32,
@@ -463,7 +464,12 @@ unsafe extern "C" fn tidefs_ordinary_mkdir(
             }
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
-            let request = mkdir::Create {
+            let request = create::Create {
+                kind: if directory {
+                    create::Kind::Directory
+                } else {
+                    create::Kind::Regular
+                },
                 parent,
                 name: slice::from_raw_parts(name, len),
                 mode,

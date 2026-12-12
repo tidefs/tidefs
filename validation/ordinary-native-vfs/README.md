@@ -46,15 +46,16 @@ must refuse the mount without changing the member. The fixture restores
 the bytes between boots. A final boot for each layout reopens that member
 through FUSE and checks the names, file bytes and modes.
 
-The native directory trial creates one child on the live named inline mount.
-It checks the applied umask, parent link count and timestamps, duplicate and
-non-UTF-8 name refusal, and the retained sibling. After stopping the VM, both
-native VFS and FUSE must reopen the same directory inode. A lower selector
-write error must fence the live mount; cold read-only access must still see
-the old graph. Damaging the staged directory must make writable recovery
-refuse without changing media. A separate copy advances only the first
-normal selector to test recovery at that exact prefix; the test does not
-claim the lower write fault produced that prefix.
+The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
+absent names on the live named inline mount. It checks the applied umask,
+parent link count and timestamps, duplicate and non-UTF-8 name refusal, and
+the retained sibling. The regular file has one link, zero length and blocks,
+and immediate EOF. Both native VFS and FUSE must reopen the same inode
+after the VM stops. A lower selector write error must fence the live mount;
+cold read-only access must still see the old graph. Damaging the staged
+parent table must make writable recovery refuse without changing media. A
+separate copy advances only the first normal selector to test recovery at
+that exact prefix; the test does not claim the lower write fault produced it.
 
 A third case writes across two unallocated grains and hard-links that file
 into another directory. FUSE and native VFS check read lengths, file and

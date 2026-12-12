@@ -6496,13 +6496,25 @@ The row did not pass; no time ratio is credited. Evidence:
 `m3-native-mkdir-exact-row.0IntAu`, checks manifest SHA-256
 `22b21c2cc10b3c039a0cb73027a57ccee899c7bb7e28cc143f347ba428eba41f`.
 
-**Taken — session b851, M3 ordinary native regular-file create.**
-Fix the demonstrated `O_CREAT` failure on the named native inline mount.
-Model an empty regular inode and its authenticated parent edge and allocation
-using the existing publisher; check live I/O admission, cold handoff to
-FUSE, and interrupted publication. Keep the upstream row unchanged to
-expose the next blocker. This does not claim general buffered writes,
-truncation of an existing file, the whole row, or timing parity.
+**M3 ordinary native regular-file create: development evidence.**
+The named native inline mount now accepts `O_CREAT` for an absent regular
+file. It uses the same allocation, authenticated parent update, and Pool
+publication as `mkdir`. The empty file has one link and no data objects;
+creating it does not change the parent's link count. The 19-case KVM run
+passed directory and file creation, cold native and FUSE handoff, injected
+write failure, rejection of a damaged staged table, and exact recovery of
+both selector prefixes. Evidence: `tidefs-dev-b851`,
+`m3-native-create-fixture.dakl5I`, checks manifest SHA-256
+`9c8d36a1105ef8d9e34672b54fbad584ffb38a2cf1870aeaa3ff186e2f59b947`.
+The run used the Ubuntu 7.0.0-44 development kernel, not the pinned package.
+`NativeCreateFile.v` checks the empty-file and recovery transition, not
+Rust, the kernel, or media ordering.
+
+The diagnostic `generic/001` run now opens `small` successfully. Its first
+buffered `write(3, "000000000\n", 10)` returns `EOPNOTSUPP`. The row still
+fails and no timing is credited. Evidence: `m3-native-create-row.kvMsr6`,
+checks SHA-256 `c43e365afecd72792a0ced6516653ba765148830ba7044f1613f56a01871d168`.
+This change does not add growth, existing-file truncation, or buffered writes.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the

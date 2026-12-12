@@ -22,8 +22,8 @@ int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, s
 			  u64 timestamp);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 int tidefs_ordinary_namespace_ready(const void *mount);
-int tidefs_ordinary_mkdir(const void *mount, u64 parent, const u8 *name, size_t len,
-			 u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
+int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t len,
+			 bool directory, u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
 			 struct tidefs_ordinary_attr *child_attr,
 			 struct tidefs_ordinary_attr *parent_attr);
 
@@ -305,9 +305,9 @@ static int tidefs_ordinary_refuse_security_xattrs(struct inode *inode,
 	return xattrs[0].name ? -EOPNOTSUPP : 0;
 }
 
-static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
-						  struct inode *parent, struct dentry *dentry,
-						  umode_t mode)
+static int tidefs_ordinary_create_inode(struct mnt_idmap *idmap,
+				       struct inode *parent, struct dentry *dentry,
+				       umode_t mode, bool directory)
 {
 	struct super_block *sb = parent->i_sb;
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
@@ -317,20 +317,20 @@ static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
 	int rc;
 
 	if (sb_rdonly(sb))
-		return ERR_PTR(-EROFS);
+		return -EROFS;
 	/* Reserve the Linux inode before the durable operation. The VFS
 	 * holds the parent's exclusive lock until this dentry is installed. */
 	inode = new_inode(sb);
 	if (!inode)
-		return ERR_PTR(-ENOMEM);
-	inode_init_owner(idmap, inode, parent, S_IFDIR | mode);
+		return -ENOMEM;
+	inode_init_owner(idmap, inode, parent, (directory ? S_IFDIR : S_IFREG) | mode);
 	rc = security_inode_init_security(inode, parent, &dentry->d_name,
 					  tidefs_ordinary_refuse_security_xattrs, NULL);
 	if (rc)
 		goto fail;
 	mutex_lock(&view->io);
-	rc = tidefs_ordinary_mkdir(view->state, parent->i_ino, dentry->d_name.name,
-				  dentry->d_name.len, inode->i_mode, i_uid_read(inode),
+	rc = tidefs_ordinary_create(view->state, parent->i_ino, dentry->d_name.name,
+				  dentry->d_name.len, directory, inode->i_mode, i_uid_read(inode),
 				  i_gid_read(inode), ktime_get_real_ns(), &number, &child, &prior);
 	if (!rc) {
 		inode->i_ino = number;
@@ -344,13 +344,30 @@ static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
 	}
 	mutex_unlock(&view->io);
 	if (!rc)
-		return NULL;
+		return 0;
 fail:
 	iput(inode);
-	return ERR_PTR(rc);
+	return rc;
+}
+
+static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
+						  struct inode *parent, struct dentry *dentry,
+						  umode_t mode)
+{
+	int rc = tidefs_ordinary_create_inode(idmap, parent, dentry, mode, true);
+
+	return rc ? ERR_PTR(rc) : NULL;
+}
+
+static int tidefs_ordinary_create_file(struct mnt_idmap *idmap,
+				       struct inode *parent, struct dentry *dentry,
+				       umode_t mode, bool excl)
+{
+	return tidefs_ordinary_create_inode(idmap, parent, dentry, mode, false);
 }
 
 static const struct inode_operations ordinary_dir_iops = {
+	.create = tidefs_ordinary_create_file,
 	.mkdir = tidefs_ordinary_mkdir_inode,
 	.lookup = tidefs_ordinary_find,
 	.getattr = tidefs_ordinary_stat,

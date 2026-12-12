@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One inline directory creation in the ordinary named filesystem graph.
+//! Insert one empty inode into an inline parent in the ordinary named filesystem.
 use super::{
     directory,
     envelope::{self, metadata_key, u16_at, u64_at},
@@ -22,10 +22,51 @@ use crate::{
 use kernel::{error::code, prelude::*};
 
 const DIR: u32 = 1;
-const OBJECTS: usize = 7;
+const FILE: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Directory,
+    Regular,
+}
+
+impl Kind {
+    fn mode_type(self) -> u32 {
+        match self {
+            Self::Directory => 0o040000,
+            Self::Regular => 0o100000,
+        }
+    }
+
+    fn wire_kind(self) -> u32 {
+        match self {
+            Self::Directory => DIR,
+            Self::Regular => FILE,
+        }
+    }
+
+    fn link_count(self) -> u32 {
+        match self {
+            Self::Directory => 2,
+            Self::Regular => 1,
+        }
+    }
+
+    fn child_rows(self) -> u64 {
+        match self {
+            Self::Directory => 2,
+            Self::Regular => 1,
+        }
+    }
+
+    fn object_count(self) -> usize {
+        5 + self.child_rows() as usize
+    }
+}
 const PARENT_DIR_INDEX: u64 = 2;
 
 pub(super) struct Create<'a> {
+    pub(super) kind: Kind,
     pub(super) parent: u64,
     pub(super) name: &'a [u8],
     pub(super) mode: u32,
@@ -107,7 +148,10 @@ fn add_dir_entry(old: &[u8], r: &Create<'_>, child: u64, gen: u64) -> Result<KVV
     out.extend_from_slice(&old[36..offset], GFP_KERNEL)?;
     out.extend_from_slice(&(r.name.len() as u32).to_le_bytes(), GFP_KERNEL)?;
     out.extend_from_slice(r.name, GFP_KERNEL)?;
-    out.extend_from_slice(&wire::directory_entry_fields(child, gen, DIR), GFP_KERNEL)?;
+    out.extend_from_slice(
+        &wire::directory_entry_fields(child, gen, r.kind.wire_kind()),
+        GFP_KERNEL,
+    )?;
     out.extend_from_slice(&old[offset..], GFP_KERNEL)?;
     Ok(out)
 }
@@ -116,7 +160,13 @@ fn new_inode(r: &Create<'_>, child: u64, gen: u64) -> Result<KVVec<u8>> {
     let mut inode = KVVec::from_elem(0, 144, GFP_KERNEL)?;
     inode[..8].copy_from_slice(&wire::INODE_MAGIC);
     inode[8..10].copy_from_slice(&wire::FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-    for (offset, field) in [(28, DIR), (32, r.mode), (36, r.uid), (40, r.gid), (44, 2)] {
+    for (offset, field) in [
+        (28, r.kind.wire_kind()),
+        (32, r.mode),
+        (36, r.uid),
+        (40, r.gid),
+        (44, r.kind.link_count()),
+    ] {
         inode[offset..offset + 4].copy_from_slice(&field.to_le_bytes());
     }
     for (offset, field) in [
@@ -152,7 +202,7 @@ pub(super) fn plan(
         || r.name.contains(&0)
         || r.name.contains(&b'/')
         || r.mode & !0o177777 != 0
-        || r.mode & 0o170000 != 0o040000
+        || r.mode & 0o170000 != r.kind.mode_type()
         || r.uid == u32::MAX
         || r.gid == u32::MAX
     {
@@ -183,11 +233,14 @@ pub(super) fn plan(
     if !(2..=MAX_INODES).contains(&child) || count > MAX_INODES {
         return Err(code::ENOSPC);
     }
+    let added = r.kind.child_rows();
     let nrows = selected
         .manifest_entries
-        .checked_add(2)
+        .checked_add(added)
         .ok_or(code::ENOSPC)?;
-    if state.manifest.len() + 2 * wire::MANIFEST_ROW_BYTES > wire::MANIFEST_INLINE_BYTES {
+    if state.manifest.len() + added as usize * wire::MANIFEST_ROW_BYTES
+        > wire::MANIFEST_INLINE_BYTES
+    {
         return Err(unsupported());
     }
     let id = reference.id;
@@ -204,6 +257,18 @@ pub(super) fn plan(
     let mut tx = lower
         .checked_add((slot + SLOTS - lower % SLOTS) % SLOTS)
         .ok_or(code::EOVERFLOW)?;
+    let vacant = |k| {
+        [k, pool_keys_wire::placement_receipt_key(k)]
+            .into_iter()
+            .all(|key| match before {
+                Some(first) => !held.index.contains_before(key, first),
+                None => !held.index.contains(key),
+            })
+    };
+    if r.kind == Kind::Regular && !vacant(metadata_key(id, &wire::content_name(child, generation)))
+    {
+        return Err(dirty());
+    }
     let mut keys = None;
     for _ in 0..SLOTS {
         let names = [
@@ -214,15 +279,12 @@ pub(super) fn plan(
             metadata_key(id, &wire::superblock_name(tx)),
             metadata_key(id, &wire::manifest_name(tx)),
         ];
-        let vacant = names.iter().copied().all(|k| {
-            [k, pool_keys_wire::placement_receipt_key(k)]
-                .into_iter()
-                .all(|key| match before {
-                    Some(first) => !held.index.contains_before(key, first),
-                    None => !held.index.contains(key),
-                })
-        });
-        if vacant {
+        if names
+            .iter()
+            .copied()
+            .enumerate()
+            .all(|(i, k)| (i == 3 && r.kind == Kind::Regular) || vacant(k))
+        {
             keys = Some(names);
             break;
         }
@@ -253,7 +315,10 @@ pub(super) fn plan(
                     if bytes.len() != 144 || u32_at(&bytes, 28)? != DIR {
                         return Err(dirty());
                     }
-                    let links = u32_at(&bytes, 44)?.checked_add(1).ok_or(code::EMLINK)?;
+                    if r.kind == Kind::Directory {
+                        let links = u32_at(&bytes, 44)?.checked_add(1).ok_or(code::EMLINK)?;
+                        bytes[44..48].copy_from_slice(&links.to_le_bytes());
+                    }
                     let size = u64_at(&bytes, 52)?.checked_add(1).ok_or(code::ENOSPC)?;
                     let rev = u64_at(&bytes, 136)?.checked_add(1).ok_or(code::EOVERFLOW)?;
                     let mtime = u64_at(&bytes, MTIME_OFFSET)? as i64;
@@ -262,7 +327,6 @@ pub(super) fn plan(
                         .stamp
                         .max(mtime.saturating_add(1))
                         .max(ctime.saturating_add(1)) as u64;
-                    bytes[44..48].copy_from_slice(&links.to_le_bytes());
                     for (offset, field) in [
                         (52, size),
                         (60, generation),
@@ -293,12 +357,16 @@ pub(super) fn plan(
         return Err(dirty());
     }
     let child_inode = new_inode(r, child, generation)?;
-    let child_dir = alloc(&wire::directory_header(
-        wire::DIRECTORY_INLINE,
-        child,
-        generation,
-        0,
-    ))?;
+    let child_dir = if r.kind == Kind::Directory {
+        Some(alloc(&wire::directory_header(
+            wire::DIRECTORY_INLINE,
+            child,
+            generation,
+            0,
+        ))?)
+    } else {
+        None
+    };
     // The highest inode ID follows the old inode/content/directory rows
     // but precedes extent maps and the superblock in the shared manifest.
     let at = manifest[wire::MANIFEST_HEADER..]
@@ -309,7 +377,9 @@ pub(super) fn plan(
         + wire::MANIFEST_HEADER;
     let mut ordered = alloc(&manifest[..at])?;
     append_row(&mut ordered, 2, cino, &child_inode)?;
-    append_row(&mut ordered, 3, cdir, &child_dir)?;
+    if let Some(bytes) = &child_dir {
+        append_row(&mut ordered, 3, cdir, bytes)?;
+    }
     ordered.extend_from_slice(&manifest[at..], GFP_KERNEL)?;
     let manifest = ordered;
     let signed = successor(tx, generation, &sb, &manifest, key)?;
@@ -319,7 +389,9 @@ pub(super) fn plan(
     push(&mut graph, parent_inode.ok_or_else(dirty)?, pino)?;
     push(&mut graph, child_inode, cino)?;
     push(&mut graph, parent_directory.ok_or_else(dirty)?, pdir)?;
-    push(&mut graph, child_dir, cdir)?;
+    if let Some(bytes) = child_dir {
+        push(&mut graph, bytes, cdir)?;
+    }
     push(&mut graph, sb, sb_key)?;
     push(&mut graph, manifest, manifest_key)?;
     push(&mut graph, signed, root_key)?;
@@ -340,10 +412,6 @@ pub(super) fn recover(
     started: &mut bool,
 ) -> Result<()> {
     let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
-    let first = prepared
-        .sequence
-        .checked_sub(2 * OBJECTS as u64)
-        .ok_or_else(dirty)?;
     let next = pool_root_wire::Root::decode(&prepared.bytes)
         .map_err(|_| dirty())?
         .datasets()
@@ -370,6 +438,15 @@ pub(super) fn recover(
         metadata_key(id, &wire::manifest_name(requested.transaction)),
         wire::MANIFEST_INLINE_BYTES,
     )?;
+    let kind = match u32_at(&inode, 28)? {
+        DIR => Kind::Directory,
+        FILE => Kind::Regular,
+        _ => return Err(dirty()),
+    };
+    let first = prepared
+        .sequence
+        .checked_sub(2 * kind.object_count() as u64)
+        .ok_or_else(dirty)?;
     let index = first + 2 * PARENT_DIR_INDEX;
     let rows = manifest.get(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
     if rows.len() % wire::MANIFEST_ROW_BYTES != 0 {
@@ -400,6 +477,7 @@ pub(super) fn recover(
         tail = rest.get(20..).ok_or_else(dirty)?;
     }
     let request = Create {
+        kind,
         parent,
         name: name.ok_or_else(dirty)?,
         mode: u32_at(&inode, 32)?,
@@ -408,7 +486,7 @@ pub(super) fn recover(
         stamp: u64_at(&inode, 104)? as i64,
     };
     let graph = plan(held, reference, selected, state, &request, key, Some(first))?;
-    if graph.len() != OBJECTS {
+    if graph.len() != kind.object_count() {
         return Err(dirty());
     }
     verify_prepared_graph(held, row, reference, &graph)?;
