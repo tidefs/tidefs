@@ -4671,6 +4671,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — reuse the bounded cold aligned resize manifest at seal (snajpagent):**
+use the manifest already read in the seven-row allocation batch for aligned
+FUSE growth, provided it confirms the receipt again and all live births
+still match. Check exact sparse reopen and the guarded larger-file control.
+
 **Detached second manifest read for warm aligned FUSE growth:** on primary
 and attached mounts, an unrelated writer synced during the held second
 manifest read. The `c931933bb` baselines and the larger cold-cache control
