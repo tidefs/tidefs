@@ -13722,6 +13722,10 @@ loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
 
+**Taken — snajpagent, privately test reusing EC survivor rollback buffers.**
+Compare exact destination matches and receipt failures on the existing
+raw `2+1` rewrite. No release repair caller or policy change.
+
 **An EC decode miss is not proof of an absent rollback slot.**
 Two [Linux loop trials](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#restore-the-previous-slot-not-the-decoders-view)
 faulted receipt verification after rewriting a raw `2+1` stripe. Rollback
