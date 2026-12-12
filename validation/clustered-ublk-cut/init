@@ -549,6 +549,35 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         fi
     fi
     pid=$!
+    if [ "$mode" = read-cluster-ram ] && [ "$slot" = 6 ] && [ "$cluster_ram_late_refusal" != none ]; then
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MASK-CONTROL ] || fail 'missing control mask command'
+        [ -S "$socket" ] && [ -c /dev/ublk-control ] &&
+            [ -z "$(ls /sys/class/ublk-char)" ] || fail 'expected a pre-allocation reader'
+        (exec 4<>/run/tidefs/cache-ram/slot-0; consumer check-cache-slot-held) || fail 'missing reservation before pairing'
+        : > /invalid-control
+        busybox mount --bind /invalid-control /dev/ublk-control || fail 'bind scratch control file'
+        [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'failed to mask control device'
+        grant_view CUT-CAPPED-REFUSAL-BEFORE
+        echo 'CUT-READER-CONTROL-MASKED'
+        status=0
+        wait "$pid" || status=$?
+        cat /holder.log
+        busybox umount /dev/ublk-control || fail 'restore control path'
+        [ "$status" = 1 ] && grep -Fq 'I/O loop failed with class host_not_admitted' /holder.log || fail 'missing late host refusal'
+        grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log &&
+            grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'reader never acquired both allowances'
+        ! grep -Eq 'managed block endpoint serving|ublk carrier: serving' /holder.log || fail 'refused reader served'
+        [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'late refusal left a socket or device'
+        (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'refusal left host RAM locked'
+        if [ "$cluster_ram_late_refusal" = released ]; then
+            check_reader_return
+        else
+            ! grep -Eq 'cache drained before grant return|reader grant returned' /holder.log || fail 'control did not strand the grant'
+        fi
+        grant_view CUT-CAPPED-REFUSAL-AFTER
+        echo 'CUT-CAPPED-REFUSAL-DONE'
+        poweroff -f
+    fi
     if [ "$mode" = read-idle-return ] || [ "$mode" = read-start-stop ]; then
         refusal='permission denied'
         if [ "$mode" = read-start-stop ]; then
@@ -620,7 +649,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         ram=/run/tidefs/cache-ram/slot-0
         bypass_slot=7
         if [ "$replacement_ram" = 1 ] || [ "$cluster_ram_owner_loss" = 1 ]; then bypass_slot=8; fi
-        if [ "$cluster_ram_host_full" = host-first ]; then bypass_slot=0; fi
+        if [ "$cluster_ram_host_full" = host-first ] || [ "$cluster_ram_late_refusal" = released ]; then bypass_slot=0; fi
         if [ "$host_ram" = full ]; then
             disposition=bypassed
             if [ "$cluster_ram_host_full" = control ]; then

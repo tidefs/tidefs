@@ -283,6 +283,7 @@ def stage(opts, report, tmp):
                                       f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
                                       f'host_ram={host_ram}\n'
                                       f'cluster_ram_host_full={opts.cluster_ram_host_full or "none"}\n'
+                                      f'cluster_ram_late_refusal={opts.cluster_ram_late_refusal or "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.replacement_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
@@ -1340,6 +1341,49 @@ def cluster_ram_contention(lab):
         for slot in (2, 1):
             stop_source(slot, False)
         print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after drained voter replacement', flush=True)
+        return
+
+    if lab.opts.cluster_ram_late_refusal:
+        released = lab.opts.cluster_ram_late_refusal == 'released'
+        lab.wait('primary source ready before the late refusal',
+                 lambda: lab.has(SOURCE_SLOT, 'cluster frame source: grant '), 90)
+        rx = lab.roce.copy()
+        lab.cut_attach_pair = True
+        lab.spawn(owner, 'read-cluster-ram', SOURCE_SLOT)
+        lab.wait('reader checking its source after acquisition',
+                 lambda: lab.attach_pair_slot is not None, 60, holders=(owner,))
+        send(owner, 'MASK-CONTROL')
+        lab.wait('control masked before the source check completes',
+                 lambda: lab.has(owner, 'CUT-READER-CONTROL-MASKED'), 60, holders=(owner,))
+        lab.cut_attach_pair = False
+        lab.wait('late refusal settled', lambda: owner not in lab.vm, 90, holders=(owner,))
+        require(lab.has(owner, 'CUT-CAPPED-REFUSAL-DONE') and lab.roce == rx,
+                'refused reader did not settle or moved peer payload')
+
+        def refusal_view(label):
+            prefix = f'CUT-CAPPED-REFUSAL-{label} '
+            rows = [json.loads(line[len(prefix):]) for line in lab.lines[owner] if line.startswith(prefix)]
+            require(len(rows) == 1 and rows[0]['status'] == 'confirmed' and rows[0]['source'] == 'quorum',
+                    f'no unique confirmed {label} grant view')
+            return rows[0]
+
+        before, after = refusal_view('BEFORE'), refusal_view('AFTER')
+        refused = exact_grant(before, READERS[1])
+        require({row['holder'] for row in before['grants']} == set(READERS[:3]),
+                'late refusal did not begin with two sources and the reader')
+        expected = [row for row in before['grants'] if not released or row != refused]
+        require(after['grants'] == expected and
+                (after['applied_index'] > before['applied_index'] if released else
+                 after['applied_index'] == before['applied_index']),
+                'late refusal did not settle the expected exact grant')
+        start(SECOND_SOURCE, contender, released)
+        probe(SECOND_SOURCE, contender, 'COLD', False)
+        probe(SECOND_SOURCE, contender, 'WARM', released)
+        finish(contender)
+        stop_source(SOURCE_SLOT, True)
+        stop_source(SECOND_SOURCE, False)
+        print(f'PASS: late carrier refusal left one cluster RAM allowance {lab.opts.cluster_ram_late_refusal}; '
+              f'other node read exact data with {"warm hits" if released else "bypass"}', flush=True)
         return
 
     lost_offer = None
@@ -2487,6 +2531,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--cluster-ram-late-refusal', choices=('released', 'held'),
+                        help='mask ublk control after a charged reader grant; check reuse from another node')
     parser.add_argument('--cluster-ram-acquire-cut', action='store_true',
                         help='withhold the first acquisition replies and compare the exact committed reader grant')
     parser.add_argument('--cluster-ram-host-full', choices=('control', 'host-first'),
@@ -2663,6 +2709,9 @@ def main():
     require(not opts.cluster_ram_host_full or (opts.cluster_ram_contention and opts.peer_cache_slots == 1 and
             not opts.cluster_ram_owner_loss and not opts.cluster_ram_acquire_cut),
             '--cluster-ram-host-full requires standalone one-slot cluster RAM contention')
+    require(not opts.cluster_ram_late_refusal or (opts.cluster_ram_contention and opts.peer_cache_slots == 1 and
+            not (opts.cluster_ram_owner_loss or opts.cluster_ram_acquire_cut or opts.cluster_ram_host_full)),
+            '--cluster-ram-late-refusal requires standalone one-slot cluster RAM contention')
     if opts.cluster_ram_contention:
         conflicts = {name for name, value in vars(opts).items()
                      if type(value) is bool and value and name not in ('cluster_ram_contention', 'cluster_ram_owner_loss', 'cluster_ram_acquire_cut')}
