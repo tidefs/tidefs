@@ -2625,66 +2625,6 @@ impl DetachedFileImage {
     }
 }
 
-struct PreparationCredits {
-    limit: usize,
-    state: Mutex<PreparationState>,
-    ready: std::sync::Condvar,
-}
-
-#[derive(Default)]
-struct PreparationState {
-    serving: u64,
-    next: u64,
-    held: usize,
-}
-
-impl PreparationCredits {
-    fn new(limit: usize) -> Self {
-        Self { limit, state: Mutex::default(), ready: std::sync::Condvar::new() }
-    }
-
-    fn reserve(&self) -> (u64, Option<PreparationPermit<'_>>) {
-        let mut state = self.state.lock().unwrap();
-        let ticket = state.next;
-        // One ticket per live callback; outstanding callbacks cannot wrap the queue.
-        state.next = ticket.wrapping_add(1);
-        let permit = (state.serving == ticket && state.held < self.limit)
-            .then(|| self.admit(&mut state));
-        (ticket, permit)
-    }
-
-    fn wait(&self, ticket: u64) -> PreparationPermit<'_> {
-        let state = self.state.lock().unwrap();
-        let mut state = self.ready.wait_while(state, |state| {
-            state.serving != ticket || state.held == self.limit
-        }).unwrap();
-        self.admit(&mut state)
-    }
-
-    fn admit(&self, state: &mut PreparationState) -> PreparationPermit<'_> {
-        state.held += 1;
-        state.serving = state.serving.wrapping_add(1);
-        self.wake_head(state);
-        PreparationPermit(self)
-    }
-
-    fn wake_head(&self, state: &PreparationState) {
-        if state.held < self.limit && state.serving != state.next {
-            self.ready.notify_all();
-        }
-    }
-}
-
-struct PreparationPermit<'a>(&'a PreparationCredits);
-
-impl Drop for PreparationPermit<'_> {
-    fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
-        state.held -= 1;
-        self.0.wake_head(&state);
-    }
-}
-
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -2699,8 +2639,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
-    file_preparation: Arc<[PreparationCredits; 2]>,
-    volume_preparation: Arc<PreparationCredits>,
+    writeback_preparation: Arc<tidefs_pool_runtime::WritebackPreparation>,
     attached: bool,
 }
 
@@ -2725,6 +2664,7 @@ impl SharedPoolDatasetOwner {
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Self {
         let dataset = owner.mounted_dataset_id();
+        let writeback_preparation = owner.store.writeback_preparation();
         owner.filesystem.inode_cache.borrow_mut().set_governor(
             read_cache_budget.clone(),
             dataset.into(),
@@ -2737,8 +2677,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
-            file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
-            volume_preparation: Arc::new(PreparationCredits::new(2)),
+            writeback_preparation,
             attached: false,
             dataset,
         }
@@ -3110,16 +3049,14 @@ impl SharedPoolDatasetOwner {
                 owner.flush_write_buffer_with_prepared(inode, None)
             });
         }
-        // Keep one bounded image for the primary and two for attached
-        // mounts. A saturated lane must not queue for credit with the owner
-        // held, nor encode inline and block an already prepared close.
-        let lane = &self.file_preparation[usize::from(self.attached)];
-        let (ticket, ready) = lane.reserve();
-        let permit = if let Some(permit) = ready {
+        // Both carriers use the Pool budget. A queued file flush drops
+        // the owner first so an in-flight flush can finish and release credit.
+        let credits = &self.writeback_preparation;
+        let permit = if let Some(permit) = credits.try_acquire() {
             permit
         } else {
             drop(owner);
-            let permit = lane.wait(ticket);
+            let permit = credits.acquire();
             owner = self.lock_selected();
             permit
         };
@@ -3241,9 +3178,7 @@ impl SharedPoolDatasetOwner {
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
         let mut withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         if volume.can_prepare_local_flush() {
-            let credits = &self.volume_preparation;
-            let (ticket, permit) = credits.reserve();
-            let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
+            let _permit = self.writeback_preparation.acquire();
             // This callback holds the volume exclusively through the wait.
             let prepared = if volume.can_capture_local_flush_map() {
                 let mut owner = self.lock_selected();
@@ -3354,8 +3289,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
-            file_preparation: Arc::clone(&self.file_preparation),
-            volume_preparation: Arc::clone(&self.volume_preparation),
+            writeback_preparation: Arc::clone(&self.writeback_preparation),
             attached: true,
             dataset,
         })

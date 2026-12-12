@@ -13,6 +13,8 @@ pub mod filesystem_reclaim_index;
 mod pending_payload;
 pub use pending_payload::PayloadClaim;
 use pending_payload::PendingPayload;
+mod writeback_preparation;
+pub use writeback_preparation::WritebackPreparation;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -691,6 +693,7 @@ pub struct PoolRuntime {
     active_volume_exports: Arc<ActiveVolumeExports>,
     volume_read_pins: Arc<Mutex<VolumeReadPins>>,
     pending_payload: Arc<PendingPayload>,
+    writeback_preparation: Arc<WritebackPreparation>,
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
@@ -741,6 +744,7 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::default(),
+            writeback_preparation: Arc::new(WritebackPreparation::new(2)),
             standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
@@ -1070,6 +1074,11 @@ impl PoolRuntime {
     #[must_use]
     pub fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// One preparation budget for all dataset engines in this Pool import.
+    pub fn writeback_preparation(&self) -> Arc<WritebackPreparation> {
+        Arc::clone(&self.writeback_preparation)
     }
 
     /// Start a transient claim for one dataset's outstanding payload writes.

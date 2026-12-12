@@ -50,31 +50,6 @@ fn cleanup(root: &Path) {
 }
 
 #[test]
-fn preparation_credit_survives_a_slow_waiter_and_ticket_wrap() {
-    let mut lane = PreparationCredits::new(2);
-    let state = lane.state.get_mut().unwrap();
-    state.serving = u64::MAX;
-    state.next = u64::MAX;
-    let (first_ticket, first) = lane.reserve();
-    assert_eq!(first_ticket, u64::MAX);
-    let first = first.unwrap();
-    let (second_ticket, second) = lane.reserve();
-    assert_eq!(second_ticket, 0);
-    let second = second.unwrap();
-    let (older, permit) = lane.reserve();
-    assert!(permit.is_none());
-    drop(second);
-    let (later, permit) = lane.reserve();
-    assert!(permit.is_none());
-    let older = lane.wait(older); // The earlier notification need not have been observed.
-    drop(first);
-    let later = lane.wait(later);
-    assert_eq!(lane.state.lock().unwrap().held, 2);
-    drop((older, later));
-    assert_eq!(lane.state.lock().unwrap().held, 0);
-}
-
-#[test]
 #[cfg(not(feature = "policy-observation"))]
 fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let root = tempfile::tempdir().unwrap();
