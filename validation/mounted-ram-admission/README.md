@@ -79,6 +79,15 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+
+Pass `--strict-root-remount preserved` after the scratch path to test the
+root's coherency profile. A strict root retains no payload before or after
+a clean Linux unmount and a remount on the same Pool owner. The owner
+keeps its host reservation for inode records and other mounts. A neighbor
+bypasses retention while the slot is held; after export, a fresh neighbor
+import can take the slot. Use `--strict-root-remount control` with the old
+binary to reproduce the 64 KiB payload retained after remount.
+
 The runner separately bind-mounts a replacement runtime directory, policy
 directory, slot, and `limit` file. In each case the next owner must bypass
 retention and read exact data. In the directory cases the original slot

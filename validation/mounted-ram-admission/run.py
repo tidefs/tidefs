@@ -928,10 +928,62 @@ def snapshot_budget(cli, scratch, expected):
     print(f'{expected}: exact live and snapshot reads; snapshot holds shared slot: {expected != "control"}', flush=True)
 
 
+def strict_root_remount(cli, scratch, control):
+    work = Path(tempfile.mkdtemp(prefix='strict-root-remount-', dir=scratch))
+    with ExitStack() as stack:
+        root, neighbor = Pool(cli, work / 'root', b'r'), Pool(cli, work / 'neighbor', b'n')
+        stack.callback(neighbor.close)
+        stack.callback(root.close)
+        root.seed()
+        neighbor.seed()
+        slot = configure('one') / 'slot-0'
+        root.mount('strict', '--coherency', 'strict', '--options', 'noatime')
+        pid = root.owner.pid
+        with root.file.open('rb', buffering=0) as f:
+            assert f.read() == root.payload
+            root.assert_status('reserved', False)
+        assert_locked(slot, True)
+        old = root.mnt
+        sp.run(['umount', '--no-canonicalize', old], check=True, timeout=15)
+        assert not mounted(old) and root.owner.poll() is None
+        root.mnt = work / 'replacement'
+        root.mnt.mkdir()
+        root.file = root.mnt / 'payload'
+        root.ctl('filesystem', 'mount', root.name, root.mnt)
+        assert mounted(root.mnt) and not mounted(old)
+        status = json.loads(root.ctl('pool', 'status', root.name, '--json'))
+        assert status['pid'] == pid and status['mountpoint'] == str(root.mnt), status
+        with root.file.open('rb', buffering=0) as f, ExitStack() as reads:
+            assert f.read() == root.payload
+            root.assert_status('reserved', control)
+            assert_locked(slot, True)
+            neighbor.mount('under-remount')
+            neighbor.read(reads, 'bypassed')
+        root.export()
+        assert_locked(slot, False)
+        with ExitStack() as reads:
+            neighbor.read(reads, 'bypassed')
+        neighbor.export()
+        neighbor.mount('after-remount-export')
+        with ExitStack() as reads:
+            neighbor.read(reads, 'reserved')
+        neighbor.export()
+        root.mount('cold-read-only', '--read-only')
+        with ExitStack() as reads:
+            root.read(reads, 'reserved')
+        root.export()
+    print(f'PASS: strict root replacement retained {64 << 10 if control else 0} payload bytes; '
+          'same owner, same host slot, and exact independent reopens', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
-         strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None):
+         strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
+         root_remount=None):
     require_private_runtime()
+    if root_remount:
+        strict_root_remount(cli, scratch, root_remount == 'control')
+        return
     if snapshot_ram:
         snapshot_budget(cli, scratch, snapshot_ram)
         return
@@ -1143,10 +1195,12 @@ if __name__ == '__main__':
                       help='check inode replacement when FUSE replies share the allowance')
     mode.add_argument('--snapshot-ram', choices=('shared', 'control'),
                       help='check shared host admission for read-only snapshot mounts')
+    mode.add_argument('--strict-root-remount', choices=('preserved', 'control'),
+                      help='check payload retention and host RAM across a strict root remount')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
-         args.rollback_observations, args.inode_refill, args.snapshot_ram)
+         args.rollback_observations, args.inode_refill, args.snapshot_ram, args.strict_root_remount)

@@ -15472,10 +15472,13 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
-**Taken — preserve strict FUSE cache behavior when replacing a local root
-carrier.** Verify that a clean root remount on the same Pool owner keeps
-the import's coherency profile and its existing host RAM reservation.
-No changes to child mounts, writeback admission, or detach rules.
+**Local FUSE root remount preserves the import's coherency profile.**
+On Linux, the old build retained 64 KiB of payload after remounting a
+strict root. The fixed build retained none. Both ran on the same Pool
+owner across detach and remount and returned exact bytes. The owner kept
+its host RAM slot; the neighboring Pool stayed uncached until a fresh
+import after export. Child mounts, writeback admission, and detach rules
+are unchanged.
 
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
