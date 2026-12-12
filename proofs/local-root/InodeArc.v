@@ -283,3 +283,30 @@ Proof.
   - now apply Nat.leb_le in Paid.
 Qed.
 Print Assumptions exchange_requires_reuse.
+
+(* Each attached engine supplies its total and its tracked recent weight.
+   The target is a preference, excluded from both resident lanes. *)
+Record balance_sample := {
+  record_bytes : nat; recent_bytes : nat; target_bytes : nat
+}.
+Definition frequent_bytes (x : balance_sample) := record_bytes x - recent_bytes x.
+
+Theorem lane_bytes_cover_live_records : forall engines,
+  Forall (fun x => recent_bytes x <= record_bytes x) engines ->
+  live_gauge (map recent_bytes engines) + live_gauge (map frequent_bytes engines) =
+  live_gauge (map record_bytes engines).
+Proof.
+  intros engines H. induction H; [reflexivity|].
+  unfold live_gauge in *. simpl. unfold frequent_bytes at 1. lia.
+Qed.
+
+(* Joining a separately sampled charge row uses its dataset key. A missing
+   key must not fall back to the currently selected filesystem's target. *)
+Definition dataset_balance (engines : nat -> option balance_sample) id x other :=
+  if Nat.eqb id other then Some x else engines other.
+Theorem other_dataset_keeps_its_own_balance : forall engines id x other,
+  id <> other -> dataset_balance engines id x other = engines other.
+Proof. intros. unfold dataset_balance. apply Nat.eqb_neq in H. now rewrite H. Qed.
+
+Print Assumptions lane_bytes_cover_live_records.
+Print Assumptions other_dataset_keeps_its_own_balance.

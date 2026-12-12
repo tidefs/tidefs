@@ -382,6 +382,24 @@ impl Ghosts {
     }
 }
 
+/// Record weights and replacement preference of one attached dataset.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct InodeArcBalance {
+    t1_bytes: u64,
+    t2_bytes: u64,
+    t1_target_bytes: u64,
+}
+
+impl std::fmt::Display for InodeArcBalance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "t1_bytes={} t2_bytes={} t1_target_bytes={}",
+            self.t1_bytes, self.t2_bytes, self.t1_target_bytes
+        )
+    }
+}
+
 /// Current inode ARC contents. Ghosts keep keys and weights, not records.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct InodeArcResidency {
@@ -389,13 +407,22 @@ pub struct InodeArcResidency {
     t2_entries: usize,
     b1_entries: usize,
     b2_entries: usize,
+    t1_bytes: u64,
+    t2_bytes: u64,
     record_bytes: u64,
     table_bytes: u64,
     history_bytes: u64,
 }
 
 impl InodeArcResidency {
-    pub(crate) fn include(&mut self, cache: &InodeCache) {
+    pub(crate) fn include(&mut self, cache: &InodeCache) -> InodeArcBalance {
+        let balance = InodeArcBalance {
+            t1_bytes: cache.resident.recent_bytes,
+            t2_bytes: cache.resident_bytes - cache.resident.recent_bytes,
+            t1_target_bytes: cache.adaptive_p,
+        };
+        self.t1_bytes += balance.t1_bytes;
+        self.t2_bytes += balance.t2_bytes;
         self.t1_entries += cache.resident.ends(ResidentLane::T1).len;
         self.t2_entries += cache.resident.ends(ResidentLane::T2).len;
         self.b1_entries += cache.b1.len();
@@ -403,6 +430,7 @@ impl InodeArcResidency {
         self.record_bytes += cache.resident_bytes;
         self.table_bytes += cache.resident.bytes();
         self.history_bytes += cache.b1.buffer_bytes() + cache.b2.buffer_bytes();
+        balance
     }
 }
 
@@ -411,9 +439,9 @@ impl std::fmt::Display for InodeArcResidency {
         write!(
             f,
             "t1_entries={} t2_entries={} b1_entries={} b2_entries={} \
-             record_bytes={} table_bytes={} history_bytes={}",
+             t1_bytes={} t2_bytes={} record_bytes={} table_bytes={} history_bytes={}",
             self.t1_entries, self.t2_entries, self.b1_entries, self.b2_entries,
-            self.record_bytes, self.table_bytes, self.history_bytes
+            self.t1_bytes, self.t2_bytes, self.record_bytes, self.table_bytes, self.history_bytes
         )
     }
 }

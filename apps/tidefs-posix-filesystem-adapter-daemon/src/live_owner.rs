@@ -3430,18 +3430,28 @@ fn pool_status(
         }
         for (name, category) in [("mounted_read_cache", DataCache), ("mounted_inode_cache", InodeState)] {
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
-            let datasets: Vec<_> = rows.iter().map(|row| json!({
-                "dataset_id": row.partition.to_string(), "retained_bytes": row.used,
-            })).collect();
+            let arc = inode_stats.as_ref().filter(|_| category == InodeState);
+            let datasets = rows.iter().map(|row| {
+                let mut dataset = json!({
+                    "dataset_id": row.partition.to_string(), "retained_bytes": row.used,
+                });
+                // The governor samples charges separately. Never substitute
+                // another engine's gauges for a dataset missing at sample time.
+                if let Some(stats) = arc {
+                    dataset["balance"] = json!(stats.by_dataset.get(row.partition.as_bytes()));
+                }
+                dataset
+            }).collect();
             status[name] = json!({
                 "retained_bytes": used, "limit_bytes": limit,
-                "dataset_limit_bytes": dataset_limit, "datasets": datasets,
+                "dataset_limit_bytes": dataset_limit,
             });
+            status[name]["datasets"] = serde_json::Value::Array(datasets);
             if category == DataCache {
                 status[name]["activity"] = json!(read_stats);
-            } else if let Some((activity, residency)) = inode_stats {
-                status[name]["activity"] = json!(activity);
-                status[name]["residency"] = json!(residency);
+            } else if let Some(stats) = arc {
+                status[name]["activity"] = json!(stats.activity);
+                status[name]["residency"] = json!(stats.residency);
             }
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
@@ -3473,18 +3483,26 @@ fn pool_status(
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             use std::fmt::Write;
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
+            let arc = inode_stats.as_ref().filter(|_| category == InodeState);
             if category == DataCache {
                 if let Some(stats) = read_stats {
                     let _ = write!(text, "\n    activity since import: {stats}");
                 } else {
                     text.push_str("\n    activity since import: unavailable");
                 }
-            } else if let Some((activity, residency)) = inode_stats {
-                let _ = write!(text, "\n    inode ARC since import: {activity}");
-                let _ = write!(text, "\n    inode ARC now: {residency}");
+            } else if let Some(stats) = arc {
+                let _ = write!(text, "\n    inode ARC since import: {}", stats.activity);
+                let _ = write!(text, "\n    inode ARC now: {}", stats.residency);
             }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
+                if let Some(stats) = arc {
+                    if let Some(balance) = stats.by_dataset.get(row.partition.as_bytes()) {
+                        let _ = write!(text, ", {balance}");
+                    } else {
+                        text.push_str(", inode ARC balance unavailable");
+                    }
+                }
             }
         }
         LivePoolAdminResponse::ok_text(text)

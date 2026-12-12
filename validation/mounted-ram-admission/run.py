@@ -869,7 +869,17 @@ def sibling_inode_budget(cli, scratch, control, balance):
         assert now['table_bytes'] > 0 and now['t1_entries'] + now['t2_entries'] > 0, now
         if now['b1_entries'] + now['b2_entries']:
             assert now['history_bytes'] > 0, now
-        return now
+        if balance == 'control':
+            return now, {}
+        lanes = {row['dataset_id']: row['balance'] for row in inode['datasets']}
+        assert now['record_bytes'] == now['t1_bytes'] + now['t2_bytes'], now
+        for k in ('t1_bytes', 't2_bytes'):
+            assert sum(row[k] for row in lanes.values()) == now[k], (lanes, now)
+        for row in inode['datasets']:
+            split = row['balance']
+            assert split['t1_bytes'] + split['t2_bytes'] <= row['retained_bytes'], row
+            assert 0 <= split['t1_target_bytes'] <= cap, row
+        return now, lanes
 
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
@@ -901,12 +911,12 @@ def sibling_inode_budget(cli, scratch, control, balance):
                 assert path.stat().st_size == 0
                 if i % 8 == 0:
                     assert os.getxattr(paths[1], key) == value(1)
-            scan = residency()
+            scan, cold = residency()
             start = activity()
             tail = paths[-8:]
             for path in tail:
                 assert path.stat().st_size == 0
-            learned = residency()
+            learned, hot = residency()
             trained = activity()
             assert trained['b1_hits'] > start['b1_hits'], (start, trained)
             begin = time.perf_counter_ns()
@@ -923,6 +933,10 @@ def sibling_inode_budget(cli, scratch, control, balance):
                 assert end['misses'] > trained['misses'], (trained, end)
             else:
                 assert learned['t1_entries'] > scan['t1_entries'], (scan, learned)
+                assert cold[ROOT]['t1_target_bytes'] == 0, cold
+                assert hot[ROOT]['t1_target_bytes'] >= size * (trained['b1_hits'] - start['b1_hits']), hot
+                assert cold[dataset] == hot[dataset] and hot[dataset]['t1_target_bytes'] == 0, hot
+                print('inode ARC balance:', json.dumps(hot), flush=True)
                 assert end['hits'] > trained['hits'] and end['misses'] == trained['misses'], (trained, end)
             assert os.getxattr(paths[1], key) == value(1)
             assert activity()['misses'] == end['misses']
@@ -985,7 +999,12 @@ def sibling_inode_budget(cli, scratch, control, balance):
             assert reused['t2_hits'] > warm['t2_hits'] and reused['misses'] == warm['misses'], (warm, reused)
         before_unmount = inode_weights()
         if not control:
-            both = residency()
+            both, attached = residency()
+            assert attached[dataset]['t2_bytes'] >= size, attached
+            text = pool.status(text=True).split('inode ARC now: ', 1)[1]
+            for dataset_id, split in attached.items():
+                fields = text.split(f'{dataset_id}: ', 1)[1].splitlines()[0].split()
+                assert all(f'{k}={v}' in fields for k, v in split.items()), (text, attached)
         pool.ctl('fs', 'umount', target)
         assert not mounted(quiet) and mounted(pool.mnt)
         assert_locked(policy / 'slot-0', True)
@@ -996,7 +1015,8 @@ def sibling_inode_budget(cli, scratch, control, balance):
         fields = text.split('inode ARC since import: ', 1)[1].splitlines()[0].split()
         assert all(f'{key}={value}' in fields for key, value in detached.items()), (text, detached)
         if not control:
-            root_only = residency()
+            root_only, remaining = residency()
+            assert remaining == {ROOT: attached[ROOT]}, (remaining, attached)
             assert root_only['record_bytes'] + size <= both['record_bytes'], (both, root_only)
             assert root_only['t2_entries'] < both['t2_entries'], (both, root_only)
             fields = text.split('inode ARC now: ', 1)[1].splitlines()[0].split()
@@ -1014,7 +1034,9 @@ def sibling_inode_budget(cli, scratch, control, balance):
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
         assert activity()['misses'] > detached['misses']
         if not control:
-            assert residency()['record_bytes'] >= root_only['record_bytes'] + size
+            refilled, restored = residency()
+            assert restored[dataset]['t2_bytes'] >= size, restored
+            assert refilled['record_bytes'] >= root_only['record_bytes'] + size
         print('inode ARC before child detach:', json.dumps(reused), flush=True)
         # Keep a large value alongside a small one while replacing and
         # removing the latter. A hit must not return a previous value or list.

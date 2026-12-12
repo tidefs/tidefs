@@ -315,6 +315,13 @@ inode data. Add `record_bytes` (estimated record weight), `table_bytes`
 get the ARC charge. Other caches share the inode allowance. Unmounting
 a child removes its records from this snapshot but keeps its activity.
 
+`t1_bytes` (recent) and `t2_bytes` (frequent) add up to `record_bytes`.
+For the same split by dataset, look at `mounted_inode_cache.datasets[].balance`.
+If `t1_bytes` exceeds `t1_target_bytes`, the ARC tries recent records
+first when it needs space. Otherwise it tries frequent records first.
+The target guides replacement; it reserves no memory. A `null` balance
+means the owner had no matching engine when it sampled the ARC.
+
 Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,
 and reset on a new owner. The inode counters are sampled under the

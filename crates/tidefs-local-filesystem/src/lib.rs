@@ -312,7 +312,7 @@ mod fuse_statfs;
 mod helpers;
 mod inode_authority;
 mod inode_cache;
-pub use inode_cache::{InodeArcActivity, InodeArcResidency};
+pub use inode_cache::{InodeArcActivity, InodeArcBalance, InodeArcResidency};
 mod transaction_inodes;
 mod intent_log;
 mod namespace;
@@ -2142,6 +2142,16 @@ struct FileSystemNamespaceStats {
     snapshot_count: usize,
     next_inode_id: u64,
     generation: u64,
+}
+
+/// Pool inode statistics sampled together under the owner lock.
+pub struct InodeArcStats {
+    /// All probes since import, including engines that have detached.
+    pub activity: InodeArcActivity,
+    /// Totals across attached engines only.
+    pub residency: InodeArcResidency,
+    /// Local weights and targets keyed by stable dataset ID.
+    pub by_dataset: HashMap<[u8; 16], InodeArcBalance>,
 }
 
 /// Snapshot of [`FsyncStats`] counters at a point in time.
@@ -4500,15 +4510,19 @@ impl PoolDatasetOwner {
 
     /// Sample each attached ARC once. Only activity survives detach.
     #[must_use]
-    pub fn inode_arc_stats(&self) -> (InodeArcActivity, InodeArcResidency) {
-        let mut activity = self.retired_inode_activity;
-        let mut residency = InodeArcResidency::default();
+    pub fn inode_arc_stats(&self) -> InodeArcStats {
+        let mut stats = InodeArcStats {
+            activity: self.retired_inode_activity,
+            residency: InodeArcResidency::default(),
+            by_dataset: HashMap::with_capacity(1 + self.parked_filesystems.len()),
+        };
         for engine in std::iter::once(&self.filesystem).chain(self.parked_filesystems.values()) {
             let cache = engine.inode_cache.borrow();
-            activity.include(&cache);
-            residency.include(&cache);
+            stats.activity.include(&cache);
+            let balance = stats.residency.include(&cache);
+            stats.by_dataset.insert(engine.mounted_dataset_id, balance);
         }
-        (activity, residency)
+        stats
     }
 
     /// Whether this stable dataset has an attached filesystem engine.

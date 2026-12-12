@@ -18978,10 +18978,11 @@ The [mounted check](../validation/mounted-ram-admission/README.md) covers
 one working set. Scans with other record sizes and competing readers
 can still displace useful records.
 
-**Taken — session 1550, show inode ARC bytes and targets by dataset.**
-Expose recent and frequent record weights and each dataset's recent
-target in mounted `pool status`. Read the existing live owner counters
-without changing the lookup, admission or replacement paths.
+**Pool status shows how each inode ARC balances recent and frequent records.**
+After seven eviction-history hits, the mounted scan showed a 345,051-byte
+recent target on the root dataset. The quiet child stayed at zero. The
+record weights in the two lanes added up to the Pool total before and
+after child unmount. Targets guide replacement and reserve no memory.
 
 **Pool status shows current inode ARC contents.** The mounted sibling
 check saw 87 frequent records and 10 history entries. Unmounting the
