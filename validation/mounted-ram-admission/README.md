@@ -3,8 +3,9 @@
 An ordinary Linux FUSE Pool owner, a rebuild-only mount, or a read-only
 snapshot export can reserve one 40 MiB envelope from the host policy:
 32 MiB for whole-file payload copies and their retained index and eviction
-queue, and 8 MiB for inode ARC records and daemon attribute and name
-replies. The respective per-dataset limits are 16 MiB and 4 MiB. The
+queue, and 8 MiB for inode ARC records, their resident tables and eviction
+history, and daemon attribute and name replies. The respective per-dataset
+limits are 16 MiB and 4 MiB. The
 `mounted_read_cache` retained byte totals include both payload and allocated
 tables. A table stays charged while it holds any entry, even when most of
 its slots are empty. The cache frees the tables when the last entry leaves.

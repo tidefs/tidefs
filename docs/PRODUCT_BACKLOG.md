@@ -18086,10 +18086,19 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
-**Taken — Pool cache delivery:** include the mounted inode ARC's resident
-slot and index allocations in the existing dataset and Pool RAM allowances.
-Fund growth before altering a retained lane; measure exact Linux FUSE reads,
-noisy-neighbor isolation and release. No change to authority or admission caps.
+**Mounted inode ARC charges resident table capacity.** Linux FUSE charges
+allocated resident slots and the inode index to the existing 4 MiB per-dataset
+and 8 MiB Pool inode allowances, including unused capacity. If the governor
+refuses growth, the existing residents stay in place and the read can still
+return authoritative bytes. The cache returns table credit when its last
+resident leaves. A detached inode keeps its own charge until disposal.
+
+The [mounted pressure test](../validation/mounted-ram-admission/README.md)
+returned 93 exact extended attributes with the busy dataset under its cap and
+the quiet sibling steady at 51,381 bytes. Detach removed only the sibling's
+charge. A separate three-dataset test returned an exact attribute and left
+all charges unchanged when a refill did not fit. These checks cover retained
+cache allocations, not transient allocations, process RSS or cluster-wide RAM.
 
 **Mounted inode ARC history spends the existing RAM allowance.** Linux
 FUSE charges the buffers that remember evicted inode IDs to the same
