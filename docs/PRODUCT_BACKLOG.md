@@ -549,7 +549,11 @@ framework is a deliverable.
 
 #### Cut over protection and distribution
 
-1. **One policy per dataset.** After the shared quote and publisher work,
+1. **One policy per dataset.**
+   **Taken — session six, design and model only:** specify mixed-policy
+   creation, binding and cold recovery across the catalog, Pool and readers.
+   No claim on singleton import, rebuild or carrier code.
+   After the shared quote and publisher work,
    bind the [catalog](../crates/tidefs-dataset-catalog/src/lib.rs) value to
    every file and volume placement, receipt, sync, recovery, scrub and repair
    decision. Replace Pool data-policy selection in one coordinated cutover.
