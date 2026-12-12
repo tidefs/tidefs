@@ -74,6 +74,64 @@ Proof.
 Qed.
 End Recovery.
 
+(* Clean volume sync already verified the live selector and the receipt.
+   When a newer unselected append hides the old root, history is indexed by
+   birth, not physical adjacency. A frame mismatch supplies no payload. *)
+Section CleanHiddenRoot.
+Context {Payload : Type}.
+Variable verifies : Payload -> bool.
+Variable lookup : nat -> option Payload.
+Variable retired : nat -> bool.
+Definition clean_hidden_root receipt latest :=
+  match receipt with
+  | S birth =>
+      if (receipt <? latest) && negb (retired birth) then
+        match lookup birth with
+        | Some data => if verifies data then Some data else None
+        | None => None
+        end
+      else None
+  | 0 => None
+  end.
+
+Theorem hidden_root_uses_only_exact_live_birth birth latest data :
+  clean_hidden_root (S birth) latest = Some data ->
+  S birth < latest /\ retired birth = false /\
+  lookup birth = Some data /\ verifies data = true.
+Proof.
+  unfold clean_hidden_root.
+  destruct (S birth <? latest) eqn:N; cbn [andb]; try discriminate.
+  destruct (retired birth) eqn:R; simpl; try discriminate.
+  destruct (lookup birth) as [old|] eqn:L; try discriminate.
+  destruct (verifies old) eqn:V; try discriminate.
+  intros [= <-]. apply Nat.ltb_lt in N. auto.
+Qed.
+
+Theorem verified_relocated_birth_suffices birth latest data :
+  S birth < latest -> retired birth = false ->
+  lookup birth = Some data -> verifies data = true ->
+  clean_hidden_root (S birth) latest = Some data.
+Proof.
+  intros N R L V. apply Nat.ltb_lt in N.
+  unfold clean_hidden_root. now rewrite N, R, L, V.
+Qed.
+
+Theorem retired_or_bad_hidden_birth_refuses birth latest data :
+  lookup birth = Some data ->
+  retired birth = true \/ verifies data = false ->
+  clean_hidden_root (S birth) latest = None.
+Proof.
+  intros L Bad. destruct (clean_hidden_root (S birth) latest) as [out|] eqn:C; auto.
+  apply hidden_root_uses_only_exact_live_birth in C. destruct C as [_ [R [L' V]]].
+  assert (out = data) by congruence. subst out. destruct Bad; congruence.
+Qed.
+End CleanHiddenRoot.
+
+Print Assumptions hidden_root_uses_only_exact_live_birth.
+Print Assumptions verified_relocated_birth_suffices.
+Print Assumptions retired_or_bad_hidden_birth_refuses.
+
+
 (* The single-member publisher owns a receipt transition, not a second store
    transaction. PayloadExact means that the append's barrier completed and
    an integrity-checked read returned exactly the requested bytes. The old

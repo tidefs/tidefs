@@ -10902,13 +10902,9 @@ impl LocalObjectStore {
             let birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
             let history = self.version_locations(key);
             let i = history.binary_search_by_key(&birth, |root| root.sequence).map_err(|_| invalid())?;
-            let root = history[i];
-            if root.record_offset.checked_add(Self::checked_record_total_len_u64(root.payload_len))
-                != Some(receipt.record_offset)
-            {
-                return Err(invalid());
-            }
-            root
+            // Inventory relocation preserves the exact birth, not physical
+            // adjacency. Pool verifies this frame against the selected receipt.
+            history[i]
         } else {
             return Err(invalid());
         };
