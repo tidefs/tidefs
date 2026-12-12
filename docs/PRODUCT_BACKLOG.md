@@ -27549,6 +27549,26 @@ and at the second selector barrier; the old owner fenced and a fresh owner
 verified the previous semantic closure before a successful retry. These
 are not whole-guest power-loss tests.
 
+**Landed — a clean checkpoint refusal remains retryable on the same
+mount.** `bcde5d9c` restores the previous commit-group scheduling state
+when publication has not selected a root and the owner is not fenced.
+[MountedCommitPhaseRefusal](../proofs/local-root/MountedCommitPhaseRefusal.v)
+checks the scheduling transition, not the Rust or device behavior. The
+separate regression in `09e847e0` held a sibling payload reservation on a
+64 MiB image. The predecessor left the group in `Sync`; the fix kept the
+old root and durability gate unchanged, preserved accepted work, and
+retried successfully after releasing only the reservation. Fresh read-only
+open recovered the accepted inode and unrelated data. The truncate and
+replacement preselection cuts also passed.
+
+The CLI rebuilt from `09e847e0` ran the unchanged pinned copy on real
+256 MiB Linux loop/FUSE carriers. In both profiles the first copy restored
+190 exact files and the second restored 72 of them. All 190 kept their
+inode, mode, owner and ACL. There were no `EIO` replies, and the 231-entry
+warm and fresh read-only trees matched exactly after clean export. The
+first 4 MiB replacement still stopped at 2.25 MiB. This fix keeps a clean
+refusal retryable; it does not provide more space for the second copy.
+
 **The sustained gate remains open.** Both landed profiles passed the
 isolated 128 KiB write after truncate and owner-loss recovery. Both still
 stopped on copy two in the unchanged six-copy companion, with 26 Strict
