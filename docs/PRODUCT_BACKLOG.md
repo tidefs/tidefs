@@ -19288,6 +19288,10 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** release the mounted filesystem's cached
+authenticated allocation map when its inode is removed. Keep it through
+open-unlinked lifetime; verify removal, exact reads, and reopen on FUSE.
+
 **Mounted inode ARC charges resident table capacity.** Linux FUSE charges
 allocated resident slots and the inode index to the existing 4 MiB per-dataset
 and 8 MiB Pool inode allowances, including unused capacity. If the governor
