@@ -445,6 +445,12 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session six, retry a different named standalone volume after refused startup.**
+After an abrupt reboot leaves ACTIVE labels, a refused attach for a missing
+volume must not prevent a valid name from reopening. Preserve exact-name
+recovery for an actual standalone carrier claim, and refuse a published or
+unreadable disk record without one.
+
 **Fixed — same-boot FUSE owner loss to standalone named ublk.** The installed
 `tidefs/tidefs@3b1f85932` refused `block attach --devices` on a cached FUSE
 owner record even after the owner died and its disk rejected direct I/O.
