@@ -10301,7 +10301,15 @@ impl Pool {
             && !self.missing_member_rebuild_only
             && !self.missing_member_rebuild_active
             && self.replacement.is_none()
-            && self.replacement_evidence.is_none()
+            // A completed rebuild is retained for status after reimport. It
+            // is not an active handoff on the verified successor pair.
+            && self.replacement_evidence.as_ref().is_none_or(|e| {
+                !e.old_member_present && e.state == ReplacementRebuildStatusState::Completed
+                    && e.evidence_stable && self.device_guids.len() == 2
+                    && e.topology_epoch == self.placement_epoch
+                    && self.persisted_label_epoch == Some(e.topology_epoch)
+                    && self.durable_device_guids.get(e.device_index) == Some(&e.new_device_guid)
+            })
             && self.device_removal_marker.is_none()
             && self.allocation_fenced_device_guid.is_none()
             && self.pending_deletion_for_subject(class, key).is_none()
@@ -10314,7 +10322,8 @@ impl Pool {
     /// incomplete roster, or an explicit post-publication clear is not
     /// evidence of initialization. Ordinary object reads remain strict.
     fn has_unselected_canonical_genesis(&self, class: IoClass, key: ObjectKey, indices: &[usize]) -> bool {
-        self.has_complete_raw_canonical_roster(class, key, indices)
+        self.replacement_evidence.is_none()
+            && self.has_complete_raw_canonical_roster(class, key, indices)
             && self.devices.iter().all(|member| member.store().has_unselected_raw_genesis())
     }
 

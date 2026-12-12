@@ -88,3 +88,12 @@ Theorem retaining_source_selects_only_a_verified_durable_pair : forall a b c,
     a = true /\ b = true /\ c = true.
 Proof. intros [] [] []; simpl; intuition discriminate. Qed.
 Print Assumptions retaining_source_selects_only_a_verified_durable_pair.
+
+(* Completion is historical status, not an active handoff. A writer may use
+   the normal full-pair checkpoint only on the committed successor roster. *)
+Definition completed_roster (complete stable successor fenced : bool) :=
+  complete && stable && successor && negb fenced.
+Theorem incomplete_rosters_do_not_checkpoint : forall c s r f,
+  completed_roster c s r f = true <-> c = true /\ s = true /\ r = true /\ f = false.
+Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions incomplete_rosters_do_not_checkpoint.
