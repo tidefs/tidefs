@@ -37526,6 +37526,14 @@ fits after the one-frame takeover and reopens. The reclaimable follower
 still completed 96 writes through catch-up and leader loss. These were
 process cuts on one Linux host, not a reservation for later edits.
 
+**Taken — session 6952, clustered FUSE enrolled append ceiling.** Bind
+each append-only voter's initial frame limit to filesystem genesis and
+enforce it across election and offline catch-up. Require a definite
+refusal and surviving-pair readback in the skewed capacity run. Scope:
+`tidefs-local-member` enrollment, `tidefs-pool-log` filesystem bootstrap,
+transport and projection, cluster proofs and filesystem validation. This
+does not fund space abandoned in later crashes or change block membership.
+
 **Open — clustered FUSE follower replay capacity.** The [skewed capacity
 test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
 reproduced the failure twice on `54500f85d`. Write eight and `fsync`
