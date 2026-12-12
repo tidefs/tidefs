@@ -647,7 +647,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 start(blocker)
                 overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
                 assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before map release'
-                assert max(pool_root_generations(image)) == before[0], 'pair selected before map release'
+                assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before map release'
                 if overlap:
                     synced(blocker)
                 os.write(gate, b'g')
@@ -670,7 +670,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     start(blocker)
                     overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
                     assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before release'
-                    assert max(pool_root_generations(image)) == before[0], 'pair selected before release'
+                    assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before release'
                     if overlap:
                         synced(blocker)
                     os.write(fd, b'g')
@@ -1059,7 +1059,7 @@ if __name__ == "__main__":
         parser.add_argument('--hold-pair-encoding', action='store_true',
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
-                            help='hold the exact primary map during a populated singleton FLUSH pair')
+                            help='hold the exact primary map during a populated FLUSH pair')
         parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4), default=0,
                             help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
@@ -1070,8 +1070,8 @@ if __name__ == "__main__":
         if args.pair_map_level and not args.flush_pair:
             parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
-                                   or args.hold_pair_encoding or args.pair_mirror):
-            parser.error('--hold-pair-map needs a populated singleton --flush-pair success without an encoder hold')
+                                   or args.hold_pair_encoding):
+            parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
         if args.hold_pair_encoding and args.flush_pair != 'success':
