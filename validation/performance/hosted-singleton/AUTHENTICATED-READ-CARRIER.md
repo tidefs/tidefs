@@ -670,8 +670,9 @@ complete call undercounted the two-slot control.
 The first-unit route remains private. The result does not establish
 sustained or cold-media throughput, host-wide fairness, or behavior
 outside the qualified request. The [deadline trial](#deadline-custody-and-write-progress) covers retained
-credit while a second Pool writes. Test a read under a held write and
-an interrupted read before widening admission.
+credit while a second Pool writes. The [signal trial](#signal-interrupt)
+checks the same retention after a FUSE interrupt. Test these read slots
+under a held write before widening admission.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -702,8 +703,8 @@ reopened byte-exact. Three repetitions passed on disposable Linux mounts.
 The one-worker, two-worker, saturation, and shared worker exit controls also
 passed with the same fixture. The four occupancy and readiness lemmas in
 `HostedReadTwoSlots.v` closed under the global context. They model slot state,
-not the transport or kernel. The deadline trial does not qualify `EINTR`,
-nonterminal EOF retirement, or same-Pool write progress with this exact pair
+not the transport or kernel. The deadline trial does not qualify
+nonterminal EOF retirement or same-Pool write progress with this exact pair
 of held reads. The fixture changed; the runtime did not.
 
 | Item | Revision or SHA-256 |
@@ -715,3 +716,28 @@ of held reads. The fixture changed; the runtime did not.
 | Write worker transfer probe | `3358fee792bf714955b546a9056f4bdb55449dcd2936b2948411f797ab19bc13` |
 | Three deadline runs | `fb7748d9ca70e68c3a8429243854d9bc36c87d0be59983377ed2a3e8c8b86c08` |
 | Four controls | `68178870f9824240c5dc69b22602277ed6945a84d576806145edc48b8bfddd8b` |
+
+## Signal interrupt
+
+A signal changed the original caller's deadline reply from `EIO` to
+`EINTR`. The caller still waited about two seconds. This test does not
+show prompt cancellation or cancellation of the worker's transfer.
+
+The fixture used a non-restarting `pread` and signaled the caller after
+the worker held the exact first-unit request and the caller was asleep
+in FUSE. After `EINTR`, the worker still held its slot. A third read
+received `EAGAIN` while the peer held the second slot. The peer then
+returned exact bytes before the interrupted worker resumed. After that
+worker drained, two fresh reads reached both workers and returned exact
+bytes. The Pool reopened byte-exact.
+
+Three signal trials and three no-signal deadline controls passed on the
+same Linux build. The no-signal controls again verified an append and
+`fsync` on a second Pool while the first read worker remained held. The
+runtime did not change.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Fixture revision | `e86c78971260a58272afebef5f1de58f59e23471` |
+| Fixture bytes | `19a1127b84112980b61571133966153a698e2a8a74d9c6b04287fc4865c353fc` |
+| Paired signal and deadline log | `30428a968ef6f0f7459d717383b3bff760e8133c61fdca81b262c7153c80f6df` |

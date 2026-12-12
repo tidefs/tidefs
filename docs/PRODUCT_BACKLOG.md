@@ -11297,9 +11297,10 @@ kept its slot after returning `EIO`. Another read on that mount and a
 hosted append `fsync` on a second Pool completed before the held
 transfer resumed. The runtime remains off master.
 
-**Taken — shared execution redesign:** send a real FUSE interrupt to a
-private two-slot hosted read. Check the original reply, occupancy while
-its worker is held, and reuse by fresh reads after the worker finishes.
+**Private mounted trial — read interrupt.** A real [FUSE
+interrupt](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#signal-interrupt)
+changed the deadline reply to `EINTR` without freeing the worker's slot.
+The peer read completed before the interrupted transfer resumed.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
