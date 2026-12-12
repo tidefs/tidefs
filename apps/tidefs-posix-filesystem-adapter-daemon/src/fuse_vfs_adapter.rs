@@ -1178,6 +1178,8 @@ impl DatasetReplacementHandle {
     }
 }
 
+type NegativeLookupEntry = (u64, Box<[u8]>, u64);
+
 /// Daemon-side negative lookup cache that avoids repeated dir-index scans
 /// for recently-missed names.  The kernel also caches negative dentries via
 /// the `entry_ttl` in the FUSE reply; this cache catches repeated lookups
@@ -1189,7 +1191,7 @@ impl DatasetReplacementHandle {
 #[derive(Debug)]
 struct NegativeLookupCache {
     /// Cached entries: `(parent_inode, name, expiry_ns)`.
-    entries: Vec<(u64, Vec<u8>, u64)>,
+    entries: Vec<NegativeLookupEntry>,
     /// Maximum number of cached negative entries.
     max_entries: usize,
     /// Default TTL in nanoseconds for new entries.
@@ -1202,7 +1204,7 @@ impl NegativeLookupCache {
     /// Create a new negative cache with the given capacity and default TTL.
     fn new(max_entries: usize, default_ttl: std::time::Duration) -> Self {
         Self {
-            entries: Vec::with_capacity(max_entries.min(64)),
+            entries: Vec::new(),
             max_entries,
             default_ttl_ns: default_ttl.as_nanos() as u64,
             budget: None,
@@ -1216,20 +1218,24 @@ impl NegativeLookupCache {
         self.budget = Some((governor, dataset));
     }
 
-    fn weight(name: &[u8]) -> u64 {
-        (std::mem::size_of::<(u64, Vec<u8>, u64)>() + name.len()) as u64
+    fn table_bytes(capacity: usize) -> u64 {
+        (capacity * std::mem::size_of::<NegativeLookupEntry>()) as u64
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&(u64, Vec<u8>, u64)) -> bool) {
+    fn retain(&mut self, mut keep: impl FnMut(&NegativeLookupEntry) -> bool) {
         let mut released = 0;
         self.entries.retain(|entry| {
             if keep(entry) {
                 true
             } else {
-                released += Self::weight(&entry.1);
+                released += entry.1.len() as u64;
                 false
             }
         });
+        if self.entries.is_empty() {
+            released += Self::table_bytes(self.entries.capacity());
+            self.entries = Vec::new();
+        }
         self.release(released);
     }
 
@@ -1250,7 +1256,7 @@ impl NegativeLookupCache {
         self.prune_expired(now_ns);
         self.entries
             .iter()
-            .any(|(p, n, _)| *p == parent_ino && n == name)
+            .any(|(p, n, _)| *p == parent_ino && n.as_ref() == name)
     }
 
     /// Insert a negative entry with the default TTL.
@@ -1259,41 +1265,51 @@ impl NegativeLookupCache {
         if self.bypass || self.max_entries == 0 {
             return;
         }
-        let entry = if let Some(at) = self.entries.iter().position(|(p, n, _)| *p == parent_ino && n == name) {
+        let entry = if let Some(at) = self.entries.iter().position(|(p, n, _)| *p == parent_ino && n.as_ref() == name) {
             // Move the existing name to the FIFO tail without adding a charge.
             let mut entry = self.entries.remove(at);
             entry.2 = now_ns + self.default_ttl_ns;
             entry
         } else {
-            let weight = Self::weight(name);
             let full = self.entries.len() >= self.max_entries;
-            let victim_weight = if full {
-                Self::weight(&self.entries[0].1)
-            } else {
-                0
-            };
-            let growth = weight.saturating_sub(victim_weight);
+            let victim_bytes = if full { self.entries[0].1.len() as u64 } else { 0 };
+            // Prepare growth privately so refusal changes neither the
+            // vector's capacity nor the live FIFO entries.
+            let mut next = None;
+            let mut table_growth = 0;
+            if !full && self.entries.len() == self.entries.capacity() {
+                let mut entries = Vec::new();
+                let count = self.entries.len();
+                let capacity = (count * 2).max(4).min(self.max_entries);
+                if entries.try_reserve_exact(capacity).is_err() {
+                    return;
+                }
+                table_growth = Self::table_bytes(entries.capacity() - count);
+                next = Some(entries);
+            }
+            let incoming = table_growth + name.len() as u64;
+            let growth = incoming.saturating_sub(victim_bytes);
             if let Some((governor, dataset)) = &self.budget {
-                if growth != 0
-                    && governor
-                        .admit_for_partition(*dataset, InodeState, growth)
-                        .is_err()
-                {
+                if growth != 0 && governor.admit_for_partition(*dataset, InodeState, growth).is_err() {
                     return;
                 }
             }
+            if let Some(mut entries) = next {
+                entries.append(&mut self.entries);
+                self.entries = entries;
+            }
             if full {
                 drop(self.entries.remove(0));
-                self.release(victim_weight.saturating_sub(weight));
+                self.release(victim_bytes.saturating_sub(incoming));
             }
-            (parent_ino, name.to_vec(), now_ns + self.default_ttl_ns)
+            (parent_ino, Box::from(name), now_ns + self.default_ttl_ns)
         };
         self.entries.push(entry);
     }
 
     /// Invalidate a specific `(parent_ino, name)` entry.
     fn invalidate_child(&mut self, parent_ino: u64, name: &[u8]) {
-        self.retain(|(p, n, _)| !(*p == parent_ino && n == name));
+        self.retain(|(p, n, _)| !(*p == parent_ino && n.as_ref() == name));
     }
 
     /// Invalidate all entries for a given parent directory.
@@ -1303,7 +1319,8 @@ impl NegativeLookupCache {
 
     fn clear(&mut self) {
         let entries = std::mem::take(&mut self.entries);
-        let bytes = entries.iter().map(|(_, name, _)| Self::weight(name)).sum();
+        let bytes = Self::table_bytes(entries.capacity())
+            + entries.iter().map(|(_, name, _)| name.len() as u64).sum::<u64>();
         drop(entries);
         self.release(bytes);
     }
@@ -36132,7 +36149,7 @@ mod tests {
         let dataset = [1; 16].into();
         let neighbor = [2; 16].into();
         let ttl = Duration::from_millis(250);
-        let weight = NegativeLookupCache::weight(b"one");
+        let weight = NegativeLookupCache::table_bytes(2) + 3;
         let existing = governor.partition_limit(dataset, InodeState) - weight;
         governor.admit_for_partition(dataset, InodeState, existing).unwrap();
         governor.admit_for_partition(neighbor, InodeState, 17).unwrap();
@@ -36173,8 +36190,8 @@ mod tests {
         fixture.adapter.negative_cache = Arc::new(Mutex::new(cache));
         let short = b"missing";
         let long = b"longer-missing-name";
-        let weight = NegativeLookupCache::weight(short);
-        let growth = NegativeLookupCache::weight(long) - weight;
+        let weight = NegativeLookupCache::table_bytes(1) + short.len() as u64;
+        let growth = (long.len() - short.len()) as u64;
         let lookup = |name: &[u8]| fixture.adapter.dispatch_lookup(&ctx, root, name);
         let used = || governor.partition_pressure_state(dataset, InodeState).used;
         assert_eq!(lookup(short), Err(Errno::ENOENT));
@@ -36191,20 +36208,20 @@ mod tests {
         assert_eq!(used(), limit - growth + 1);
         assert_eq!(
             fixture.adapter.negative_cache.lock().unwrap().entries,
-            [(root, short.to_vec(), expires)]
+            [(root, Box::from(short.as_slice()), expires)]
         );
 
         governor.release_for_partition(dataset, InodeState, 1);
         assert_eq!(lookup(long), Err(Errno::ENOENT));
         assert_eq!(used(), limit);
         assert_eq!(
-            fixture.adapter.negative_cache.lock().unwrap().entries[0].1,
+            fixture.adapter.negative_cache.lock().unwrap().entries[0].1.as_ref(),
             long
         );
         assert_eq!(lookup(short), Err(Errno::ENOENT));
         assert_eq!(used(), limit - growth);
         assert_eq!(
-            fixture.adapter.negative_cache.lock().unwrap().entries[0].1,
+            fixture.adapter.negative_cache.lock().unwrap().entries[0].1.as_ref(),
             short
         );
 
@@ -36727,6 +36744,49 @@ mod tests {
         }
         let retained = observations.iter().filter(|&&(_, frequency)| frequency != 0).count();
         assert_eq!(retained, 0, "kernel lookups retained prune frequency records");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_negative_name_vector_remains_charged_until_empty() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        let AdapterFixture { mut adapter, _root } = adapter_fixture();
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let sibling = [2; 16].into();
+        governor.admit_for_partition(sibling, InodeState, 17).unwrap();
+        let mut cache = NegativeLookupCache::new(4, Duration::from_secs(60));
+        cache.set_inode_budget(governor.clone(), dataset);
+        let cache = Arc::new(Mutex::new(cache));
+        adapter.negative_cache = Arc::clone(&cache);
+        let mount = tempfile::tempdir().unwrap();
+        let session = fuser::spawn_mount2(adapter, mount.path(), &[]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+
+        let names = ["missing-a", "missing-b", "missing-c"];
+        let len = names[0].len() as u64;
+        let used = || governor.partition_used(dataset, InodeState);
+        assert_eq!(used(), 0);
+        for name in names {
+            assert_eq!(std::fs::metadata(mount.path().join(name)).unwrap_err().raw_os_error(), Some(libc::ENOENT));
+        }
+        let backing = NegativeLookupCache::table_bytes(4);
+        assert_eq!(cache.lock().unwrap().len(), 3);
+        assert_eq!(used(), backing + 3 * len);
+        for (i, name) in names.into_iter().enumerate() {
+            let path = mount.path().join(name);
+            std::fs::DirBuilder::new().mode(0o710).create(&path).unwrap();
+            let left = names.len() - i - 1;
+            assert_eq!(cache.lock().unwrap().len(), left);
+            assert_eq!(used(), if left == 0 { 0 } else { backing + left as u64 * len });
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
+        }
+        assert_eq!(cache.lock().unwrap().entries.capacity(), 0);
+        assert_eq!(governor.partition_used(sibling, InodeState), 17);
+        session.join().expect("clean FUSE session close");
+        eprintln!("negative name vector: {backing} bytes held until final removal; sibling unchanged");
     }
 
     #[cfg(target_os = "linux")]

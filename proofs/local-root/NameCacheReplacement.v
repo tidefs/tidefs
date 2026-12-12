@@ -56,3 +56,19 @@ Proof. unfold may_replace; rewrite !andb_true_iff, negb_true_iff, Nat.eqb_eq; ta
 Print Assumptions rollback_observations_stay_bounded.
 Print Assumptions rollback_observation_loss_is_sticky.
 Print Assumptions rollback_publication_requires_unchanged_complete_history.
+
+(* Removing name bytes does not relinquish retained vector storage. The
+   last removal frees the vector; sibling credits are not part of this step. *)
+Definition negative_release (remaining backing removed : nat) :=
+  removed + if remaining =? 0 then backing else 0.
+
+Theorem sparse_negative_release_keeps_backing remaining backing removed :
+  remaining <> 0 -> negative_release remaining backing removed = removed.
+Proof. intro H. unfold negative_release. apply Nat.eqb_neq in H. rewrite H. lia. Qed.
+
+Theorem empty_negative_release_frees_backing backing removed :
+  negative_release 0 backing removed = removed + backing.
+Proof. reflexivity. Qed.
+
+Print Assumptions sparse_negative_release_keeps_backing.
+Print Assumptions empty_negative_release_frees_backing.
