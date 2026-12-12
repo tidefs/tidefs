@@ -153,7 +153,7 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
-        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut'):
+        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut', 'admin-close'):
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
@@ -1349,8 +1349,8 @@ def main():
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut'),
-                       help='check standalone sibling recovery, close error, sparse write admission, or grouped FLUSH cut')
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close'),
+                       help='check standalone sibling recovery, close error, sparse write admission, grouped FLUSH cut, or admin custody at close')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
     modes.add_argument('--ordinary-ublk-map', action='store_true',
@@ -2159,7 +2159,11 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate((8 if opts.ordinary_ublk_siblings == 'space' else 128) << 20)
-        if opts.ordinary_ublk_siblings == 'space':
+        if opts.ordinary_ublk_siblings == 'admin-close':
+            boot(opts, 'volume-fence-siblings-admin-close', disk,
+                 expect=('M2:standalone-held-admin-retained-claim',
+                         'M2:standalone-admin-close-reopened-exact'))
+        elif opts.ordinary_ublk_siblings == 'space':
             boot(opts, 'volume-fence-siblings-space-cut', disk,
                  cut_when=('M2:standalone-sparse-batch-acked',))
             boot(opts, 'volume-fence-siblings-space-reopen', disk,

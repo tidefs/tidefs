@@ -1176,6 +1176,57 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
+siblings-admin-close)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 M
+    kill -TERM "$owner"; wait "$owner"
+    tidefsctl volume set "$volume" access.readonly=on --devices /dev/vda
+
+    export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+    export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
+    export TIDEFS_TEST_STALL_READ=1 TIDEFS_TEST_STALL_READ_MIN=1
+    $bb mkfifo /stall-release
+    export LD_PRELOAD=/stall.so
+    attach
+    [ "$($bb cat /sys/class/block/ublkb0/ro)" = 1 ]
+    set -- /run/tidefs/pools/*
+    [ "$#" = 1 ] && [ -d "$1" ]
+    claim=/run/tidefs/import/${1##*/}
+    set -- /run/tidefs/pools/*/owner.sock
+    [ "$#" = 1 ]
+    socket=$1
+    [ -f "$claim" ] && [ -S "$socket" ]
+    : > /stall-arm
+    tidefsctl volume scrub "$volume" --json >/scrub.out 2>/scrub.err & scrub=$!
+    tries=0
+    until [ -f /stall-ready ]; do
+        kill -0 "$scrub"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+    done
+    tidefsctl pool export "$pool" >/busy-export.log 2>&1 & export_client=$!
+    tries=0
+    until [ ! -e /sys/class/ublk-char/ublkc0 ]; do
+        kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+    done
+    # The disk has closed, so only admitted admin work holds the claim.
+    # The export caller waits for release, and must not count as admin work.
+    $bb sleep 0.5
+    if [ ! -f "$claim" ]; then echo M2:standalone-held-admin-lost-claim; exit 1; fi
+    kill -0 "$export_client"; kill -0 "$scrub"
+    echo M2:standalone-held-admin-retained-claim
+    echo g > /stall-release
+    rc=0; wait "$scrub" || rc=$?
+    [ "$rc" = 1 ] && $bb grep -qi 'pool owner is shutting down' /scrub.out
+    wait "$export_client"; wait "$owner"
+    [ ! -e "$claim" ] && [ ! -e "$socket" ]
+    attach
+    m2-consumer volume-sibling-check /dev/ublkb0 M
+    kill -TERM "$owner"; wait "$owner"
+    [ ! -e "$claim" ]; [ ! -e /dev/ublkb0 ]
+    echo M2:standalone-admin-close-reopened-exact
+    exit 0
+    ;;
 siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen|siblings-group-cut|siblings-group-reopen|siblings-group-mirror-cut|siblings-group-mirror-reopen)
     case "$phase" in
         siblings-group-mirror-*)

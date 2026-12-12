@@ -912,6 +912,22 @@ pages and the zero guards on a fresh boot. The Pool must export cleanly.
 This tests sparse write admission and sibling reservation isolation, not
 sustained space reuse or performance.
 
+<a id="standalone-ublk-admin-close"></a>
+
+### Keep the Pool claim until standalone admin I/O stops
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings admin-close
+```
+
+The fixture syncs a named volume and reattaches it read-only so shutdown
+has no writable final flush to hide the race. It holds a live volume scrub
+inside a member read, then exports the pool. Once Linux removes the disk,
+the import claim must still exist and the export client must still wait.
+After release, the scrub stops with the shutdown diagnostic, export
+completes, and a fresh attach verifies the seeded data.
+
 <a id="grouped-flush-guest-cut"></a>
 
 ### Cut after two grouped standalone FLUSH replies
