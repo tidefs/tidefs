@@ -1520,7 +1520,7 @@ def main():
             with member.open('xb') as image:
                 image.truncate(128 << 20)
         cmdline = 'tidefs_release_oversized=1' if opts.mixed_release_oversized else ''
-        extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ()
+        extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ('M2:volume-reclaim-debt-drained',)
         if opts.mixed_release_scrub:
             cmdline = 'tidefs_release_scrub=1'
             extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')
@@ -1528,7 +1528,8 @@ def main():
             boot(opts, 'mixed-release-live:volume-first', disk, members=peers,
                  extra_cmdline='tidefs_release_cut=mirror',
                  cut_when=('M2:mirror-release-left-retirement-synced ', 'M2:mixed-release-synced'),
-                 expect=('M2:mixed-release-held',), forbid=('M2:mixed-release-drained ',))
+                 expect=('M2:mixed-release-held', 'M2:volume-reclaim-debt-held '),
+                 forbid=('M2:mixed-release-drained ', 'M2:volume-reclaim-debt-drained'))
             boot(opts, 'mixed-release-cold:volume-first', disk, members=peers,
                  extra_cmdline='tidefs_release_recovery=1',
                  expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
@@ -1536,7 +1537,7 @@ def main():
         boot(opts, 'mixed-release-live:volume-first', disk, members=peers, extra_cmdline=cmdline,
              cut_when=('M2:mixed-release-live-exact',),
              expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
-                     'M2:mixed-release-drained ') + extra)
+                     'M2:mixed-release-drained ', 'M2:volume-reclaim-debt-held ') + extra)
         boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
              expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return

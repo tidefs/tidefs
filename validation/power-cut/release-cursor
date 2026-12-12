@@ -3,13 +3,19 @@
 set -eu
 bb=/bin/busybox
 pool=mirrorcut
-object_count() {
+read_status() {
     attempts=0
     until tidefsctl pool status "$pool" --json > /release-status; do
         $bb grep -Eq 'owner_busy|live Pool owner busy' /release-status || { $bb cat /release-status; return 1; }
         attempts=$((attempts+1)); [ "$attempts" -lt 40 ]; $bb sleep 0.05
     done
-    $bb sed -n 's/.*"object_count":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
+}
+status_number() {
+    $bb sed -n 's/.*"'"$1"'":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
+}
+object_count() {
+    read_status || return 1
+    status_number object_count
 }
 inventory_generation() {
     # The disposable guest is little-endian x86. Observe both fixed seats;
@@ -47,6 +53,8 @@ held)
     fi
     count=$(object_count)
     plans=1
+    [ "$(status_number pending_plans)" = 0 ]
+    [ "$(status_number pending_objects)" = 0 ]
     if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
         tidefsctl volume destroy "$pool/oversized" > /destroy-large.log
         $bb cat /destroy-large.log
@@ -65,6 +73,12 @@ held)
     $bb grep -Eq "candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=$plans secure_erasure=false$" /destroy-release.log
     after=$(object_count)
     [ "$after" -ge "$count" ]
+    debt=$($bb sed -n 's/.* pending_objects=\([0-9][0-9]*\) pending_plans=.*/\1/p' /destroy-release.log)
+    [ "$(status_number pending_plans)" = "$plans" ]
+    [ "$(status_number pending_objects)" = "$debt" ]
+    tidefsctl pool status "$pool" > /release-status-text
+    $bb grep -Fxq "  volume reclaim: pending_plans=$plans pending_objects=$debt" /release-status-text
+    echo "M2:volume-reclaim-debt-held plans=$plans objects=$debt"
     echo "$after" >/release-before
     case "${M2_RELEASE_CUT:-}" in
         before) : >/cut-release-before-inventory;;
@@ -95,7 +109,16 @@ drain)
     before=$($bb cat /release-before)
     for i in $($bb seq 1 36); do
         after=$(object_count)
+        plans=$(status_number pending_plans)
+        debt=$(status_number pending_objects)
         if [ "$after" -le "$((before-8))" ]; then
+            if [ "${M2_RELEASE_OVERSIZED:-}${M2_RELEASE_SCRUB:-}" = '' ]; then
+                if [ "$plans:$debt" != 0:0 ]; then
+                    $bb sleep 0.25
+                    continue
+                fi
+                echo M2:volume-reclaim-debt-drained
+            fi
             echo "M2:mixed-release-drained objects=$before:$after"
             if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
                 exec "$0" finish-scrub 16
