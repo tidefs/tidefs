@@ -27124,6 +27124,18 @@ Capture: `linux-checkpoint-descriptor-small-gap.tar.gz` in the December 11
 raw-release handoff, SHA-256
 `38ad35dc03356a37563a37175e34e3de0fe73e646b332da1068f2599b24fdd2d`.
 
+**Matched follow-up.** With the exact `36445b162` parent, both profiles
+passed the isolated owner-loss check. Both started at 257,687,552 bytes
+and 61 full files and refilled 210,501,632 bytes and 41 full files. Two
+more Strict runs alternating the parent and `e1eec1992` had the same
+initial fill. The parent repeated 210,501,632 bytes both times; the
+landed CLI refilled 214,564,864 and 210,501,632 bytes (42 and 41 full
+files). All stopped during copy two. The landed and parent ranges do not
+establish a repeatable mounted capacity gain or regression.
+Capture: `linux-checkpoint-descriptor-parent-rematch.tar.gz` in the same
+handoff, SHA-256
+`8e571162bf67eb662ac7d42a274d849f153509d0602df5b21d050f3421f3e955`.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
