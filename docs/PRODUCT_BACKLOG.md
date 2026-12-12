@@ -553,6 +553,9 @@ framework is a deliverable.
      bytes, member calls, retained memory and p95. Include write, sync and
      cleanup cost. Don't buy cheaper short reads by making the stream wait
      for one transfer per verification unit.
+- **Taken — session six, design and model only:** bound optional changes
+  across layers under reversing demand, pin pressure and deferred work.
+  No claim on cache, adaptive serving experiments or carrier code.
 - **Reduce copies and stalls, not durability.** With the existing host
   execution and cache owners, compare inline versus leased gather I/O on
   [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
