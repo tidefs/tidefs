@@ -316,6 +316,15 @@ local journal. With `--cold-takeover rename`, the five-frame rename must
 fit after takeover despite the damaged seal. Each run checks readback on
 the original descriptor and grant return.
 
+Use `--cold-takeover suffix-short` and `--cold-takeover suffix-fit` to
+check a pending overwrite followed by a rename. After syncing both edits,
+the test stops the follower and restores its earlier root sectors. It
+leaves the committed journal, both seals and all staged frames intact.
+This constructs an interrupted replay image, not a physical power cut.
+Takeover needs one frame, the overwrite six and the rename five. With
+11 frames beyond the seal, startup must refuse without changing a byte.
+With 12, both edits must replay and the full member must reopen again.
+
 Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
 voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
 first. Seven overwrites must sync. The eighth must return `ENOSPC` and

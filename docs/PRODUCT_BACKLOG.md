@@ -37895,19 +37895,21 @@ a torn seal the follower still refused the overwrite without changing
 its member, even after seal restoration with the edit pending. A five-frame
 rename fit after takeover. These were process cuts on one Linux host.
 
-**Taken — session 6952, check the full committed filesystem suffix on
-cold start.** Refuse an append-only voter restart before any member write
-when takeover and the first edit fit but the entire known suffix does not.
-Check exact fit and a one-frame shortfall in `tidefs-pool-log`, member
-admission, cluster proofs and clustered filesystem validation. This is the
-zero-additional-cut case on reopen, not a precommit interruption reserve.
+**Clustered FUSE replay at restart.** An append-only voter checks space
+for the entire locally committed suffix before writing its member. On a
+[constructed restart image](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+from a mounted Linux run, `6eae2cfda` changed the member before reporting
+`NoSpace`. With the fix, 11 frames beyond the seal left the member unchanged.
+With 12, takeover, overwrite and rename fit, and the full voter reopened.
+A separate journal test crossed the replay batch boundary with retries,
+conflicts and a refusal. Only the two original edits consumed space.
 
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 An interrupted publication or damaged seal can still force a voter to
-abandon space. The initial limits do not cover those losses. Protect the
-full pending suffix, account for repeated cuts, and bound peak live space
-before renewing credit on reclaimable members.
+abandon space. Refusing startup before partial replay does not guarantee
+recovery. Before commit, reserve for the full pending suffix and repeated
+cuts. Bound peak live space before renewing credit on reclaimable members.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

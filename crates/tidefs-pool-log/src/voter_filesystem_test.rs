@@ -150,22 +150,24 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     let chosen_differently = normal(7, payload(2, successor, root, b'b', b'a'));
     full[181] = b'c';
     let changed_request = normal(8, full);
-    let suffix = normal(9, payload(3, successor, root, b'b', b'a'));
-    store
-        .blocking_append([
-            genesis,
-            acquire,
-            activate,
-            first,
-            retry.clone(),
-            conflict.clone(),
-            refusal.clone(),
-            chosen_differently.clone(),
-            changed_request.clone(),
-            suffix,
-        ])
-        .await
-        .unwrap();
+    // Put the second real edit in a different replay batch. A retry in
+    // either batch reports Written at index 3 but costs no extra frames.
+    let last = 9 + crate::MAX_BATCH as u64;
+    let suffix = normal(last, payload(3, successor, root, b'b', b'a'));
+    let mut entries = vec![
+        genesis,
+        acquire,
+        activate,
+        first,
+        retry.clone(),
+        conflict.clone(),
+        refusal.clone(),
+        chosen_differently.clone(),
+        changed_request.clone(),
+    ];
+    entries.extend((9..last).map(|i| normal(i, payload(1, root, successor, b'a', b'b'))));
+    entries.push(suffix);
+    store.blocking_append(entries).await.unwrap();
     store.save_committed(Some(log_id(2))).await.unwrap();
     drop(store);
     let before = fs::read(&path).unwrap();
@@ -220,13 +222,24 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     drop(store);
 
     let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
-    store.save_committed(Some(log_id(9))).await.unwrap();
+    store.save_committed(Some(log_id(last))).await.unwrap();
     assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(3)));
     replay_canonical(&mut store, &mut m).await.unwrap();
-    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(9)));
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(last)));
     assert_eq!(m.filesystem_cursor().count(), 2);
     assert_eq!(m.filesystem_cursor().root(), root);
     drop(m);
     drop(store);
     FilesystemEnrollment::verify(&path, id, &dir, dataset, root, 1).unwrap();
+
+    // Also start before genesis with the entire suffix still owed. The
+    // exact ten-frame enrollment limit must cover both original decisions.
+    let cold = t.path().join("cold");
+    fs::write(&cold, before).unwrap();
+    let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &cold, id, false).unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, None);
+    replay_canonical(&mut store, &mut m).await.unwrap();
+    assert_eq!(m.applied_state().await.unwrap().0, Some(log_id(last)));
+    assert_eq!(m.filesystem_cursor().count(), 2);
+    assert_eq!(m.filesystem_cursor().root(), root);
 }

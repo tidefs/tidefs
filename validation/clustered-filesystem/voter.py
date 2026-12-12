@@ -66,8 +66,8 @@ def main():
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
-    p.add_argument('--cold-takeover', choices=('overwrite', 'rename', 'torn'),
-                   help='check a completed window, exact-fit rename, or damaged seal on follower 2')
+    p.add_argument('--cold-takeover', choices=('overwrite', 'rename', 'torn', 'suffix-short', 'suffix-fit'),
+                   help='check restart credit, damaged seals or a full replay suffix on follower 2')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
@@ -125,10 +125,15 @@ def main():
     def certificate(name):
         return certs / name
 
+    # The first edit seals through block 53. Leave room for takeover,
+    # overwrite and rename (1 + 6 + 5), or one frame less.
+    suffix = args.cold_takeover in ('suffix-short', 'suffix-fit')
+    tail = {'suffix-short': 11, 'suffix-fit': 12}.get(args.cold_takeover, 6)
+
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
             _, common = lab.member(i)
-            blocks = 59 if args.cold_takeover else 64
+            blocks = 53 + tail if args.cold_takeover else 64
             lab.run('pool', 'create', POOL, *common, '--file-devices',
                     '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
@@ -515,14 +520,16 @@ def main():
                 primary, backup = windows(member)
                 limit = int.from_bytes(primary[40:48], 'little')
                 require(primary == backup and primary[:8] == b'TIDEWIN1'
-                        and member.stat().st_size - LABEL_AREA - limit == 6 * BLOCK,
-                        'expected six frames beyond the abandoned window')
+                        and member.stat().st_size - LABEL_AREA - limit == tail * BLOCK,
+                        f'expected {tail} frames beyond the abandoned window')
+                selected = root_slots(member)
+
                 def write_seal(data):
                     with member.open('r+b', buffering=0) as f:
                         require(os.pwrite(f.fileno(), data, 3 * BLOCK) == BLOCK, 'short test seal write')
                         os.fsync(f.fileno())
 
-                if args.cold_takeover != 'overwrite':
+                if args.cold_takeover in ('torn', 'rename'):
                     # Even at an exact cursor, one torn seal forces the old
                     # high-water mark. Takeover costs one of the six frames.
                     write_seal(bytes(BLOCK))
@@ -534,10 +541,39 @@ def main():
                     require(os.pwrite(fd, b'other', 7) == 5, 'short second write')
                     os.fsync(fd)
                     expected = DATA[:7] + b'other' + DATA[12:]
+                if suffix:
+                    source.rename(mount / 'renamed')
+                    os.fsync(fd)
                 index = max(boundary(s)['committed']['index'] for s in (1, 3))
                 start('catchup', 2)
                 wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')
-                if args.cold_takeover == 'torn':
+                if suffix:
+                    wait_for(lambda: mirrored_generation(2) == base + 5, 'both edits did not reach follower')
+                    kill(2)
+                    require(windows(member) == [primary, backup], 'suffix escaped the first window')
+                    # Construct the interrupted image offline: keep the exact
+                    # journal, seals and staged dependencies but select only
+                    # the original root pairs. This is not a power-cut test.
+                    with member.open('r+b', buffering=0) as f:
+                        for n, sector in enumerate(selected):
+                            origin = 0 if n < 2 else member.stat().st_size - LABEL_AREA
+                            offset = origin + (1 + n % 2) * BLOCK
+                            require(os.pwrite(f.fileno(), sector, offset) == BLOCK, 'short test root write')
+                        os.fsync(f.fileno())
+                    require(root_slots(member) == selected, 'wrong starting cursor for pending suffix')
+                    before = fingerprint(member)
+                    if args.cold_takeover == 'suffix-short':
+                        refusal(2, 'NoSpace', holders=True)
+                        require(fingerprint(member) == before, 'short suffix published a partial replay')
+                    else:
+                        start('suffix', 2)
+                        wait_for(lambda: ready(0), 'exact-fit suffix did not reopen')
+                        require(mirrored_generation(2) == base + 5, 'incorrect exact-fit generation')
+                        kill(2)
+                        start('exact-fit', 2)
+                        wait_for(lambda: ready(0), 'full member did not reopen after exact-fit suffix')
+                        require((mount / 'renamed').read_bytes() == expected, 'wrong suffix contents')
+                elif args.cold_takeover == 'torn':
                     kill(2)
                     refusal(2, 'NoSpace', holders=True)
                     require(fingerprint(member) == before, 'failed replay changed the member during takeover')
