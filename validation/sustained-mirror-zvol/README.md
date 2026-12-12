@@ -69,3 +69,25 @@ within the 5% noise limit in both metrics; TideFS exceeded it for p95.
   zeroout cuts and the default M2 torn-selector and corruption refusal
   controls on the same CLI. Control log SHA-256:
   `919b28a88f50e49f28b4b968e0b6fd1cffe4b35c26de1d09990b362903e4cc93`.
+
+<a id="offline-verified-d18cfa27-repeat"></a>
+
+## Offline-verified `d18cfa27` repeat
+
+The same 12,288-write trial recovered every page in all six cuts on
+`tidefs/tidefs@d18cfa27c2cb8b38ea6ed711a96c3900fc4adf26`. Both TideFS members
+again selected inventory generation 17. **Performance still failed** with
+both arms inside the 5% noise limit: TideFS delivered 48.08% of OpenZFS
+median throughput at 2.11× its p95 latency.
+
+| Carrier | Trial 1 writes/s / p95 ms | Trial 2 | Trial 3 | Median | Max. deviation from median: writes/s / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS ublk | 179.530 / 6.575 | 185.022 / 6.261 | 177.258 / 6.495 | 179.530 / 6.495 | 3.06% / 3.61% |
+| OpenZFS zvol | 368.269 / 3.089 | 373.364 / 3.073 | 374.253 / 3.072 | 373.364 / 3.073 | 1.36% / 0.51% |
+
+The CLI matched the empty offline receiver (SHA-256
+`3952a5797e93e1693bc0ec6efe03ac0f7f029964542ad769ca4b68d7f8b02402`).
+The sustained log SHA-256 is
+`9279f7b95d4a9ef169f291bffa8491da729e2d08bf27cdbbefed15007b781463`.
+This repeat is not a measurement of the standalone FLUSH optimizations:
+this workload uses a mirror and never queues a second request.

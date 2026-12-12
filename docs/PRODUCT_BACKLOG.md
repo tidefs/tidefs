@@ -1715,9 +1715,9 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `231bda42` test bundle](#offline-verified-standalone-and-native-recovery), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `119d340e` matrix](#combined-local-recovery-and-progress-on-119d340e) passed native writable reopen after a failed head and mounted FUSE `KEEP_SIZE` progress with its guarded controls. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass on `231bda42`. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the mirrored archive slice took 22.03× as long as OpenZFS on `1fbc5aed`. |
-| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#december-12-2026-result) recovered exactly but delivered only 48.47% of OpenZFS throughput at 2.02× p95. |
+| Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass on `231bda42`. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the mirrored archive slice still took 21.90× as long as OpenZFS on `d18cfa27`. |
+| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-d18cfa27-repeat) recovered exactly but delivered 48.08% of OpenZFS throughput at 2.11× p95 with both arms inside the noise limit. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
 | Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
@@ -2763,6 +2763,50 @@ release, physical power loss, or physical RNIC validation.
 | Installed CLI | `83071b654d5e83091bd0bc0a75dd2e824dce9ea764cd51c825ca7be5310ebd0e` |
 | Empty receiver gate | `737439d42c5cf4771a0062635f2db20922b5079102eae6cd8b8c7dc0fe259945` |
 | Combined run | `f7c0715200d74f1c2d70dc3c393faab7b6cbe80445974fba0c0c4ce072d95638` |
+
+<a id="repeat-local-recovery-and-performance-on-d18cfa27"></a>
+
+### Repeated local recovery and performance on `d18cfa27`
+
+An empty offline receiver authenticated 28 paths from
+`tidefs/tidefs@d18cfa27c2cb8b38ea6ed711a96c3900fc4adf26`, refused six invalid
+bundles before import, and passed all three recovery histories. The signer
+was a disposable test key, not a release signer. The carrier checks used the
+same receiver bytes.
+
+- **Native VFS and block:** An interrupted prepare left a newer root and
+  witness, but no normal selection. The two native readers recovered the
+  exact predecessor even with the staged body damaged. Selected corruption
+  or an uncovered newer append made admission fail. Writable reopen after
+  a failed native intent head and subsequent FUSE handback also passed.
+- **Standalone Linux ublk:** A sibling's synced write completed while a
+  dirty FLUSH held its predecessor map read. An unreadable map returned
+  `EIO` without advancing the selection; restoring the map let the same
+  descriptor sync the staged data. A separate sibling cut reopened exactly.
+  This revision predates grouping two FLUSHes.
+- **Mounted FUSE:** Small `KEEP_SIZE` reservation, short-tail reservation,
+  small unaligned append and bounded punch allowed unrelated I/O during a
+  held member barrier. The eight-chunk reservation and boundary-crossing
+  append still waited. For punch, the edited inode waited and returned zeros
+  while a second child could read. Every case reopened exactly.
+
+All 11 installed correctness cases passed. The [six sustained mirrored
+block trials](../validation/sustained-mirror-zvol/README.md#offline-verified-d18cfa27-repeat)
+recovered exact bytes after the VM cuts, but failed both performance limits.
+The matched 5,198-path mirrored extraction also reopened exactly in all six
+trials: median extract through application sync was 25.867 s on TideFS and
+1.181 s on OpenZFS (21.90×). The largest deviation from each median was
+3.49% and 2.93%, respectively. Neither timing result meets acceptance.
+This run did not retest clustered rejoin, near-full refill, or physical
+power loss.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `3952a5797e93e1693bc0ec6efe03ac0f7f029964542ad769ca4b68d7f8b02402` |
+| Offline receiver log | `6a9f68c8a4bc0fd8e4f70e55661b341b4ff15089b00f8d316c55b7412030a373` |
+| Installed carrier log | `759e447f77a17c5223439f713976228cdc1181c543845e6e80a42d818595760d` |
+| Interrupted prepare geometry | `ff0d6350e02b31046fb3c3277fd1c57f7d41a36d3edaf637bdfef76f7f69fcfc` |
+| Mirrored extraction log | `a860e220aebe6cf632fe84e9f6af55de3b33a8ded6bdde89db6052caee2bc129` |
 
 <a id="offline-verified-standalone-and-native-recovery"></a>
 
