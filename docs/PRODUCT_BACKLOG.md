@@ -18366,11 +18366,13 @@ successful write into that reservation.
 A queue page can recur when a later root needs the same entries. On one
 rebuilt pair the survivor could not fit its next checkpoint, but the
 replacement retired the page. A file sync then failed because the strict
-read found only one receipt. When both members try to retire a shared
-immutable name and only one plan fits, the Pool now leaves both inventories
-in place. A cold read on two raw files checked the original page and receipt
-with each member in turn short of room. This decision precedes the first
-write. It cannot make two independent selector writes atomic.
+read found only one receipt. The Pool now requires two ready plans before
+removing a shared immutable name, even if one member is not yet due for
+cleanup. Cold reads verified the page and receipt with either member quiet
+or short of room. A separate rebuild test verified that both members kept
+the obsolete object until both could retire it, then removed it on both
+sides. A cut between selector writes can still leave one omission, so
+recovery still needs the durable witness.
 
 A fresh Linux guest cut and rebuild recovered both file prefixes, both
 4 MiB balances and the 63 MiB volume prefix. The resumed write to file 0
@@ -18381,6 +18383,14 @@ The healthy control for that build spent both grants and recovered both
 8 MiB files, the 63 MiB volume prefix and zero balances after the second
 whole-guest cut. Replaying a saved rebuilt pair instead reached byte
 8,249,344 of file 1 before `ENOSPC`.
+
+With the wider survivor window but before the quiet-member check, a
+saved rebuilt pair spent both grants. The second cut and reboot recovered
+both 8 MiB files, the 63 MiB volume prefix and zero balances. A fresh
+rebuild with the same binary recovered the first cut but returned `EIO`
+on a resumed `fsync`. The survivor recorded 2,705 omissions and the
+replacement none. That difference does not identify which read failed.
+Repeat both runs with the two-plan check before claiming recovery.
 
 A survivor that retires verified old and current receipts can now move a
 live record to join two holes when a direct checkpoint would shrink the
