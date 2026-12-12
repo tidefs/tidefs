@@ -27347,6 +27347,31 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn stage_six_raw_erasure_choices(writer: &mut Pool, payload: &[u8]) -> (Vec<u8>, Vec<u64>) {
+        let key = Pool::canonical_root_key();
+        let indices = [0, 1, 2, 3, 4, 5];
+        // Stop the normal append/prepare sequence before any selector writes.
+        // Use the real planner, encoder, receipt frames and Store selector.
+        let mut next = writer.plan_pool_wide_placement(IoClass::Data, key, payload.len(), &indices).unwrap();
+        next.generation = writer.allocate_placement_receipt_generation().unwrap();
+        next.payload_digest = digest32(payload);
+        let stripe = StripeConfig { data_shards: 4, parity_shards: 2, shard_len: payload.len().div_ceil(4) };
+        next.shard_len = stripe.shard_len as u32;
+        let encoded = encode_receipt_stripe_with_workers(&stripe, payload, None).unwrap();
+        for target in &mut next.targets {
+            let index = writer.resolve_receipt_target(target).unwrap();
+            let shard = &encoded.shards.iter().find(|shard| shard.index == usize::from(target.shard_index)).unwrap().bytes;
+            target.stored_digest = digest32(shard);
+            writer.devices[index].put_pool_internal(placement_shard_object_key(key, target.shard_index), shard).unwrap();
+        }
+        let wire = next.encode().unwrap();
+        let births: Vec<_> = writer.devices.iter_mut().map(|member| member.store_mut().stage_raw_canonical_receipt(&wire).unwrap()).collect();
+        for member in &mut writer.devices { member.sync_strict_pool_authority().unwrap(); }
+        assert_eq!(writer.verify_canonical_roster_targets(&next).unwrap(), payload);
+        (wire, births)
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn raw_erasure_survivors_cannot_distinguish_hidden_first_choice() {
         let dir = tempfile::tempdir().unwrap();
@@ -27358,25 +27383,7 @@ mod tests {
         let old = [0x73; 4097];
         let new = [0x59; 4097];
         let (_, prior) = writer.put_with_receipt(IoClass::Data, key, &old).unwrap();
-        let indices = [0, 1, 2, 3, 4, 5];
-        // Stop the normal append/prepare sequence before any selector writes.
-        // Use the real planner, encoder, receipt frames and Store selector.
-        let mut next = writer.plan_pool_wide_placement(IoClass::Data, key, new.len(), &indices).unwrap();
-        next.generation = writer.allocate_placement_receipt_generation().unwrap();
-        next.payload_digest = digest32(&new);
-        let stripe = StripeConfig { data_shards: 4, parity_shards: 2, shard_len: new.len().div_ceil(4) };
-        next.shard_len = stripe.shard_len as u32;
-        let encoded = encode_receipt_stripe_with_workers(&stripe, &new, None).unwrap();
-        for target in &mut next.targets {
-            let index = writer.resolve_receipt_target(target).unwrap();
-            let shard = &encoded.shards.iter().find(|shard| shard.index == usize::from(target.shard_index)).unwrap().bytes;
-            target.stored_digest = digest32(shard);
-            writer.devices[index].put_pool_internal(placement_shard_object_key(key, target.shard_index), shard).unwrap();
-        }
-        let wire = next.encode().unwrap();
-        let births: Vec<_> = writer.devices.iter_mut().map(|member| member.store_mut().stage_raw_canonical_receipt(&wire).unwrap()).collect();
-        for member in &mut writer.devices { member.sync_strict_pool_authority().unwrap(); }
-        assert_eq!(writer.verify_canonical_roster_targets(&next).unwrap(), new);
+        let (wire, births) = stage_six_raw_erasure_choices(&mut writer, &new);
         let frontier = writer.raw_member_next_records();
         let prior_wire = prior.encode().unwrap();
         let mut subset = config.clone();
@@ -27409,6 +27416,98 @@ mod tests {
         drop(writer);
         let after = observe("first-selected", &new, true);
         assert_eq!(before, after);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_survivors_report_old_choice_beside_torn_successor() {
+        use crate::store::{RAW_RECEIPT_SELECTOR_LEN, RAW_RECEIPT_SELECTOR_OFFSETS};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_TORN_CHOICE_MEMBERS", "raw-erasure-torn-choice");
+        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::erasure(4, 2), ..Default::default() };
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let old = [0x73; 4097];
+        let new = [0x59; 4097];
+        let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = writer.put_with_receipt(IoClass::Data, key, &old).unwrap();
+        writer.sync_all().unwrap();
+        let prior_wire = prior.encode().unwrap();
+        let (wire, births) = stage_six_raw_erasure_choices(&mut writer, &new);
+        let frontier = writer.raw_member_next_records();
+        let observed_index = 2;
+        let observer_guid = writer.device_guids[observed_index];
+        let path = &config.devices[observed_index].path;
+        let media = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let slots = || RAW_RECEIPT_SELECTOR_OFFSETS.map(|offset| {
+            let mut bytes = [0; RAW_RECEIPT_SELECTOR_LEN];
+            media.read_exact_at(&mut bytes, offset).unwrap();
+            bytes
+        });
+        let before = slots();
+        assert_eq!(before, [before[0]; 3]);
+        let mut subset = config.clone();
+        subset.devices.drain(..observed_index);
+        let mut selected_observations = None;
+        let mut observe = |phase, expected: &[u8], pending, all_slots_exact| {
+            eprintln!("EC_TORN_OBSERVE begin phase={phase}");
+            let full = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            let (bytes, resume) = full.read_canonical_root_for_open().unwrap();
+            assert_eq!(bytes.as_deref(), Some(expected));
+            assert_eq!(resume.is_some(), pending);
+            let pool = Pool::open_read_only_existing(subset.clone(), properties.clone(), &options).unwrap();
+            let evidence: Vec<_> = pool.devices.iter().zip(&pool.device_guids).map(|(member, guid)| {
+                let store = member.store();
+                let choice = store.read_raw_canonical_choice().unwrap().unwrap();
+                assert_eq!(choice.bytes, prior_wire);
+                let prepare = store.find_raw_canonical_prepare(&wire).unwrap().unwrap();
+                if *guid == observer_guid {
+                    assert_eq!(prepare, births[observed_index]);
+                    assert_eq!(store.verify_raw_receipt_selector().is_ok(), all_slots_exact);
+                } else {
+                    store.verify_raw_receipt_selector().unwrap();
+                }
+                (choice.bytes, choice.parent, choice.roster_prepared, prepare)
+            }).collect();
+            assert_invalid_options_reason_contains(pool.read_canonical_root_for_open(),
+                "strict read could not resolve every receipt target");
+            assert_eq!(full.raw_member_next_records(), frontier);
+            let selected = (evidence, pool.raw_member_next_records());
+            if let Some(before) = &selected_observations {
+                assert_eq!(&selected, before);
+            } else {
+                selected_observations = Some(selected);
+            }
+            eprintln!("EC_TORN_OBSERVE end phase={phase}");
+        };
+        observe("predecessor", &old, false, true);
+
+        // Capture authentic successor bytes through normal activation, then
+        // install the media image of a torn first normal write on member 2:
+        // one old normal copy, one torn normal copy, one exact new witness.
+        // Member 0 retains the independent, fully selected successor.
+        writer.devices[0].store_mut().select_raw_canonical_prepare(births[0], &wire).unwrap();
+        writer.devices[observed_index].store_mut().select_raw_canonical_prepare(births[observed_index], &wire).unwrap();
+        let after = slots();
+        assert_eq!(after, [after[0]; 3]);
+        assert_ne!(before, after);
+        drop(writer);
+        let selector_generation = u64::from_le_bytes(after[0][..8].try_into().unwrap());
+        let first = (selector_generation & 1) as usize;
+        let mut torn = after[first];
+        torn[RAW_RECEIPT_SELECTOR_LEN - 1] ^= 0x80;
+        eprintln!("EC_TORN_FAULT begin member={observed_index}");
+        media.write_all_at(&torn, RAW_RECEIPT_SELECTOR_OFFSETS[first]).unwrap();
+        media.write_all_at(&before[first ^ 1], RAW_RECEIPT_SELECTOR_OFFSETS[first ^ 1]).unwrap();
+        media.sync_data().unwrap();
+        eprintln!("EC_TORN_FAULT end member={observed_index}");
+        let mut expected = after;
+        expected[first] = torn;
+        expected[first ^ 1] = before[first ^ 1];
+        assert_eq!(slots(), expected);
+        observe("torn-successor", &new, true, false);
+        assert_eq!(slots(), expected, "read-only recovery changed the selector evidence");
     }
 
     #[cfg(target_os = "linux")]
