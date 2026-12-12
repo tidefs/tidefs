@@ -66,8 +66,8 @@ def main():
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
-    p.add_argument('--cold-takeover', choices=('overwrite', 'rename'),
-                   help='leave one allocator and five edit frames on a restarting follower')
+    p.add_argument('--cold-takeover', choices=('overwrite', 'rename', 'torn'),
+                   help='check a completed window, exact-fit rename, or damaged seal on follower 2')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
@@ -517,27 +517,52 @@ def main():
                 require(primary == backup and primary[:8] == b'TIDEWIN1'
                         and member.stat().st_size - LABEL_AREA - limit == 6 * BLOCK,
                         'expected six frames beyond the abandoned window')
+                def write_seal(data):
+                    with member.open('r+b', buffering=0) as f:
+                        require(os.pwrite(f.fileno(), data, 3 * BLOCK) == BLOCK, 'short test seal write')
+                        os.fsync(f.fileno())
+
+                if args.cold_takeover != 'overwrite':
+                    # Even at an exact cursor, one torn seal forces the old
+                    # high-water mark. Takeover costs one of the six frames.
+                    write_seal(bytes(BLOCK))
                 before = fingerprint(member)
-                if args.cold_takeover == 'overwrite':
+                if args.cold_takeover == 'rename':
+                    source.rename(mount / 'renamed')
+                    os.fsync(fd)
+                else:
                     require(os.pwrite(fd, b'other', 7) == 5, 'short second write')
                     os.fsync(fd)
                     expected = DATA[:7] + b'other' + DATA[12:]
-                else:
-                    source.rename(mount / 'renamed')
-                    os.fsync(fd)
                 index = max(boundary(s)['committed']['index'] for s in (1, 3))
                 start('catchup', 2)
                 wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')
-                if args.cold_takeover == 'overwrite':
+                if args.cold_takeover == 'torn':
                     kill(2)
                     refusal(2, 'NoSpace', holders=True)
                     require(fingerprint(member) == before, 'failed replay changed the member during takeover')
+                    # Now both seals agree but a successful edit is in the
+                    # local durable suffix. It may have issued frame writes.
+                    write_seal(primary)
+                    before = fingerprint(member)
+                    refusal(2, 'NoSpace', holders=True)
+                    require(fingerprint(member) == before, 'replay spent potentially submitted credit')
                 else:
-                    wait_for(lambda: mirrored_generation(2) == base + 4, 'exact-fit rename was not mirrored')
+                    wait_for(lambda: mirrored_generation(2) == base + 4, 'catch-up edit was not mirrored')
                     kill(2)
-                    start('exact-fit', 2)
-                    wait_for(lambda: ready(0), 'exact-fit rename did not reopen')
-                    require((mount / 'renamed').read_bytes() == expected, 'wrong rename result')
+                    if args.cold_takeover == 'overwrite':
+                        require(windows(member) == [primary, backup], 'catch-up replaced the completed window')
+                    start('caught-up', 2)
+                    wait_for(lambda: ready(0), 'caught-up voter did not reopen')
+                    if args.cold_takeover == 'rename':
+                        require((mount / 'renamed').read_bytes() == expected, 'wrong rename result')
+                    else:
+                        leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
+                        term = boundary(leader)['committed']['leader_id']
+                        kill(leader)
+                        wait_for(lambda: ready(term, (2, 4 - leader)), 'caught-up pair did not elect a leader')
+                        os.fsync(fd)
+                        print('completed window survived catch-up, a second restart and leader loss', flush=True)
                 require(os.pread(fd, len(expected) + 1, 0) == expected, 'incorrect held file after replay')
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'writer did not return after replay: {log.read_text()}')

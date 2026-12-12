@@ -37756,20 +37756,22 @@ read the last synced bytes and returned the grant. The reclaimable voter
 still completed 96 writes through failover. These were process cuts on
 one Linux host. Bootstrap needs all three voters and fresh enrollments.
 
-**Taken — session 6952, resume a fully applied filesystem window.**
-Use the exact durable journal and mirrored member to distinguish a stopped
-append-only voter between edits from an interrupted publication. Require
-mounted catch-up after a stop without touching uncertain slots. Scope:
-`tidefs-local-member` filesystem window and takeover, voter replay, local
-allocator and cluster proofs, and clustered filesystem validation.
+**Clustered FUSE restart between edits.** With six frames beyond the
+window, `14cab6d48` failed to mirror the second synced overwrite after a
+follower restart. An append-only voter can now keep unused credit when
+both seals and root copies agree and the selected cursor covers every
+successful edit in the local journal. The [mounted test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+verified catch-up, a second restart and readback after leader loss. With
+a torn seal the follower still refused the overwrite without changing
+its member, even after seal restoration with the edit pending. A five-frame
+rename fit after takeover. These were process cuts on one Linux host.
 
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
-The initial limit cannot cover space abandoned after a crash. In
-`--cold-takeover overwrite` the large pair can still sync the second edit,
-but the small member cannot pay for takeover and the edit together.
-Protect the full pending suffix, account for repeated cuts, and bound
-peak live space before renewing credit on reclaimable members.
+An interrupted publication or damaged seal can still force a voter to
+abandon space. The initial limits do not cover those losses. Protect the
+full pending suffix, account for repeated cuts, and bound peak live space
+before renewing credit on reclaimable members.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

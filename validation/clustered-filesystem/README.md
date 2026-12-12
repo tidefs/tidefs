@@ -231,10 +231,13 @@ verification rejects an intact seal from another voter, without changing
 media. These checks do not bound Raft journal replay or certify device loss.
 
 New enrollments publish a lifecycle leaf that requires two append-window
-sectors. Cold recovery starts beyond the greatest intact enrolled limit; it
-never scans or reuses the abandoned reservation. Normal writes reserve up to
-32 frames at a time, syncing and verifying each copy before using the credit.
-Cold takeover can burn unused credit. Re-enroll from a verified unbound seed
+sectors. Normal writes reserve up to 32 frames at a time, syncing and
+verifying each copy before using the credit. After a stop between edits,
+an append-only voter can keep unused credit if both seals agree, both root
+copies are intact and the selected cursor covers every successful edit in
+the local committed journal. Otherwise, recovery skips to the greatest
+intact limit. The voter never scans the reservation for reusable frames.
+Re-enroll from a verified unbound seed
 for this validation; the older, unbounded enrollment format cannot start a
 voter on this package. This profile does not reclaim the append arena.
 
@@ -294,19 +297,24 @@ return must still work. Add `--exhaust-reply-cut` to drop the protected
 reply for a refused extension and resolve the exact result through
 `fsync`. The file size must stay unchanged, and the next write on the
 same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
-The admission check uses the leader's verified append budget;
-it does not yet verify follower capacity before an edit is committed.
+Admission checks the leader's current space and the append limits recorded
+at bootstrap. It doesn't account for later space loss on a follower.
 
 ### Follower replay capacity
 
 Run `voter.py --mounted --cold-takeover overwrite` to leave six free
-frames beyond a stopped follower's sealed append window. Takeover costs
-one allocator frame and the committed overwrite needs six more. The
-follower must refuse cold replay with `NoSpace` without changing the
-member image. With `--cold-takeover rename`, the five-frame rename must
-fit after takeover and the follower must reopen. Both runs check the
-held file and grant return through the live cluster. These checks cover
-the first edit on an append-only follower, not the full pending suffix.
+frames beyond a stopped follower's sealed append window. The follower has
+already applied every edit in its local journal. It must resume inside the
+window, catch up on a second overwrite, reopen and serve the synced bytes
+with the leader down.
+
+Use `--cold-takeover torn` to invalidate one seal before catch-up. Skipping
+the window costs one allocator frame, leaving five for a six-frame edit.
+Replay must refuse with `NoSpace` without changing the member. Restoring
+the seal can't make the window safe: the unapplied edit is now in the
+local journal. With `--cold-takeover rename`, the five-frame rename must
+fit after takeover despite the damaged seal. Each run checks readback on
+the original descriptor and grant return.
 
 Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
 voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
