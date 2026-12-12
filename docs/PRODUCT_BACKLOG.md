@@ -510,12 +510,28 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — session 926a, cold writable pack-bank takeover after a full unsealed tail.**
-On local canonical ublk, recover the exact selected root and its external
-snapshot when an interrupted write occupied the last append slots but did
-not publish. Reuse an unmarked prefix frame for the replacement allocator
-only under exact root custody, then verify a new write through the fresh
-owner. Keep replayable, raw Pool, and S3 behavior unchanged.
+**Local ublk pack-bank takeover after a full unsealed tail.** An interrupted
+write can leave all remaining append frames occupied without publishing a
+root. A writable attach pinned to the exact root can now reuse an unmarked
+prefix frame for the replacement allocator, after verifying both retained
+roots and their snapshots. This does not change ordinary write publication,
+raw Pool and replayable admission, or S3 behavior.
+
+A two-disk QEMU cut stopped the daemon before the first root descriptor,
+after it persisted the final 20 KiB of append frames. The old build could
+read the live image and pack-backed snapshot but refused the writable attach
+with `ENOSPC`. The fixed build refused a wrong digest without changing the
+member, installed the allocator at member offset 1,048,576, and accepted a
+new allocation through the fresh writable ublk attachment. The live image
+and snapshot matched byte for byte at generation 11, and the sealed pack was
+unchanged. All eleven QEMU cases passed, including the two existing replayable
+full-tail cases. This is separate cold recovery, not live reclaim or physical
+power-loss qualification.
+
+Tested Linux source `23aefe3763949f032475b01c67fec3e02c7c4fb3`; optimized CLI
+SHA-256 `e4871155ac1482fd86cc3a1bad9057aff348ff76c7d4b42061e6c892f2ea917f`;
+22-console digest manifest SHA-256
+`6b54f504d7688ca02d31167da8435b6799ca29db7338e62a74feee76b08c22c0`.
 
 **Local ublk pack moves can publish with no append space.** At an exhausted
 append tail, the old pack-bank job blocked at generation 9 without examining
