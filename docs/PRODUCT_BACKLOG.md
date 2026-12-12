@@ -12392,6 +12392,11 @@ A sparse write and cold import fell back. An injected post-selection
 error returned `EIO` and refused retry. All four cases recovered exact
 bytes after owner loss. No power-loss, speedup, or shipped-runtime claim.
 
+**Taken — snajpagent, measure mounted fresh-file shared prepare payback.**
+Compare identical hosted singleton full file `fsync` workloads with the
+private path enabled and disabled. Count actual admissions, time through
+export, and check an unrelated read and exact reopen. No runtime change.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
