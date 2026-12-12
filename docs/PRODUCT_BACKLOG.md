@@ -34007,6 +34007,12 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — Pool cache delivery: test scan admission in a two-frame peer
+cache on managed Linux ublk.** Preserve a reused block through a one-off
+cold read while still admitting a repeated miss. Keep fresh witnesses,
+pair authorization, publication and teardown unchanged. Measure peer
+requests before deciding whether to change the shipped policy.
+
 The managed Linux ublk reader now keeps the matching resident fragment
 when it fills the other half of a witnessed block and both fit. In the
 [two-frame RXE test](../validation/clustered-ublk-cut/README.md), the
