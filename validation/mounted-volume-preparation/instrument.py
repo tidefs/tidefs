@@ -9,7 +9,7 @@ text = path.read_text()
 mode = sys.argv[2:]
 assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero'], ['plan-wide'],
                 ['flush-discard'], ['flush-map'], ['flush-map-top'], ['flush-map-level-two'], ['flush-map-level-three'],
-                ['flush-semantic'], ['span-decode']), 'unknown gate mode'
+                ['flush-semantic'], ['flush-pack'], ['span-decode']), 'unknown gate mode'
 if mode == ['span-decode']:
     path = path.with_name('volume_ranges.rs')
     text = path.read_text()
@@ -31,7 +31,7 @@ elif mode == ['flush-semantic']:
     cut = text.index(statement, start, end)
 elif mode == ['span-decode']:
     cut = text.index('decode_rows(bytes, Vec::with_capacity, Vec::push)')
-elif not mode:
+elif mode == ['flush-pack'] or not mode:
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text
 hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {

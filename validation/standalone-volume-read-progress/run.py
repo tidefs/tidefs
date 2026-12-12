@@ -614,7 +614,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 deadline = time.monotonic() + 5
                 while not (encoding / 'claimed').exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                assert (encoding / 'claimed').exists(), 'pair did not reach volume-root encoding'
+                assert (encoding / 'claimed').exists(), 'pair did not reach the preparation gate'
                 fd = os.open(encoding / 'release', os.O_RDWR | os.O_NONBLOCK)
                 try:
                     deadline = time.monotonic() + 5
@@ -959,12 +959,12 @@ if __name__ == "__main__":
         parser.add_argument('--first-flush-pair', action='store_true',
                             help='start both participants without a committed map')
         parser.add_argument('--hold-pair-encoding', action='store_true',
-                            help='gate encoding on a build instrumented with flush-semantic')
+                            help='gate pair preparation on an instrumented build')
         args = parser.parse_args()
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
-        if args.hold_pair_encoding and (not args.first_flush_pair or args.flush_pair != 'success'):
-            parser.error('--hold-pair-encoding needs --first-flush-pair --flush-pair success')
+        if args.hold_pair_encoding and args.flush_pair != 'success':
+            parser.error('--hold-pair-encoding needs --flush-pair success')
         if args.unseeded_primary and not (args.cold_receipts or (args.flush_primary and args.write_sibling
                 and not (args.hold_volume_map or args.hold_volume_leaf or args.hold_allocation_receipt
                          or args.hold_edit_copy or args.flush_map_level or args.flush_pair_boundary))):
