@@ -400,6 +400,19 @@ Proof. destruct (flush_branch_current parent child); [intros Same; now rewrite (
 Definition flush_branches_current parent left right :=
   flush_branch_current (flush_branch_current parent left) right.
 
+(* A detached edit only supplies the fresh leaf. Guarded admission still
+   prices the old private image and checks the combined reservation. *)
+Definition fresh_edit_leaf owner root parent child (verified guarded : option nat) :=
+  if owner && root && flush_branch_current parent child then
+    match verified with Some leaf => Some leaf | None => guarded end
+  else guarded.
+
+Theorem stale_leaf_uses_guarded_edit owner root parent verified guarded reserve left old next :
+  admit_private_and_fresh (owner && root)
+    (fresh_edit_leaf owner root parent (Some false) verified guarded) reserve left old next =
+  admit_private_and_fresh (owner && root) guarded reserve left old next.
+Proof. now destruct owner, root, parent. Qed.
+
 Theorem flush_branches_require_every_observation parent left right :
   flush_branches_current parent left right = true ->
   parent = true /\ left <> Some false /\ right <> Some false.
