@@ -237,6 +237,56 @@ combined failures require exact coverage or a proved conservative reduction.
 A truncated enumeration proves nothing. Never walk every dataset or every
 possible failed node set on a normal write.
 
+### Check one recovery route end to end
+
+Surviving data does not guarantee service after a site loss. Suppose a
+locator has copies at A and C, and the payload at B and C. Lose C. If A
+and B can still exchange votes but cannot fetch each other's stored bytes,
+the locator survives, the payload survives and two voters can communicate.
+Neither candidate can open the view. This is a combined site and storage
+link failure. Test it separately from losing C with both routes intact.
+
+For each failure scenario where the dataset requires service, find **one
+candidate that can finish recovery**. A candidate identifies an owner and
+one compatible plan at an exact committed frontier. Different scenarios
+may use different candidates. For each candidate check:
+
+1. Can this owner establish the decision through the surviving voters,
+   fence its predecessor and reach all the voters needed to resume service?
+2. With lost **and inaccessible** members removed, can it verify every
+   shared and private dependency? Count distinct valid shard indices per
+   object. Include any permitted relays in the route and its cost.
+3. Can the required participants finish takeover and replay with their
+   reserved space? Check all unapplied edits, not just the first one.
+   Require the proposed [fixed-roster reservations](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
+   A choice among recovery candidates does not relax admission on any voter.
+
+Check alternative complete paths separately. A usable snapshot without
+its required journal suffix cannot be combined with a suffix based on a
+different snapshot. When one operation requires multiple views, use the
+same plan and price the combined work. A candidate that could take over is
+not a grant. At recovery, establish actual authority and revalidate the
+selected route before serving. Without a viable route, refuse the service
+promise. Report physical survival separately. Do not select older data.
+
+**Cost.** On a small roster, scan the affected dependencies directly. For
+repeated checks, assign one bit per candidate in a fixed order. At a leaf
+set the bits for candidates that can reach enough verified parts. Intersect
+the masks up the tree, then intersect with authority and funding masks.
+Test for a nonempty result **last**. With `r` candidates this costs `r` bits
+per cached subtree per scenario. Each child costs `ceil(r / word_bits)`
+word intersections. Reuse unchanged subtrees only under the same verified
+placement, topology, access rules, candidate order and failure scenario.
+Invalidate affected summaries on any change, including loss of a route.
+Keep voter and funding checks current outside those cached data masks.
+If the table would exceed budget, scan on demand or decline qualification.
+Do not silently skip a scenario or poll the fleet on each write.
+
+[RecoveryRoutes.v](../proofs/local-root/RecoveryRoutes.v) checks the subtree
+intersection and proves that a passing candidate covers both paths under
+the physical loss. It assumes correct route, takeover and funding inputs.
+It does not prove election, replay capacity, service time or site isolation.
+
 ## Turn intent into a durable placement
 
 1. **Inventory.** Nodes provide stable device identities and incarnations,
