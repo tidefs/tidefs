@@ -12298,6 +12298,11 @@ cut transfers fourfold, but gained only 14% over hosted 128 KiB and
 remained 63% below matched OpenZFS throughput. Keep the prototype off
 master and leave the default window unchanged.
 
+**Taken — two interleaved buffered readers on a read-only singleton.**
+Test two verified manifest entries under a fixed Pool budget. Require
+mounted benefit on distinct files, no single-stream regression, and
+fresh checks of every selected payload and every evicted manifest.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
