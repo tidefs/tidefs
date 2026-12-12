@@ -9,6 +9,8 @@ use rayon::prelude::*;
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
+#[cfg(target_os = "linux")]
+use tidefs_local_object_store::pool::{ExperimentalContentUnits, EXPERIMENT_CONTENT_UNIT_BYTES};
 use tidefs_local_object_store::pool::{
     PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, RawReceiptIdentity,
     DETACHED_MEMBER_METADATA_LIMIT,
@@ -1653,7 +1655,7 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 
 pub(crate) struct MemberReadPlan {
     #[cfg(target_os = "linux")]
-    first_unit: Option<tidefs_local_object_store::pool::ExperimentalContentUnits>,
+    unit_window: Option<(ExperimentalContentUnits, Option<(u8, u8)>)>,
     manifest: ContentManifestObject,
     read: Option<tidefs_local_object_store::pool::PreparedMemberReads>,
     offset: u64,
@@ -1681,7 +1683,7 @@ impl PendingChunkRead {
 
     pub(crate) fn poll(&mut self) -> Result<Option<crate::HostedReadBytes>> {
         let Some(bytes) = self.pending.poll()? else { return Ok(None); };
-        if self.pending.is_first_unit() {
+        if self.pending.is_unit_window() {
             let [row] = self.manifest.chunks.as_slice() else { unreachable!("qualified first unit") };
             let mut prefix = [0; 44];
             prefix[..8].copy_from_slice(&CONTENT_CHUNK_MAGIC);
@@ -1690,7 +1692,8 @@ impl PendingChunkRead {
             prefix[20..28].copy_from_slice(&row.data_version.to_le_bytes());
             prefix[28..36].copy_from_slice(&row.chunk_index.to_le_bytes());
             prefix[36..44].copy_from_slice(&u64::from(row.len).to_le_bytes());
-            return bytes.strip_prefix(&prefix).map(Some).ok_or(FileSystemError::CorruptState {
+            return bytes.strip_prefix(&prefix).filter(|payload| payload.as_slice().len() == self.len)
+                .map(Some).ok_or(FileSystemError::CorruptState {
                 reason: "host unit prefix differs from selected row",
             });
         }
@@ -1737,6 +1740,18 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
+        Self::prepare_detached_inner(reader, keyspace, inode_id, record, offset, len, false)
+    }
+
+    pub(crate) fn prepare_detached_inner(
+        reader: tidefs_local_object_store::pool::DetachedMemberRead,
+        keyspace: FilesystemObjectKeyspace,
+        inode_id: InodeId,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+        buffered: bool,
+    ) -> Result<Option<Self>> {
         let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
         let short = len == Self::MIN_DETACHED_BYTES;
         // A shorter reply can still require two full payload reads. Keep
@@ -1753,17 +1768,25 @@ impl MemberReadPlan {
             return Ok(None);
         };
         #[cfg(target_os = "linux")]
-        if pilot_content_units_enabled() && short && offset == 0 && clipped == len {
+        if pilot_content_units_enabled() && clipped == len && (buffered || (short && offset == 0)) {
             if let Some(units) = crate::encoding::read_pilot_units(&bytes)? {
                 let [row] = manifest.chunks.as_slice() else { return Ok(None); };
-                if row.chunk_index != 0 || row.is_hole() || row.len != 1 << 20 {
+                if manifest.file_size != 1 << 20 || row.chunk_index != 0 || row.is_hole() || row.len != 1 << 20 {
                     return Err(FileSystemError::CorruptState { reason: "invalid host unit manifest row" });
                 }
                 let mut plan = Self::prepare_window(manifest, keyspace, inode_id, offset, clipped, |keys| reader.prepare(keys))?;
-                if let Some(plan) = &mut plan { plan.first_unit = Some(units); }
+                if let Some(plan) = &mut plan {
+                    let window = buffered.then(|| {
+                        ((offset / EXPERIMENT_CONTENT_UNIT_BYTES as u64) as u8,
+                         (len / EXPERIMENT_CONTENT_UNIT_BYTES) as u8)
+                    });
+                    plan.unit_window = Some((units, window));
+                }
                 return Ok(plan);
             }
         }
+        // Buffered trials post only authenticated unit windows; leave other files unchanged.
+        if buffered { return Ok(None); }
         // A short request reads at most two payload rows, regardless of alignment.
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
@@ -1828,7 +1851,7 @@ impl MemberReadPlan {
         Ok(Some(Self {
             manifest, read, offset, len,
             #[cfg(target_os = "linux")]
-            first_unit: None,
+            unit_window: None,
         }))
     }
 
@@ -1847,10 +1870,10 @@ impl MemberReadPlan {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn post_single_chunk(self, directory: &std::path::Path, fence: &std::fs::File) -> Result<Option<PendingChunkRead>> {
-        let Self { manifest, offset, len, read, first_unit } = self;
+        let Self { manifest, offset, len, read, unit_window } = self;
         let Some(read) = read else { return Ok(None); };
-        let pending = if let Some(units) = first_unit {
-            read.post_first_unit(directory, fence, manifest.chunks[0].checksum, units)?
+        let pending = if let Some((units, window)) = unit_window {
+            read.post_unit_window(directory, fence, manifest.chunks[0].checksum, units, window)?
         } else {
             read.post_single_file(directory, fence)?
         };

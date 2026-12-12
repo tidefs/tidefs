@@ -3294,6 +3294,7 @@ struct HostedRead {
     fence: std::fs::File,
     pending: [Option<HostedReadReply>; 4],
     width: usize,
+    buffered: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -4000,7 +4001,9 @@ impl FuseVfsAdapter {
             _ => false,
         };
         let width = if width == 4 && !enabled { 1 } else { width };
-        self.hosted_read = Some(HostedRead { owner, directory, fence, pending: Default::default(), width });
+        let buffered = enabled && mode == Some("1")
+            && std::env::var_os("TIDEFS_EXPERIMENT_HOST_BUFFERED_UNITS").is_some_and(|value| value == "1");
+        self.hosted_read = Some(HostedRead { owner, directory, fence, pending: Default::default(), width, buffered });
         self
     }
 
@@ -4009,17 +4012,22 @@ impl FuseVfsAdapter {
         -> Result<Option<(EngineFileHandle, tidefs_local_filesystem::PendingOpenFileRead)>, Errno>
     {
         let Some(lane) = &self.hosted_read else { return Ok(None); };
-        if size != 128 * 1024 || self.writeback_cache_enabled
+        const UNIT: u32 = 128 * 1024;
+        const WIDE: u32 = 4 * UNIT;
+        if !(size == UNIT || lane.buffered && size == WIDE) || self.writeback_cache_enabled
             || self.timestamp_policy != TimestampPolicy::NoAtime
             || self.block_volume.lock().unwrap().is_some() {
             return Ok(None);
         }
         let handle = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0))?;
         let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, lock_owner)?;
-        if handle.open_flags & libc::O_DIRECT as u32 == 0 || plan.offset % DIRECT_IO_ALIGNMENT != 0 {
+        let buffered = handle.open_flags & libc::O_DIRECT as u32 == 0;
+        if if buffered { !lane.buffered || plan.offset % u64::from(UNIT) != 0 }
+            else { size != UNIT || plan.offset % DIRECT_IO_ALIGNMENT != 0 }
+        {
             return Ok(None);
         }
-        let Some(generation) = self.engine.lock().unwrap().detached_direct_handle_generation(&handle)? else {
+        let Some(generation) = self.engine.lock().unwrap().detached_read_handle_generation(&handle, buffered)? else {
             return Ok(None);
         };
         if lane.pending[..lane.width].iter().all(Option::is_some) {
@@ -4028,7 +4036,7 @@ impl FuseVfsAdapter {
             return if lane.width > 1 { Err(Errno::EAGAIN) } else { Ok(None) };
         }
         let read = lane.owner.post_open_file_read(handle.inode_id, handle.fh_id.0, generation,
-            plan.offset, size as usize, &lane.directory, &lane.fence)?;
+            plan.offset, size as usize, &lane.directory, &lane.fence, buffered)?;
         Ok(read.map(|read| (handle, read)))
     }
 

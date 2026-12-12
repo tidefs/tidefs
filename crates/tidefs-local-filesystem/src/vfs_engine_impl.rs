@@ -8576,12 +8576,12 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
-    fn detached_direct_handle_generation(&self, handle: &EngineFileHandle)
+    fn detached_read_handle_generation(&self, handle: &EngineFileHandle, buffered: bool)
         -> std::result::Result<Option<u64>, Errno>
     {
         let live = self.validate_file_handle(handle)?;
         Ok((self.timestamp_policy == TimestampPolicy::Noatime
-            && live.open_flags & tidefs_posix_semantics::O_DIRECT != 0
+            && (live.open_flags & tidefs_posix_semantics::O_DIRECT == 0) == buffered
             && open_flags_allow_read(live.open_flags) && !open_flags_allow_write(live.open_flags))
             .then_some(live.generation))
     }

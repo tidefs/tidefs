@@ -3178,19 +3178,25 @@ impl SharedPoolDatasetOwner {
     #[cfg(target_os = "linux")]
     pub fn post_open_file_read(
         &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
-        directory: &std::path::Path, fence: &std::fs::File,
+        directory: &std::path::Path, fence: &std::fs::File, buffered: bool,
     ) -> std::result::Result<Option<PendingOpenFileRead>, tidefs_types_vfs_core::Errno> {
-        if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
+        const UNIT: usize = MemberReadPlan::MIN_DETACHED_BYTES;
+        const WIDE: usize = 4 * UNIT;
+        if buffered {
+            if self.request_view_mode() != Some(false) || !matches!(len, UNIT | WIDE)
+                || offset % UNIT as u64 != 0 || offset > (1 << 20) - len as u64
+            { return Ok(None); }
+        } else if len != UNIT { return Ok(None); }
         let map = |error| vfs_engine_impl::map_errno(&error);
         let binding = (handle, generation);
         let (view, plan, registration) = if let Some(published) = self.request_view_mode() {
-            if offset != 0 { return Ok(None); }
+            if !buffered && offset != 0 { return Ok(None); }
             let Some((registration, reader)) = (if published { self.register_published_read(inode, binding)? }
                 else { self.register_request_read(inode, binding)? }) else { return Ok(None); };
             let view = Arc::clone(&registration.read);
             let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
             // Do not hold the Pool owner while reading the manifest/receipt.
-            let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, inode, &view.record, offset, len)
+            let Some(plan) = MemberReadPlan::prepare_detached_inner(reader, keyspace, inode, &view.record, offset, len, buffered)
                 .map_err(map)? else { return Ok(None); };
             (view, plan, Some(registration))
         } else {

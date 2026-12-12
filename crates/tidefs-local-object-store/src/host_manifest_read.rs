@@ -71,34 +71,63 @@ pub(crate) enum FrameReadKind {
     Manifest,
     File,
     FirstUnit,
+    UnitWindow { first: u8, count: u8 },
 }
 
 impl FrameReadKind {
     fn magic(self) -> [u8; 4] {
-        match self { Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC, Self::FirstUnit => UNIT_MAGIC }
+        match self {
+            Self::Manifest => MANIFEST_MAGIC,
+            Self::File => FILE_MAGIC,
+            Self::FirstUnit => UNIT_MAGIC,
+            Self::UnitWindow { first, count } => [b'T', b'W', b'0' + first, b'0' + count],
+        }
     }
 
     fn checked_len(self, ranges: [(u64, usize); 2]) -> io::Result<usize> {
         // Both requests start with a small receipt. Only File allows a
         // full data frame as the second range. Total output stays bounded.
-        let payload_max = match self { Self::Manifest => MAX_SMALL_FRAME, Self::File | Self::FirstUnit => MAX_FILE_FRAME };
+        let payload_max = match self {
+            Self::Manifest => MAX_SMALL_FRAME,
+            Self::File | Self::FirstUnit | Self::UnitWindow { .. } => MAX_FILE_FRAME,
+        };
         for ((offset, len), max) in ranges.into_iter().zip([MAX_SMALL_FRAME, payload_max]) {
             if !(1..=max).contains(&len) || offset > i64::MAX as u64 - len as u64 {
                 return Err(invalid("host read range outside the admitted bound"));
             }
         }
-        let tail = self.unit_tail(ranges)?.map_or(0, |(_, len)| len);
-        Ok(ranges[0].1 + ranges[1].1 + tail)
+        Ok(ranges[0].1 + ranges[1].1 + self.unit_ranges(ranges)?.into_iter().flatten()
+            .map(|(_, len)| len).sum::<usize>())
     }
 
-    fn unit_tail(self, ranges: [(u64, usize); 2]) -> io::Result<Option<(u64, usize)>> {
-        if !matches!(self, Self::FirstUnit) { return Ok(None); }
-        let (offset, len) = ranges[1];
-        let tail = offset + (crate::RECORD_HEADER_LEN + UNIT_PREFIX + GROUP_BYTES) as u64;
-        if len != UNIT_HEAD || tail > i64::MAX as u64 - UNIT_TAIL as u64 {
-            return Err(invalid("host unit range has the wrong geometry"));
+    pub(crate) fn unit_head_len(self) -> Option<usize> {
+        match self {
+            Self::FirstUnit => Some(UNIT_HEAD),
+            Self::UnitWindow { .. } => Some(crate::RECORD_HEADER_LEN + UNIT_PREFIX),
+            _ => None,
         }
-        Ok(Some((tail, UNIT_TAIL)))
+    }
+
+    fn unit_ranges(self, ranges: [(u64, usize); 2]) -> io::Result<[Option<(u64, usize)>; 2]> {
+        let Some(head) = self.unit_head_len() else { return Ok([None, None]); };
+        let invalid_geometry = || invalid("host unit range has the wrong geometry");
+        let (offset, len) = ranges[1];
+        let prefix = offset.checked_add((crate::RECORD_HEADER_LEN + UNIT_PREFIX) as u64)
+            .ok_or_else(invalid_geometry)?;
+        let tail = prefix.checked_add(GROUP_BYTES as u64).ok_or_else(invalid_geometry)?;
+        if len != head || tail > i64::MAX as u64 - UNIT_TAIL as u64 {
+            return Err(invalid_geometry());
+        }
+        let window = if let Self::UnitWindow { first, count } = self {
+            let (first, count) = (usize::from(first), usize::from(count));
+            if !matches!(count, 1 | 4) || first + count > GROUP_BYTES / UNIT_BYTES {
+                return Err(invalid_geometry());
+            }
+            Some((prefix + (first * UNIT_BYTES) as u64, count * UNIT_BYTES))
+        } else {
+            None
+        };
+        Ok([window, Some((tail, UNIT_TAIL))])
     }
 }
 
@@ -291,6 +320,9 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
         UNIT_MAGIC => FrameReadKind::FirstUnit,
+        [b'T', b'W', first @ b'0'..=b'7', count @ (b'1' | b'4')] => {
+            FrameReadKind::UnitWindow { first: first - b'0', count: count - b'0' }
+        }
         _ => return Err(invalid("unknown host read request")),
     };
     let mut ranges = [(0, 0); 2];
@@ -306,7 +338,7 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     {
         return Err(invalid("unexpected host read descriptor rights"));
     }
-    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_tail(ranges)?))
+    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_ranges(ranges)?.into_iter().flatten()))
 }
 
 /// Serve a single host endpoint, shared by every Pool process that connects.

@@ -2534,7 +2534,15 @@ impl From<Vec<u8>> for HostedReadBytes {
 pub struct PendingMemberFileRead {
     plan: PreparedMemberReads,
     frames: crate::host_manifest_read::PendingReadFrames,
-    unit: Option<(IntegrityDigest64, [u8; 32])>,
+    unit: Option<HostedUnitWitness>,
+}
+
+#[cfg(target_os = "linux")]
+struct HostedUnitWitness {
+    checksum: IntegrityDigest64,
+    digests: [[u8; 32]; 4],
+    count: usize,
+    legacy_first: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -2550,7 +2558,7 @@ impl PendingMemberFileRead {
         })
     }
 
-    pub fn is_first_unit(&self) -> bool { self.unit.is_some() }
+    pub fn is_unit_window(&self) -> bool { self.unit.is_some() }
 
     /// The worker transfers bytes only. Verify the raw frames and the same
     /// receipt observed during selection before returning the encoded leaf.
@@ -2561,7 +2569,7 @@ impl PendingMemberFileRead {
         });
         let plan = &self.plan.plans[0];
         let len = self.plan.lease.host_frame_len(&plan.copy);
-        let verified = if map_units {
+        let verified = if map_units && self.unit.as_ref().is_some_and(|unit| unit.legacy_first) {
             use crate::host_manifest_read::UnitVerification;
             match self.frames.poll_unit_verification(len).map_err(|error| {
                 crate::store::io_error("verify hosted file read", "host verifier lane", error)
@@ -2587,8 +2595,10 @@ impl PendingMemberFileRead {
         })?;
         let raw = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.copy, raw))?;
         confirm_observed_read_receipt(raw, expected)?;
-        let payload = if let Some((checksum, digest)) = self.unit {
-            self.plan.accounting.observe(self.plan.lease.verify_host_first_unit(&plan.payload, bytes, checksum, &digest, verified))?
+        let payload = if let Some(unit) = &self.unit {
+            self.plan.accounting.observe(self.plan.lease.verify_host_units(
+                &plan.payload, bytes, unit.checksum, &unit.digests[..unit.count], verified,
+            ))?
         } else {
             let payload = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.payload, bytes))?;
             verify_detached_payload(payload, expected)?;
@@ -2635,11 +2645,19 @@ impl PreparedMemberReads {
         Ok(Some(PendingMemberFileRead { plan: self, frames, unit: None }))
     }
 
-    /// Use the selected first unit witness and the same exact receipt pair.
+    /// Verify the requested units against the selected manifest and exact receipt.
     #[cfg(target_os = "linux")]
-    pub fn post_first_unit(self, directory: &Path, fence: &fs::File, checksum: IntegrityDigest64,
-        units: ExperimentalContentUnits,
+    pub fn post_unit_window(self, directory: &Path, fence: &fs::File, checksum: IntegrityDigest64,
+        units: ExperimentalContentUnits, buffered: Option<(u8, u8)>,
     ) -> Result<Option<PendingMemberFileRead>> {
+        use crate::host_manifest_read::FrameReadKind;
+        let (first, count, kind) = match buffered {
+            None => (0, 1, FrameReadKind::FirstUnit),
+            Some((first, count)) if matches!(count, 1 | 4) && usize::from(first) + usize::from(count) <= units.units.len() => {
+                (usize::from(first), usize::from(count), FrameReadKind::UnitWindow { first, count })
+            }
+            Some(_) => return Ok(None),
+        };
         let [plan] = self.plans.as_slice() else { return Ok(None); };
         let PreparedReadReceipt::Observed(receipt) = &plan.receipt else { return Ok(None); };
         if plan.payload.stored_len() != (EXPERIMENT_CONTENT_GROUP_BYTES + crate::host_manifest_read::UNIT_PREFIX) as u64
@@ -2649,9 +2667,13 @@ impl PreparedMemberReads {
         if receipt.payload_digest != units.payload_digest {
             return Err(StoreError::InvalidOptions { reason: "host unit mapping differs from the exact receipt" });
         }
-        let frames = self.lease.host_frames(directory, fence,
-            crate::host_manifest_read::FrameReadKind::FirstUnit, [&plan.copy, &plan.payload])?;
-        Ok(Some(PendingMemberFileRead { plan: self, frames, unit: Some((checksum, units.units[0])) }))
+        let mut digests = [[0; 32]; 4];
+        digests[..count].copy_from_slice(&units.units[first..first + count]);
+        let frames = self.lease.host_frames(directory, fence, kind, [&plan.copy, &plan.payload])?;
+        Ok(Some(PendingMemberFileRead {
+            plan: self, frames,
+            unit: Some(HostedUnitWitness { checksum, digests, count, legacy_first: buffered.is_none() }),
+        }))
     }
 
     /// Execute exact positioned reads and check the same receipt copy again.
