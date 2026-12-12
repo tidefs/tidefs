@@ -17137,6 +17137,12 @@ before issue. An outstanding step carries its charge into the next
 window. The mounted service bound and performance comparison remain open;
 no worker, carrier or Store behavior changed.
 
+**Taken — snajpagent, refuse a known unfinishable signed rebake before staging.**
+On the existing signed Linux acceptance path, check the minimum write and
+barrier counts for both staging seals and canonical selection before issuing
+the first seal. Preserve the exact per-step checks and leave mounted rebake
+disabled. This does not change independent raw placement or queue admission.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
