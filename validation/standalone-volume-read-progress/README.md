@@ -448,6 +448,11 @@ the first encoder must reach its hold before the sync is released, but
 neither request may reply or select a root. Repeat with `--flush-pair fault`
 to verify that the same schedule preserves both empty predecessors.
 
+For a populated mirror, build with `flush-pack` rather than `flush-semantic`
+and run `--flush-pair success --pair-mirror --encode-during-sync`. Add
+`--require-overlap` for the candidate. Repeat with `--flush-pair fault` to
+check that both requests refuse and the populated predecessors reopen.
+
 ## First dirty FLUSH on a volume with no map
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE flush-semantic`
