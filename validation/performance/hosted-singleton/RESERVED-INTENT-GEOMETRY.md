@@ -55,10 +55,33 @@ selection and read-only reopen recovered the predecessor. Both arms
 left a 12 MiB reserved tail byte-identical. All 43 related checkpoint
 regression tests passed.
 
-Before enabling the format, qualify label activation and partial label
-updates, plus other import and recovery carriers. Bind bounded extents
-to dataset incarnations and verify replay, retirement, and full-log
-behavior. The file-backed tests do not qualify power-loss recovery.
+### Feature-label gate
+
+The next prototype restricts admission through Pool import to the
+mounted filesystem on a singleton. The opened member must have two valid
+labels bearing the incompatible feature bit. Their geometry and member
+identity must agree with the v3 Store header. The Store rechecks these
+conditions before following raw replay ranges. Ordinary label activation
+can advance state or transaction counters on one copy; those counters
+are not geometry authority.
+
+The Linux CLI refused six incomplete images for both read-only and
+writable import: a v3 header alone, both feature labels with a v2 header,
+a backup feature label with a v2 header, a v3 header with only the primary
+or only the backup feature label, and a v3 header with a corrupt backup
+label. Every refusal left the whole image unchanged. The older CLI
+refused the complete layout on the unsupported feature bit. The
+experimental CLI accepted the complete layout and recovered the exact
+synced update without changing the reserved bytes. The run also passed
+80 raw Store tests and 135 Pool importer tests. The Rocq model checks the
+admission predicate; it does not model persistence order or tearing.
+
+No CLI provisions this layout. Before enabling it, qualify generic Pool
+label rewrites, which still derive capacity from ordinary Store space and
+construct feature flags without the reservation. Fence unsupported
+maintenance and other recovery paths. Then bind bounded extents to dataset
+incarnations and verify replay, retirement, and full-log behavior. These
+file-backed tests do not qualify power-loss recovery.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -73,3 +96,9 @@ behavior. The file-backed tests do not qualify power-loss recovery.
 | Mounted import log | `7d302ff1bee32254732cca369448840b7eb377f32efde1508bbcce47598ce01f` |
 | Reserved checkpoint fixture | `2489a040a142c832a56327f03249817b74f28c2a` |
 | Checkpoint and regression log | `dab659c96c8e2cbf2b4fdbc576941fc52aeb0fda180a3d40df88f53bf8abe329` |
+| Activation gate and fixture tip | `c55d6f2569f608a9827b4586ac74a82ad79df8d2` |
+| Activation Linux CLI | `342e6d5e924c10e1c2fbd324f5dbef0cc47d4a863e6315f835194cb576261a6f` |
+| Activation mount matrix | `45a3d814bfed8683a9a99513fda3ecb8983c44b4e618f21ac70c7cc96cb23aa6` |
+| Raw Store regression log (first CLI run used the wrong diagnostic expectation) | `1475110961b5a7c30fdb744fe7667d494db70715efb873a786554611fdde51de` |
+| Pool importer regression log | `d70fbc995a311aa33b3c04d4deb64d0078cbb5b2e45472ae0087192d767a593d` |
+| Activation Rocq log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |

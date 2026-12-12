@@ -10167,10 +10167,11 @@ reserved geometry, or mounted publication change.
 **Open — per-dataset intent-log reservation and recovery.** A private
 [raw Store trial](../validation/performance/hosted-singleton/RESERVED-INTENT-GEOMETRY.md)
 excluded a fixed member tail from ordinary append, replay, and checkpoint
-relocation. The older CLI refused both mounted imports without changing
-the image. No CLI enables the format. Qualify label activation and exact
-replay and retirement at the log-head and selected-root cuts, including
-two datasets and a full log.
+relocation. Mounted import refused incomplete feature activation without
+changing the image. No CLI enables the format. Qualify generic label
+rewrites and unsupported maintenance refusal, then prove exact replay
+and retirement at the log-head and selected-root cuts, including two
+datasets and a full log.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
