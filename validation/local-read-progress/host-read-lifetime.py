@@ -106,6 +106,8 @@ def scenario(cli, probe, scratch, mode):
         runtime = root / 'io'
         held, release, released = [root / name for name in ('held', 'release', 'released')]
         maintenance = root / 'allow-maintenance'
+        reclaim_release = root / 'release-reclaim'
+        joining = mode == 'unit-join'
         initial = UNIT_FILE if unit else OLD
         point.mkdir()
         runtime.mkdir(mode=0o700)
@@ -123,6 +125,10 @@ def scenario(cli, probe, scratch, mode):
             config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if host else env
             if unit and not readonly:
                 config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
+                if mode in ('unit-join', 'unit-truncate'):
+                    config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
+                if joining:
+                    config['TIDEFS_QA_UNIT_RECLAIM_RELEASE'] = str(reclaim_release)
             with (root / f'{label}.log').open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                                   '-o', 'noatime', *options, '--devices', member], env=config,
@@ -161,7 +167,7 @@ def scenario(cli, probe, scratch, mode):
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
             mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate') else None
-            if mode == 'unit-reclaim':
+            if mode in ('unit-reclaim', 'unit-join'):
                 with (point / 'obsolete').open('xb', buffering=0) as writer:
                     assert writer.write(b'x' * 4096) == 4096
                     os.fsync(writer.fileno())
@@ -184,12 +190,21 @@ def scenario(cli, probe, scratch, mode):
                 os.write(gate, b'g')
                 line(read, b'error EAGAIN')
                 expected = UPDATED if mode == 'overwrite' else OLD[:LENGTH // 2]
-            elif mode in ('unit-idle', 'unit-reclaim'):
-                if mode == 'unit-reclaim':
+            elif mode in ('unit-idle', 'unit-reclaim', 'unit-join'):
+                def seen(marker):
+                    return marker in (root / 'active.log').read_text()
+
+                if mode != 'unit-idle':
                     maintenance.touch(exist_ok=False)
-                    until(lambda: 'QA_UNIT withdraw reclaim' in (root / 'active.log').read_text(), owner, timeout=1.5)
-                    until(lambda: 'QA_UNIT reclaim settled' in (root / 'active.log').read_text(), owner, timeout=1.5)
+                    transition = 'join' if joining else 'withdraw'
+                    until(lambda: seen(f'QA_UNIT {transition} reclaim'), owner, timeout=1.5)
+                    if not joining:
+                        until(lambda: seen('QA_UNIT reclaim settled'), owner, timeout=1.5)
                 os.write(gate, b'g')
+                if joining:
+                    until(lambda: seen('QA_UNIT parked'), owner, timeout=1)
+                    assert not select([read.stdout], [], [], 0)[0]
+                    reclaim_release.touch(exist_ok=False)
                 line(read, b'error EAGAIN' if mode == 'unit-reclaim'
                      else f'data {LENGTH} {hashlib.sha256(OLD).hexdigest()}'.encode())
             elif mode == 'interrupt':
@@ -238,13 +253,19 @@ def scenario(cli, probe, scratch, mode):
                 posts = [(i, row[2:]) for i, row in enumerate(events) if row[1] == 'post']
                 assert len(posts) == 1, events
                 start, (unique, inode, _) = posts[0]
-                outcome = 'current' if mode == 'unit-idle' else 'withdrawn'
+                outcome = 'current' if mode in ('unit-idle', 'unit-join') else 'withdrawn'
                 end, = [i for i, row in enumerate(events) if row[1:] == ['reply', unique, outcome, str(LENGTH)]]
                 assert start < end
                 changes = events[start + 1:end]
-                if mode == 'unit-reclaim':
-                    assert any(row[1:4] == ['withdraw', 'reclaim', inode] for row in changes), events
-                    assert any(row[1:3] == ['reclaim', 'settled'] for row in changes), events
+                if mode in ('unit-reclaim', 'unit-join'):
+                    transition = 'join' if joining else 'withdraw'
+                    changed, = [i for i, row in enumerate(changes) if row[1:4] == [transition, 'reclaim', inode]]
+                    settled, = [i for i, row in enumerate(changes) if row[1:3] == ['reclaim', 'settled']]
+                    assert int(changes[settled][3]) > 0 and changes[settled][4] == '0', events
+                    assert changed < settled, events
+                    if joining:
+                        parked = next(i for i, row in enumerate(changes) if row[1:] == ['parked', unique, str(LENGTH)])
+                        assert changed < parked < settled, events
                 else:
                     assert not any(row[1:3] == ['withdraw', 'reclaim'] for row in changes), events
                 for row in events[start:end + 1]:
@@ -277,7 +298,7 @@ if __name__ == '__main__':
         for arg in ('cli', 'probe', 'scratch'):
             parser.add_argument(arg, type=Path)
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
-                                             'unit-idle', 'unit-reclaim', 'unit-truncate'))
+                                             'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode)
