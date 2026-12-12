@@ -382,6 +382,27 @@ impl Namespace {
         }
     }
 
+    /// A selected successor covers this old intent only when its installed
+    /// inode has reached the intent generation and still contains the exact
+    /// previously writable range. The selected root, not stale log payload,
+    /// is then the read authority.
+    pub(super) fn covers_range(
+        &self,
+        n: u64,
+        start: u64,
+        len: usize,
+        generation: u64,
+    ) -> Result<bool> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != FILE || inode.attr.mode & 0o6000 != 0 {
+            return Err(unsupported());
+        }
+        match self.segment(n, start, len)? {
+            (Some(_), count) if count == len => Ok(inode.data_version >= generation),
+            _ => Err(unsupported()),
+        }
+    }
+
     pub(super) fn attr(&self, n: u64) -> Result<Attr> {
         self.0.get(&n).map(|inode| inode.attr).ok_or_else(dirty)
     }

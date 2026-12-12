@@ -96,6 +96,7 @@ fn verify_root(
             reference.id,
             &root,
             namespace.max_data_version(),
+            head,
             ranges,
         )?;
         Ok((namespace, write::Ranges::default(), Some(writer)))

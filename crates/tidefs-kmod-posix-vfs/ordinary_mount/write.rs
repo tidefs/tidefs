@@ -16,6 +16,7 @@ pub(super) struct Writer {
     // All writes share one generation and keep their original inode
     // predecessors, so FUSE can fold the selected prefix into one commit.
     generation: u64,
+    next_entry_id: u64,
     ranges: Ranges,
     fenced: bool,
 }
@@ -35,6 +36,7 @@ impl Writer {
         id: [u8; 16],
         root: &wire::Commit,
         max_data_version: u64,
+        next_entry_id: u64,
         ranges: Ranges,
     ) -> Result<Self> {
         let generation = target_generation(root, max_data_version)?;
@@ -43,6 +45,7 @@ impl Writer {
             id,
             root: anchor(root),
             generation,
+            next_entry_id,
             ranges,
             fenced: false,
         })
@@ -79,14 +82,14 @@ impl Writer {
         timestamp: u64,
     ) -> Result<()> {
         self.check()?;
-        if self.ranges.0.len() == MAX_RANGES {
+        if self.next_entry_id == MAX_RANGES as u64 {
             return Err(code::ENOSPC);
         }
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err(unsupported());
         }
         let base = ns.overwrite_base(inode, start, bytes.len())?;
-        let entry_id = self.ranges.0.len() as u64;
+        let entry_id = self.next_entry_id;
         let entry = wire::sync_range_intent(
             entry_id,
             timestamp,
@@ -131,6 +134,9 @@ impl Writer {
         if result.is_err() {
             self.ranges.0.pop();
             self.fenced = started;
+        }
+        if result.is_ok() {
+            self.next_entry_id += 1;
         }
         result
     }
@@ -182,7 +188,8 @@ impl Ranges {
             return Err(unsupported());
         }
         let root_anchor = anchor(root);
-        let generation = target_generation(root, ns.max_data_version())?;
+        let pending_generation = target_generation(root, ns.max_data_version())?;
+        let mut saw_pending = false;
         let mut ranges = KVVec::new();
         for entry in 0..head {
             let raw = objects
@@ -195,34 +202,47 @@ impl Ranges {
                 return Err(unsupported());
             }
             let range = wire::decode_sync_range_intent(&raw).ok_or_else(dirty)?;
-            // V3 timestamps are carried for userspace; neither data-only
-            // replay path installs these as durable inode metadata.
             let _ = range.timestamp;
             let len = usize::try_from(range.length).map_err(|_| unsupported())?;
-            if len == 0 || len > MAX_BYTES {
-                return Err(unsupported());
-            }
-            if range.entry != entry
-                || range.root != root_anchor
-                || range.generation != generation
-                || ns.overwrite_base(range.inode, range.offset, len)? != range.base
-            {
+            if len == 0 || len > MAX_BYTES || range.entry != entry {
                 return Err(dirty());
             }
-            let bytes = objects
-                .read_raw_optional(metadata_key(id, &wire::intent_data_name(entry)), len)?
-                .ok_or_else(dirty)?;
-            if bytes.len() != len || record_wire::checksum64(&bytes) != range.digest {
+            let pending = range.root == root_anchor
+                && range.generation == pending_generation
+                && ns.overwrite_base(range.inode, range.offset, len)? == range.base;
+            if pending {
+                saw_pending = true;
+                let bytes = objects
+                    .read_raw_optional(metadata_key(id, &wire::intent_data_name(entry)), len)?
+                    .ok_or_else(dirty)?;
+                if bytes.len() != len || record_wire::checksum64(&bytes) != range.digest {
+                    return Err(dirty());
+                }
+                ranges.push(
+                    Range {
+                        inode: range.inode,
+                        start: range.offset,
+                        bytes,
+                    },
+                    GFP_KERNEL,
+                )?;
+                continue;
+            }
+            // A selected root can precede retirement of the exact old head.
+            // Covered rows must precede any live rows in this append-only log.
+            let covered = !saw_pending
+                && range.root[0] != 0
+                && range.root[0] < root.transaction
+                && range.root[1] != 0
+                && range.root[1] <= root.generation
+                && range.root[0] >= range.root[1]
+                && range.root[2] != 0
+                && range.base < range.generation
+                && range.generation <= root.generation
+                && ns.covers_range(range.inode, range.offset, len, range.generation)?;
+            if !covered {
                 return Err(dirty());
             }
-            ranges.push(
-                Range {
-                    inode: range.inode,
-                    start: range.offset,
-                    bytes,
-                },
-                GFP_KERNEL,
-            )?;
         }
         Ok(Self(ranges))
     }

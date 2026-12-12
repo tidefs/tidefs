@@ -1,0 +1,49 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+(* Dependencies are complete and durable before a normal selector may
+   select the successor. Retiring the intent head requires the durable
+   successor, not just its prepared witness. *)
+From Stdlib Require Import List Arith Bool PeanoNat.
+Section Fold.
+Context {File Range : Type}.
+Variable patch : File -> Range -> File.
+Variable old : File.
+Variable log : list Range.
+Definition image := fold_left patch log old.
+Inductive Phase := Pending | Prepared | Selected | Retired.
+Definition committed p :=
+  match p with Pending | Prepared => old | Selected | Retired => image end.
+Definition active p :=
+  match p with Pending | Prepared => log | Selected | Retired => nil end.
+Definition cold p := fold_left patch (active p) (committed p).
+
+Theorem cut_never_loses_acknowledged_ranges p : cold p = image.
+Proof. now destruct p. Qed.
+
+Theorem prepared_witness_does_not_authorize_retirement :
+  committed Prepared = old /\ active Prepared = log.
+Proof. auto. Qed.
+
+Theorem selected_root_does_not_replay_covered_ranges :
+  cold Selected = committed Selected /\ cold Retired = committed Selected.
+Proof. auto. Qed.
+End Fold.
+Print Assumptions cut_never_loses_acknowledged_ranges.
+Print Assumptions prepared_witness_does_not_authorize_retirement.
+Print Assumptions selected_root_does_not_replay_covered_ranges.
+
+Section Retirement.
+Definition covered (transaction generation anchor_transaction base target inode_version : nat) :=
+  andb (anchor_transaction <? transaction)
+    (andb (base <? target) (andb (target <=? generation) (target <=? inode_version))).
+
+Theorem no_uncovered_entry_can_be_retired (rows : list (nat * nat * nat * nat)) tx gen :
+  forallb (fun '(anchor, base, target, version) => covered tx gen anchor base target version) rows = true ->
+  forall anchor base target version, In (anchor, base, target, version) rows ->
+    anchor < tx /\ base < target /\ target <= gen /\ target <= version.
+Proof.
+  intros H a b t v member. apply forallb_forall with (x := (a,b,t,v)) in H; auto.
+  unfold covered in H. repeat rewrite andb_true_iff in H.
+  now repeat (rewrite Nat.ltb_lt in H || rewrite Nat.leb_le in H).
+Qed.
+End Retirement.
+Print Assumptions no_uncovered_entry_can_be_retired.
