@@ -18858,6 +18858,10 @@ run. The quiet sibling kept its charge. An unfunded larger refill at the
 entry limit still left all three charges intact. One syscall can trigger
 replacement. Scan resistance and release performance remain unqualified.
 
+**Taken — Pool cache delivery:** charge the backing vector of FUSE negative
+name replies to the mounted inode allowance. Check Linux FUSE miss, expiry,
+and creation over a cached miss without changing lookup authority.
+
 **Shipped — charge the FUSE attribute-reply table to the mounted inode allowance.**
 The Linux FUSE test kept the full charge after invalidating one reply
 without shrinking the table. At nine live replies the table had shrunk
