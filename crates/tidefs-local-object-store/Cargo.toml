@@ -49,7 +49,7 @@ zstd = { version = "0.13", default-features = false }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs", "net", "pipe", "process"] }
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process"] }
 tidefs-pool-scan = { workspace = true }
 
 [features]

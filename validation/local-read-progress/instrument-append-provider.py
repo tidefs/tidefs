@@ -16,7 +16,7 @@ after = '''        if from == count as u64 {
             let device = std::fs::read_link(format!("/proc/self/fd/{}", member.as_raw_fd()))?;
             let mark = |key| std::env::var_os(key).map(std::path::PathBuf::from);
             if mark("QA_APPEND_A").as_ref() == Some(&device) {
-                File::create(mark("QA_APPEND_HELD").expect("held marker"))?;
+                std::fs::write(mark("QA_APPEND_HELD").expect("held marker"), offset.to_string())?;
                 File::open(mark("QA_APPEND_RELEASE").expect("release gate"))?.read_exact(&mut [0])?;
             } else if mark("QA_APPEND_B").as_ref() == Some(&device) {
                 File::create(mark("QA_APPEND_PEER").expect("peer marker"))?;

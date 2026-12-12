@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -34,7 +34,7 @@ fn await_condition(mut f: impl FnMut() -> bool) {
 fn private_append_custody() {
     let probe = std::env::var_os("TIDEFS_QA_APPEND_PROBE").expect("instrumented write worker");
     assert_eq!(rustix::process::geteuid().as_raw(), 0);
-    for kill in [false, true] {
+    for (kill, corrupt) in [(false, false), (true, false), (false, true)] {
         let scratch = tempfile::tempdir().unwrap();
         let image = scratch.path().join("member");
         File::create(&image).unwrap().set_len(64 << 20).unwrap();
@@ -85,10 +85,35 @@ fn private_append_custody() {
         assert!(!pool.mutation_requires_reopen());
         assert!(matches!(pool.put(IoClass::Data, key, b"conflict"),
             Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock));
-        if kill {
-            worker.0.kill().unwrap();
-            worker.0.wait().unwrap();
-            assert!(pool.collect_private_data_append(pending).is_err());
+        if kill || corrupt {
+            if kill {
+                worker.0.kill().unwrap();
+                worker.0.wait().unwrap();
+            } else {
+                let offset = std::fs::read_to_string(&held).unwrap().parse::<u64>().unwrap();
+                gate.write_all(b"g").unwrap();
+                let fd = pending.readiness();
+                let mut ready = [rustix::event::PollFd::from_borrowed_fd(fd, rustix::event::PollFlags::IN)];
+                let limit = rustix::event::Timespec { tv_sec: 5, tv_nsec: 0 };
+                assert_eq!(rustix::event::poll(&mut ready, Some(&limit)).unwrap(), 1);
+                assert!(ready[0].revents().contains(rustix::event::PollFlags::IN));
+                assert!(worker.0.try_wait().unwrap().is_none());
+                let member = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+                // The worker has closed the range after writing it. Flip an
+                // exact payload byte before the owner can verify the prefix.
+                let at = offset + 4096;
+                let mut byte = [0];
+                member.read_exact_at(&mut byte, at).unwrap();
+                assert_eq!(byte, [0x79]);
+                member.write_all_at(&[byte[0] ^ 1], at).unwrap();
+            }
+            let error = match pool.collect_private_data_append(pending) {
+                Err(error) => error,
+                Ok(_) => panic!("a broken transfer authorized an install"),
+            };
+            if corrupt {
+                assert!(matches!(error, StoreError::ChecksumMismatch { .. }), "{error}");
+            }
             assert!(pool.mutation_requires_reopen());
             assert!(pool.sync_all().is_err());
             assert_eq!(pool.get(IoClass::Data, key).unwrap(), None);
@@ -111,6 +136,11 @@ fn private_append_custody() {
             assert_eq!(pool.raw_canonical_selection(), Some(old_root));
         }
         drop(pool);
+        if corrupt {
+            // This row is an in-process readback rejection test. The on-disk
+            // tail is intentionally damaged and isn't a clean reopen input.
+            continue;
+        }
         let reader = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(reader.get(IoClass::Data, root).unwrap().as_deref(), Some(b"selected predecessor".as_slice()));
         assert_eq!(reader.get(IoClass::Data, key).unwrap(), if kill { None } else { Some(data) });
