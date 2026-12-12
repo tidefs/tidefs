@@ -4980,11 +4980,24 @@ restored the original bytes. The original inline fixture also passed;
 this does not exercise a paged transaction manifest. Evidence manifest
 SHA-256: `88239643efe5b147f76c7e64e08db015ed51bdba24f913debf8b80ef48f5bdc8`.
 
-**Taken — session b851, M3 native sparse reads and hard-linked names.**
-Exercise real host FUSE writes at separated offsets and aliases of that
-inode through the ordinary native VFS mount. Verify readback across both
-hole boundaries, EOF, inode identity, and aliases after FUSE reopens. Fix
-any observed mismatch without accepting missing placement as a hole.
+**Native named filesystem sparse and hard-link handoff.**
+The exact installed package at `tidefs/tidefs@d501417b8adea401ee68c078fe05345b6fd35d30`
+read a FUSE-written file with two missing grains between data chunks.
+Reads through both hard links matched the file bytes and zeros across
+hole boundaries, stopped at EOF, and reported the same inode and link
+count. Damage to the selected final data chunk refused the mount without
+changing the member. FUSE passed the same checks after restoration and
+reopen. The inline and indexed cases also passed. Evidence manifest
+SHA-256: `14e1449bf5ba83c2931d2151863a3028250351c2272024f2e062f55828959d7d`.
+
+**Taken — session b851, M3 independent kernel Pool custody.**
+Start with a headless, read-only ordinary singleton Pool held by the native
+kernel after `tidefsctl pool import --owner kernel --read-only --no-mount`
+exits. Serve named read-only VFS mounts without a userspace owner and hold
+custody until explicit export. Reject a second owner and export with live
+mounts. Reopen through FUSE after export, checking all member bytes. This
+claim covers the POSIX kmod and its CLI control path, not native block
+attachment, redundant Pool import or native writes.
 
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.

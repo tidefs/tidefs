@@ -9,8 +9,7 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
 ```
 
 Use new, empty scratch and evidence directories on a QA host with KVM,
-`cc` with static linking, `cpio`, and `gzip`. The fixture creates a separate 96 MiB disposable member for each directory
-layout and boots guests without a network device.
+`cc` with static linking, `cpio`, and `gzip`. The fixture creates a separate 96 MiB disposable member for each case and boots guests without a network device.
 The guest disallows writes to held block devices so the test can check
 exclusive custody.
 
@@ -33,6 +32,13 @@ must refuse the mount without changing the member. The fixture restores
 the bytes between boots. A final boot for each layout reopens that member
 through FUSE and checks the names, file bytes and modes.
 
-The fixture covers small uncompressed content, inline transaction manifests,
-and both directory layouts. It does not qualify sparse readback, native
-writes, performance, or physical power loss.
+A third case writes across two unallocated grains and hard-links that file
+into another directory. FUSE and native VFS check read lengths, file and
+hole bytes, EOF, and identity through both names. After damaging the last
+present chunk, the fixture verifies that native VFS refuses the mount
+rather than treating the chunk as another hole. FUSE repeats the checks
+after the fixture restores the chunk.
+
+The fixture covers uncompressed content, inline transaction manifests,
+and both directory layouts. It does not qualify native writes,
+performance, or physical power loss.
