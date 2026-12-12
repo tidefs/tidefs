@@ -330,3 +330,9 @@ Add `--edit-map-level 5` to exercise a six-level primary map. Run the
 baseline without `--require-overlap`, then require overlap for both the
 write and fault cases on the candidate. Use `--edit-map-level 1` or `2`
 for the two- or three-level regression.
+
+With `--edit-map-level 5`, add `--edit-pair-boundary branch` to hold the
+second leaf of an 8 KiB overwrite across 256 MiB. Its paths fit the
+nine-object budget. The fault case checks both halves before retrying.
+The same-depth `--edit-pair-boundary outer` case crosses 64 GiB and needs
+ten objects; run it without `--require-overlap` to check the guarded path.
