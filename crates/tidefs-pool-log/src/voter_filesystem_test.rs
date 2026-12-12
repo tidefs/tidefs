@@ -68,12 +68,43 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
             payload,
         }),
     };
-    let (mut store, _) = filesystem_enrollment::open_journal(id, &dir, &d, 1).unwrap();
+    let (mut store, binding) = filesystem_enrollment::open_journal(id, &dir, &d, 1).unwrap();
     let machine = Machine::new(d.clone(), None);
+    // Exactly two successful five-frame renames, including the final
+    // committed suffix. A second charge for a retry would strand it.
+    let seat = |journal| {
+        LogNode::Filesystem(FilesystemSeat {
+            journal,
+            frames: Some(10),
+        })
+    };
+    let nodes = std::collections::BTreeMap::from([
+        (1, seat(binding.journal)),
+        (2, seat([2; 32])),
+        (3, seat([3; 32])),
+    ]);
     let genesis = E {
         log_id: log_id(0),
-        payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+        payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes)),
     };
+    // An empty, truncated or duplicated slot must not be interpreted as
+    // a reclaimable member. Exercise the shared wire and journal codec.
+    let mut raw = Vec::new();
+    transport::wire::put_entry(&d, &genesis, &mut raw).unwrap();
+    let decode = |row: &[u8]| transport::wire::decode_entry(&d, row);
+    assert!(decode(&raw).is_ok());
+    let header = raw.len() - 3 * FilesystemSeat::LEN;
+    assert!(decode(&raw[..header]).is_err());
+    assert!(decode(&raw[..raw.len() - 1]).is_err());
+    let mut bad = raw.clone();
+    bad[header..header + 32].fill(0);
+    assert!(decode(&bad).is_err());
+    bad.copy_from_slice(&raw);
+    bad.copy_within(header..header + 32, header + FilesystemSeat::LEN);
+    assert!(decode(&bad).is_err());
+    bad.copy_from_slice(&raw);
+    bad[header + 32..header + FilesystemSeat::LEN].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+    assert!(decode(&bad).is_err());
     machine.project([genesis.clone()]).unwrap();
     let acquire = normal(
         1,

@@ -456,7 +456,7 @@ def committed_edits(journal, expected_count):
         if record[16] == 2 and index <= bound['committed']['index']:
             payload = record[21:]
             require(len(payload) == int.from_bytes(record[17:21], 'little'), 'invalid normal record')
-            if payload.startswith((b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
+            if payload.startswith((b'TFSRENA1', b'DFSRENA1', b'TFSWRIT1', b'TFSSIZE1')):
                 edits.append((index, payload))
         at += (36 + length + 4095) // 4096 * 4096
     require(at == bound['end'] and len(edits) == expected_count,

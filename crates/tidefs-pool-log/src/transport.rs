@@ -316,6 +316,11 @@ impl VoterNet {
                         let (_, frontier) = v.learner_frontier(hold).ok_or_else(denied)?;
                         frontier.encode().to_vec()
                     }
+                    wire::FILESYSTEM_SEAT
+                        if d.filesystem && from.id == 1 && stamp.term == 1 && body.is_empty() =>
+                    {
+                        v.initial_filesystem_seat()?.encode().to_vec()
+                    }
                     wire::VOTE => {
                         wire::vote_resp(&v.vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
                     }
@@ -345,6 +350,41 @@ impl VoterNet {
     }
 }
 impl VoterNet {
+    pub(crate) fn check_filesystem(&self, d: &Domain, slot: u64) -> io::Result<()> {
+        if !d.filesystem || &self.0.domain != d || self.0.me.id != slot {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn filesystem_seat(&self, to: u64) -> io::Result<crate::FilesystemSeat> {
+        let link = Link {
+            net: self.clone(),
+            to,
+            learner: None,
+        };
+        // Startup can race the other two listeners. This read-only probe
+        // neither appends nor votes, and is never needed after genesis.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let result = link
+                .call(
+                    (wire::FILESYSTEM_SEAT, 1),
+                    Lane::Election,
+                    Vec::new(),
+                    RPCOption::new(CALL_LIMIT),
+                    |body, _| crate::FilesystemSeat::decode(body),
+                )
+                .await;
+            if !matches!(&result, Err(e) if e.kind() == io::ErrorKind::ConnectionRefused)
+                || Instant::now() >= deadline
+            {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     pub(crate) async fn probe_learner(
         &self, candidate: BlockLearner, expected: LearnerFrontier,
     ) -> io::Result<(LearnerFrontier, CertificateDer<'static>)> {

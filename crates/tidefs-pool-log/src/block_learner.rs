@@ -126,13 +126,14 @@ pub fn public_key_pin(leaf: &CertificateDer<'_>) -> io::Result<[u8; 32]> {
     Ok(*blake3::hash(cert.subject_public_key_info().as_ref()).as_bytes())
 }
 
-/// Only additional block members have a nonempty node descriptor. For the
-/// original trio all routes and pins continue to come from the genesis seal.
+/// Genesis block and control nodes have no inline descriptor. Filesystem
+/// nodes carry the journal identity and its lifetime append ceiling.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum LogNode {
     #[default]
     Genesis,
     Learner(BlockLearner),
+    Filesystem(crate::FilesystemSeat),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -33,6 +33,18 @@ fn invalid() -> io::Error {
         "invalid pool log or voter identity",
     )
 }
+// Even an uncommitted genesis must belong to this locked journal.
+fn check_filesystem_slot(boundary: &Boundary, entry: &E) -> io::Result<()> {
+    if let (Some(local), openraft::EntryPayload::Membership(m)) =
+        (boundary.filesystem_journal, &entry.payload)
+    {
+        if !matches!(m.get_node(&boundary.node), Some(LogNode::Filesystem(seat)) if seat.journal == local)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
 impl Disk {
     fn publish(&mut self, next: Boundary) -> io::Result<()> {
         if next != self.boundary {
@@ -55,6 +67,7 @@ impl Disk {
             {
                 return Err(invalid());
             }
+            check_filesystem_slot(&self.boundary, &entry)?;
             let row = journal::write(
                 &mut self.entries,
                 &self.binding,
@@ -236,7 +249,8 @@ impl LogStore {
         let mut log: Vec<Span> = Vec::new();
         let mut offset = 0;
         while offset < boundary.end {
-            let (row, _) = journal::read(&mut input, &binding, domain, offset, boundary.end)?;
+            let (row, entry) = journal::read(&mut input, &binding, domain, offset, boundary.end)?;
+            check_filesystem_slot(&boundary, &entry)?;
             if row.id.index != log.len() as u64
                 || log
                     .last()
@@ -307,6 +321,9 @@ impl LogStore {
     pub(super) fn committed_id(&self) -> io::Result<Option<Id>> {
         let d = self.0.lock().map_err(|_| invalid())?;
         Ok(d.boundary.committed)
+    }
+    pub(super) fn has_entries(&self) -> io::Result<bool> {
+        Ok(!self.0.lock().map_err(|_| invalid())?.log.is_empty())
     }
     pub(super) fn pristine(&self) -> io::Result<bool> {
         let d = self.0.lock().map_err(|_| invalid())?;

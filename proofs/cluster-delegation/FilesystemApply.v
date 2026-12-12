@@ -218,6 +218,54 @@ Example leader_credit_can_strand_follower :
   choose_space 6 12 = PublishEdit /\ replay_choice 12 5 12 0 6 = RefuseEdit.
 Proof. split; reflexivity. Qed.
 
+(* Fixed enrollment limits are upper bounds, not replay reservations.
+   A successful logical edit consumes at least its batch on every append
+   voter. Takeover and abandoned windows can consume additional frames. *)
+Definition enrolled_limit (a b c : option (nat * nat)) :=
+  match a, b, c with
+  | Some (i,x), Some (j,y), Some (k,z) =>
+      if negb ((i =? j) || (i =? k) || (j =? k))
+      then Some (replay_floor x y z) else None
+  | _, _, _ => None
+  end.
+
+Theorem enrolled_limit_requires_distinct_journals a b c limit :
+  enrolled_limit a b c = Some limit ->
+  exists i j k x y z, a = Some (i,x) /\ b = Some (j,y) /\ c = Some (k,z) /\
+    i <> j /\ i <> k /\ j <> k /\ limit = replay_floor x y z.
+Proof.
+  destruct a as [[i x]|], b as [[j y]|], c as [[k z]|]; simpl; try discriminate.
+  destruct (negb _) eqn:E; [|discriminate]. intros [= <-].
+  apply negb_true_iff in E. rewrite !orb_false_iff, !Nat.eqb_neq in E.
+  exists i, j, k, x, y, z. tauto.
+Qed.
+
+Definition charge_edit (remaining demand : nat) (first_success : bool) :=
+  if first_success then
+    if demand <=? remaining then Some (remaining - demand) else None
+  else Some remaining.
+
+Theorem admitted_charge_conserves_ceiling initial spent demand remaining :
+  spent <= initial ->
+  charge_edit (initial - spent) demand true = Some remaining ->
+  spent + demand + remaining = initial.
+Proof.
+  unfold charge_edit. destruct (Nat.leb_spec demand (initial - spent));
+    intros S E; [injection E; lia|discriminate].
+Qed.
+
+Theorem retry_or_refusal_preserves_charge remaining demand :
+  charge_edit remaining demand false = Some remaining.
+Proof. reflexivity. Qed.
+
+Theorem enrollment_shortfall_impossible_even_without_cuts initial spent demand extra :
+  spent <= initial -> charge_edit (initial - spent) demand true = None ->
+  initial < spent + demand + extra.
+Proof.
+  unfold charge_edit. destruct (Nat.leb_spec demand (initial - spent));
+    intros; [discriminate|lia].
+Qed.
+
 Theorem replay_admission_exact a b c spent demand :
   replay_choice a b c spent demand = PublishEdit <->
   spent + demand <= a /\ spent + demand <= b /\ spent + demand <= c.

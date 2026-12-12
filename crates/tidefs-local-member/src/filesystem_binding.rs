@@ -449,6 +449,35 @@ impl FilesystemVoterMember {
         self.selected.cursor
     }
 
+    /// Only for a pristine journal. A reclaimable member is not bounded by
+    /// the size of its append arena over the lifetime of the enrollment.
+    pub fn enrollment_limit(&self) -> Result<([u8; 32], Option<u64>), Error> {
+        let Some(FilesystemOwner::Pending(pending)) = self.owner.as_ref() else {
+            return Err(Error::FilesystemBindingMismatch);
+        };
+        let window = pending
+            .filesystem_window
+            .as_ref()
+            .ok_or(Error::InvalidAllocation)?;
+        if self.cursor().count() != 0 || window.cold_start() != pending.first_free {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        let limit = match pending.member.format() {
+            crate::MemberFormat::AppendOnly => {
+                let bytes = pending
+                    .member
+                    .layout
+                    .backup()
+                    .checked_sub(pending.first_free)
+                    .ok_or(Error::InvalidAllocation)?;
+                Some(bytes / BLOCK)
+            }
+            crate::MemberFormat::Reclaimable => None,
+            _ => return Err(Error::UnsupportedBacking),
+        };
+        Ok((self.selected.binding.journal, limit))
+    }
+
     /// Before listening, repair an incomplete selected publication only after
     /// proving that the exact selected cursor is the final replay result.
     /// A sound cold open without a pending rename does not rotate a root.
@@ -503,12 +532,13 @@ impl FilesystemVoterMember {
         from: &[u8],
         to: &[u8],
         mode: RenameMode,
+        charged_frames: u64,
     ) -> Result<RootStamp, Error> {
         let next = self.selected.advance(stamp)?;
         let (after, frames) = self
             .plan_committed_rename(from, to, mode)?
             .ok_or(Error::FilesystemBindingMismatch)?;
-        if after != stamp.after {
+        if after != stamp.after || frames != charged_frames {
             return Err(Error::FilesystemBindingMismatch);
         }
         self.publish_committed_edit(next, frames, |owner, selected| {
@@ -545,6 +575,13 @@ impl FilesystemVoterMember {
         }
     }
 
+    /// Reconstruct the charge even when replay starts past the old namespace.
+    pub fn rename_frames(prunes_inode: bool) -> u64 {
+        super::namespace::bound_rename_frames(prunes_inode) as u64
+    }
+
+    pub const FILE_EDIT_FRAMES: u64 = LocalPool::BOUND_BYTE_EDIT_FRAMES as u64;
+
     pub fn plan_committed_file_edit(
         &self,
         inode: std::num::NonZeroU64,
@@ -553,7 +590,7 @@ impl FilesystemVoterMember {
         self.selected
             .checked_view(self.reader()?)?
             .plan_file_edit(self.selected.binding.dataset, inode, edit)
-            .map(|(root, _)| (root, LocalPool::BOUND_BYTE_EDIT_FRAMES as u64))
+            .map(|(root, _)| (root, Self::FILE_EDIT_FRAMES))
     }
 
     pub fn apply_committed_file_edit(

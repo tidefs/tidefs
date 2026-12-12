@@ -233,7 +233,8 @@ pub struct Args {
     /// Member ID of the enrolled filesystem member (32 hexadecimal digits).
     #[arg(long, value_parser = identity, requires = "filesystem_member")]
     filesystem_member_id: Option<[u8; 16]>,
-    /// Initialize consensus on pristine enrolled slot 1; never recreate a journal.
+    /// Initialize pristine slot 1 after starting both other enrolled voters.
+    /// Never recreate a journal to bootstrap again.
     #[arg(long, requires = "filesystem_member")]
     bootstrap_filesystem: bool,
     /// Local voter slot (1, 2 or 3)

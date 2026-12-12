@@ -13,7 +13,7 @@ mod block_roster;
 pub use block_roster::BlockRoster;
 mod filesystem_apply;
 mod filesystem_enrollment;
-pub use filesystem_enrollment::FilesystemEnrollment;
+pub use filesystem_enrollment::{FilesystemEnrollment, FilesystemSeat};
 mod tls;
 pub mod transport;
 mod volume;
@@ -78,6 +78,12 @@ impl Domain {
             openraft::EntryPayload::Membership(m) => {
                 use tidefs_membership_epoch::block_cutover::BlockVoting;
                 let Some(voting) = block_replacement::voting_of(m) else { return false };
+                if self.filesystem {
+                    return e.log_id.index == 0
+                        && e.log_id.leader_id.term == 0
+                        && voting == BlockVoting::Original
+                        && FilesystemSeat::limit(m).is_some();
+                }
                 let retired = match voting { BlockVoting::Successor(r) => Some(r.retiring().0), _ => None };
                 if !(1..=3).all(|slot| m.get_node(&slot) == (Some(slot) != retired).then_some(&LogNode::Genesis)) {
                     return false;

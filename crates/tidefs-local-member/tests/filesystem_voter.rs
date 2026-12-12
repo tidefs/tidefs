@@ -73,8 +73,13 @@ fn exact_prefix_reopens_selected_rename_only() {
     })
     .unwrap();
     let before = fs::read(&path).unwrap();
+    // Correct logical result but missing the frame for the pruned inode.
     assert!(matches!(
-        voter.apply_committed_rename(entry, b"source", b"wrong", RenameMode::Replace),
+        voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 5),
+        Err(Error::FilesystemBindingMismatch)
+    ));
+    assert!(matches!(
+        voter.apply_committed_rename(entry, b"source", b"wrong", RenameMode::Replace, 5),
         Err(Error::FilesystemBindingMismatch)
     ));
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -82,7 +87,7 @@ fn exact_prefix_reopens_selected_rename_only() {
 
     let mut voter = FilesystemVoterMember::open(&path, ID, binding, |_| Ok(initial)).unwrap();
     voter
-        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6)
         .unwrap();
     assert_eq!(voter.cursor(), cursor);
     assert_eq!(voter.read(b"target").unwrap(), b"kept file");
@@ -108,7 +113,7 @@ fn exact_prefix_reopens_selected_rename_only() {
     .unwrap();
     let before = fs::read(&path).unwrap();
     assert!(matches!(
-        voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace),
+        voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6),
         Err(Error::FilesystemBindingMismatch)
     ));
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -145,7 +150,7 @@ fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
     let mut voter = FilesystemVoterMember::open(&path, ID, binding, |_| Ok(initial)).unwrap();
     let prior = fs::read(&path).unwrap();
     let published = voter
-        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+        .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6)
         .unwrap();
     drop(voter);
     let b = FRAME_BYTES;
@@ -217,7 +222,7 @@ fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
             assert_eq!(voter.read(b"source").unwrap(), b"kept file");
             assert_eq!(voter.read(b"target").unwrap(), b"displaced file");
             voter
-                .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace)
+                .apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6)
                 .unwrap();
         }
         assert_eq!(voter.cursor(), cursor);

@@ -104,6 +104,11 @@ impl Machine {
             }
             let rec = match e.payload {
                 EntryPayload::Membership(m) => {
+                    if let Some(fs) = &mut s.filesystem {
+                        fs.remaining = FilesystemSeat::limit(&m).ok_or_else(|| {
+                            failure(ErrorVerb::Write, "invalid filesystem roster")
+                        })?;
+                    }
                     let slot = block_learner::LEARNER;
                     let voting = block_replacement::voting_of(&m)
                         .ok_or_else(|| failure(ErrorVerb::Write, "invalid voting sets"))?;
@@ -251,7 +256,7 @@ impl Machine {
         let s = self.0.lock().unwrap();
         match s.members.membership().get_node(&block_learner::LEARNER)? {
             LogNode::Learner(candidate) => Some((s.learner_admission?, candidate.clone())),
-            LogNode::Genesis => None,
+            LogNode::Genesis | LogNode::Filesystem(_) => None,
         }
     }
 
@@ -303,6 +308,16 @@ impl Machine {
 
     pub(super) fn bind_filesystem(&self, member: tidefs_local_member::FilesystemVoterMember) {
         self.0.lock().unwrap().filesystem_member = Some(member);
+    }
+    pub(super) fn filesystem_seat(&self) -> std::io::Result<FilesystemSeat> {
+        let s = self.0.lock().unwrap();
+        let (journal, frames) = s
+            .filesystem_member
+            .as_ref()
+            .ok_or(std::io::ErrorKind::InvalidData)?
+            .enrollment_limit()
+            .map_err(std::io::Error::other)?;
+        Ok(FilesystemSeat { journal, frames })
     }
     pub(super) fn filesystem_cursor(&self) -> tidefs_local_member::FilesystemApplyCursor {
         self.0.lock().unwrap().filesystem.as_ref().unwrap().cursor

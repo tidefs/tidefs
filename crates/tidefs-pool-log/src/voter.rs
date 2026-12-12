@@ -63,6 +63,8 @@ pub struct Voter {
     read_checks: Arc<ReadChecks>,
     witness_io: Arc<Semaphore>,
     filesystem_edit: Arc<Mutex<()>>,
+    filesystem_bootstrap: Option<transport::VoterNet>,
+    filesystem_origin: Option<FilesystemSeat>,
     block_replacement: Arc<Mutex<()>>,
 }
 impl Voter {
@@ -179,11 +181,12 @@ impl Voter {
         dir: &Path,
         domain: Domain,
         node: u64,
-        network: impl RaftNetworkFactory<Types>,
+        network: transport::VoterNet,
         member_path: &Path,
         member_id: [u8; 16],
         bootstrap: bool,
     ) -> io::Result<Self> {
+        network.check_filesystem(&domain, node)?;
         let member = tidefs_local_member::MemberIdentity {
             pool: domain.pool,
             member: member_id,
@@ -191,7 +194,16 @@ impl Voter {
         let (mut store, mut applied) =
             recover_filesystem(dir, &domain, node, member_path, member, bootstrap)?;
         replay_canonical(&mut store, &mut applied).await?;
-        Self::start(domain, node, network, store, applied, bootstrap).await
+        let origin = if store.has_entries()? {
+            None
+        } else {
+            Some(applied.filesystem_seat()?)
+        };
+        let net = bootstrap.then(|| network.clone());
+        let mut v = Self::start(domain, node, network, store, applied, bootstrap).await?;
+        v.filesystem_origin = origin;
+        v.filesystem_bootstrap = net;
+        Ok(v)
     }
     async fn start(
         domain: Domain,
@@ -233,13 +245,35 @@ impl Voter {
             read_checks: Arc::new(ReadChecks::new()),
             witness_io: Arc::new(Semaphore::new(WITNESS_IO_SLOTS as usize)),
             filesystem_edit: Arc::new(Mutex::new(())),
+            filesystem_bootstrap: None,
+            filesystem_origin: None,
             block_replacement: Arc::new(Mutex::new(())),
         })
     }
+    pub(crate) fn initial_filesystem_seat(&self) -> io::Result<FilesystemSeat> {
+        let metrics = self.metrics();
+        self.filesystem_origin
+            .filter(|_| metrics.last_log_index.is_none() && metrics.vote.leader_id.term == 0)
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+
     /// Genesis once, from node 1 under operator custody. This is not a recovery path.
     pub async fn bootstrap(&self) -> io::Result<()> {
         if !self.fresh || self.node != 1 {
             return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if let Some(net) = &self.filesystem_bootstrap {
+            let a = self.initial_filesystem_seat()?;
+            let (b, c) = tokio::try_join!(net.filesystem_seat(2), net.filesystem_seat(3))?;
+            if a.journal == b.journal || a.journal == c.journal || b.journal == c.journal {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let nodes = std::collections::BTreeMap::from([
+                (1, LogNode::Filesystem(a)),
+                (2, LogNode::Filesystem(b)),
+                (3, LogNode::Filesystem(c)),
+            ]);
+            return self.core.initialize(nodes).await.map_err(io::Error::other);
         }
         self.core
             .initialize(BTreeSet::from([1, 2, 3]))
@@ -727,6 +761,13 @@ impl Voter {
         for entry in &msg.entries {
             if !self.domain.valid_entry(entry) {
                 return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let (Some(local), openraft::EntryPayload::Membership(m)) =
+                (self.filesystem_origin, &entry.payload)
+            {
+                if m.get_node(&self.node) != Some(&LogNode::Filesystem(local)) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
             }
         }
         if self.applied.retired_voter(from) {

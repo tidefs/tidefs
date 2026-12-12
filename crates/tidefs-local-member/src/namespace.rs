@@ -66,7 +66,7 @@ fn plan_rename(
     let (source, _) = s.lookup(from)?;
     stage_rename(&mut s.names, from, to, source, mode)
 }
-fn bound_rename_frames(changes_inode_table: bool) -> usize {
+pub(super) fn bound_rename_frames(changes_inode_table: bool) -> usize {
     5 + usize::from(changes_inode_table)
 }
 

@@ -57,17 +57,31 @@ Pool-wide quota, snapshot pins and replicated *logical* reservation limits parti
 
 ### Reserve replay space for clustered filesystem edits
 
-**Proposal, not the current admission rule.** After a successful mounted
-overwrite and `fsync`, any surviving pair of the three enrolled voters must
-be able to reopen the acknowledged file, assuming intact devices and the
-reserved recovery budget. At `54500f85d`, [the mount](../../../apps/tidefs-posix-filesystem-adapter-daemon/src/canonical_cluster_mount.rs)
-checks the inode, pins the exact edit in the writer queue, then asks the
-[leader](../../../crates/tidefs-pool-log/src/voter.rs) to serialize admission
-and apply. After a majority check, [admission](../../../crates/tidefs-pool-log/src/filesystem_apply.rs)
-checks **only the leader's** space. A follower can persist the committed
-entry and run out of frames applying it. Another majority check at `fsync`
-does not repair that. Requiring two space checks instead of one would still
-allow the two large voters to strand the third.
+**Current admission rule.** A filesystem leader refuses an edit if even
+uninterrupted replay would exceed an append-only voter's initial space.
+At bootstrap, slot 1 asks slots 2 and 3 for their journal identities and
+limits over the authenticated peer connections. Each voter reads its own
+limit from the verified seed under exclusive custody. Bootstrap requires
+all three answers. It records the three distinct journal identities and
+limits in slot order in the existing membership entry. Each slot checks
+its descriptor before accepting genesis and checks its journal identity
+on reopen. Block and control membership do not carry these fields.
+
+[Admission](../../../crates/tidefs-pool-log/src/filesystem_apply.rs)
+checks the leader's current space and the smallest remaining append limit.
+The committed prefix charges the first successful result only. A rename
+that removes the last link to the displaced inode carries a distinct tag
+because its batch includes the inode table. The applying member verifies
+that cost before publication. This lets a new leader recover the charge
+without reopening old namespace trees or polling an offline voter. A
+refusal records the exact request and consumes no member space.
+
+**Remaining recovery requirement.** An initial limit is an upper bound,
+not a reservation. Restart can discard part of a sealed window and charge
+an allocator frame. Reclaimable voters check local allocation but publish
+no lifetime append limit. Neither case guarantees that a surviving pair
+can reopen every acknowledged edit. The target is to recover the last
+synced bytes on any pair with intact devices and the reserved crash budget.
 
 Keep the one ordered Pool log. Before the first edit, each fixed slot backs
 an absolute ceiling in the same logical frame count. Bind it to the Pool,
@@ -104,9 +118,9 @@ disposable fresh enrollments. Reopen or migration of existing members needs
 verified coverage of their entire committed suffix before cutover.
 
 [FilesystemApply.v](../../../proofs/cluster-delegation/FilesystemApply.v)
-checks the minimum and cumulative suffix arithmetic for fixed, valid
-ceilings. It does not construct the reservations or prove renewal, allocator
-behavior or crash safety. Reject an implementation if the [skewed capacity
+checks distinct journal identities, the minimum of the initial limits and
+the cumulative charge for first successes. It does not construct the
+reservations or prove renewal, allocator behavior or crash safety. Reject an implementation if the [skewed capacity
 run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
 cannot recover the last acknowledged bytes, a lost refusal charges twice,
 or the reclaimable control stalls during its 70 offline edits. Also cut

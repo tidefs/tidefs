@@ -14,6 +14,9 @@ use tidefs_local_member::{
 const SIZE_MAGIC: &[u8; 8] = b"TFSSIZE1";
 const WRITE_MAGIC: &[u8; 8] = b"TFSWRIT1";
 const MAGIC: &[u8; 8] = b"TFSRENA1";
+// A rename pruning the last link also stages a new inode table. Preserve
+// that charge when projecting the prefix without opening predecessor roots.
+const PRUNE: &[u8; 8] = b"DFSRENA1";
 // A refusal occupies a durable operation slot without a successful edit
 // cursor. Keep earlier records and receipts byte-for-byte compatible.
 const NO_SPACE_RENAME: &[u8; 8] = b"NFSRENA1";
@@ -75,6 +78,7 @@ pub(super) struct RecordEdit<'a> {
     after: [u8; 32],
     edit: Edit<'a>,
     no_space: bool,
+    frames: u64,
 }
 
 impl<'a> RecordEdit<'a> {
@@ -105,7 +109,9 @@ impl<'a> RecordEdit<'a> {
             return None;
         }
         let edit = match magic {
-            _ if (magic == MAGIC && before != after) || magic == NO_SPACE_RENAME => {
+            _ if ((magic == MAGIC || magic == PRUNE) && before != after)
+                || magic == NO_SPACE_RENAME =>
+            {
                 let a = usize::from(u16::from_le_bytes(bytes[176..178].try_into().ok()?));
                 let b = usize::from(u16::from_le_bytes(bytes[178..180].try_into().ok()?));
                 if bytes.len() != HEADER + a + b {
@@ -131,6 +137,12 @@ impl<'a> RecordEdit<'a> {
             after,
             edit,
             no_space,
+            frames: match edit {
+                Edit::Rename(..) => FilesystemVoterMember::rename_frames(magic == PRUNE),
+                Edit::Resize { .. } | Edit::Overwrite { .. } => {
+                    FilesystemVoterMember::FILE_EDIT_FRAMES
+                }
+            },
         })
     }
 }
@@ -219,6 +231,7 @@ pub(crate) enum EditAdmission {
 
 pub(super) struct Projection {
     pub cursor: FilesystemApplyCursor,
+    pub(super) remaining: u64,
     results: BTreeMap<Key, ResultRow>,
 }
 
@@ -226,6 +239,7 @@ impl Projection {
     pub(super) fn new(seed: [u8; 32]) -> Self {
         Self {
             cursor: FilesystemApplyCursor::from_seed(seed),
+            remaining: 0,
             results: BTreeMap::new(),
         }
     }
@@ -281,8 +295,21 @@ impl Projection {
                 .plan_committed_file_edit(inode, FileEdit::Resize { size })
                 .map_err(io::Error::other)?,
         };
-        let record = match member.check_edit_space(frames) {
-            Ok(()) => req.record(after),
+        let space = if frames > self.remaining {
+            Err(tidefs_local_member::Error::NoSpace)
+        } else {
+            member.check_edit_space(frames)
+        };
+        let record = match space {
+            Ok(()) => {
+                let mut record = req.record(after);
+                if matches!(req.edit, Edit::Rename(..))
+                    && frames == FilesystemVoterMember::rename_frames(true)
+                {
+                    record[..8].copy_from_slice(PRUNE);
+                }
+                record
+            }
             Err(tidefs_local_member::Error::NoSpace) => {
                 let mut refusal = req.record(req.before);
                 refusal[0] = b'N';
@@ -290,7 +317,7 @@ impl Projection {
             }
             Err(error) => return Err(io::Error::other(error)),
         };
-        if RecordEdit::decode(domain, &record).is_none() {
+        if RecordEdit::decode(domain, &record).is_none_or(|r| !r.no_space && r.frames != frames) {
             return Err(InvalidInput.into());
         }
         Ok(EditAdmission::Propose(record))
@@ -346,6 +373,12 @@ impl Projection {
             } else if r.no_space {
                 outcome.status = WriteStatus::NoSpace;
             } else {
+                let remaining = self.remaining.checked_sub(r.frames).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "edit exceeds enrolled append limit",
+                    )
+                })?;
                 let stamp = FilesystemRenameStamp {
                     index: pos.index.get(),
                     term: pos.term.get(),
@@ -360,9 +393,13 @@ impl Projection {
                             return Err(io::ErrorKind::InvalidData.into());
                         }
                         match r.edit {
-                            Edit::Rename(from, to) => {
-                                member.apply_committed_rename(stamp, from, to, RenameMode::Replace)
-                            }
+                            Edit::Rename(from, to) => member.apply_committed_rename(
+                                stamp,
+                                from,
+                                to,
+                                RenameMode::Replace,
+                                r.frames,
+                            ),
                             Edit::Resize { inode, size } => member.apply_committed_file_edit(
                                 stamp,
                                 inode,
@@ -381,6 +418,7 @@ impl Projection {
                         .map_err(io::Error::other)?;
                     }
                 }
+                self.remaining = remaining;
                 self.cursor = next;
                 outcome.root = next.root();
                 outcome.count = match r.edit {

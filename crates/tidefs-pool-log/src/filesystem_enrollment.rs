@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Offline attachment of one voter journal to one canonical filesystem member.
-use crate::{Domain, LogStore};
+use crate::{Domain, LogNode, LogStore};
 use std::{
     fs::File,
     io::{self, Read},
@@ -9,6 +9,63 @@ use std::{
 use tidefs_local_member::{
     DatasetId, FilesystemBinding, LocalPool, MemberIdentity, MemberReader, RootStamp,
 };
+
+/// A fixed slot's ceiling at enrollment, not a quote of its free space
+/// after abandoned writes. Only reclaimable members have no append ceiling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FilesystemSeat {
+    pub(crate) journal: [u8; 32],
+    pub(crate) frames: Option<u64>,
+}
+
+impl FilesystemSeat {
+    pub(crate) const LEN: usize = 40;
+
+    pub(crate) fn encode(self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..32].copy_from_slice(&self.journal);
+        bytes[32..].copy_from_slice(&self.frames.unwrap_or(u64::MAX).to_le_bytes());
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
+        if bytes.len() != Self::LEN {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let frames = u64::from_le_bytes(bytes[32..].try_into().unwrap());
+        let seat = Self {
+            journal: bytes[..32].try_into().unwrap(),
+            frames: (frames != u64::MAX).then_some(frames),
+        };
+        if !seat.valid() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(seat)
+    }
+
+    fn valid(self) -> bool {
+        self.journal != [0; 32]
+            && self
+                .frames
+                .is_none_or(|n| n <= u64::MAX / tidefs_canonical_frame::FRAME_BYTES as u64)
+    }
+
+    pub(crate) fn limit(m: &openraft::Membership<u64, LogNode>) -> Option<u64> {
+        let mut limit = u64::MAX;
+        let mut journals = [[0; 32]; 3];
+        for i in 0..3 {
+            let LogNode::Filesystem(seat) = m.get_node(&(i as u64 + 1))? else {
+                return None;
+            };
+            if !seat.valid() || journals[..i].contains(&seat.journal) {
+                return None;
+            }
+            journals[i] = seat.journal;
+            limit = limit.min(seat.frames.unwrap_or(u64::MAX));
+        }
+        (m.nodes().count() == 3).then_some(limit)
+    }
+}
 
 pub struct FilesystemEnrollment;
 impl FilesystemEnrollment {

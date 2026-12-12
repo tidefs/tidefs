@@ -14,6 +14,8 @@ set -- edit_stream_needs_fresh_authority edit_stream_keeps_only_exact_decision e
 set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size_fence
 set -- "$@" pending_mount_sync_exact mount_sync_refuses_minority
 set -- "$@" leader_credit_can_strand_follower replay_admission_exact replay_funds_whole_suffix
+set -- "$@" enrolled_limit_requires_distinct_journals admitted_charge_conserves_ceiling \
+  retry_or_refusal_preserves_charge enrollment_shortfall_impossible_even_without_cuts
 set -- "$@" maintenance_enter_never_removes_reservations held_maintenance_blocks_both_acquisition_paths \
   maintenance_wrong_resume_preserves_hold delayed_enter_cannot_reopen_after_resume
 set -- "$@" unsupported_discard_does_not_change_volume ack_requires_writable_commit exact_cold_zero_and_guards

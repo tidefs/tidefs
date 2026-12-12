@@ -13,6 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub(super) const VOTE: u16 = 0x0201;
 pub(super) const APPEND: u16 = 0x0203;
 pub(super) const LEARNER_FRONTIER: u16 = 0x0205;
+pub(super) const FILESYSTEM_SEAT: u16 = 0x0207;
 const HEADER: usize = 84;
 const BODY_LIMIT: usize = 384 * 1024;
 pub(super) fn bad() -> io::Error {
@@ -30,7 +31,7 @@ pub(super) struct Sender {
     pub incarnation: u64,
 }
 fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEADER]> {
-    if !(VOTE..=LEARNER_FRONTIER + 1).contains(&s.kind)
+    if !(VOTE..=FILESYSTEM_SEAT + 1).contains(&s.kind)
         || s.round == 0
         || s.term == 0
         || !(48..=BODY_LIMIT).contains(&len)
@@ -98,7 +99,7 @@ pub(super) async fn read(
     if h != header(d, from, st, n)?
         || match reply {
             Some(r) => st.kind != r.kind + 1 || st.round != r.round || st.term != r.term,
-            None => !matches!(st.kind, VOTE | APPEND | LEARNER_FRONTIER),
+            None => !matches!(st.kind, VOTE | APPEND | LEARNER_FRONTIER | FILESYSTEM_SEAT),
         }
     {
         return Err(bad());
@@ -234,6 +235,15 @@ pub(crate) fn put_entry(d: &Domain, e: &E, b: &mut Vec<u8>) -> io::Result<()> {
     id(b, e.log_id);
     match &e.payload {
         EntryPayload::Membership(m) => match m.get_node(&LEARNER) {
+            None if d.filesystem => {
+                b.push(0);
+                for slot in 1..=3 {
+                    let Some(LogNode::Filesystem(seat)) = m.get_node(&slot) else {
+                        return Err(bad());
+                    };
+                    b.extend(seat.encode());
+                }
+            }
             None => b.push(0),
             Some(LogNode::Learner(candidate)) => {
                 match block_replacement::voting_of(m).ok_or_else(bad)? {
@@ -262,6 +272,14 @@ pub(crate) fn put_entry(d: &Domain, e: &E, b: &mut Vec<u8>) -> io::Result<()> {
 fn entry(d: &Domain, b: &mut Body<'_>) -> io::Result<E> {
     let i = b.id()?;
     let payload = match b.byte()? {
+        0 if d.filesystem => {
+            let mut nodes = std::collections::BTreeMap::new();
+            for slot in 1..=3 {
+                let seat = crate::FilesystemSeat::decode(b.take(crate::FilesystemSeat::LEN)?)?;
+                nodes.insert(slot, LogNode::Filesystem(seat));
+            }
+            EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes))
+        }
         0 => EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
         1 => EntryPayload::Blank,
         2 => {
