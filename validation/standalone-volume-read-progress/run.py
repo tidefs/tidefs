@@ -37,6 +37,14 @@ def actor(label, path, length, offset, mode):
     fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, length) as buf:
+            if mode in ('pending-full', 'pending-partial'):
+                staged = length - BLOCK if mode == 'pending-partial' else length
+                expected = (payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
+                            + payload(label)[offset + staged:offset + length])
+                buf[:] = expected
+                with memoryview(buf)[:staged] as write:
+                    assert os.pwritev(fd, [write], offset) == staged
+                buf[:] = b'\xa7' * length
             if mode.startswith('flush') and mode != 'flush-clean':
                 # Stage before arming, so the read hold can only belong to FLUSH.
                 buf[:] = payload(f'{label}-overwrite')[:length]
@@ -89,7 +97,8 @@ def actor(label, path, length, offset, mode):
                 print("synced", flush=True)
                 return
             assert os.preadv(fd, [buf], offset) == length
-            expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
+            if mode not in ('pending-full', 'pending-partial'):
+                expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
         print("verified", flush=True)
     finally:
@@ -302,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -473,6 +482,44 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
+        if pending_read:
+            del probed_env['TIDEFS_TEST_STALL_READ']
+            devices = attach(probed_env, 'probe')
+            first = start_actor('primary', devices['primary'], 8, mode='pending-' + pending_read)
+            blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
+            arm.touch(exist_ok=False)
+            start(blocker)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not held.exists() and blocker.poll() is None:
+                time.sleep(.01)
+            assert held.exists(), 'sibling did not reach a member sync'
+            start(first)
+            overlap = bool(select([first.stdout], [], [], 1.5)[0])
+            if overlap:
+                assert first.stdout.readline() == b'verified\n'
+            assert not select([blocker.stdout], [], [], 0)[0], 'sibling replied before release'
+            os.write(gate, b'g')
+            synced(blocker)
+            if not overlap:
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'verified\n'
+            assert first.wait(timeout=15) == 0
+            first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
+            start(first)
+            synced(first)
+            stop(devices)
+            devices = attach(env, 'reopen')
+            staged = (8 if pending_read == 'full' else 7) * BLOCK
+            expected = bytearray(payload('primary'))
+            expected[OFFSET:OFFSET + staged] = payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
+            direct_check(devices['primary'], expected)
+            direct_check(devices['sibling'], payload('sibling'))
+            stop(devices)
+            print('staged read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
+            print('exact direct bytes after clean reopen', flush=True)
+            assert overlap == require_overlap
+            return
+
         if cold_receipts:
             count = row / 'member-syncs'
             fault = cold_receipts == 'fault'
@@ -862,7 +909,16 @@ if __name__ == "__main__":
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
+        parser.add_argument('--pending-read', choices=('full', 'partial'),
+                            help='read staged primary blocks while holding a sibling member sync')
         args = parser.parse_args()
+        if args.pending_read and (args.primary_blocks != 1 or args.hold_volume_map or args.hold_volume_leaf
+                                  or args.hold_allocation_receipt or args.check_range_fallback or args.mapped_hole
+                                  or args.absent_leaf or args.flush_primary or args.fault_flush_map or args.write_sibling
+                                  or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout or args.flush_pair
+                                  or args.cold_receipts or args.edit_primary or args.edit_map_level or args.flush_map_level
+                                  or args.pair_mirror or args.edit_pair_boundary or args.flush_pair_boundary):
+            parser.error('--pending-read can only be combined with --require-overlap')
         if args.edit_pair_boundary and (not args.edit_primary or args.edit_map_level != 5
                                         or args.primary_blocks != 1 or args.check_range_fallback):
             parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
@@ -916,4 +972,4 @@ if __name__ == "__main__":
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
-            args.pair_mirror, pair_boundary)
+            args.pair_mirror, pair_boundary, args.pending_read)
