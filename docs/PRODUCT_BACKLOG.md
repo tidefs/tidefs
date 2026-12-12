@@ -510,6 +510,13 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
+**Taken — session 926a, publish local ublk moves at append exhaustion.**
+Let the authoritative pack-bank job obtain metadata space from the existing
+Pool-owned retained-frame scan when the append tail is exhausted. Check that
+the job runs without a preceding failed write opening the scan, respects
+snapshot pins, and enables a new allocation on the original direct ublk
+descriptor, with separate cold recovery. No change to ordinary raw Pool allocation.
+
 **An incompatible stage no longer causes pack retirement on a failed job.**
 `recycle-one` now checks a candidate's own stage before unlinking the
 published pack. A mismatch leaves both inodes and the member unchanged;
