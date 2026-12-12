@@ -148,3 +148,46 @@ for scrub and recovery.
 | Linux trial | `948e34a2ba994ec7126d9db0c26c067c2e3969e2` |
 | First trace | `07b5f5b20aac8c9bc3cbb2257ddb3814ef219ca2dbcfb9e78d68cd43bdd3311a` |
 | Identical parsed CSV from three runs | `4374cd5fa252ce3c39b84517311774a3a1843d096716bf4be993f819806616fe` |
+
+## Ordinary mounted strict read control
+
+The existing strict path requested 1,051,172 member bytes for a 4 KiB
+interior read at the 1 MiB allocation grain. The 128 KiB control needed
+134,228 bytes. For a full 1 MiB read, the larger grain reduced member
+read calls from 34 to 6, with little change in total bytes. These counts
+support testing smaller verification units inside a large allocation;
+they do not support reducing the default allocation grain.
+
+| Application request | 128 KiB member bytes | Calls | 1 MiB member bytes | Calls |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB at offset 8 KiB | 134,228 | 7 | 1,051,172 | 7 |
+| 8 KiB crossing offset 128 KiB | 266,554 | 11 | 1,051,172 | 7 |
+| 8 KiB crossing offset 1 MiB | 266,554 | 11 | 2,101,002 | 11 |
+| 1 MiB starting at zero | 1,060,017 | 34 | 1,050,679 | 6 |
+
+The [mounted fixture](mounted-strict-grain.py) uses the same pinned
+baseline executable for both grains. It removes experiment environment
+flags, writes separate files, syncs the files and directory, exports,
+and reimports read-only. Each named sample then issues an `O_DIRECT`
+read through Linux FUSE and checks exact bytes. Two isolated Linux
+7.0.0-44 runs produced identical counts. The trace brackets the
+application `preadv` and counts successful `pread64` calls on the member
+file or its tracked duplicate, including layout and receipt work. Trace
+`openat`, descriptor duplication and closes instead of using `strace -yy`
+for the mount: the first attempt blocked while resolving a FUSE descriptor
+and produced no read rows.
+
+The mounted frame includes a 44-byte `VFSCHNK1` header above the raw
+record framing. A plain 1 MiB logical chunk therefore exceeds the raw
+fixture's 1 MiB body limit. A mounted candidate must cover that header and
+anchor verification units to logical file offsets before comparing read
+and publication costs. These results cover clean read-only reimport,
+not power loss, physical media reads, scrub, or throughput.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Baseline executable | `943a97ebec423e592c42a63d2d3185422dd7a5ee2596e2565b04924273f9e7b1` |
+| Fixture | `79032f96821f444dbe672446d06d3937bdf9d7e3de35faa1273a7013ddea3882` |
+| First successful trace | `cdbf71ad1ae25c44ae37e9abc8a9f47888098be83c4155fb707095b2c5724ed3` |
+| Second successful trace | `3bac68c9818f3b6ad7b73f1dfd7fc72422dd88fc61e6e3e4a1caea80875dcd92` |
+| Identical counts CSV | `2a2792efcb986078f033815ab7bef48c7448130d071ca27a22ec00e47f691118` |

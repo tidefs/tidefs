@@ -10858,10 +10858,12 @@ member bytes than a strict read of the same allocation. The 128 KiB
 control and whole-allocation reads saved no payload bytes. No mounted
 throughput claim.
 
-**Taken — shared execution redesign:** measure existing mounted strict
-reads at 128 KiB and 1 MiB allocation grains in a disposable Linux
-namespace. No ordinary filesystem manifest, read-cache, or FUSE dispatch
-change. Use the same executable for both grains.
+**Mounted control — strict reads at two allocation grains.** Two
+[isolated Linux runs](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#ordinary-mounted-strict-read-control)
+returned exact bytes after read-only reimport. A 4 KiB interior read
+requested 1,051,172 member bytes at 1 MiB versus 134,228 at 128 KiB.
+A full 1 MiB read used 6 member reads instead of 34. No mounted
+partial-unit route or throughput claim.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
