@@ -26324,6 +26324,26 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
+retired exact records before the first replacement and selected an
+11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
+the next buffered write needed 3,297,594 bytes above the recovery reserve,
+with 3,264,947 available and no other payload claims. The isolated first
+write still recovered across owner loss. Preferring wider candidates,
+scattering copies, and requesting a second checkpoint for the exact
+shortage did not extend the mounted write.
+
+At that second selection, the exact request needed an 11,669,504-byte
+aligned window. Neither captured layout could place it. For every aligned
+candidate with enough total staging bytes, the frames too large for the
+second-largest staging interval together exceeded the largest interval,
+after charging the inventory. This holds for the captured projection
+and current whole-record layout, not for an earlier selection or a
+layout that keeps a separate control workspace. Evidence and the address
+check are in `linux-production-layout-bound-4bed2b5e6-v2.tar.gz` in the
+December 11 raw-release handoff (SHA-256
+`50443c491919479cc549629a6ea383889deee99615a6455442100d03069d1484`).
+
 December 12 private singleton trials, based on `ccd65e84c`: exact
 inventory-only retirement recovered on a 64 MiB Linux loop member. A
 new 1,000 KiB object used sectors inside the retired 1 MiB frame and
