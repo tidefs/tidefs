@@ -34343,9 +34343,14 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — ready singleton FLUSH pairs with three-level maps (snajpagent):**
-use the existing pin and node budget. Hold the bottom member read, check
-stale-child refusal across two paths, and keep four-level maps guarded.
+**Ready singleton FLUSH pairs also read three-level maps outside the Pool
+lock.** A third export synced during the held bottom-node read; the baseline
+and four-level control waited. The pair published one generation and all
+three volumes reopened byte-for-byte. The existing per-export pin and node
+limits are unchanged. Replacing a bottom node on one of two paths forced a
+guarded reread and declined joint publication; the unaffected export still
+flushed serially. A selector failure fenced both requests and preserved both
+predecessors on reopen.
 
 **Ready singleton FLUSH pairs also read two-level maps outside the Pool
 lock.** A third export synced during the held bottom-node read; the baseline
@@ -34359,7 +34364,7 @@ lock.** On Linux a third export completed a clean FLUSH during a held
 member read; the baseline waited. The pair published one generation and
 all three volumes reopened byte-for-byte. A stale map forces a guarded
 reread. An injected selector failure fenced both requests and preserved
-both predecessors. Maps with three or more levels and mirrors remain guarded.
+both predecessors. Maps with four or more levels and mirrors remain guarded.
 
 **Ready populated singleton FLUSHes pack dirty leaves outside the Pool
 lock.** On Linux a third export synced during the held payload hash; the
