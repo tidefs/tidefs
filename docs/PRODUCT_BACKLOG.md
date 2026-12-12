@@ -11516,6 +11516,10 @@ both reads retained their slots until reclaim settled. Their original
 handles reached the same worker frames afterward. This covers the
 successful protected-file turn only.
 
+**Taken — shared execution redesign:** compare published read descriptors
+against the old admission path and matched OpenZFS. Check ordinary reads
+and sixteen held-open files, with exact routing measured separately.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
