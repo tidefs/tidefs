@@ -2066,19 +2066,9 @@ impl ReadOnlyVolume {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PackReadOrder {
-    PackFirst,
-    PackThenMember,
-    PackThenMemberWithOffer,
-    MemberFirst,
-}
-
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
-    remote_unavailable: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
-    remote_missing: [Option<volume_pack::MissingPack>; 2],
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2220,8 +2210,6 @@ impl AttachedVolume {
                 packed: None,
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
-                remote_unavailable: None,
-                remote_missing: Default::default(),
                 remote_reads: (0, 0),
             },
             geometry,
@@ -2243,10 +2231,10 @@ impl AttachedVolume {
         len: usize,
         mut substitute: impl FnMut(&PackedVolume, RootStamp, u64, &crate::FrameRef) -> Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Error> {
-        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef, _| {
+        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
             Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
         };
-        match self.read_using(offset, len, |_, _, _| PackReadOrder::PackFirst, with)? {
+        match self.read_using(offset, len, false, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
             std::ops::ControlFlow::Break(never) => match never {},
         }
@@ -2256,13 +2244,12 @@ impl AttachedVolume {
         &mut self,
         offset: u64,
         len: usize,
-        mut order: impl FnMut(&PackedVolume, RootStamp, &crate::PackedFrame) -> PackReadOrder,
+        member_before_probe: bool,
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
             u64,
             &crate::FrameRef,
-            bool,
         ) -> Result<Option<Vec<u8>>, B>,
     ) -> Result<std::ops::ControlFlow<B, Vec<u8>>, Error> {
         enum Stop<B> {
@@ -2298,17 +2285,6 @@ impl AttachedVolume {
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
                     if let Some(row) = copy.matching_frame(q, &p.frame) {
-                        let route = order(copy, stamp, row);
-                        let mut member_error = None;
-                        if route == PackReadOrder::MemberFirst {
-                            match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
-                                Ok(appended) => {
-                                    self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(appended?);
-                                }
-                                Err(error) => member_error = Some(error),
-                            }
-                        }
                         if let Ok(appended) = copy.with_frame(pack_reader, q, row, &v.chunks, end,
                             |bytes| append_piece(out, bytes, piece.clone()))
                         {
@@ -2317,22 +2293,17 @@ impl AttachedVolume {
                         }
                         // A failed member read is only final if neither exact
                         // pack candidate can satisfy this request.
-                        if matches!(route, PackReadOrder::PackThenMember | PackReadOrder::PackThenMemberWithOffer) {
+                        let member_error = if member_before_probe {
                             match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
                                 Ok(appended) => {
-                                    let appended = appended?;
-                                    if route == PackReadOrder::PackThenMemberWithOffer {
-                                        // Keep looking for a frame that actually needs the one GET.
-                                        let _ = miss(copy, stamp, q, &p.frame, false).map_err(Stop::Pending)?;
-                                    }
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(appended);
+                                    return Ok(appended?);
                                 }
-                                Err(error) => member_error = Some(error),
+                                Err(error) => Some(error),
                             }
-                        }
+                        } else { None };
                         if let Some(bytes) =
-                            miss(copy, stamp, q, &p.frame, true).map_err(Stop::Pending)?
+                            miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
                         {
                             return Ok(append_piece(out, &bytes, piece)?);
                         }

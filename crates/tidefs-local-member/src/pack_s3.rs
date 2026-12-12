@@ -28,11 +28,6 @@ pub struct S3Mirror {
     region: String,
     netrc: PathBuf,
 }
-pub(crate) enum RangeReply {
-    Frame(Vec<u8>),
-    Unavailable,
-    Missing,
-}
 fn bad(reason: &'static str) -> Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason).into()
 }
@@ -159,12 +154,12 @@ impl S3Mirror {
         }
         Ok(())
     }
-    /// Permit one foreground signed range GET after a local pack read fails.
+    /// Permit one signed range GET if neither local copy can supply a frame.
     pub fn with_read_fallback(mut self) -> Self {
         self.read_fallback = true;
         self
     }
-    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<RangeReply, Error> {
+    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
         let start = (u64::from(p.slot()) + 1) * FRAME_BYTES as u64;
         let mut get = self.command(p.pack())?;
         get.args([
@@ -178,21 +173,11 @@ impl S3Mirror {
             &FRAME_BYTES.to_string(),
         ]);
         let (exit, code, got) = Self::response(get, FRAME_BYTES, None, None)?;
-        // A failed TCP connection (curl 7), timeout (28), or HTTP 503
-        // describes endpoint availability, not a missing or invalid object.
-        if matches!(exit.code(), Some(7 | 28)) || code == 503 {
-            return Ok(RangeReply::Unavailable);
-        }
-        if exit.code() == Some(22) && code == 404 {
-            return Ok(RangeReply::Missing);
-        }
         let ok = exit.success();
         if !include!("remote_read_get.in") {
             return Err(Error::InvalidPack);
         }
-        Ok(RangeReply::Frame(
-            tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec(),
-        ))
+        Ok(tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec())
     }
     fn command(&self, id: PackId) -> Result<Command, Error> {
         Self::check_credentials(&self.netrc)?;

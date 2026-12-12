@@ -214,7 +214,8 @@ flushes do not contact the endpoint. The mirror cannot restore a pool, satisfy
 a flush, delete an object or release a member slot. Remote storage can
 grow with churn; this is **not** a bounded-space remote tier.
 
-To try S3 when a local pack read fails, add `--s3-read-fallback`. This is opt-in
+To try S3 when neither a local pack nor the member can supply a verified
+frame, add `--s3-read-fallback`. This is opt-in
 and applies only to the live canonical block writer. Each request can try one
 4 KiB signed range GET, with a two-second curl timeout and at most one foreground
 GET outstanding per owner. The request releases the owner lock for the GET.

@@ -9,7 +9,6 @@ use std::{
 
 #[path = "volume_remote.rs"]
 mod remote;
-pub(super) use remote::MissingPack;
 
 struct Cut {
     owner: NonZeroU64,

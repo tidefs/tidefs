@@ -77,7 +77,7 @@ pub struct CanonicalAttachOptions {
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
     #[arg(long, requires_all = ["pack_copy_dir", "s3_region", "s3_netrc"])]
     s3_mirror: Option<String>,
-    /// Try a signed, verified S3 frame before local member fallback on a lost pack.
+    /// Try a signed, verified S3 frame when neither the local pack nor member can supply it.
     #[arg(long, requires = "s3_mirror")]
     s3_read_fallback: bool,
     /// SigV4 region of the mirror endpoint.
