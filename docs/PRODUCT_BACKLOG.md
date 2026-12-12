@@ -33482,18 +33482,24 @@ witness gates passed on the same install. NAR:
 `87167d03ede1f844f2c636955781bbbf3450b01f3de3c4ba4980dddf8b073f31`.
 This covers guest cuts, not host power loss or damaged/missing markers.
 
-**Taken — session six, integrate the bounded first dirty standalone mirror FLUSH.**
-Recheck both member barriers and successful reopen on the integrated recovery
-path. This is separate from the singleton paired-FLUSH preparation and the
-sustained mirrored overwrite gate.
+**Installed — the first bounded dirty FLUSH uses the shared mirror checkpoint.**
+The ordinary named ublk writer reserves receipt generations only after the
+full checkpoint and other writers' reserved bytes fit on both members. Both
+markers must verify before the existing shared publisher replans and stages
+the checkpoint. `ReceiptCeiling.v` checks those abstract bounds and admission
+rules. The change leaves the steady-state publication barriers in place.
 
-The separate, unmerged bounded first-FLUSH trial
-(`session6/mirror-cold-ceiling-trial`, `tidefs/tidefs@138b0ca73`) reopened
-both named volumes exactly after a healthy flush, with ten member sync
-calls in the control and two in the trial. It still reproduced the old
-first-member sync failure. Revalidate it against the landed recovery code
-before integration; these syscall counts are neither latency nor sustained
-performance acceptance.
+The exact default Nix install from `tidefs/tidefs@b5e0b8bdf` reduced the first
+4 KiB dirty FLUSH after reopen from ten to two member sync calls per member
+in the [matched count check](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen).
+The control was installed `tidefs/tidefs@27ee42d73`. Both named volumes
+reopened byte-exact. With an injected reservation-sync `EIO` on either
+member, retry stayed fenced, no successor root was appended, and the next
+owner read the exact prior images. The singleton controls and the mirror
+reservation and repair guest cuts passed on Linux `7.0.0-44-generic`.
+NAR: `sha256-4ncCN4vD/ayei2htnU2IEm+9SDFBYMih+97/zKUve9E=`; CLI SHA-256:
+`f5445017ad026346c47572ed9871111afbdc07bdeeaf4e6dc7c632dbd98e9115`.
+These are sync counts, not latency or sustained performance acceptance.
 
 **Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
 `tidefs/tidefs@57affab61` funds the receipt-generation reservation and
