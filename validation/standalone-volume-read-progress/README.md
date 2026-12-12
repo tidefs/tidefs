@@ -125,6 +125,12 @@ To hold packing instead, use `instrument.py SOURCE flush-pack` from
 only on the candidate. Keep `--hold-volume-map` on the uninstrumented
 guarded-read and damaged-map controls.
 
+To exercise a declined pin read, use the same `flush-pack` instrumentation
+with `--hold-serial-pack --short-flush-map --flush-primary --write-sibling`.
+Add `--require-overlap` only on the candidate. The fixture injects a short
+read at the exact predecessor map, confirms it happened before packing,
+and checks the original FLUSH and exact reopen after releasing the hold.
+
 Add `--pair-mirror` to the serial packing comparison and the guarded map
 read control to run on two raw members. Omit `--require-overlap` for the
 guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
