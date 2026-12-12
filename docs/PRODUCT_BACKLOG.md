@@ -12085,12 +12085,14 @@ considering a mounted change.
 **Private trial — verifier wait leaves read workers available.** The
 [mounted trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-mounted-asynchronous-verifier-trial)
 showed cross-Pool read transfer progress while the verifier was stopped.
-Verifier loss failed pending reads without inline fallback. Keep the
-prototype off master pending identity, lifetime, and performance tests.
+Verifier loss failed pending reads without inline fallback. The matched
+comparison below rejects the prototype on performance.
 
-**Taken — shared execution redesign:** compare the asynchronous
-verifier with inline hashing on the same TideFS build and with OpenZFS.
-Record exact reads, p95, and throughput at one, two, and four clients.
+**Rejected — asynchronous verifier adds too much read latency.** The
+[matched comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#the-async-verifier-misses-the-performance-gate)
+found lower throughput at one and two clients and higher p95 at all
+three tested client counts. Keep inline verification and leave the
+second verifier hop off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

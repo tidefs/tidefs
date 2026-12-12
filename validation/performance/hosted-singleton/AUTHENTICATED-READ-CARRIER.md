@@ -1728,10 +1728,10 @@ bootstrap; this is not a production service identity or sandbox.
 
 The prototype has a fixed verifier thread count and socket backlog.
 The Pool charges the existing read slot while verification is pending.
-Before considering promotion, test wrong service identity, wrong result
-and incomplete status through the mount. Test caller deadline, reclaim,
-and ownership changes while the verifier holds a request. Then compare
-clean throughput and p95 to both inline verification and OpenZFS.
+Wrong service identity, wrong results, and incomplete status still need
+mounted coverage. Caller deadline, reclaim, and ownership changes while
+the verifier holds a request also remain open. The matched results below
+rule out promoting this prototype on performance.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -1741,3 +1741,55 @@ clean throughput and p95 to both inline verification and OpenZFS.
 | Verifier service | `55a07406ebb0c8b5d8daaa445abc73ea05716ccc046ecb39e30de257bee6e3ed` |
 | Gated transfer worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
 | Six mounted trials | `5037fa208e35b0f577ee068ac3ca54f76e9989d96f784091e81b4d8a28134cd4` |
+
+## The async verifier misses the performance gate
+
+The extra verifier hop did not pay for itself. At one and two clients,
+throughput fell and p95 rose against inline verification. At four
+clients, the small paired throughput gains did not offset the higher
+p95. The asynchronous path lost all six throughput and latency
+comparisons to OpenZFS at each tested client count and open mode.
+Keep the second hop off master.
+
+| Workload | Clients | Inline MiB/s | Async MiB/s | OpenZFS MiB/s | Inline p95 ms | Async p95 ms | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Open/close | 1 | 140.3 | 114.5 | 222.2 | 1.470 | 2.105 | 0.998 |
+| Open/close | 2 | 214.4 | 178.1 | 323.4 | 1.675 | 2.209 | 1.340 |
+| Open/close | 4 | 232.5 | 246.1 | 382.7 | 2.656 | 2.756 | 2.199 |
+| Preopened | 1 | 198.7 | 155.1 | 248.3 | 1.087 | 1.315 | 0.817 |
+| Preopened | 2 | 284.8 | 263.0 | 414.4 | 1.389 | 1.574 | 1.167 |
+| Preopened | 4 | 337.1 | 336.8 | 548.8 | 1.905 | 2.141 | 1.775 |
+
+The table reports medians of six runs per cell. In the four-client
+paired ratios, async throughput rose 3.6% with open/close and 1.6%
+with preopened handles against inline verification. Paired p95 rose
+4.7% and 11.4%. Against OpenZFS, async throughput lagged by 38.0% and
+39.2%, with p95 higher by 22.6% and 26.5%. These are medians of paired
+ratios, not ratios of the table medians.
+
+Both TideFS arms ran the same CLI and transfer-worker binary. The async
+arm added a separate verifier with two threads at one and two clients
+and four threads at four clients. All arms ran in rotated order on the
+same nine-vCPU Linux guest. Each batch read the first aligned 128 KiB from
+sixteen deterministic 1 MiB files with `O_DIRECT`. All 108 timed batches
+returned exact bytes with zero `EAGAIN` and passed read-only reopen.
+Twelve separate routing traces each counted sixteen first-unit transfer
+requests and sixteen seals. The traces verify transfer routing; they do
+not time the verifier or establish that a production service is isolated.
+
+Retain the owner's independent digest check. Do not spend another
+promotion round tightening this verifier's production identity or
+failure behavior unless a candidate can first remove the measured
+handoff cost. This result leaves open a single-handoff design with a
+separately justified integrity boundary, or faster equivalent hashing
+without a second process. It does not characterize buffered reads or
+write-side concurrency.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `74f24d0f99a26faa09fdfed1bf2eceb244637e5f` |
+| Benchmark fixture and analyzer | `572680aee99753977fb118cd165c336e5db6037a` |
+| Common CLI | `5980cd288f7ddf277299593672e67d62ea1df0aa253515dd4f70be65d432da87` |
+| Transfer worker and verifier binary | `55a07406ebb0c8b5d8daaa445abc73ea05716ccc046ecb39e30de257bee6e3ed` |
+| Timing and routing rows | `955f326191a011ae79455b2f0d5eabd8411758095c2c07d576dd9e388563f3d5` |
+| Validated summary | `5c8a905d46e1306ba74d9c4ab703737935931ec29cbabf024d90440b8f1c56fa` |
