@@ -18426,6 +18426,14 @@ either member appends. Reopening kept the same queue, file and reservation.
 This checks refusal under a low-space threshold, not a full rebuild or a
 successful write into that reservation.
 
+A checkpoint can finish a file entry on both members while the selected
+queue still lists it. The next idle drain must publish the smaller queue
+before deleting anything else. When that publication would consume a file
+reservation, the idle worker now reports zero progress instead of fencing
+the mount. A mirrored test checked both queue versions, the unchanged
+member positions and the old queue after reopening. An explicit drain
+still returned `ENOSPC`. An uncertain write still requires recovery.
+
 A queue page can recur when a later root needs the same entries. On one
 rebuilt pair the survivor could not fit its next checkpoint, but the
 replacement retired the page. A file sync then failed because the strict
