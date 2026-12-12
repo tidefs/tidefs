@@ -40134,8 +40134,13 @@ cycles per frame.
 **Landed:** `3f23bc01e` preserves the two-bit lifecycle decoder and
 `c1ed3bbc0` exercises rearm after a fault. Before the fix Yosys tied the
 quarantine latch low and SAT found a valid completion in a multi-hot state.
-All five checks now pass after coarse ECP5 synthesis. A held-result fault
-in the mapped ECP5 simulation failed before the fix and passed afterward.
+All five quarantine checks now pass after coarse ECP5 synthesis and on
+both exported netlists with unconstrained register state. A held-result
+fault in the mapped ECP5 simulation failed before the fix and passed
+afterward. The full source RTL replay passed, including Pool recovery and
+guest I/O. Mapped handoff is not yet qualified: a compiled simulation of
+the `xcup` cells refused a fresh head after a stale descriptor. Check the
+same edges against the exported logic before attributing this to the slot.
 
 [Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
 with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow

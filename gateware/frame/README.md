@@ -693,10 +693,13 @@ The `11` lifecycle word is a fault input even though software cannot request
 it. With default FSM extraction Yosys 0.33 changed the controller to one-hot
 and tied the sticky fault low. A multi-hot upset could expose a completion.
 The slot now disables recoding for that register alone. The
-[quarantine proof](../../proofs/frame-join/SlotQuarantine.ys) checks the
-slot after coarse ECP5 synthesis, before LUT mapping. It checks immediate
+[quarantine proof](../../proofs/frame-join/SlotQuarantine.ys) checks immediate
 refusal, capture, retention with arbitrary subsequent lifecycle bits, and
-reset. Repeat those checks if the synthesis flow changes.
+reset. Run it after coarse synthesis and again on each exported netlist.
+The second check reads the same cell models as the simulator and removes
+power-up assumptions before SAT. Otherwise the proof could pass just
+because a flip-flop cannot power up in the state under test. These are
+checks of the quarantine properties, not full netlist equivalence.
 
 From the repository root, with an absolute scratch directory outside the
 checkout and the file member on an admitted filesystem:
@@ -712,6 +715,10 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
   yosys -p "read_verilog -sv tidefs_*.sv; synth_ecp5 -top tidefs_join_slot -json $work/slot.json; check -assert; write_verilog -noattr -noexpr $work/ecp5.v"
   yosys -p "read_verilog -sv tidefs_*.sv; synth_xilinx -top tidefs_join_slot -family xcup -flatten -noiopad -noclkbuf; check -assert; write_verilog -noattr -noexpr $work/xilinx.v"
 )
+for family in ecp5 xilinx; do
+  cells=${YOSYS_DATDIR:-/usr/share/yosys}/$family
+  yosys -p "read_verilog -sv -I$cells $cells/cells_sim.v $work/$family.v; script proofs/frame-join/SlotQuarantine.ys mapped:"
+done
 for family in ecp5 xilinx; do
   cells=${YOSYS_DATDIR:-/usr/share/yosys}/$family
   iverilog -g2012 -s verify_io_test -I"$cells" -o "$work/$family.vvp" \

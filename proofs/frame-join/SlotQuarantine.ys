@@ -3,6 +3,19 @@
 # checking before recoding would miss loss of the reserved state decoder.
 read_verilog -sv tidefs_*.sv
 synth_ecp5 -top tidefs_join_slot -run begin:map_ram
+
+# For a mapped netlist read the matching simulation cells and the slot,
+# then run `script ... mapped:` instead of synthesizing the RTL again.
+mapped:
+hierarchy -check -top tidefs_join_slot
+proc
+flatten
+opt_clean
+opt_expr
+opt_clean
+check -assert
+# A synthesized flop's power-up value must not exclude the upset under test.
+setattr -unset init w:*
 select -module tidefs_join_slot
 
 # No reachability assumptions on the other registers or the environment.
