@@ -176,3 +176,17 @@ Proof. reflexivity. Qed.
 
 Print Assumptions active_log_mount_requires_exact_coverage.
 Print Assumptions inactive_reservation_does_not_require_heads.
+
+Definition fresh_heads_writable (active first second : bool) :=
+  negb active && first && second.
+
+Theorem no_reinitialization_of_active_extent first second :
+  fresh_heads_writable true first second = false.
+Proof. reflexivity. Qed.
+
+Theorem initialization_needs_both_checked_slots active first second :
+  fresh_heads_writable active first second = true -> first = true /\ second = true.
+Proof. destruct active, first, second; simpl; intuition discriminate. Qed.
+
+Print Assumptions no_reinitialization_of_active_extent.
+Print Assumptions initialization_needs_both_checked_slots.
