@@ -15,7 +15,7 @@ import subprocess as sp
 import time
 from threading import Event
 
-from machine import root_generation, root_slots
+from machine import BLOCK, LABEL_AREA, root_generation, root_slots, windows
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -66,9 +66,16 @@ def main():
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
+    p.add_argument('--cold-takeover', choices=('overwrite', 'rename'),
+                   help='leave one allocator and five edit frames on a restarting follower')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
+            or args.overwrite or args.resize or args.rename_preflight or args.shared_directories
+            or args.reply_cut or args.observe_stream or args.exhaust_overwrite or args.measure_overwrite
+            or args.reclaim_follower):
+        p.error('--cold-takeover needs its own --mounted scenario')
     if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall, args.virtiofs_retry)) > 1:
         p.error('select one virtiofs scenario')
     args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry
@@ -120,9 +127,11 @@ def main():
         return certs / name
 
     def enroll(i, slot):
-        if args.exhaust_overwrite and (not args.small_follower or i == 2):
+        if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
             _, common = lab.member(i)
-            lab.run('pool', 'create', POOL, *common, '--file-devices', '--member-bytes', str((2 << 20) + (64 << 12)))
+            blocks = 59 if args.cold_takeover else 64
+            lab.run('pool', 'create', POOL, *common, '--file-devices',
+                    '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
         elif args.reclaim_follower and i == 2:
             _, common = lab.member(i)
@@ -304,7 +313,7 @@ def main():
         if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
-        if args.reclaim_follower or args.small_follower:
+        if args.reclaim_follower or args.small_follower or args.cold_takeover:
             for i in (1, 3):
                 start('mounted', i)
             wait_for(lambda: ready(0, (1, 3)), 'large pair failed to elect leader')
@@ -480,14 +489,59 @@ def main():
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
                         if s == copy), default=0)
 
+        def kill(slot):
+            proc, _ = running.pop(slot)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+
+        if args.cold_takeover:
+            member = seeded[2][1][0]
+            base = mirrored_generation(2)
+            source = mount / 'source'
+            expected = DATA[:7] + b'first' + DATA[12:]
+            with source.open('r+b', buffering=0) as opened:
+                fd = opened.fileno()
+                require(os.pwrite(fd, b'first', 7) == 5, 'short first write')
+                os.fsync(fd)
+                wait_for(lambda: mirrored_generation(2) == base + 2, 'first overwrite did not reach follower')
+                kill(2)
+                primary, backup = windows(member)
+                limit = int.from_bytes(primary[40:48], 'little')
+                require(primary == backup and primary[:8] == b'TIDEWIN1'
+                        and member.stat().st_size - LABEL_AREA - limit == 6 * BLOCK,
+                        'expected six frames beyond the abandoned window')
+                before = fingerprint(member)
+                if args.cold_takeover == 'overwrite':
+                    require(os.pwrite(fd, b'other', 7) == 5, 'short second write')
+                    os.fsync(fd)
+                    expected = DATA[:7] + b'other' + DATA[12:]
+                else:
+                    source.rename(mount / 'renamed')
+                    os.fsync(fd)
+                index = max(boundary(s)['committed']['index'] for s in (1, 3))
+                start('catchup', 2)
+                wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')
+                if args.cold_takeover == 'overwrite':
+                    kill(2)
+                    refusal(2, 'NoSpace', holders=True)
+                    require(fingerprint(member) == before, 'failed replay changed the member during takeover')
+                else:
+                    wait_for(lambda: mirrored_generation(2) == base + 4, 'exact-fit rename was not mirrored')
+                    kill(2)
+                    start('exact-fit', 2)
+                    wait_for(lambda: ready(0), 'exact-fit rename did not reopen')
+                    require((mount / 'renamed').read_bytes() == expected, 'wrong rename result')
+                require(os.pread(fd, len(expected) + 1, 0) == expected, 'incorrect held file after replay')
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'writer did not return after replay: {log.read_text()}')
+            print(f'cold takeover {args.cold_takeover}: verified member, live read and handback', flush=True)
+            return
+
         if args.reclaim_follower:
             base = mirrored_generation(2)
             leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
             large_peer = 4 - leader
-            def kill(slot):
-                proc, _ = running.pop(slot)
-                proc.kill()
-                proc.wait(timeout=5)
 
             def mirrored_small(minimum):
                 reported(2, 'holder service on')

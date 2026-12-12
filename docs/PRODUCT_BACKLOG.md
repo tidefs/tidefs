@@ -37507,12 +37507,14 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
-**Taken — session 6952, clustered FUSE cold edit admission.** Check that
-the first committed edit fits an append-only follower before takeover
-spends a generation or allocator frame. Verify unchanged media on failed
-replay through `validation/clustered-filesystem/voter.py`. Scope:
-`tidefs-local-member` filesystem binding and `proofs/cluster-delegation`,
-not the cross-voter reservation protocol below.
+**Clustered FUSE cold edit admission.** An append-only voter checks room
+for takeover and its first committed edit together. With six frames left,
+`2b84a4c59` changed the member before failing replay of a six-frame
+overwrite. The [mounted regression](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+now sees the same `NoSpace` with an unchanged image. A five-frame rename
+fits after the one-frame takeover and reopens. The reclaimable follower
+still completed 96 writes through catch-up and leader loss. These were
+process cuts on one Linux host, not a reservation for later edits.
 
 **Open — clustered FUSE follower replay capacity.** The [skewed capacity
 test](../validation/clustered-filesystem/README.md#follower-replay-capacity)

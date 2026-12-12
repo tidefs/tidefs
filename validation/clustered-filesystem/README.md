@@ -293,6 +293,15 @@ it does not yet verify follower capacity before an edit is committed.
 
 ### Follower replay capacity
 
+Run `voter.py --mounted --cold-takeover overwrite` to leave six free
+frames beyond a stopped follower's sealed append window. Takeover costs
+one allocator frame and the committed overwrite needs six more. The
+follower must refuse cold replay with `NoSpace` without changing the
+member image. With `--cold-takeover rename`, the five-frame rename must
+fit after takeover and the follower must reopen. Both runs check the
+held file and grant return through the live cluster. These checks cover
+the first edit on an append-only follower, not the full pending suffix.
+
 Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
 voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
 first. After a definite refusal or eight synced writes, the test stops
