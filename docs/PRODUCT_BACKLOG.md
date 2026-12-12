@@ -10865,6 +10865,11 @@ requested 1,051,172 member bytes at 1 MiB versus 134,228 at 128 KiB.
 A full 1 MiB read used 6 member reads instead of 34. No mounted
 partial-unit route or throughput claim.
 
+**Taken — shared execution redesign:** authenticate the plain content
+header separately from file-aligned units. Use the existing raw seal
+readback. Private Linux trial only; no ordinary manifest or FUSE change
+until the mounted publication contract is ready.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
