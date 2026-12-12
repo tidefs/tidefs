@@ -6718,6 +6718,13 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native directory leaf split and insertion.**
+Unchanged xfstests `generic/001` fills a directory leaf at `sub/b.5`. Split
+full leaves and update indexed branches with the existing balanced page
+format, retaining untouched page keys and receipts. Check the real native
+writer, cold selector recovery, and FUSE readback. This excludes rename,
+unlink, new media formats and FUSE writer changes.
+
 **M3 native create promotes inline directories to a single indexed leaf.**
 Create and mkdir can now add a name after 1,024 inline directory bytes.
 The Linux 7.3.8 installed-package fixture completed 150 QEMU cases. New
