@@ -91,6 +91,44 @@ sync interval or counting unfinished drain as a saving.
 | Fixture | `634700ce4c1cf45ff05650c989805ed67064f5652dc59a647b67620f9486ecbe` |
 | Run log | `7e4ef874108f8f856f40759f68327ab2be9674965252e90d0a805209e92406b7` |
 
+### Separate the repeated commit work from the content batch
+
+Four diagnostic runs per interval traced the same fresh 16 MiB stream on
+TideFS. The trace matched all 68 application `fsync` calls to FUSE dispatch
+intervals. Each used the ordinary content append and the combined
+filesystem checkpoint publisher, not the fallback publisher. All eight
+runs exported and reopened the stream and guard byte-for-byte.
+
+| Elapsed time across all syncs in one stream (median ms) | Every 1 MiB | Once at 16 MiB |
+| --- | ---: | ---: |
+| Application time inside `fsync` | 326.2 | 173.6 |
+| Content dependency batch | 188.8 | 144.8 |
+| ↳ Record staging | 54.6 | 65.5 |
+| ↳ Positioned batch append | 5.3 | 5.3 |
+| ↳ Content batch barrier | 79.7 | 32.0 |
+| ↳ Post-barrier range load and decode | 30.0 | 23.7 |
+| ↳ Payload and receipt verification after load | 2.2 | 3.0 |
+| Combined filesystem checkpoint publication | 65.8 | 4.5 |
+| ↳ Root selection | 22.0 | 1.5 |
+| Other filesystem commit work | 27.3 | 1.3 |
+| Final carrier sync | 19.2 | 1.2 |
+
+Indented rows are subsets, not additional costs. The content batch also
+includes unlisted planning and tail work. These are elapsed intervals on
+the dispatch thread, not CPU profiles or device service time. The separate
+untraced OpenZFS bracket remains the performance comparison.
+
+The short interval spent about 105 ms more on checkpoint publication,
+other commit work, and final sync together. At 16 MiB, the content batch
+took 145 of 174 ms inside `fsync`; the largest timed part was record
+staging, not the positioned write. Use the short row to test repeatable
+publication work and the long row to test staging and readback costs.
+Do not treat a nested interval as removable work: both rows still require
+verified content, a selected root, and the final acknowledgement boundary.
+
+Private probe `14e532b8d` on Linux `7.0.0-44-generic`. Trial log SHA-256:
+`80b22c3d158816b4087d6d6338765d68ef66ffebe518c9df5b657e667a83fe7f`.
+
 ## Where the owner spends time
 
 Three separate runs instrumented the same 16 MiB workload without syscall
