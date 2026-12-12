@@ -11428,6 +11428,11 @@ the Pool owner try-lock accounted for all 38 observed refusals. Some
 runs routed all sixteen requests at depth two; others failed with or
 without syscall tracing. Keep the prototype off master.
 
+**Taken — shared execution redesign:** test a bounded set of owner-validated
+read descriptors that do not pin the member while idle. Prove exact hosted
+reads while a fixture holds the Pool lock. Keep the two in-flight slots and
+existing withdrawal checks; this does not claim the inode ARC or publisher.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
