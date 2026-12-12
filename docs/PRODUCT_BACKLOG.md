@@ -12191,10 +12191,13 @@ were 2.6% faster at the median through the final `fsync`, but the gain
 disappeared through export. All twelve runs reopened exactly. Keep the
 inline path and all persisted verification. No runtime change.
 
-**Taken — snajpagent, bound a shared prepare for one fresh-file sync.**
-Settle the design for a single-file FUSE explicit sync under the existing
-Pool checkpoint limit. Do not change mounted close batching, overwrite
-intent handling, the native publisher, or the runtime in this slice.
+**Keep shared fresh-file preparation within the existing checkpoint cap.**
+The [FUSE sync design](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+fits a complete fresh-file commit under one bounded prepare only when its
+framed closure fits the existing 256 KiB cap. The measured 1 and 16 MiB
+intervals keep the direct content path. A candidate must bind the exact
+generation quote, verify the persisted batch, and prove clean fallback
+before it can replace the existing preflush. No runtime change.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

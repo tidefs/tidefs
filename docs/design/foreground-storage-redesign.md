@@ -791,6 +791,78 @@ immutable batch and return verified evidence to the same owner. Do not
 infer that the append's barrier also covers later metadata or selector
 writes.
 
+#### Share a prepare barrier only when the whole file commit fits
+
+Keep the direct path for large syncs. At `tidefs/tidefs@0fd3715a4`, the
+ordinary raw checkpoint publisher caps shared preparation at 256 KiB of
+framed records. Its filesystem caller supplies transaction metadata and
+typed roots, not the content already sealed by the FUSE preflush. The
+content batch already binds the manifest to the exact leaf receipt
+generations. Neither the combined checkpoint API nor a buffered write
+acknowledgement makes those generations available to a new draft before
+the content batch runs.
+
+Do not raise the cap to fit the 1 or 16 MiB sync intervals in the
+[stream comparison](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#vary-the-explicit-sync-interval).
+One larger prepare would still write and verify the full payload, occupy
+the shared append frontier for longer, and compete for memory under
+checkpoint bursts. Splitting today's one content append just to merge its
+last part into a checkpoint adds work without removing a prepare barrier.
+It also cannot close the measured gap by itself: the entire 16 MiB
+content batch took about 145 ms in the instrumented run, and sharing a
+prepare does not eliminate record staging, the payload write, or the
+fresh readback.
+
+The first candidate is a full file `fsync` on a precreated, durably empty
+file on a healthy raw singleton. Require one dirty file, no unrelated
+commit work, and plain fresh content under the current mounted owner.
+Do not apply it to dirty close, overwrite, a replayable intent reply,
+mirrors, or EC. Integrate at the adapter's existing `fsync` boundary,
+before it runs the ordinary preflush. A clean decline retains the exact
+dirty overlay and runs the existing preflush and sync in order.
+
+1. Prepare the content leaves from the existing dirty lease. The Pool
+   quotes the next receipt generations in the order it will allocate
+   them, including the content manifest's generation. This does not
+   allocate a generation or certify a receipt. Use those identities to
+   build the manifest and authenticated filesystem closure before issuing
+   any member write. Keep the candidate inode, extent map, and accounting
+   private until selection. Borrow the existing bodies rather than
+   queueing copies.
+2. Under the same Pool authority, recheck the selected root, exact file
+   version and dirty cut, roster, receipt ceiling, and vacant keys. Root
+   equality is insufficient: an unrelated append may have spent the
+   quoted generations without selecting a new root. Price the whole
+   framed closure, receipts, canonical root, zero tail, readback and
+   remaining selector work. Keep ordinary Data credit separate from
+   root and recovery reserves. Decline if the actual closure would need
+   a split, a receipt refill, a span transition, or unavailable credit.
+3. Use one owned serial append and prepare barrier. Verify the exact
+   persisted prefix and bindings before the existing selector can
+   advance. Keep the final carrier boundary and install the matching
+   filesystem view before replying. After a possible write, an error
+   follows the existing fence and recovery path; never try the old path
+   as an error fallback. Replay may find valid unselected frames, but
+   they do not authorize a new filesystem root or refund occupied bytes.
+   If two ready requests conflict on the append frontier, do not park
+   under the owner or wait to fill a batch.
+
+The existing [receipt ceiling](../../proofs/local-root/ReceiptCeiling.v),
+[prepare and selection](../../proofs/local-root/ReceiptedCheckpoint.v),
+and [frontier custody](../../proofs/local-root/SharedAppendFrontier.v)
+models provide the starting invariants. Before implementation, connect
+the exact leaf-to-manifest quote and the adapter's clean fallback to
+those invariants. Then test a real mounted admitted sync against the
+current path, an exact-fit and one-short refusal, a stale generation
+with the same root, and short append, failed barrier, and damaged
+readback. Cut before and during selection; check the predecessor or
+exact successor on cold reopen and require no successful reply on an
+uncertain attempt. Compare total time through export and unrelated
+same-mount latency with the same sync boundaries. Shorter local I/O on
+cheap hardware would justify only this bounded case; supercomputer
+streams need independent, budgeted placement work, not a wider serial
+owner hold. This design does not change the runtime or enable rebake.
+
 #### Make large scratch retention optional
 
 Lend the empty append allocation only to a fresh read of the completed
