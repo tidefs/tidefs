@@ -192,6 +192,26 @@ this log. No foreground request writes the log or acknowledges a rename
 through it. This trial did not interrupt the canonical publication or cut
 power. Initialization, rollback protection, and retirement remain open.
 
+### Process death around rename root selection
+
+On a disposable Linux file-backed Pool, the fixture stopped the replay
+process after staging filesystem metadata but before calling the canonical
+publisher. A fresh mount showed the old name, inode, and data. A fresh
+owner could then replay the outstanding record and advance the Pool root
+once.
+
+Stopping the process after the publisher returned left the new name and
+its coverage selected. The fresh owner skipped the record without changing
+the image. An injected error after the root write also fenced the current
+owner. In that run, a fresh owner found the new root and skipped the
+covered record. Every mounted check preserved the source inode and payload.
+
+Restoring the valid empty heads behind the selected root's coverage made
+explicit replay refuse without writing. The Pool runtime regression suite
+passed 111 tests. The model checks replay eligibility given a selected root
+and a verified head. The test stops one process; the host and its page
+cache stay up. It does not interrupt the selector write or cut power.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -235,3 +255,7 @@ power. Initialization, rollback protection, and retirement remain open.
 | Reserved rename replay Linux fixture and Pool regression log | `51183a58ce35d8704fb4e1e4f3431b1326293bb9c1a2857db9aba0015332fa89` |
 | Filesystem rename regression log | `280c5d12ba47b0b01c5b14fa2f94ec03b5aaa9180490e47b73d2bc1a791496c0` |
 | Reserved rename publication Rocq log | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |
+| Rename process-death fixture and model tip | `17a684f88d3862e01f1dd29c1e639aa196507d3d` |
+| Rename process-death fixture executable | `ba24a624655e5c8dc7b865384cc03ff8660daa622cf84a9b7f598284172965fe` |
+| Rename process-death and Pool regression log | `ef664f23c33972c0778daa8a38b6c0fd227376ae20e87489caa801b04f2d54ba` |
+| Rename cut Rocq log | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |

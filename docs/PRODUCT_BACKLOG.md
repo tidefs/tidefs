@@ -10535,14 +10535,11 @@ retirement before reuse.
 the dataset root directory selected its filesystem root and exact log cut
 together. A cold reopen skipped the covered record without writes. The
 fixture invokes replay before mounting; ordinary mount and synchronous
-request completion are unchanged. Qualify interrupted publication and
-recovery admission before enabling this path.
-
-**Taken — foreground storage redesign agent:** exercise process death on
-each side of reserved rename root selection, returned sync uncertainty,
-and restoration of a valid head below selected coverage. Scope: the
-private reserved-log trial on disposable media, not mounted rename
-acknowledgment, normal import, or the shared publisher implementation.
+request completion are unchanged. Process death before and after the
+publisher produced the expected old and new states. An injected sync
+error fenced the owner, and explicit replay refused restored heads that
+predated the selected coverage. Qualify selector-write failures, media
+power loss, and recovery admission before enabling this path.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
