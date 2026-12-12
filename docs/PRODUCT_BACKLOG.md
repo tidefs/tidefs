@@ -3900,6 +3900,12 @@ same installed build delivered in-flight export replies and passed the
 FUSE and standalone ublk old-owner handoff gates. This bounds neither
 carrier drain nor the wait for work accepted before shutdown.
 
+**Taken — session six, late admin requests on pre-existing connections.**
+Check whether a complete admin request sent on an already-connected socket
+can start a metadata edit after local owner shutdown begins. If it can,
+refuse it at request admission without interrupting an export already waiting
+for the result or either draining carrier. Use the existing mixed signal gate.
+
 **Verified — local ublk stop does not wait for a detached FUSE alias.**
 On `SIGTERM`, the existing owner listener requests safe stop independently
 of the FUSE join. On the exact installed `tidefs/tidefs@242efb72c` package
