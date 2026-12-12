@@ -5127,6 +5127,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — verify stale FUSE punch boundary rejection (snajpagent):**
+hold the old chunk read while a second handle rewrites and syncs that
+same chunk. The punch must preserve the newer bytes outside its range
+after reopen. Covers the shipped detached punch guard, not new admission.
+
 **FUSE punches through a short final chunk verify outside the Pool
 lock.** A fully covered short tail needs no payload read. Unrelated sync
 completed during held manifest and partial-start reads; both baselines
