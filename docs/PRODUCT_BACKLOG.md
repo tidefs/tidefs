@@ -14945,10 +14945,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, measure auxiliary-pack payback from attachment.**
-Compare the same offered ublk demand with and without a fresh auxiliary
-pack, including fill overlap and clean drain. This does not claim named
-Pool cache delivery, pack allocation, or a new runtime policy.
+**Fresh auxiliary packs did not earn automatic admission for this trace.**
+In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),
+only one pair saved caller wait and kept p95 from rising in both windows.
+Every packed run reported over 62,000 frame hits and no pack fallbacks.
+All reads were exact, and clean detach removed the packs. Keep the
+member route as the default; no runtime or planner behavior changed.
 
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing

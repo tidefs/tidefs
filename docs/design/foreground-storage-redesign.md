@@ -4015,7 +4015,11 @@ would remove: map and receipt lookups, origin reads, decode, verification,
 transfers, and queue wait. A warm payload hit can leave all the map and
 voter work in place. The fixed-slot peer RAM trial recorded at
 `tidefs/tidefs@ae6418a5c` isolated residency but did not establish latency
-isolation. Do not use a hit rate as a latency or durability result.
+isolation. Do not use a hit rate as a latency or durability result. In the
+[fresh auxiliary-pack trial](../../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),
+only one of four matched pairs reduced caller wait without a p95
+regression in both windows, despite heavy pack use. That does not
+supply a conservative benefit bound for automatic retention or movement.
 
 | Optional action | When to propose it | Authority that still decides |
 | --- | --- | --- |

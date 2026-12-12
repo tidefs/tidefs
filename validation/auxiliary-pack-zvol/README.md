@@ -63,6 +63,57 @@ attachment before pack I/O; a fresh attachment after restoration read
 exact bytes. These observations do not measure physical NVMe, cold
 read performance, or lifecycle payback.
 
+### Measure fresh-pack payback from attachment
+
+A fresh auxiliary pack reduced caller wait in only one of four matched
+pairs, even though each pack arm reported more than 62,000 frame hits
+and zero pack fallbacks. Keep member service as the default. These runs
+do not justify automatically building a pack for this workload.
+
+On an isolated Linux QA guest, use the same pinned CLI and ext4 scratch
+requirements as the warm comparison:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/payback.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+Each pair seeds and syncs an identical 512 KiB working set. Both arms
+receive the same 2,048 aligned 128 KiB direct reads, scheduled 1.5 ms
+apart from carrier readiness. The packed arm starts with an empty
+auxiliary directory; neither arm deliberately warms the read path or
+waits for the pack. The order alternates. The runner checks each read,
+then measures clean detach and checks that no pack files remain. A
+member-only reopen verifies the entire seeded working set after each pair.
+
+| Pair | Caller wait saved by pack, windows 1 / 2 (ms) | Member p95, windows 1 / 2 (µs) | Pack p95, windows 1 / 2 (µs) | Attach-to-detach time saved (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | −37.91 / −66.12 | 578 / 563 | 680 / 671 | +0.17 |
+| 2 | −21.98 / −17.77 | 679 / 632 | 672 / 662 | −20.57 |
+| 3 | +59.42 / +40.00 | 696 / 675 | 596 / 613 | −0.06 |
+| 4 | −46.93 / −30.57 | 583 / 605 | 641 / 638 | −0.04 |
+
+Negative savings mean the pack added wait. Caller wait sums each read's
+planned slot to completion; p95 uses the same interval. Only pair 3 had
+lower wait and no p95 regression in both 1,024-request windows, even
+before applying a positive margin or charging costs outside this reader.
+All 16,384 timed reads returned exact bytes within their slots. The
+pack arms each retired nine packs on clean detach, and guest CPU steal
+was 0–0.16% over the measured lifecycle. Attach-to-detach time includes
+the fixed offered schedule and is not added to the sum of caller wait.
+
+The Linux `7.0.0-44-generic` runs used the optimized CLI built from
+`tidefs/tidefs@9dced56f8` (SHA-256
+`367e07937fd108a50e2a1a39b0448d2f49e3d94d208a70b3ec98ac2c8bf63eab`).
+The raw response times remain in each arm's JSON. The summary SHA-256 is
+`897ad671d1e76924cad50e73fc07a7598d1e6489ab02dfc6f7f8de264590eda7`.
+Fresh packs are not proof of cold media: these runs do not reset the guest
+page cache, identify the first request served from a pack, or measure
+cost imposed on a competing reader or repair operation. They compare two
+routes on the same TideFS build, not a durable tier move or a matched
+OpenZFS or Ceph run.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
