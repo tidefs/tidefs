@@ -35581,6 +35581,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
+**Taken — keep a refused serial packing permit on the guarded path (snajpagent).**
+Hold one packing permit across release of a mirror member sync. A second
+serial FLUSH must pack under the owner rather than restart detached packing.
+Check real ublk replies, two serial publications plus the pair, and exact reopen.
+
 **Standalone serial FLUSHes share one early packing permit per Pool.**
 With a mirror member sync held and the ready pair full, one serial request
 packed early while the other waited for the owner; both packed early on the
