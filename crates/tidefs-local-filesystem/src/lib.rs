@@ -3406,6 +3406,33 @@ impl SharedPoolDatasetOwner {
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
     }
 
+    fn query_mounted_data_ranges(&self, inode: InodeId) -> Result<Vec<(u64, u64)>> {
+        let clean = |owner: &PoolDatasetOwner| {
+            !owner.store.publication_requires_reopen()
+                && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+        };
+        let owner = self.borrow();
+        let plan = (|| {
+            if !self.supports_open_read() || !clean(&owner) {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if record.size < u64::from(content_chunk_size()) || !Self::plain_member_file(&owner, &record) {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
+        })();
+        let Some(plan) = plan else { return owner.mounted_data_ranges(inode); };
+        drop(owner);
+        let retained = plan.read_for_direct_io().ok().flatten();
+        let owner = self.borrow();
+        // The layout is only a hint: the range query still selects live EOF
+        // and the dirty overlay after the member read.
+        let retained = retained.as_ref().filter(|_| clean(&owner));
+        owner.mounted_data_ranges_with_manifest(inode, retained)
+    }
+
     /// Publish a mounted ublk flush under the selected authority. Eligible
     /// flushes wait for a preparation credit without holding the Pool owner.
     pub fn flush_mounted_volume(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
@@ -14275,6 +14302,14 @@ impl PoolDatasetOwner {
     /// Derive the live file's data ranges from its Pool-readable manifest and
     /// exact dirty-buffer overlay.
     pub(crate) fn mounted_data_ranges(&self, inode_id: InodeId) -> Result<Vec<(u64, u64)>> {
+        self.mounted_data_ranges_with_manifest(inode_id, None)
+    }
+
+    fn mounted_data_ranges_with_manifest(
+        &self,
+        inode_id: InodeId,
+        retained: Option<&RetainedPatchManifest>,
+    ) -> Result<Vec<(u64, u64)>> {
         let live = self.inode(inode_id)?;
         if !live.is_file_like() {
             return Err(FileSystemError::NotFile {
@@ -14290,7 +14325,17 @@ impl PoolDatasetOwner {
         let committed = self.committed_inode_record(inode_id)?;
         let mut ranges = Vec::new();
         if committed.size > 0 {
-            match self.read_committed_content_layout(inode_id, &committed)? {
+            let fresh;
+            let layout = match retained.and_then(|manifest| {
+                self.mounted_content_reader().current_patch_layout(inode_id, &committed, manifest)
+            }) {
+                Some(layout) => layout,
+                None => {
+                    fresh = self.read_committed_content_layout(inode_id, &committed)?;
+                    &fresh
+                }
+            };
+            match layout {
                 ContentLayout::Inline(content) => {
                     let content_len = u64::try_from(content.bytes.len()).map_err(|_| {
                         FileSystemError::SizeOverflow {

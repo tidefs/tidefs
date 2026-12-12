@@ -8148,10 +8148,9 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(Vec::new());
         }
         let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-        let fs = self.fs.borrow();
         let mut ranges = Vec::new();
-        for (data_start, data_end) in fs
-            .mounted_data_ranges(fh.inode_id)
+        for (data_start, data_end) in self.fs
+            .query_mounted_data_ranges(fh.inode_id)
             .map_err(|e| map_errno(&e))?
         {
             let clipped_start = data_start.max(offset);
