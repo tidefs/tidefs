@@ -29,6 +29,11 @@ int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t
 			 struct tidefs_ordinary_attr *child_attr,
 			 struct tidefs_ordinary_attr *parent_attr);
 
+int tidefs_ordinary_rename(const void *mount, u64 parent, u64 child,
+                           const u8 *from, size_t from_len, const u8 *to, size_t to_len,
+                           s64 stamp, struct tidefs_ordinary_attr *child_attr,
+                           struct tidefs_ordinary_attr *parent_attr);
+
 struct tidefs_ordinary_sb {
 	struct mutex io;
 	void *state;
@@ -390,10 +395,41 @@ static int tidefs_ordinary_create_file(struct mnt_idmap *idmap,
 	return tidefs_ordinary_create_inode(idmap, parent, dentry, mode, false);
 }
 
+/* VFS holds the parent exclusively and updates the dcache on success. */
+static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *old_dir,
+                                       struct dentry *from, struct inode *new_dir,
+                                       struct dentry *to, unsigned int flags)
+{
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(old_dir->i_sb);
+	struct inode *source = d_inode(from);
+	struct tidefs_ordinary_attr child, parent;
+	int rc;
+
+	if (sb_rdonly(old_dir->i_sb))
+		return -EROFS;
+	if (flags & ~RENAME_NOREPLACE || old_dir != new_dir || !S_ISREG(source->i_mode))
+		return -EOPNOTSUPP;
+	if (d_really_is_positive(to))
+		return flags & RENAME_NOREPLACE ? -EEXIST : -EOPNOTSUPP;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, source->i_ino,
+				   from->d_name.name, from->d_name.len,
+				   to->d_name.name, to->d_name.len, ktime_get_real_ns(),
+				   &child, &parent);
+	if (!rc) {
+		inode_set_ctime_to_ts(source, ns_to_timespec64(child.times[2]));
+		inode_set_mtime_to_ts(old_dir, ns_to_timespec64(parent.times[1]));
+		inode_set_ctime_to_ts(old_dir, ns_to_timespec64(parent.times[2]));
+	}
+	mutex_unlock(&view->io);
+	return rc;
+}
+
 static const struct inode_operations ordinary_dir_iops = {
 	.create = tidefs_ordinary_create_file,
 	.mkdir = tidefs_ordinary_mkdir_inode,
 	.lookup = tidefs_ordinary_find,
+	.rename = tidefs_ordinary_rename_inode,
 	.getattr = tidefs_ordinary_stat,
 	.setattr = tidefs_ordinary_refuse_setattr,
 };

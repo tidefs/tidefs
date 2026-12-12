@@ -73,6 +73,32 @@ minimum fanout after worst-case expansion. Bound sibling work per level or
 refuse that plan. Include temporary pages, pins and the old graph in the
 [publication quote](pool-writeback-and-reuse.md#keep-every-accepted-write-payable).
 
+## Native vacant rename on the current publication path
+
+The installed native `generic/001` row reached `mv small.5 small.last`
+and failed with `EPERM`; the failed row took 303.44 s. The matching ext4
+row passed in 3.405 s. The ratio is diagnostic, not a qualification:
+TideFS did not finish the same operations. A native vacant move is a
+correctness fix, not a reason to add new users of the full-graph path.
+
+For this fix, use one authenticated publication for the renamed edge and
+its parent and source inode metadata. The file's data and link count do not
+change. Edit both directory paths before staging; keep immutable pages and
+receipts outside those paths. Recover against the selected predecessor:
+only the exact planned root, receipt prefix and manifest can select the
+new binding. Do not assign durability to a Linux dentry or a prepared page.
+Reject replacement and cross-parent requests until their displaced inode
+and multiple-parent state have an equivalent proof and cold test.
+
+Check a held source descriptor, both names, an unchanged sibling, cold
+native and FUSE readback, and selector faults. Re-run the unchanged row.
+The existing writer still verifies a full namespace before it accepts an
+edit and again before it installs the successor. This work grows with the
+filesystem and can serialize unrelated work on large or slow members.
+Once the row does the same work, use its matched timings and a bound on
+unchanged-namespace reads to choose between verified incremental admission
+and full revalidation; do not lower the durability boundary to gain speed.
+
 ## Check the catalog without joining it all again
 
 Start from a verified pair of indexes. The name index maps one canonical

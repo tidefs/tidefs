@@ -303,7 +303,7 @@ def create_pages(path, selector):
 
 
 def native_create(seed, kind, fill=0):
-    prefix = 'create' if kind == 'regular' else 'mkdir'
+    prefix = {'regular': 'create', 'directory': 'mkdir', 'rename': 'moved'}[kind]
 
     label_base = f'{prefix}-fill{fill}' if fill else prefix
 
@@ -329,7 +329,7 @@ def native_create(seed, kind, fill=0):
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     first = (generation + 1) & 1
-    old_pages = create_pages(seed, original[0]) if fill >= 16 else None
+    old_pages = create_pages(seed, original[0]) if fill >= 16 and kind != 'rename' else None
     for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
         path = work / f'{label_base}-{label}.raw'
         sp.run(['cp', '--sparse=always', seed, path], check=True)
@@ -365,7 +365,7 @@ def native_create(seed, kind, fill=0):
         else:
             assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live, live[-6000:]
             assert stage[:2] == original[:2]
-            run(path, 'dirold', 'read-old')
+            old_log = run(path, 'dirold', 'read-old')
             assert selectors(path) == stage
             damaged = work / f'{label_base}-damaged.raw'
             sp.run(['cp', '--sparse=always', path, damaged], check=True)
@@ -401,6 +401,8 @@ def native_create(seed, kind, fill=0):
             partial.unlink()
             expected = inode(run(path, 'dirrepair', f'repair-{label}'))
         assert len(expected) == 1
+        if kind == 'rename' and fault is not None:
+            assert re.findall(r'^M3:ordinary-old-inode=(\d+)$', old_log, re.MULTILINE) == expected
         assert selectors(path) == [new] * 3
         assert inode(run(path, 'dirhandoff', f'handoff-{label}')) == expected * 2
         assert selectors(path) == [new] * 3
@@ -1002,6 +1004,8 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_create(disk, 'directory', fill=20)
         # Three successive byte splits on the right force an AVL rotation.
         native_create(disk, 'directory', fill=36)
+        native_create(disk, 'rename')
+        native_create(disk, 'rename', fill=20)
         native_growth(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):

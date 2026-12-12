@@ -53,6 +53,21 @@ fn insert_entry(old: &[u8], entry: &[u8], added: &[u8]) -> Result<KVVec<u8>> {
     Ok(rows)
 }
 
+fn remove_entry(old: &[u8], entry: &[u8], source: u64) -> Result<KVVec<u8>> {
+    let mut tail = old;
+    while !tail.is_empty() {
+        let (at, rest) = name(tail)?;
+        let next = rest.get(20..).ok_or_else(dirty)?;
+        if at == entry && u64_at(rest, 0)? == source {
+            let mut rows = alloc(&old[..old.len() - tail.len()])?;
+            rows.extend_from_slice(next, GFP_KERNEL)?;
+            return Ok(rows);
+        }
+        tail = next;
+    }
+    Err(dirty())
+}
+
 struct Header {
     key: Key,
     birth: u64,
@@ -264,8 +279,8 @@ impl Tree {
         prior: &[u8],
         objects: &Objects<'_>,
         entry: &[u8],
-        added: &[u8],
-    ) -> Result<usize> {
+        change: Mutation<'_>,
+    ) -> Result<Option<usize>> {
         let mut parent = KVVec::new();
         while let Some((l, r)) = self.nodes[root].children {
             let left = entry < self.first(r);
@@ -273,19 +288,85 @@ impl Tree {
             root = if left { l } else { r };
         }
         let data = &self.nodes[root];
-        let old = data.old.as_ref().ok_or_else(dirty)?;
-        let edge = &prior[old.bytes.clone()];
-        let page = read_edge(objects, edge, wire::DIRECTORY_PAGE_MAX)?;
-        let rows = insert_entry(&page[HEADER..], entry, added)?;
-        let mut next = self.new_leaf(&rows, data.rank.checked_add(1).ok_or_else(dirty)?)?;
+        let read;
+        let body = if let Some(old) = &data.old {
+            read = read_edge(objects, &prior[old.bytes.clone()], wire::DIRECTORY_PAGE_MAX)?;
+            &read[HEADER..]
+        } else {
+            data.leaf.as_deref().ok_or_else(dirty)?
+        };
+        let (rows, rank) = match change {
+            Mutation::Insert(added) => (
+                insert_entry(body, entry, added)?,
+                data.rank.checked_add(1).ok_or_else(dirty)?,
+            ),
+            Mutation::Remove(source) => (
+                remove_entry(body, entry, source)?,
+                data.rank.checked_sub(1).ok_or_else(dirty)?,
+            ),
+        };
+        let mut next = if rows.is_empty() {
+            if rank != 0 {
+                return Err(dirty());
+            }
+            None
+        } else {
+            Some(self.new_leaf(&rows, rank)?)
+        };
         while let Some((left, sibling)) = parent.pop() {
-            next = if left {
-                self.balance(next, sibling)?
-            } else {
-                self.balance(sibling, next)?
-            };
+            next = Some(match next {
+                None => sibling,
+                Some(n) if left => self.balance(n, sibling)?,
+                Some(n) => self.balance(sibling, n)?,
+            });
         }
         Ok(next)
+    }
+
+    fn root(
+        &mut self,
+        old: &[u8],
+        prior: &[u8],
+        objects: &Objects<'_>,
+        id: [u8; 16],
+        owner: u64,
+        base: u64,
+        count: u64,
+    ) -> Result<usize> {
+        let at = self.decode(objects, prior, id, owner, base)?;
+        let node = &self.nodes[at];
+        let page = node.old.as_ref().ok_or_else(dirty)?;
+        if old.get(36..) != Some(&page.key) || count != node.rank || page.bytes != (0..prior.len())
+        {
+            return Err(dirty());
+        }
+        Ok(at)
+    }
+
+    fn rows(&self, root: usize, prior: &[u8], objects: &Objects<'_>) -> Result<Option<KVVec<u8>>> {
+        let mut todo = KVVec::new();
+        let mut rows = KVVec::new();
+        todo.push(root, GFP_KERNEL)?;
+        while let Some(n) = todo.pop() {
+            let node = &self.nodes[n];
+            if let Some((l, r)) = node.children {
+                todo.push(r, GFP_KERNEL)?;
+                todo.push(l, GFP_KERNEL)?;
+            } else {
+                let read;
+                let leaf = if let Some(old) = &node.old {
+                    read = read_edge(objects, &prior[old.bytes.clone()], wire::DIRECTORY_PAGE_MAX)?;
+                    &read[HEADER..]
+                } else {
+                    node.leaf.as_deref().ok_or_else(dirty)?
+                };
+                if rows.len() + leaf.len() > wire::DIRECTORY_INLINE_RETURN {
+                    return Ok(None);
+                }
+                rows.extend_from_slice(leaf, GFP_KERNEL)?;
+            }
+        }
+        Ok(Some(rows))
     }
 
     fn stage(
@@ -348,6 +429,11 @@ impl Tree {
     }
 }
 
+enum Mutation<'a> {
+    Insert(&'a [u8]),
+    Remove(u64),
+}
+
 pub(super) struct Edit {
     pub(super) root: KVVec<u8>,
     pub(super) edges: KVVec<u8>,
@@ -403,13 +489,9 @@ pub(super) fn insert(
             tree.new_leaf(&rows, next)?
         }
         wire::DIRECTORY_INDEXED => {
-            let at = tree.decode(objects, prior, id, owner, base_tx)?;
-            let node = &tree.nodes[at];
-            let page = node.old.as_ref().ok_or_else(dirty)?;
-            if body != page.key || count != node.rank || page.bytes != (0..prior.len()) {
-                return Err(dirty());
-            }
-            tree.edit(at, prior, objects, entry, &added)?
+            let at = tree.root(old, prior, objects, id, owner, base_tx, count)?;
+            tree.edit(at, prior, objects, entry, Mutation::Insert(&added))?
+                .ok_or_else(dirty)?
         }
         _ => return Err(dirty()),
     };
@@ -419,6 +501,86 @@ pub(super) fn insert(
         owner,
         generation,
         next,
+    ))?;
+    edit.root.extend_from_slice(&key, GFP_KERNEL)?;
+    Ok(edit)
+}
+
+#[inline(never)]
+pub(super) fn rename(
+    old: &[u8],
+    prior: &[u8],
+    objects: &Objects<'_>,
+    id: [u8; 16],
+    base_tx: u64,
+    tx: u64,
+    generation: u64,
+    from: &[u8],
+    to: &[u8],
+    child: u64,
+    vacant: impl Fn(Key) -> bool,
+) -> Result<Edit> {
+    let owner = u64_at(old, 12)?;
+    let count = u64_at(old, 28)?;
+    let mut added = alloc(&(to.len() as u32).to_le_bytes())?;
+    added.extend_from_slice(to, GFP_KERNEL)?;
+    added.extend_from_slice(
+        &wire::directory_entry_fields(child, generation, 2),
+        GFP_KERNEL,
+    )?;
+    let mut edit = Edit {
+        root: KVVec::new(),
+        edges: KVVec::new(),
+        pages: KVVec::new(),
+    };
+    let mut tree = Tree {
+        nodes: KVVec::new(),
+        names: KVVec::new(),
+    };
+    let root = match u16_at(old, 10)? {
+        wire::DIRECTORY_INLINE if prior.is_empty() => {
+            let deleted = remove_entry(old.get(36..).ok_or_else(dirty)?, from, child)?;
+            let rows = insert_entry(&deleted, to, &added)?;
+            if rows.len() <= wire::DIRECTORY_INLINE_MAX {
+                edit.root = alloc(&wire::directory_header(
+                    wire::DIRECTORY_INLINE,
+                    owner,
+                    generation,
+                    count,
+                ))?;
+                edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
+                return Ok(edit);
+            }
+            tree.new_leaf(&rows, count)?
+        }
+        wire::DIRECTORY_INDEXED => {
+            let at = tree.root(old, prior, objects, id, owner, base_tx, count)?;
+            let root = match tree.edit(at, prior, objects, from, Mutation::Remove(child))? {
+                Some(deleted) => tree
+                    .edit(deleted, prior, objects, to, Mutation::Insert(&added))?
+                    .ok_or_else(dirty)?,
+                None => tree.new_leaf(&added, count)?,
+            };
+            if let Some(rows) = tree.rows(root, prior, objects)? {
+                edit.root = alloc(&wire::directory_header(
+                    wire::DIRECTORY_INLINE,
+                    owner,
+                    generation,
+                    count,
+                ))?;
+                edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
+                return Ok(edit);
+            }
+            root
+        }
+        _ => return Err(dirty()),
+    };
+    let key = tree.stage(root, prior, &mut edit, id, owner, tx, vacant)?;
+    edit.root = alloc(&wire::directory_header(
+        wire::DIRECTORY_INDEXED,
+        owner,
+        generation,
+        count,
     ))?;
     edit.root.extend_from_slice(&key, GFP_KERNEL)?;
     Ok(edit)

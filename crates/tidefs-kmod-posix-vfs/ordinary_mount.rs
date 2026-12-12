@@ -9,6 +9,7 @@ mod fold;
 mod growth;
 mod growth_map;
 mod namespace;
+mod rename;
 mod write;
 
 use crate::{
@@ -95,6 +96,12 @@ fn publish_graph(
     publish(member, base, graph, started, &mut false, |_| Ok(()))
 }
 
+enum Mutation<'a> {
+    Create(&'a create::Create<'a>),
+    Grow(&'a growth::Extend<'a>),
+    Rename(&'a rename::Rename<'a>),
+}
+
 fn verify_root_once(
     member: &Member,
     target: &str,
@@ -102,8 +109,7 @@ fn verify_root_once(
     writable: bool,
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
-    create: Option<(&create::Create<'_>, &mut bool)>,
-    grow: Option<(&growth::Extend<'_>, &mut bool)>,
+    mutation: Option<(Mutation<'_>, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = if writable {
@@ -164,7 +170,9 @@ fn verify_root_once(
         if ranges.is_empty() {
             let next = prepared_commit(&held, row, reference)?;
             if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
-                growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
+                if !rename::recover(&held, row, reference, &root, &next, &state, key, started)? {
+                    growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
+                }
             } else {
                 create::recover(&held, row, reference, &root, &next, &state, key, started)?;
             }
@@ -176,26 +184,30 @@ fn verify_root_once(
         }
         return Ok(None);
     }
-    if let Some((request, started)) = grow {
+    if let Some((request, started)) = mutation {
         if !owned || !writable || !ranges.is_empty() {
             return Err(ordinary::unsupported());
         }
-        let (graph, birth) = growth::plan(&held, reference, &root, &state, request, key, None)?;
-        use ordinary::publish::WriteBase;
-        let mut base = WriteBase::from_held(held, row, reference)?;
-        if base.first_placement_generation()? != birth {
-            return Err(ordinary::dirty());
+        let (graph, placement) = match request {
+            Mutation::Create(r) => (
+                create::plan(&held, reference, &root, &state, r, key, None)?,
+                None,
+            ),
+            Mutation::Grow(r) => {
+                let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
+                (graph, Some(birth))
+            }
+            Mutation::Rename(r) => (
+                rename::plan(&held, reference, &root, &state, r, key, None)?,
+                None,
+            ),
+        };
+        let mut base = ordinary::publish::WriteBase::from_held(held, row, reference)?;
+        if let Some(birth) = placement {
+            if base.first_placement_generation()? != birth {
+                return Err(ordinary::dirty());
+            }
         }
-        publish_graph(member, &mut base, &graph, started)?;
-        return Ok(None);
-    }
-    if let Some((request, started)) = create {
-        if !owned || !writable || !ranges.is_empty() {
-            return Err(ordinary::unsupported());
-        }
-        let graph = create::plan(&held, reference, &root, &state, request, key, None)?;
-        use ordinary::publish::WriteBase;
-        let mut base = WriteBase::from_held(held, row, reference)?;
         publish_graph(member, &mut base, &graph, started)?;
         return Ok(None);
     }
@@ -250,15 +262,13 @@ fn verify_root(
         owned,
         writable.then_some(fold),
         None,
-        None,
     )? {
         return Ok(mount);
     }
     // Re-admit the selected image through the same receipt, object and
     // authentication checks used by cold native reads. The old head stays
     // in place until the first eligible overwrite reuses its slots.
-    verify_root_once(member, target, key, writable, owned, None, None, None)?
-        .ok_or_else(ordinary::dirty)
+    verify_root_once(member, target, key, writable, owned, None, None)?.ok_or_else(ordinary::dirty)
 }
 
 unsafe extern "C" {
@@ -562,8 +572,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     true,
                     true,
                     None,
-                    Some((&request, &mut started)),
-                    None,
+                    Some((Mutation::Create(&request), &mut started)),
                 )?
                 .is_some()
                     || !started
@@ -571,7 +580,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     return Err(ordinary::dirty());
                 }
                 let (ns, _, writer) =
-                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
+                    verify_root_once(member, target, &live.key, true, true, None, None)?
                         .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 let child = ns.lookup(parent, request.name)?;
@@ -582,6 +591,75 @@ unsafe extern "C" fn tidefs_ordinary_create(
                 *child_out = child;
                 *child_attr = attr;
                 *parent_attr = parent_metadata;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_rename(
+    mount: *const c_void,
+    parent: u64,
+    child: u64,
+    from: *const u8,
+    from_len: usize,
+    to: *const u8,
+    to_len: usize,
+    stamp: i64,
+    child_attr: *mut namespace::Attr,
+    parent_attr: *mut namespace::Attr,
+) -> i32 {
+    // C owns both dentries and holds the mount I/O mutex during publication.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let request = rename::Rename {
+                parent,
+                child,
+                from: slice::from_raw_parts(from, from_len),
+                to: slice::from_raw_parts(to, to_len),
+                stamp,
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    Some((Mutation::Rename(&request), &mut started)),
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                if ns.lookup(parent, request.to)? != child || ns.lookup(parent, request.from)? != 0
+                {
+                    return Err(ordinary::dirty());
+                }
+                *child_attr = ns.attr(child)?;
+                *parent_attr = ns.attr(parent)?;
+                live.current = Some(ns);
+                live.writer = writer;
                 Ok(())
             })();
             if operation.is_err() && started {
@@ -777,8 +855,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                     true,
                     true,
                     None,
-                    None,
-                    Some((&request, &mut started)),
+                    Some((Mutation::Grow(&request), &mut started)),
                 )?
                 .is_some()
                     || !started
@@ -786,7 +863,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                     return Err(ordinary::dirty());
                 }
                 let (ns, _, writer) =
-                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
+                    verify_root_once(member, target, &live.key, true, true, None, None)?
                         .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 *attr = ns.attr(inode)?;

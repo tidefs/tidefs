@@ -49,6 +49,66 @@ static void seeded_files(int fd, int count, int seed)
     }
 }
 
+static void read_moved(int fd)
+{
+    const char expected[] = "ordinary named filesystem\n";
+    char buf[64];
+    CHECK(pread(fd, buf, sizeof(buf), 0) == sizeof(expected) - 1);
+    CHECK(!memcmp(buf, expected, sizeof(expected) - 1));
+}
+
+static int check_rename(int fd, const char *phase, int fill)
+{
+    const char *from = "subdir/ordinary";
+    const char *to = "subdir/moved-new";
+    struct stat s, file, before, parent;
+    int fault = !strcmp(phase, "dirfault");
+    int old = !strcmp(phase, "dirold");
+    int live = fault || !strcmp(phase, "dircreate");
+    int pin = -1;
+
+    if (live || old) {
+        CHECK(fstatat(fd, to, &s, 0) == -1 && errno == ENOENT);
+        pin = openat(fd, from, O_RDONLY);
+        CHECK(pin >= 0 && fstat(pin, &before) == 0);
+        read_moved(pin);
+        if (old) {
+            printf("M3:ordinary-old-inode=%llu\n", (unsigned long long)before.st_ino);
+            return 0;
+        }
+        parent = attr(fd, "subdir");
+        CHECK(parent.st_size == 1 + fill);
+        CHECK(renameat(fd, from, fd, "moved-out") == -1 && errno == EOPNOTSUPP);
+        CHECK(renameat2(fd, from, fd, "subdir/z", RENAME_EXCHANGE) == -1);
+        if (fault) {
+            CHECK(renameat(fd, from, fd, to) == -1 && errno == EIO);
+            CHECK(fstat(pin, &s) == -1 && errno == EIO);
+            CHECK(fstatat(fd, to, &s, 0) == -1 && errno == EIO);
+            return 0;
+        }
+        CHECK(renameat2(fd, from, fd, to, RENAME_NOREPLACE) == 0);
+        s = attr(fd, "subdir");
+        CHECK(s.st_size == parent.st_size && s.st_nlink == parent.st_nlink);
+        CHECK(later(s.st_mtim, parent.st_mtim) && later(s.st_ctim, parent.st_ctim));
+    }
+    CHECK(fstatat(fd, from, &s, 0) == -1 && errno == ENOENT);
+    s = attr(fd, to);
+    CHECK(S_ISREG(s.st_mode) && (s.st_mode & 0777) == 0640 && s.st_nlink == 1);
+    int moved = openat(fd, to, O_RDONLY);
+    CHECK(moved >= 0);
+    read_moved(moved);
+    if (pin >= 0) {
+        read_moved(pin);
+        CHECK(fstat(pin, &file) == 0 && file.st_ino == s.st_ino && s.st_ino == before.st_ino);
+        CHECK(s.st_size == before.st_size && !later(s.st_mtim, before.st_mtim));
+        CHECK(later(s.st_ctim, before.st_ctim));
+        CHECK(close(pin) == 0);
+    }
+    CHECK(close(moved) == 0);
+    printf("M3:ordinary-created-inode=%llu\n", (unsigned long long)s.st_ino);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat s, old, sibling;
@@ -62,7 +122,8 @@ int main(int argc, char **argv)
     int fill = atoi(argv[4]);
     CHECK(fill == 0 || fill == 4 || fill == 5 || fill == 16 || fill == 20 || fill == 36);
     regular = !strcmp(argv[3], "regular");
-    CHECK(regular || !strcmp(argv[3], "directory"));
+    int rename = !strcmp(argv[3], "rename");
+    CHECK(regular || rename || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";
     path = regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
@@ -73,6 +134,8 @@ int main(int argc, char **argv)
         return 0;
     }
     seeded_files(fd, fill, 0);
+    if (rename)
+        return check_rename(fd, argv[1], fill);
     is_fault = !strcmp(argv[1], "dirfault");
     is_old = !strcmp(argv[1], "dirold");
     create = is_fault || !strcmp(argv[1], "dircreate");

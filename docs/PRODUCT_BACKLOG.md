@@ -6763,13 +6763,17 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native same-directory vacant rename.**
-Unchanged xfstests `generic/001` first fails moving `small.5` to an absent
-`small.last`. Implement that regular-file move in the ordinary native VFS,
-using the selected predecessor and the same durable publication as native
-create. Recover only the exact old or new binding and retain file identity
-and data for existing descriptors. This excludes FUSE rename, replacement,
-unlink, cross-directory moves and a general performance claim.
+**M3 native VFS moves a regular file to a vacant name in the same directory.**
+The native writer publishes the new directory binding and inode times in
+one authenticated transaction. Held source descriptors keep their inode
+and contents. This does not support replacement, cross-directory moves,
+unlink or a file with multiple links. The installed Linux 7.3.8 package
+passed 20 focused QEMU cases covering inline and indexed directories,
+selector fault recovery, refusal of damaged staged media, and cold native
+and FUSE readback. Coq checked the exact binding change in the model.
+Focused evidence: `5469be884c49ea9e1262a498e8d0a324d036a9ca6e5c3f5ef88f28620ec39388`.
+The full package regression and unchanged xfstests row were still running
+at integration; this is not POSIX or performance acceptance.
 
 **M3 native create splits full indexed directory leaves.**
 Create and mkdir split by serialized row boundaries, rebalance the existing
@@ -6781,6 +6785,8 @@ The focused fixture confirmed that one of three pages and four of seven pages
 kept their original placement receipts after the corresponding edits.
 Coq checked split order and ranks and rotation order; that is model evidence.
 Focused evidence: `26bb721bd26cd7597a865b1abdd0414758d75d4c59a42f312b0fabcce9b00961`.
+The full leaf-split regression passed 180 installed-package QEMU cases:
+`cee6c2710a4b2673b778cd4db8d9051f43ef1572c63ced4eea57caa08202afbf`.
 Unchanged xfstests `generic/001` passed the former `sub/b.5` failure and
 first failed when moving `small.5` to `small.last` returned `EPERM`; cleanup
 still failed on unlink. The failed trace took 303.44 s (prior matching ext4
