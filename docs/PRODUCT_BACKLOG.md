@@ -11286,6 +11286,10 @@ kept its slot after returning `EIO`. Another read on that mount and a
 hosted append `fsync` on a second Pool completed before the held
 transfer resumed. The runtime remains off master.
 
+**Taken — shared execution redesign:** send a real FUSE interrupt to a
+private two-slot hosted read. Check the original reply, occupancy while
+its worker is held, and reuse by fresh reads after the worker finishes.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
