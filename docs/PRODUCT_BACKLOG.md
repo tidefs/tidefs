@@ -6028,6 +6028,18 @@ not a physical power-loss test. Evidence: authorized Proxmox guest
 `pack/trial.result=0`, verified manifest SHA-256
 `4badf3cba24f9fb410a0c1ce7149873df7e7adbadb3174d442d252bca3656b7d`.
 
+**Taken — session b851, M3 live native filesystem range-log rollover.**
+After the verified 32-entry log fills on one existing, singly linked, fully
+allocated inline file, keep the same writable native mount and descriptors
+open across the next write. At the existing write serialization point,
+checkpoint the acknowledged log, then re-admit the selected data and append
+the pending write. Preserve the mounted inode and immutable namespace used
+by directory readers. Inject a lower selector write failure before advancing
+the normal copies; the old owner must fence and a cold owner must recover
+only the acknowledged prefix. Scope: the ordinary native VFS file I/O and
+mount lifetime, its proof, and its VM fixture; no new storage format,
+metadata edits, multi-chunk allocation, block writes, or FUSE changes.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
