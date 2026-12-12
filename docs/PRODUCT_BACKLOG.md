@@ -5837,14 +5837,35 @@ the selected prefix. Evidence manifest SHA-256:
 The 32-range bound still applies across remounts. Native fold and raw
 reclamation remain open; the VM test does not qualify physical power loss.
 
-**Taken — session b851, M3 native VFS fold into the ordinary root.**
-Build the smallest native fold of an admitted range log into the same
-receipted filesystem graph and selected Pool root used by FUSE. Begin
-with an existing plain file in a singleton and test cold handoff on the
-same member. Retire a covered log only after the new root is durable;
-check both sides of publication with a VM cut or lower I/O failure.
-No alternate format, userspace writer, or raw window reclamation in
-this slice. Coordinate before changing the native block publisher.
+**Installed native checkpoint of whole-file overwrite intents.** The offline
+package at `tidefs/tidefs@3e19c11a89f32bf17487d6d1e6f7d6c22677c063`
+passed the ordinary named filesystem and block trials in a Linux 7.0 KVM
+guest. After two acknowledged `O_DSYNC` overwrites and `fdatasync`, the
+host killed QEMU. The next writable native mount published the final
+bytes in the ordinary authenticated filesystem graph using the shared Pool
+publisher. All three selectors advanced from generation 8 (receipt birth
+161) to 9 (birth 189); the acknowledged log head at 370155 was still present
+when the host killed QEMU again. Cold native read-only access left the
+member unchanged. FUSE then opened the same image and read the same bytes
+and attributes without restoring any labels or objects.
+
+On an independent copy a lower write failure left both normal selectors
+on the predecessor and the witness on the prepared successor. The live
+owner refused another mount; cold read-only recovery returned the exact
+acknowledged bytes and left the member unchanged. The earlier candidate
+that skipped normal FUSE-created reclaim indexes failed this test. The
+passing revision preserves those indexes without doing reclamation.
+
+This path covers complete replacements of one existing, singly linked,
+fully allocated file in the bounded singleton layout. Partial-range
+checkpointing, writable repair after a selection fault, and physical
+power loss are not covered. The Coq model checks that complete replacement
+rows fold to the last row, including before and after the modeled cut.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-whole-fold-master.cxtLYg`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`ff851eb7dc8a9609f88b3301be3601708513b28f701d39a7f2eae44a816cbedb`.
 
 **Taken — session b851, M3 shared ordinary Pool publication.**
 Extract the existing singleton root publication from
@@ -5876,7 +5897,7 @@ the cold checks left the member unchanged. In a separate run, a lower
 write failure after preparation left both normal selectors on the previous
 root. Both carriers recovered that root, not the prepared bytes. The
 ordinary VFS range, slot retirement, and corruption trials also passed.
-This shares native root publication; a native filesystem producer is next.
+This shares the native root publication used by the filesystem producer above.
 
 Evidence: authorized Proxmox guest `tidefs-dev-b851`,
 `m3-native-shared-publisher-master.Tm5guO` under the session b851 dataset
