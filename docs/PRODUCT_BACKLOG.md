@@ -30786,6 +30786,14 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, compact the local placement receipt replay encoding.**
+Try encoding replay facts only once on the ordinary local synced write path.
+Keep the full logical planner receipt and its seal, member GUIDs, failure
+domains, and both barriers. Compare backing bytes and matched named ublk
+write and reopen performance. Do not change receipt selection, physical
+reuse, or clustered placement authority. Keep the trial off `master` if
+it does not improve the matched result.
+
 **Not shipped — reusable direct mirror worker.** The trial kept both
 barriers and reused a worker for the right member. On Linux
 `7.0.0-44-generic` in KVM, both TideFS development builds issued 320 backing
