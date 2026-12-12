@@ -15534,10 +15534,13 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — snajpagent, measure mounted FUSE retention with resident pages.**
-Compare existing host cache admission controls while Linux file pages stay
-resident; retain the cold-page control and synced writer. No runtime change
-or overlap with the named ublk cache slice.
+**Resident Linux pages left no FUSE READs for the daemon cache to save.**
+In the [mounted comparison](../validation/mounted-ram-admission/README.md#measure-retention-with-resident-linux-file-pages),
+the cold-page control issued 48 FUSE READs per arm; the resident trace
+issued zero with either host slot policy despite 532 member preads in
+both arms. Across three untraced resident pairs, offered read p95 fell in
+only one. All synced writers reopened exactly. No wider admission or
+runtime change.
 
 **Designed — measure an added serving action against the active policy.**
 The [marginal payback design](design/adaptive-marginal-payback.md) prevents

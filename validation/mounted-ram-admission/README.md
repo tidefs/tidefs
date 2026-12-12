@@ -250,8 +250,9 @@ queueing, subtract each operation's scheduled time from its completion,
 not its actual start. The offered time is `start` plus the zero-based
 operation index times its interval. Add the separate fill wait once to
 the reader total. `--pairs 1 --trace` performs a diagnostic run with
-`strace` to count member preads on the reader during the repeat wave;
-do not compare those timings with the untraced runs.
+`strace` to count FUSE READ requests and member preads during the repeat
+wave. The member count includes daemon activity outside the read requests.
+Do not compare traced timings with untraced runs.
 
 On Linux `7.0.0-44-generic`, a release build from
 `tidefs/tidefs@4f3734e86` completed four pairs. All 48 repeat reads in each
@@ -335,6 +336,59 @@ qualify a policy change.
 
 Result log SHA-256:
 `80017454f1294e94a7945a1d57510a93be800bae266c9d525c422bf5890e4e2b`.
+
+### Measure retention with resident Linux file pages
+
+The existing host slot cut cold-page reader p95, but the resident-page
+workload did not establish incremental payback. In the separate traced
+resident pair, none of the repeat reads reached the daemon as a FUSE READ.
+
+Use the same private namespace command with
+`--pages both --writer-interval-ms 600 --pairs 3`. The initial fill in
+all arms checks that Linux file pages are absent. In the repeat wave,
+`mincore` verifies that they are either all absent after eviction (`cold`)
+or all resident without eviction (`resident`). Both policies within a
+pair use the same offered read and synced write schedules. The writer
+never has a host slot. A host slot changes both daemon caches; this is not
+a payload-only comparison. Use `--pairs 1 --trace` for a separate diagnostic.
+
+The unmodified release CLI at `tidefs/tidefs@583561c5a` ran on Linux
+`7.0.0-44-generic`. All 12 untraced arms served 48 exact reads and 24
+writes with `fsync`; neither queue missed a slot. The writer reopened
+after owner kill with the exact final bytes. Wave drain was about 14.10 s
+in every arm, set by the offers, and reader export medians were 565–566 ms.
+The wait total includes initial fill and excludes the separately timed export.
+
+| Linux pages | Reader slot | Reader offered p95 (µs) | Writer offered p95 (ms) | Combined wait incl. fill (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Bypassed | 798 | 11.52 | 279.43 |
+| Cold | Reserved | 497 | 11.98 | 269.11 |
+| Resident | Bypassed | 316 | 11.77 | 257.43 |
+| Resident | Reserved | 293 | 11.86 | 258.91 |
+
+Each cell is the median of three runs. Cold read offered p95 improved in
+all three pairs; resident read offered p95 improved in only one. Resident
+combined wait including fill and reader export fell in two pairs and rose
+in one. The resident comparisons do not support widening admission.
+
+| Linux pages | FUSE READ requests, bypass / reserve | Member preads, bypass / reserve |
+| --- | ---: | ---: |
+| Cold | 48 / 48 | 849 / 532 |
+| Resident | 0 / 0 | 532 / 532 |
+
+Count FUSE READ from the opcode in the first eight bytes the daemon reads
+from `/dev/fuse`. The 532 member preads in each resident arm were not
+accompanied by any FUSE requests in the trace window. Do not assign those
+calls to the offered reads or count them as physical media operations.
+This result does not qualify adaptive admission, other workloads, or
+performance against OpenZFS or Ceph.
+
+| Pinned artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `dc86f9a523bdf9472843ca541bac811f9914cf91da128838c8e5e58d64a5e8f0` |
+| Runner | `ef82f2b900b620ae78132cda8c7a81c7c1064bbf7812e3367cac8b69b2dc7e48` |
+| Untraced runs | `bbc89fcd817c2dbc33459b50bde1a77baf4b6eee8984c729c1d4efbc42f8fa4f` |
+| Separate traced comparison | `b200e4794cd3f003c1b07e90431b4f5b47cf2b28070408d99750655fd09b6473` |
 
 ## Verify shared admission with a managed block reader
 

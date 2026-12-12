@@ -11,7 +11,11 @@ It changes no cache, grant, scheduler, or durable placement policy. The
 [auxiliary-pack trial](../../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment)
 and [FUSE payload-retention trial](../../validation/mounted-ram-admission/README.md#isolate-payload-retention)
 show why fewer member reads do not suffice. Neither trial measures the
-incremental benefit of adding an action alongside another.
+incremental benefit of adding an action alongside another. A
+[resident-page comparison](../../validation/mounted-ram-admission/README.md#measure-retention-with-resident-linux-file-pages)
+did test the existing FUSE host slot alongside a warm Linux page cache.
+Measure demand at the serving boundary: the daemon recorded member reads
+in both resident arms, but received no FUSE READ requests.
 
 ## Compare the active policy with one change
 
