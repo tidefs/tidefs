@@ -72,6 +72,14 @@ Section Write.
       live_eof live_dirty live_space = admit fresh live_eof live_dirty live_space.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  Theorem sparse_query_uses_live_ranges
+      {Reply : Type} (query : Layout -> nat -> Reply) live_dirty
+      clean version birth checked loaded fresh :
+    (clean = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    query (seal_predecessor clean version birth checked loaded fresh) live_dirty =
+    query fresh live_dirty.
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   Theorem retired_write_layout_takes_guarded_read image version checked loaded fresh :
     seal_predecessor image version false checked loaded fresh = fresh.
   Proof. destruct image, version; reflexivity. Qed.
