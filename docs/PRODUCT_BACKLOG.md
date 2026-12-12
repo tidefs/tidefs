@@ -5855,6 +5855,17 @@ publication unchanged. Re-run the installed ordinary native block success
 and failure paths before using the shared publisher for a filesystem fold.
 This does not cover the mounted ublk Pool workers.
 
+**Taken — session b851, M3 writable recovery of a prepared native VFS checkpoint.**
+After the whole-file checkpoint fault, a fresh read-only owner sees the
+acknowledged writes, but writable admission still refuses the prepared
+state. Qualify the exact predecessor pair and next witness, then verify the
+prepared filesystem graph and its coverage of the pending log before any
+selector repair. A cold writable mount must then be able to write again.
+A damaged or unwitnessed candidate must not change any selector. Scope:
+`kmod/src/ordinary/receipt.rs`, the native VFS ordinary mount and its VM
+fixture, and the corresponding proof. This does not change mounted ublk,
+canonical block storage, or userspace selector repair.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
