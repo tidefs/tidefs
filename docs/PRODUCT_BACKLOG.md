@@ -13859,6 +13859,10 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
+**Taken — snajpagent, wake the idle filesystem scheduler on close.**
+Preserve the tick interval and join any active cycle before releasing
+storage custody. Compare clean mounted export and exact reopen.
+
 **The one-worker pilot kept its read gain without a matched export penalty.**
 At a [fixed two-client rate](../validation/local-read-progress/README.md#match-the-export-phase-at-a-sustainable-read-rate),
 both modes made every scheduled interval. Traces in both modes placed
