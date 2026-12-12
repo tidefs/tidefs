@@ -200,6 +200,27 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                 shutil.copyfile(virgin, image)
             print('non-genesis second head and occupied first record refused before writes', flush=True)
 
+            selector_offsets = (282624, 286720, 290816)
+
+            def selector_rows(media):
+                with media.open('rb') as raw:
+                    rows = []
+                    for offset in selector_offsets:
+                        raw.seek(offset)
+                        rows.append(raw.read(80))
+                    assert all(len(row) == 80 for row in rows)
+                    return rows
+
+            def write_selector_rows(rows):
+                with image.open('r+b', buffering=0) as raw:
+                    for offset, row in zip(selector_offsets, rows, strict=True):
+                        raw.seek(offset)
+                        assert raw.write(row) == 80
+                    os.fsync(raw.fileno())
+
+            inactive_selectors = selector_rows(virgin)
+            assert inactive_selectors[0] == inactive_selectors[1] == inactive_selectors[2]
+
             def genesis_sectors():
                 with image.open('rb') as raw:
                     raw.seek(start)
@@ -255,14 +276,6 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             if args.fail_transfer:
                 cuts.extend(['selector-prefix-eio', 'selector-full-eio'])
 
-            def selector_rows(media):
-                with media.open('rb') as f:
-                    rows = []
-                    for offset in (282624, 286720, 290816):
-                        f.seek(offset)
-                        rows.append(f.read(80))
-                    return rows
-
             for cut in cuts:
                 shutil.copyfile(staged, image)
                 if cut.startswith('selector-'):
@@ -294,6 +307,27 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                 print(f'{cut}: mounted rename recovery preserved source inode and payload', flush=True)
             staged.unlink()
             mount(args.current)
+            assert not entry.exists() and renamed.read_bytes() == successor and renamed.stat().st_ino == inode
+            unmount(args.current)
+            successor_digest = sha()
+            active_selectors = selector_rows(image)
+            assert active_selectors[0] == active_selectors[1] == active_selectors[2]
+            assert int.from_bytes(active_selectors[0][:8], 'little') > int.from_bytes(inactive_selectors[0][:8], 'little')
+            write_selector_rows(inactive_selectors)
+            assert sha() != successor_digest
+            # Only the ordinary choice descriptors moved. The log still has
+            # the selected rename record and its two heads.
+            rename_replay('check-inactive')
+            if os.environ.get('TIDEFS_QA_INTENT_EXPECT_STALE_SELECTOR') == '1':
+                mount(args.current, readonly=True)
+                assert not renamed.exists() and entry.read_bytes() == successor and entry.stat().st_ino == inode
+                unmount(args.current)
+                print('control: older bound selector exposed the stale predecessor', flush=True)
+            else:
+                refuse_both('inactive reserved extent contains log activity')
+            write_selector_rows(active_selectors)
+            assert sha() == successor_digest, 'rollback trial changed bytes outside selector rows'
+            mount(args.current, readonly=True)
             assert not entry.exists() and renamed.read_bytes() == successor and renamed.stat().st_ino == inode
             unmount(args.current)
             rename_replay('restore-genesis')
