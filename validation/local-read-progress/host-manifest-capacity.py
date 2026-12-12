@@ -127,6 +127,9 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
             a = actor(0, "manifest-writer-eio" if same_mount == "failed-head" else "manifest-writer", writers[0])
             b = actor(second_mount, "manifest-writer-eagain" if same_mount == "control" else "manifest-writer", writers[1])
             reader = actor(second_mount, "read", "guard")
+            # With A active and B queued, 31 more requests fit and one
+            # reaches the hard cap. The kernel may dispatch them in any order.
+            cap_clients = [actor(0, "queue-cap-sync", "guard") for _ in range(32)] if same_mount == "hard-cap" else []
             for writer in (a, b):
                 command(writer)
                 expect(writer, b"staged\n")
@@ -135,6 +138,22 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
             until(held.is_file, a)
             assert not peer_entered.exists()
             command(b)
+            refused = None
+            if cap_clients:
+                # Wait until B and A are in the kernel queue before flooding it.
+                device = mounts[0].stat().st_dev
+                waiting = Path(f"/sys/fs/fuse/connections/{os.minor(device)}/waiting")
+                until(lambda: int(waiting.read_text()) == 2, b)
+                for process in cap_clients:
+                    command(process)
+                by_pipe = {process.stdout: process for process in cap_clients}
+                blocked = select(list(by_pipe), [], [], 5)[0]
+                assert len(blocked) == 1, "expected exactly one refusal at the full queue"
+                refused = by_pipe.pop(blocked[0])
+                expect(refused, b"EBUSY\n")
+                until(lambda: int(waiting.read_text()) == 33, a)
+                assert not select(list(by_pipe), [], [], 0)[0]
+                print("one active, 32 parked, one EBUSY at the experimental cap", flush=True)
             command(reader)
             expect(reader, b"verified\n")
             if same_mount == "control":
@@ -168,6 +187,13 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                     if not same_mount:
                         until(peer_entered.is_file, provider)
                     expect(b, b"verified\n")
+            if refused is not None:
+                for process in cap_clients:
+                    if process is not refused:
+                        expect(process, b"verified\n")
+                command(refused)
+                expect(refused, b"verified\n")
+                print("all parked callers completed and the refused caller retried", flush=True)
             for process in clients:
                 assert process.wait(timeout=15) == 0
             for i in range(len(layout)):
@@ -213,7 +239,7 @@ if __name__ == "__main__":
     parser.add_argument("provider_probe", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("width", type=int, choices=(1, 2))
-    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head"))
+    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head", "hard-cap"))
     args = parser.parse_args()
     if args.same_mount and args.width != 1:
         parser.error("same-mount rows use one host worker")

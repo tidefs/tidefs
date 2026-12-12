@@ -145,6 +145,21 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             except OSError as error:
                 assert error.errno in disconnected, error
         print("disconnected", flush=True)
+    elif kind == "queue-cap-sync":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno == errno.EBUSY, error
+                print("EBUSY", flush=True)
+                assert sys.stdin.buffer.read(1) == b"g"
+                os.fsync(fd)
+            print("verified", flush=True)
+        finally:
+            os.close(fd)
     elif kind == "dirty-close":
         fd = os.open(path, os.O_RDWR)
         try:
