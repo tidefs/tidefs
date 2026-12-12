@@ -721,6 +721,10 @@ Use one exact installed revision for the affected [operator acceptance](#operato
 journeys. Keep the following as variations within those runs, not separate
 qualification programs. Extend the linked fixtures where a case is missing.
 
+**Taken — session six, design only:** specify a matched same-Pool FUSE
+and named volume load with separate crash and drain outcomes. No claim
+on the standalone zvol comparison, existing runners or QA hosts.
+
 - **Local:** start at [install](../README.md#install-the-pilot-package).
   Run the [source tree](#local-filesystem-repeat-the-source-tree-gate) and
   [durable volume](../validation/sustained-mirror-zvol/README.md) paths.
