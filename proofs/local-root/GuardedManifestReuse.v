@@ -54,6 +54,14 @@ Section Write.
       live_eof request_len live_space = append fresh live_eof request_len live_space.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  Theorem positioned_gap_admission_uses_live_eof_and_space
+      (admit : Layout -> nat -> nat -> nat -> bool) live_eof offset live_space
+      current_image version birth checked loaded fresh :
+    (current_image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    admit (seal_predecessor current_image version birth checked loaded fresh)
+      (offset - live_eof) offset live_space = admit fresh (offset - live_eof) offset live_space.
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   (* A pre-existing dirty append is not part of the captured manifest.
      Its ranges still enter admission from the current guarded buffer. *)
   Theorem buffered_append_uses_live_dirty_ranges
