@@ -11129,6 +11129,11 @@ while a separate write worker held an append. The mounted reader rejected
 a corrupt first unit. The route covers one aligned request on a clean
 file; performance and wider admission remain open.
 
+**Taken — shared execution redesign:** time the authenticated first-unit
+read on the existing host lane. Include matched native and strict hosted
+controls, and count worker completions separately from timing. No runtime
+or publisher changes.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
