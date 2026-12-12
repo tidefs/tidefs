@@ -11145,6 +11145,10 @@ found a one-client TideFS win and a two-client regression. The trace
 showed mixed native and hosted service with two clients. An untraced
 repeat returned `EAGAIN` with one client. Keep the route off master.
 
+**Taken — shared execution redesign:** trace refused mounted first-unit
+replies to the exact open-view withdrawal. Compare a scheduled reclaim
+turn with a same-inode mutation; no runtime behavior or publisher change.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
