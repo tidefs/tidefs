@@ -678,6 +678,12 @@ committed span leaf's physical read, with no source instrumentation.
 and still waits. All three check the exact write and surrounding holes after
 reopen.
 
+For a 256 KiB edit across two fresh leaves, use
+`plan-wide-committed-leaf-serial` and `plan-wide-committed-leaf-overlap`.
+The gate holds the second leaf's physical read. The two-level control,
+`plan-wide-committed-leaf-deep-serial`, still waits. No source instrumentation
+is needed.
+
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
 boundary with pending writes on both sides. `plan-cross-plain` checks the

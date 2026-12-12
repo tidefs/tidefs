@@ -7293,9 +7293,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — detach two fresh flat-map leaves for mounted ublk edits (snajpagent):**
-verify both under one bounded lease and recheck all births before combined
-admission. Hold the second leaf on Linux. Deeper maps stay guarded.
+**Mounted ublk edits can verify two fresh leaves of a flat map outside the
+Pool lock.** One shared pin covers the map and both leaves. A changed birth
+discards both plans before guarded capture; capacity is still reserved for the
+whole edit. In the matched Linux run, FUSE synced during a held second-leaf
+read. The baseline and two-level-map control waited. Reopen verified the
+cross-leaf edit and neighboring holes.
 
 **Mounted ublk edits can verify one fresh leaf of a flat map outside the
 Pool lock.** An unrelated FUSE writer synced while the span leaf read was
