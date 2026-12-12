@@ -703,6 +703,13 @@ leaf of a 256 KiB edit whose paths share two interior nodes. The same size
 edit across 16 TiB (`plan-wide-committed-leaf-five-level-over-budget-serial`)
 would require ten objects and still waits.
 
+For a six-level map, `plan-wide-committed-leaf-six-level-shared-serial`
+and `plan-wide-committed-leaf-six-level-shared-overlap` hold the second leaf
+of a 256 KiB edit across 256 MiB. The two paths share four interior nodes.
+The same-size edit across 64 GiB
+(`plan-wide-committed-leaf-six-level-over-budget-serial`) would require ten
+objects and still waits.
+
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
 boundary with pending writes on both sides. `plan-cross-plain` checks the

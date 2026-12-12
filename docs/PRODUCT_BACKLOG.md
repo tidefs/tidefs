@@ -7550,9 +7550,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — same-budget six-level mounted ublk edits (snajpagent):** keep the
-nine-object cap at the deepest supported map depth. Check a held second leaf
-with four shared interior nodes and an over-budget control on Linux.
+**Mounted ublk edits use the same nine-object cap at every supported map
+depth.** At six levels, the Linux test held the second leaf of a 256 KiB
+write whose paths shared four interior nodes. Unrelated FUSE sync completed
+during the hold; the baseline and ten-object control waited. Reopen verified
+exact bytes and holes. Standalone admission is unchanged.
 
 **Five-level mounted ublk edits can verify shared paths outside the Pool
 lock.** Count distinct prefixes before pinning and keep the nine-object cap.
