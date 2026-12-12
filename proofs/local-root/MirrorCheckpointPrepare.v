@@ -415,3 +415,22 @@ Qed.
 
 Print Assumptions mounted_handoff_needs_retirement_owner.
 Print Assumptions mounted_handoff_still_needs_both_verified_choices.
+
+(* The live writer owns the encoded root from which it derives the receipt
+   length and digest. Require the exact indexed replica bytes on both members.
+   These comparisons witness the original digest, length, and agreement
+   requirements without another read; no alternate location is consulted. *)
+Section ExactPreparedRoot.
+  Context {payload digest : Type}.
+  Variable size : payload -> nat.
+  Variable fingerprint : payload -> digest.
+
+  Theorem exact_prepared_replicas_agree expected left right :
+    left = expected -> right = expected ->
+    size left = size expected /\ size right = size expected /\
+    fingerprint left = fingerprint expected /\ fingerprint right = fingerprint expected /\
+    left = right.
+  Proof. intros -> ->; repeat split; reflexivity. Qed.
+End ExactPreparedRoot.
+
+Print Assumptions exact_prepared_replicas_agree.
