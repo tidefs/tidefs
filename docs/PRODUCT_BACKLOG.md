@@ -32146,20 +32146,31 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, keep the first singleton ublk FLUSH on the shared checkpoint path.**
-Try reserving new placement receipt generations before the bounded append on
-an already-imported raw singleton, without adding work to read-only open or
-clean FLUSH. Fund the reservation and checkpoint together, verify the ceiling
-before appending any new receipt, and fence an uncertain reserve. Check the
-first ordinary dirty FLUSH after a clean reopen against the serial control.
-Keep mirrored, mounted-FUSE and grouped publication out of this slice.
+**Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
+`tidefs/tidefs@57affab61` funds the receipt-generation reservation and
+checkpoint together, leaving sibling claims and filesystem grants untouched.
+It verifies the new ceiling before appending any new receipt. The two
+checkpoint barriers stay ordered. Mounted, mirrored and grouped publication
+do not refill through this path.
 
-**Taken — session four, whole-VM cut after both grouped ublk FLUSH replies.**
-Extend the installed three-volume gate with a cut before owner shutdown.
-Prove that the two staged edits use one selected Pool root and that they
-and the untouched third volume recover through ordinary Linux ublk. Keep
-the scope to validation; session six retains the publisher and receipt
-reservation work. This does not claim mirrored grouping or QD1 parity.
+The default Nix install from `tidefs/tidefs@9507aab1d` passed the
+[first-FLUSH gate](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen)
+on Linux `7.0.0-44-generic`. In three matched pairs, the first 4 KiB dirty
+FLUSH after reopen made **five member sync calls**, versus **seven** on
+`tidefs/tidefs@cc260e1b4`. Both named volumes reopened byte-exact in each
+run. Injecting `EIO` at the reservation sync fenced a same-descriptor retry;
+no successor root was appended, and the next owner read both prior images.
+Both grouped-FLUSH controls passed again. The checked
+`NativeReceiptReservationReuse` model covers funded reservation, preserved
+outsider credit and fencing on uncertain refill. These are member-call
+counts and a Linux fault test, not sustained timing or a physical power cut.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `c33517af55cda256734c58648185e8f9dad82b89c47199b66f43cf08283453d8` |
+| Three candidate runs (identical logs) | `7615adb099983a06d83a1a550199cf883d96c8f77c74fe674e9a84b7d92d0f58` |
+| Three control runs (identical logs) | `d043f4fba0bdabafeecb15475c194ed2d42be4ad506544859f304ae5720e0f6e` |
+| Reservation sync fault | `3cbc80d90f24021348517101c514a7f88825dba80663b07f24f23b8060f839fd` |
 
 **Installed — two ready standalone ublk FLUSHes share one Pool publication.**
 `tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
