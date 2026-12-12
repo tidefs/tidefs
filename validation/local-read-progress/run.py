@@ -55,7 +55,8 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK_WARM_SEAL = "shrink-warm-seal"
 SHRINK_ALIGNED_MANIFEST = ("shrink-aligned-warm-seal", "shrink-aligned-cold-seal")
-SHRINK_ZERO_MANIFEST = ("shrink-zero-warm-seal", "shrink-zero-cold-seal")
+SHRINK_ZERO_BATCH = "shrink-zero-cold-batch"
+SHRINK_ZERO_MANIFEST = ("shrink-zero-warm-seal", "shrink-zero-cold-seal", SHRINK_ZERO_BATCH)
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
           **dict.fromkeys(SHRINK_ZERO_MANIFEST, 0),
           **dict.fromkeys(SHRINK_ALIGNED_MANIFEST, 2 * CHUNK),
@@ -252,7 +253,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
     if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail",
-                               *COUNTED_MANIFEST):
+                               SHRINK_ZERO_BATCH, *COUNTED_MANIFEST):
         # Seven materialized rows before resize.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
@@ -349,7 +350,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
-        if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL):
+        if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_ZERO_BATCH):
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
             tail_start = offset + 2 * CHUNK
