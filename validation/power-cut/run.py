@@ -656,60 +656,7 @@ def ordinary_native_checkpoint(opts):
          expect=('M2:standalone-checkpoint-reuse-native-bad-inventory',), **args)
 
 
-def mixed_release_reuse(opts):
-    def disposable(arm):
-        disk = opts.artifacts / f'{arm}.raw'
-        with disk.open('xb') as image:
-            image.truncate(16 << 20)
-        return disk
-
-    common = ('M2:release-victim-synced', 'M2:release-prefill-synced', 'M2:mixed-release-synced')
-    mode = 'mixed-release-live:volume-first'
-    if opts.mixed_release_inventory_cut:
-        for phase, marker, generations in (
-            ('before', 'M2:release-before-inventory ', (2, 2)),
-            ('first', 'M2:release-first-inventory-synced ', (2, 3)),
-        ):
-            disk = disposable(phase)
-            boot(opts, mode, disk, console=f'release-{phase}',
-                 extra_cmdline=f'tidefs_release_pressure=release tidefs_release_cut={phase}',
-                 cut_when=(marker, 'M2:mixed-release-synced'),
-                 expect=common[:-1] + ('M2:mixed-release-held',),
-                 forbid=('M2:mixed-release-inventory ', 'M2:release-pressure-new synced'))
-            with disk.open('rb') as image:
-                observed = []
-                for offset in (274432, 278528):
-                    image.seek(offset)
-                    magic, generation = struct.unpack('<8sQ', image.read(16))
-                    if magic != b'TFRAWSEL':
-                        raise RuntimeError(f'{phase}: missing raw inventory selector at {offset}')
-                    observed.append(generation)
-                if tuple(observed) != generations:
-                    raise RuntimeError(f'{phase}: expected selectors {generations}, saw {observed}')
-            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-resume',
-                 extra_cmdline='tidefs_release_pressure=resume',
-                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-release-inventory ',
-                         'M2:release-pressure-new synced', 'M2:mixed-clean-export'))
-            verify_inventory_selectors(disk)
-            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-verified',
-                 extra_cmdline='tidefs_release_pressure=release',
-                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
-        return
-    control = disposable('retain')
-    peers = (disposable('retain-b'),) if opts.mixed_release_mirror else ()
-    boot(opts, mode, control, members=peers, console='release-retain',
-         extra_cmdline='tidefs_release_pressure=retain',
-         cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
-         forbid=('M2:mixed-release-held', 'M2:release-pressure-new synced'))
-    disk = disposable('release')
-    peers = (disposable('release-b'),) if opts.mixed_release_mirror else ()
-    cmdline = 'tidefs_release_pressure=release'
-    markers = tuple(f'M2:release-victim-births /dev/vd{name} '
-                    for name in ('ab' if peers else 'a'))
-    seen = boot(opts, mode, disk, members=peers, console='release-live', extra_cmdline=cmdline,
-                cut_when=('M2:mixed-release-live-exact',),
-                expect=common + markers + ('M2:mixed-release-held', 'M2:mixed-release-inventory ',
-                                            'M2:release-pressure-new synced'))
+def verify_release_refill(members, seen):
     # Match the entire new 64 KiB payload, not a magic prefix or object count.
     needle = bytearray()
     for x in range(0xa3000, 0xa3010):
@@ -718,7 +665,8 @@ def mixed_release_reuse(opts):
             x ^= x >> 17
             x ^= (x << 5) & 0xffffffff
             needle.append(x & 0xff)
-    for member, marker in zip((disk, *peers), markers):
+    for member, name in zip(members, "ab"):
+        marker = f"M2:release-victim-births /dev/vd{name} "
         verify_inventory_selectors(member)
         births = next(line for line in seen if line.startswith(marker)).split()[2:]
         victims = [tuple(map(int, row.split(':'))) for row in births]
@@ -741,6 +689,67 @@ def mixed_release_reuse(opts):
                     break
             else:
                 raise RuntimeError('new payload did not overwrite a previously observed victim payload')
+
+
+def mixed_release_reuse(opts):
+    def disposable(arm):
+        disk = opts.artifacts / f'{arm}.raw'
+        with disk.open('xb') as image:
+            image.truncate(16 << 20)
+        return disk
+
+    common = ('M2:release-victim-synced', 'M2:release-prefill-synced', 'M2:mixed-release-synced')
+    mode = 'mixed-release-live:volume-first'
+    if opts.mixed_release_inventory_cut:
+        for phase, marker, generations in (
+            ('before', 'M2:release-before-inventory ', (2, 2)),
+            ('first', 'M2:release-first-inventory-synced ', (2, 3)),
+        ):
+            disk = disposable(phase)
+            peers = (disposable(f'{phase}-b'),) if opts.mixed_release_mirror else ()
+            seen = boot(opts, mode, disk, members=peers, console=f'release-{phase}',
+                 extra_cmdline=f'tidefs_release_pressure=release tidefs_release_cut={phase}',
+                 cut_when=(marker, 'M2:mixed-release-synced'),
+                 expect=common[:-1] + ('M2:mixed-release-held',) + tuple(
+                     f'M2:release-victim-births /dev/vd{name} ' for name in ('ab' if peers else 'a')),
+                 forbid=('M2:mixed-release-inventory ', 'M2:release-pressure-new synced'))
+            for member, want in zip((disk, *peers), (generations, (2, 2))):
+                with member.open('rb') as image:
+                    observed = []
+                    for offset in (274432, 278528):
+                        image.seek(offset)
+                        magic, generation = struct.unpack('<8sQ', image.read(16))
+                        if magic != b'TFRAWSEL':
+                            raise RuntimeError(f'{phase}: {member.name} missing raw inventory selector at {offset}')
+                        observed.append(generation)
+                if tuple(observed) != want:
+                    raise RuntimeError(f'{phase}: {member.name} expected selectors {want}, saw {observed}')
+                print(f'{phase}: {member.name} selectors {tuple(observed)}', flush=True)
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, console=f'release-{phase}-resume',
+                 extra_cmdline='tidefs_release_pressure=resume',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-release-inventory ',
+                         'M2:release-pressure-new synced', 'M2:mixed-clean-export'))
+            verify_release_refill((disk, *peers), seen)
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, console=f'release-{phase}-verified',
+                 extra_cmdline='tidefs_release_pressure=release',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+        return
+    control = disposable('retain')
+    peers = (disposable('retain-b'),) if opts.mixed_release_mirror else ()
+    boot(opts, mode, control, members=peers, console='release-retain',
+         extra_cmdline='tidefs_release_pressure=retain',
+         cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
+         forbid=('M2:mixed-release-held', 'M2:release-pressure-new synced'))
+    disk = disposable('release')
+    peers = (disposable('release-b'),) if opts.mixed_release_mirror else ()
+    cmdline = 'tidefs_release_pressure=release'
+    markers = tuple(f'M2:release-victim-births /dev/vd{name} '
+                    for name in ('ab' if peers else 'a'))
+    seen = boot(opts, mode, disk, members=peers, console='release-live', extra_cmdline=cmdline,
+                cut_when=('M2:mixed-release-live-exact',),
+                expect=common + markers + ('M2:mixed-release-held', 'M2:mixed-release-inventory ',
+                                            'M2:release-pressure-new synced'))
+    verify_release_refill((disk, *peers), seen)
     boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
          expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
 
@@ -1397,8 +1406,8 @@ def main():
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
-    if opts.mixed_release_inventory_cut and (not opts.mixed_release_reuse or opts.mixed_release_mirror):
-        p.error('--mixed-release-inventory-cut requires singleton --mixed-release-reuse')
+    if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
+        p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
         p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
