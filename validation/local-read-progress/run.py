@@ -123,6 +123,18 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 if not interrupted or error.errno not in disconnect:
                     raise
         print("interrupted", flush=True)
+    elif kind == "dirty-close":
+        fd = os.open(path, os.O_RDWR)
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            start = CHUNK + CHUNK // 4
+            assert os.pwrite(fd, MANIFEST_PATCH, start) == len(MANIFEST_PATCH)
+            print("dirty", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+        finally:
+            os.close(fd)
+        print("closed", flush=True)
     elif kind == "dirsync":
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -225,7 +237,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error, manifest_close):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
@@ -258,7 +270,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
-    owner = writer = reader = other_reader = file_reader = blocker = provider = None
+    owner = writer = reader = other_reader = file_reader = blocker = provider = closer = None
+    abort_fd = None
+    stuck_close = False
     pending_status = []
 
     def ctl(*args):
@@ -356,6 +370,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          else (other_dir / "readable", PREFIX + SECOND_PAYLOAD))
         if second_file:
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
+        closer_path = mnt / "closer"
+        old_closer = SECOND_FILE[:3 * CHUNK]
+        if manifest_close:
+            files.append((closer_path, old_closer))
         for path, data in files:
             with path.open("xb") as f:
                 if sparse and path == read_dir / "readable":
@@ -404,6 +422,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env = dict(env, TIDEFS_EXPERIMENT_HOST_MANIFEST_READ=str(sockets))
         owner = mount("cold", child_env)
         wait_ready(owner)
+        if manifest_close:
+            # The deadlock control needs a scoped way to reap FUSE syscalls.
+            assert os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt")
+            device = mnt.stat().st_dev
+            assert device != row.stat().st_dev and os.major(device) == 0
+            abort_fd = os.open(f"/sys/fs/fuse/connections/{os.minor(device)}/abort", os.O_WRONLY)
+            closer = start("dirty-close", closer_path)
+            assert select([closer.stdout], [], [], 5)[0] and closer.stdout.readline() == b"open\n"
+            closer.stdin.write(b"g")
+            closer.stdin.flush()
+            assert select([closer.stdout], [], [], 5)[0] and closer.stdout.readline() == b"dirty\n"
         if active_worker_limit is not None:
             rejected = ctl("pool", "import", name, "--foreground", "--mountpoint", mnt,
                            "--active-worker-limit", "4", "--devices", member)
@@ -644,6 +673,23 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if writer_manifest:
             held = [writer.stdout] if blocker is None else [writer.stdout, blocker.stdout]
             assert not select(held, [], [], 0)[0], "a held fsync replied early"
+        if manifest_close:
+            closer.stdin.write(b"g")
+            closer.stdin.flush()
+            stuck_close = True
+            returned = bool(select([closer.stdout], [], [], 1.5)[0])
+            if manifest_close == "blocked":
+                assert not returned, "control closed without the preparation credit"
+                os.write(gate, b"g")
+                assert not select([writer.stdout, closer.stdout], [], [], 2)[0], "control drained after worker release"
+                assert provider.poll() is None and owner.poll() is None
+                print("control: dirty close and original fsync both stuck after provider release", flush=True)
+                return
+            assert returned and closer.stdout.readline() == b"closed\n", "dirty close did not finish during hold"
+            assert closer.wait(timeout=5) == 0
+            stuck_close = False
+            assert not select([writer.stdout], [], [], 0)[0], "original fsync replied before release"
+            print("candidate: dirty close returned while original fsync was held", flush=True)
         if hold_sync:
             os.write(sync_gate, b"g")
         os.write(gate, b"e" if manifest_error else b"g")
@@ -770,6 +816,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             owner = mount("verify-reopen", env)
             wait_ready(owner)
             verify_writer()
+            if manifest_close:
+                start = CHUNK + CHUNK // 4
+                assert closer_path.read_bytes() == old_closer[:start] + MANIFEST_PATCH + old_closer[start + len(MANIFEST_PATCH):]
             if blocker:
                 assert blocker_path.read_bytes() == UPDATE
             if placement:
@@ -822,16 +871,25 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
             print("exact state after reopen")
     finally:
+        if stuck_close:
+            # Stop the exact provider before aborting the verified mount, so
+            # an exception cannot strand its blocking read on the fixture FIFO.
+            provider.terminate()
+            provider.wait(timeout=5)
+            owner.kill()
+            os.write(abort_fd, b"1")
+        if abort_fd is not None:
+            os.close(abort_fd)
         os.close(gate)
         if sync_gate is not None:
             os.close(sync_gate)
-        for process in (*pending_status, file_reader, other_reader, reader, writer, blocker, owner):
+        for process in (*pending_status, file_reader, other_reader, reader, writer, closer, blocker, owner):
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
         unmount_remaining()
         mnt.rmdir()
-        if provider is not None:
+        if provider is not None and provider.poll() is None:
             provider.terminate()
             provider.wait(timeout=10)
         for path in row.iterdir():
@@ -901,7 +959,11 @@ if __name__ == "__main__":
         parser.add_argument("--manifest-provider", type=Path,
                             help="use a separately instrumented host worker for the same-mount manifest hold")
         parser.add_argument("--manifest-error", action="store_true", help="fail the held provider read and retry fsync")
+        parser.add_argument("--manifest-close", choices=("overlap", "blocked"),
+                            help="close a different dirty file while hosted fsync waits for its manifest")
         args = parser.parse_args()
+        if args.manifest_close and (not args.manifest_provider or args.manifest_error):
+            parser.error("--manifest-close requires --manifest-provider without --manifest-error")
         if args.manifest_error and not args.manifest_provider:
             parser.error("--manifest-error requires --manifest-provider")
         if args.manifest_provider and (args.mode != "same" or args.writer_manifest != "first"
@@ -1008,4 +1070,4 @@ if __name__ == "__main__":
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
                  args.reader_manifest, args.overwrite_admission,
                  args.manifest_provider.resolve(strict=True) if args.manifest_provider else None,
-                 args.manifest_error)
+                 args.manifest_error, args.manifest_close)
