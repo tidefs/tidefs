@@ -416,7 +416,7 @@ impl<V: Clone> PathLookupCache<V> {
         let mut table = None;
         if self.entries.capacity() < count || (full && self.entries.capacity() == count) {
             // A removal can leave a tombstone without making insertion room.
-            let Some(next) = plan_lookup_table(&self.entries, count) else {
+            let Some(next) = plan_lookup_table(&self.entries, self.entries.len() + 1) else {
                 return;
             };
             table = Some(next);

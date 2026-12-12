@@ -36749,6 +36749,57 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_positive_name_invalidation_releases_only_freed_storage() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let AdapterFixture { mut adapter, _root } = adapter_fixture();
+        let ctx = root_ctx();
+        let names = ["first-dir", "other-dir"];
+        let inodes = {
+            let engine = adapter.engine.lock().unwrap();
+            let root = engine.get_root_inode(&ctx).unwrap();
+            names.map(|name| engine.mkdir(root, name.as_bytes(), 0o755, &ctx).unwrap().inode_id.get())
+        };
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let sibling = [2; 16].into();
+        governor.admit_for_partition(sibling, InodeState, 17).unwrap();
+        let mut cache = PathLookupCache::new(4, Duration::from_secs(60));
+        cache.set_inode_budget(governor.clone(), dataset);
+        let cache = Arc::new(Mutex::new(cache));
+        adapter.path_lookup_cache = Arc::clone(&cache);
+        let mount = tempfile::tempdir().unwrap();
+        let session = fuser::spawn_mount2(adapter, mount.path(), &[]).unwrap();
+        assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+
+        let paths = names.map(|name| mount.path().join(name));
+        let used = || governor.partition_used(dataset, InodeState);
+        assert_eq!(used(), 0);
+        for (path, ino) in paths.iter().zip(inodes) {
+            assert_eq!(std::fs::metadata(path).unwrap().ino(), ino);
+        }
+        assert_eq!(cache.lock().unwrap().len(), 2);
+        let filled = used();
+        std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o710)).unwrap();
+        assert_eq!(cache.lock().unwrap().len(), 1);
+        let sparse = used();
+        assert_eq!(filled - sparse, 2 * names[0].len() as u64);
+        std::fs::set_permissions(&paths[1], std::fs::Permissions::from_mode(0o710)).unwrap();
+        assert!(cache.lock().unwrap().is_empty());
+        assert_eq!(used(), 0);
+        assert_eq!(governor.partition_used(sibling, InodeState), 17);
+        for (path, ino) in paths.iter().zip(inodes) {
+            let metadata = std::fs::metadata(path).unwrap();
+            assert_eq!(metadata.ino(), ino);
+            assert_eq!(metadata.mode() & 0o777, 0o710);
+        }
+        session.join().expect("clean FUSE session close");
+        eprintln!("positive names: full={filled} bytes, partial={sparse}, empty=0; sibling unchanged");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
     fn mounted_negative_name_vector_remains_charged_until_empty() {
         use std::os::unix::fs::PermissionsExt;
 
