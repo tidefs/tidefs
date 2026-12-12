@@ -434,7 +434,8 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
-    edit_leaf_hold = mode.startswith('plan-committed-leaf-')
+    edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
+    edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
     pending_read = mode.startswith('block-read-pending-')
     pending_cross = mode.startswith('block-read-pending-cross-')
@@ -1075,7 +1076,7 @@ def scenario(cli, work, mode):
                 print('offline inspection left the member unchanged; mounted reopen exact', flush=True)
                 return
             for volume in volumes:
-                deep_edit = mode == 'plan-committed-leaf-deep-serial'
+                deep_edit = mode in ('plan-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-serial')
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
@@ -1221,7 +1222,9 @@ def scenario(cli, work, mode):
                 # the right child, which has one entry and is read second.
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                    prefix = (b'TFSVSP01' if node_hold == 'leaf' or edit_leaf_hold else
+                    # The wide row seeds two spans on the left and one starting at zero on the right.
+                    prefix = (b'TFSVSP01\x01\0\0\0' if edit_pair_hold else
+                              b'TFSVSP01' if node_hold == 'leaf' or edit_leaf_hold else
                               b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold or branch_split else 2, 0, 0]))
                     at = media.find(prefix)
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
@@ -1329,7 +1332,7 @@ def scenario(cli, work, mode):
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
-                if plan_wide:
+                if plan_wide and not edit_pair_hold:
                     assert (row / 'write-range').read_text() == (
                         f'{PLAN_WIDE_START // BLOCK} {len(PLAN_WIDE_WRITES[wide_kind])}'
                     )
@@ -1629,6 +1632,8 @@ if __name__ == '__main__':
                                              'plan-wide-fresh', 'plan-wide-oversized',
                                              'plan-wide-committed-serial', 'plan-wide-committed-overlap',
                                              'plan-wide-committed-plain',
+                                             'plan-wide-committed-leaf-serial', 'plan-wide-committed-leaf-overlap',
+                                             'plan-wide-committed-leaf-deep-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
