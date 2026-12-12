@@ -832,7 +832,7 @@ def pool_payload_budget(cli, scratch, refill=False):
           'two exact hits across unmount, all three datasets reopened', flush=True)
 
 
-def sibling_inode_budget(cli, scratch):
+def sibling_inode_budget(cli, scratch, control):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-sibling-inodes-', dir=scratch)) / 'pool', b'i')
     print('fixture:', pool.row, flush=True)
     target, quiet = pool.name + '/quiet', pool.mnt / 'quiet'
@@ -888,6 +888,34 @@ def sibling_inode_budget(cli, scratch):
         # A hundred light names can fit. Requiring a near-full inode charge
         # makes this a byte-pressure test, not just a pair of mounts.
         assert cap - 2 * size < rows[ROOT] <= cap, rows
+        # Reuse the last large record after the allowance filled. Avoid
+        # name walks and check every value, including any uncached replies.
+        expected = value(count - 1)
+        with paths[-1].open('rb', buffering=0) as hot:
+            fd = hot.fileno()
+            assert os.getxattr(fd, key) == expected
+            start = activity()
+            samples = []
+            run_start = time.perf_counter_ns()
+            for _ in range(256):
+                begin = time.perf_counter_ns()
+                actual = os.getxattr(fd, key)
+                samples.append(time.perf_counter_ns() - begin)
+                assert actual == expected
+            elapsed = time.perf_counter_ns() - run_start
+            end = activity()
+            print('repeated attribute:', json.dumps(dict(
+                probes={k: end[k] - v for k, v in start.items()},
+                reads_per_second=round(1e9 * len(samples) / elapsed),
+                p95_us=sorted(samples)[(95 * len(samples) - 1) // 100] / 1000)), flush=True)
+            if control:
+                assert end['hits'] == start['hits'] and end['misses'] > start['misses'], (start, end)
+                assert end['budget_refusals'] > start['budget_refusals']
+            else:
+                assert start['evictions'] > initial['evictions'], (start, initial)
+                assert end['hits'] > start['hits'] and end['misses'] == start['misses'], (start, end)
+                assert end['budget_refusals'] == start['budget_refusals']
+            assert inode_weights()[dataset] == quiet_charge
         loaded = activity()
         assert loaded['misses'] > initial['misses'] and loaded['insertions'] > initial['insertions'], loaded
         with sentinel.open('rb', buffering=0) as opened:
@@ -1230,7 +1258,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         pool_payload_budget(cli, scratch, refused_refill)
         return
     if sibling_inodes:
-        sibling_inode_budget(cli, scratch)
+        sibling_inode_budget(cli, scratch, sibling_inodes == 'control')
         return
     if siblings:
         sibling_budget(cli, scratch)
@@ -1420,6 +1448,8 @@ if __name__ == '__main__':
                       help='verify payload isolation across two datasets in one live Pool')
     mode.add_argument('--sibling-inodes', action='store_true',
                       help='verify inode weight isolation and release across two mounted datasets')
+    mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
+                      help='expect repeated misses on the build before local inode replacement')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
     mode.add_argument('--pool-payload', action='store_true',

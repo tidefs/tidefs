@@ -204,6 +204,20 @@ the sibling's charge without changing the root's post-mount charge.
 The host slot stayed reserved until Pool export. These are retained
 cache weights, not process RSS or a latency measurement.
 
+To compare repeated reads at that limit, run `--sibling-inodes-control`
+on the build before local slot reuse and `--sibling-inodes` on the new
+build. Both check 256 reads of the last 48 KiB attribute through one open
+file descriptor, then detach and reopen. The rate includes checking the
+bytes. The p95 measures the `os.getxattr` call. Neither includes setup.
+
+On Linux `6.8.0-147-generic`, four pairs alternated which build ran first.
+The Rust 1.88 development builds differed only in `inode_cache.rs`. In
+each run the control missed on all 1,024 inode probes and the change hit
+on all 1,024. The median rate rose from 1,904 to 2,288 reads/s; median
+p95 fell from 553 to 471 µs. A single syscall can issue several probes.
+These short runs don't measure scan cost, optimized builds or parity with
+other filesystems.
+
 Use `--inode-refill protected` to check a refused inode ARC replacement
 on three mounted datasets. Fill the root ARC to 1,024 entries, then read
 the siblings' extended attributes until little of the 8 MiB inode

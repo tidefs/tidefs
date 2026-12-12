@@ -18752,12 +18752,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, inode ARC replacement at the dataset byte limit.**
-Check whether repeated mounted attribute reads keep missing when cold
-inodes occupy the same dataset's allowance. Compare a bounded funded
-replacement with current refusal. Preserve pinned and dirty records,
-other dataset charges and exact reads through export and reopen. Scope:
-local inode ARC, its cache authority model and mounted pressure test.
+**Repeated inode lookups can reuse a clean slot at the byte limit.**
+Across four [mounted pairs](../validation/mounted-ram-admission/README.md),
+256 repeated attribute reads went from 1,024 ARC misses to 1,024 hits per
+run. The quiet sibling kept its charge. An unfunded larger refill at the
+entry limit still left all three charges intact. One syscall can trigger
+replacement. Scan resistance and release performance remain unqualified.
 
 **Inode ARC activity is visible per Pool.** `pool status` now separates
 recent and frequent hits from misses that found only eviction history.
