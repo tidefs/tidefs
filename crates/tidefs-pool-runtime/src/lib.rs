@@ -11085,6 +11085,54 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_checkpoint_fallback_refuses_before_staging_its_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        let previous_queue = FilesystemReclaimQueueUpdate {
+            dataset_id: ROOT_DATASET_ID, index: b"previous queue", pages: &[],
+        };
+        owner.publish_filesystem_reclaim_queue(previous_queue).unwrap();
+        use_up_raw_payload_credit(&mut owner);
+
+        let before = owner.pool().raw_member_next_records();
+        let generation = owner.generation();
+        let key = ObjectKey::from_name(b"filesystem fallback transaction dependency");
+        let transaction = [(key, vec![0x67; 256 * 1024])];
+        let next_queue = FilesystemReclaimQueueUpdate {
+            index: b"next queue", ..previous_queue
+        };
+        let oversized = vec![0x41; 3 << 20];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: &oversized, unwritten_bytes: 0,
+        };
+        assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, Some(next_queue), &transaction).unwrap());
+        assert!(matches!(owner.publish_filesystem_checkpoint_fallback(&update, Some(next_queue), &transaction),
+            Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.pool().raw_member_next_records(), before);
+        assert_eq!(owner.generation(), generation);
+        assert!(!owner.publication_requires_reopen());
+        assert!(owner.pool().get(DeviceIoClass::Data, key).unwrap().is_none());
+        let mut owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"previous");
+        assert_eq!(owner.filesystem_reclaim_index(ROOT_DATASET_ID).unwrap().as_deref(), Some(previous_queue.index));
+
+        // The identical dependency fits if there is enough room for the
+        // whole selection. No payload claim competes for the metadata reserve.
+        owner.publish_filesystem_checkpoint_fallback(&DatasetRootUpdate {
+            bytes: b"next", ..update
+        }, Some(next_queue), &transaction).unwrap();
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"next");
+        assert_eq!(owner.filesystem_reclaim_index(ROOT_DATASET_ID).unwrap().as_deref(), Some(next_queue.index));
+        assert_eq!(owner.pool().get(DeviceIoClass::Data, key).unwrap().unwrap(), transaction[0].1);
+    }
+
+    #[test]
     fn filesystem_root_publication_can_finish_inside_payload_reserve() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
