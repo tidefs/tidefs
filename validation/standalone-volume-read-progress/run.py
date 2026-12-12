@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -337,11 +337,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         volumes += ('serial',)
     if serial_credit:
         volumes += ('queued',)
+    if pair_in_flight:
+        volumes += ('serial', 'queued')
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
     arm, held, release = (row / name for name in ("arm", "held", "release"))
     os.mkfifo(release, 0o600)
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
-    extra_sync_gate = queued_gate = None
+    extra_sync_gate = queued_gate = followup_gate = None
     interposer = row / "stall.so"
     sp.run([
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
@@ -620,7 +622,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     peer_offset.write_text(str(peer_node))
                     probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
                                       TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
-            if hold_pair_encoding or encode_during_sync or overflow_during_sync:
+            if pair_in_flight:
+                next_arm, next_held, next_release = (row / f'followup-{n}' for n in ('arm', 'held', 'release'))
+                os.mkfifo(next_release, 0o600)
+                followup_gate = os.open(next_release, os.O_RDWR | os.O_NONBLOCK)
+                probed_env.update(TIDEFS_TEST_SYNC_FOLLOWUP='1', TIDEFS_TEST_SYNC_ARM=str(next_arm),
+                                  TIDEFS_TEST_SYNC_READY=str(next_held), TIDEFS_TEST_SYNC_RELEASE=str(next_release))
+            if hold_pair_encoding or encode_during_sync or overflow_during_sync or pair_in_flight:
                 encoding = row / 'encoding'
                 encoding.mkdir()
                 os.mkfifo(encoding / 'release', 0o600)
@@ -647,11 +655,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 direct_write(devices['primary'], payload('primary-right-overwrite')[:BLOCK],
                              pair_map_split, sync=False)
             second = start_actor('sibling', devices['sibling'], 1, mode=mode)
-            if wide_offsets or overflow_during_sync:
+            if wide_offsets or overflow_during_sync or pair_in_flight:
                 serial = start_actor('serial', devices['serial'], 1, mode='flush')
                 for at in wide_offsets:
                     direct_write(devices['serial'], payload(f'wide-overwrite-{at}')[:BLOCK], at + OFFSET, sync=False)
-            if serial_credit:
+            if serial_credit or pair_in_flight:
                 queued = start_actor('queued', devices['queued'], 1, mode='flush')
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
             before = [max(pool_root_generations(path)) for path in images]
@@ -662,10 +670,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             while not sync_held.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
             assert sync_held.exists(), 'clean guard FLUSH did not hold the owner'
-            if encode_during_sync or overflow_during_sync:
+            if encode_during_sync or overflow_during_sync or pair_in_flight:
                 (encoding / 'arm').touch(exist_ok=False)
             start(first)
-            if serial and not overflow_during_sync:
+            if serial and not (overflow_during_sync or pair_in_flight):
                 assert not select([first.stdout], [], [], .15)[0], 'early primary FLUSH reply'
                 start(serial)
                 assert not select([serial.stdout], [], [], .15)[0], 'early wide FLUSH reply'
@@ -753,6 +761,40 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                         extra_sync_gate = None
                 else:
                     assert overlap == require_overlap
+            if pair_in_flight:
+                extra_sync_gate = os.open(encoding / 'release', os.O_RDWR | os.O_NONBLOCK)
+                deadline = time.monotonic() + 5
+                while not (encoding / 'held').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (encoding / 'held').exists(), 'first pair did not reach follower packing'
+                offers = encoding / 'offers'
+                assert offers.read_bytes() == b'oo', 'first pair was not joined'
+                next_arm.touch(exist_ok=False)
+                blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                start(blocker)
+                deadline = time.monotonic() + 5
+                while not next_held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert next_held.exists(), 'second unrelated sync did not hold the owner'
+                start(serial)
+                start(queued)
+                deadline = time.monotonic() + 5
+                while offers.stat().st_size != 4 and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert offers.read_bytes() == b'oooo', 'late requests did not both reach the ready slot'
+                os.write(followup_gate, b'g')
+                os.close(followup_gate)
+                followup_gate = None
+                synced(blocker)
+                synced(serial)
+                synced(queued)
+                assert not select([first.stdout, second.stdout], [], [], 0)[0], 'first pair replied during packing hold'
+                later = 1 if pair_in_flight == 'paired' else 2
+                assert [max(pool_root_generations(path)) for path in images] == [n + later for n in before]
+                print(f'later FLUSHes completed in {later} publication(s) while the first pair was held', flush=True)
+                os.write(extra_sync_gate, b'g')
+                os.close(extra_sync_gate)
+                extra_sync_gate = None
             if hold_pair_map:
                 deadline = time.monotonic() + 5
                 while not held.exists() and time.monotonic() < deadline:
@@ -812,10 +854,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 if not late_serial:
                     for actor in (first, second):
                         synced(actor)
-                if serial:
-                    synced(serial)
-                if queued:
-                    synced(queued)
+                if not pair_in_flight:
+                    if serial:
+                        synced(serial)
+                    if queued:
+                        synced(queued)
             published = [sorted(n for n in pool_root_generations(path) if n > previous)
                          for path, previous in zip(images, before)]
             print('Pool generations written by ready requests, per member:', published, flush=True)
@@ -848,7 +891,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             stop(devices)
             if serial:
                 print(f'all {len(volumes)} named volumes reopened byte-exact', flush=True)
-                steps = 3 if serial_credit else 2 if overflow_during_sync else expected_generations
+                if pair_in_flight:
+                    steps = later + 1
+                else:
+                    steps = 3 if serial_credit else 2 if overflow_during_sync else expected_generations
                 assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
                 return
             print('all three named volumes reopened byte-exact', flush=True)
@@ -1155,6 +1201,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         )
         print("exact direct bytes after clean reopen", flush=True)
     finally:
+        if followup_gate is not None:
+            os.write(followup_gate, b'g')
+            os.close(followup_gate)
         if queued_gate is not None:
             try:
                 os.write(queued_gate, b'g')
@@ -1260,6 +1309,8 @@ if __name__ == "__main__":
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
         parser.add_argument('--first-flush-pair', action='store_true',
                             help='start both participants without a committed map')
+        parser.add_argument('--pair-in-flight', choices=('paired', 'serial'),
+                            help='hold the first pair while two later FLUSHes arrive under a second sync hold')
         parser.add_argument('--late-serial', action='store_true',
                             help='start the second serial FLUSH after the pair has published')
         parser.add_argument('--credit-miss-pack', choices=('guarded', 'detached'),
@@ -1288,6 +1339,10 @@ if __name__ == "__main__":
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
+        if args.pair_in_flight and (args.flush_pair != 'success' or not args.pair_mirror or args.first_flush_pair
+                                    or args.hold_pair_map or args.hold_pair_encoding or args.wide_flush_map
+                                    or args.encode_during_sync or args.overflow_during_sync):
+            parser.error('--pair-in-flight needs a populated mirror FLUSH pair without other holds')
         if args.late_serial and not args.credit_miss_pack:
             parser.error('--late-serial needs --credit-miss-pack')
         if args.credit_miss_pack and not args.serial_credit:
@@ -1408,4 +1463,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight)

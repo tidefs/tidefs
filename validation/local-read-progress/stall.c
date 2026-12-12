@@ -246,6 +246,10 @@ int fsync(int fd) {
         errno = EIO;
         return -1;
     }
+    if (getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1)) {
+        errno = EIO;
+        return -1;
+    }
     return real(fd);
 }
 
@@ -255,6 +259,10 @@ int fdatasync(int fd) {
     count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
+        errno = EIO;
+        return -1;
+    }
+    if (getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1)) {
         errno = EIO;
         return -1;
     }
