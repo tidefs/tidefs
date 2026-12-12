@@ -12810,9 +12810,11 @@ checks that repeated tears cannot consume another append prefix or
 receipt ceiling. The current publisher does not establish the needed
 range isolation or selector pairing. Keep replayable replies off.
 
-**Taken — snajpagent, check raw import's inventory and receipt boundary.**
-Exercise exact birth matching and selector repair on a disposable
-singleton. No new reservation, selector, or publication behavior.
+**Raw import checks the receipt birth, not a shared selector generation.**
+The [Linux regression](design/recovered-ingest-drain.md#retry-in-a-range-excluded-from-ordinary-replay)
+refused a selected receipt absent from the recovered inventory and kept
+an older receipt that the newer inventory retained. Writable repair
+preserved that decision. No new reservation or publication behavior.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

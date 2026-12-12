@@ -16168,6 +16168,99 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_import_matches_the_receipt_birth_then_repairs_the_independent_selectors() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let old_image = dir.path().join("older-inventory.img");
+        let id = block_test_identity();
+        let options = StoreOptions::test_fast;
+        let open = |path: &Path| LocalObjectStore::open_block_device_writable_existing(path, options(), id);
+        let inspect = |path: &Path| LocalObjectStore::open_block_device_read_only_existing(
+            path, options(), id.pool_guid, id.device_guid,
+        );
+        let receipt = crate::pool::canonical_root_receipt_key();
+        let guard = ObjectKey::from_name(b"guard across both inventories");
+        let read_slots = |disk: &File| {
+            use super::raw_receipt_wire::OFFSETS;
+            use super::raw_span_wire::SELECTOR_LEN;
+            let spans = [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN].map(|offset| {
+                let mut bytes = [0; SELECTOR_LEN];
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            });
+            let receipts = std::array::from_fn::<_, { OFFSETS.len() }, _>(|slot| {
+                raw_receipt_selection::Selection::read_slot(disk, slot)
+            });
+            (spans, receipts)
+        };
+
+        OpenOptions::new().write(true).open(&image).unwrap().set_len(64 << 20).unwrap();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut writer = open(&image).unwrap();
+        writer.put(guard, b"retained guard").unwrap();
+        writer.put_pool_internal(receipt, b"predecessor").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        assert!(writer.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
+        let old = read_slots(&writer.current_file);
+        let old_birth = writer.index_location(&receipt).unwrap().sequence;
+        let old_epoch = writer.raw_span.unwrap().epoch();
+        drop(writer);
+        std::fs::copy(&image, &old_image).unwrap();
+
+        let check = |store: &LocalObjectStore, expected: &[u8], birth, epoch| {
+            assert_eq!(store.get(receipt).unwrap().as_deref(), Some(expected));
+            assert_eq!(store.get(guard).unwrap().as_deref(), Some(&b"retained guard"[..]));
+            assert_eq!(store.index_location(&receipt).unwrap().sequence, birth);
+            assert_eq!(store.raw_span.unwrap().epoch(), epoch);
+        };
+        check(&inspect(&old_image).unwrap(), b"predecessor", old_birth, old_epoch);
+
+        let mut writer = open(&image).unwrap();
+        writer.put_pool_internal(receipt, b"successor").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        assert!(writer.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
+        let new = read_slots(&writer.current_file);
+        let new_birth = writer.index_location(&receipt).unwrap().sequence;
+        let new_epoch = writer.raw_span.unwrap().epoch();
+        assert!(new_birth > old_birth && new_epoch > old_epoch);
+        drop(writer);
+        check(&inspect(&image).unwrap(), b"successor", new_birth, new_epoch);
+
+        let swap_receipts = |disk: &File, slots: &[_; 3]| {
+            for (slot, bytes) in slots.iter().enumerate() {
+                raw_receipt_selection::Selection::overwrite_slot(disk, slot, bytes);
+            }
+        };
+        let disk = OpenOptions::new().read(true).write(true).open(&old_image).unwrap();
+        swap_receipts(&disk, &new.1);
+        let mixed = read_slots(&disk);
+        // Even three agreeing receipt slots cannot select a missing birth.
+        for error in [inspect(&old_image).err().unwrap(), open(&old_image).err().unwrap()] {
+            assert!(matches!(error, StoreError::InvalidOptions {
+                reason: "selected raw canonical receipt birth is absent",
+            }));
+        }
+        assert_eq!(read_slots(&disk), mixed);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        swap_receipts(&disk, &old.1);
+        // A later inventory can still serve an older selected birth it retains.
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+
+        disk.write_all_at(&[0; raw_span_wire::SELECTOR_LEN], raw_span::SELECTOR).unwrap();
+        raw_receipt_selection::Selection::overwrite_slot(&disk, 0, &[0; raw_receipt_wire::LEN]);
+        let torn = read_slots(&disk);
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+        assert_eq!(read_slots(&disk), torn);
+        let mut writer = open(&image).unwrap();
+        check(&writer, b"predecessor", old_birth, new_epoch);
+        writer.sync_strict_pool_authority().unwrap();
+        assert_eq!(read_slots(&disk), (new.0, old.1));
+        drop(writer);
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+    }
+
+    #[test]
     fn leased_raw_reads_hold_their_birth_until_checkpoint_can_run() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);

@@ -223,10 +223,37 @@ when placing a checkpoint, but that is not a recovered ingest reservation.
 Nor does the ordinary singleton receipt publisher select a completion
 from an excluded range. Do not attach this range to one selector and its
 root to another unless strict recovery already verifies the exact pairing
-at every interrupted selection. A recovered root that references an
-excluded range and an allocator that sees the bytes before their root
-are both refusals. Do not add a separate selector or weaken strict import
+at every interrupted selection. Refuse if a recovered root cannot resolve
+its reference, or if an allocator can reuse the range while recovery
+still needs it. Do not add a separate selector or weaken strict import
 to make this geometry eligible.
+
+Current raw import recovers the span inventory and receipt selector
+separately. It scans the recovered inventory and append ranges, then
+looks up and verifies the exact receipt birth named by the receipt
+selector. It does not require the two selector generations to match.
+Read-only import does not repair either selector. The writable sync
+path repairs each from its own surviving choice.
+
+A Linux regression on a 64 MiB file-backed singleton used the real Store
+open path with synthetic receipt bodies. The old inventory with three
+valid successor receipt selectors refused read-only and writable open
+because the successor birth was absent. The new inventory accepted the
+predecessor receipt it still retained. With one damaged copy of each
+selector, read-only open returned that same receipt and guard without
+repairing the slots. Writable sync repaired the slots without changing
+the chosen inventory or receipt. Log SHA-256:
+`e868a5042c7851deea4f5ef46509c2381bd28b3f3da7e6f84282c3216ea41f3e`.
+
+This verifies receipt reachability, not joint publication of a new
+range and root. For the first implementation, check whether the ordinary
+inventory can keep the workspace excluded across the entire attempt
+while the existing Pool root alone selects the exact completed mapping.
+Import would still have to verify that mapping and restore the hold
+before admitting any allocator. If selection instead needs to move the
+range into another inventory, the current independent repairs do not
+prove that transition. Leave replayable replies disabled in either case
+until a real carrier verifies the new contract.
 
 [IngestCompletionWorkspace.v](../../proofs/local-root/IngestCompletionWorkspace.v)
 checks that any number of torn rewrites preserves the predecessor, cursor,
