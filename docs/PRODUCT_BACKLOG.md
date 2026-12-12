@@ -6181,15 +6181,41 @@ outputs but timed the same-source module on the comparison kernel, not the
 pinned Nix Linux image. Evidence manifest SHA-256:
 `c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
 
-**Taken — session b851, M3 ordinary native VFS metadata `fsync`.**
-Reproduce a regular file `fsync` after a native in-place write on a seeded
-ordinary Pool. Establish what existing range-intent recovery and checkpoint
-publication preserve for mtime and ctime in both native and FUSE. Only
-acknowledge full sync once metadata and data survive cold reopen, including
-checkpoint rollover and failed-publication fencing. Scope: existing plain
-single-chunk, singly linked regular file on the singleton native mount;
-not directory sync, timestamp-setting syscalls, namespace changes, or
-features that need a wider performance gate.
+**Installed ordinary native VFS metadata `fsync`.** After two overlapping
+`O_DSYNC` writes to an existing plain, singly linked, single-chunk file,
+full `fsync` on a second descriptor now selects and re-admits the new
+inode and content before returning success. After killing QEMU, native
+read-only VFS and FUSE both recovered the bytes, unchanged size and mode,
+and the last write's exact nanosecond mtime and ctime. `fdatasync` still
+uses the range log. The 32-slot rollover and native block cases passed
+in the same run. Coq 8.18 checked all five statements in
+`NativeMetadataFsync.v` without axioms.
+
+The first-normal write failed after the witness in the fault run. The
+live owner returned `EIO` for both sync forms and further I/O and refused
+remount with `EUCLEAN`. The old selectors remained at 8/161; read-only
+VFS showed the old timestamps with the acknowledged data overlay and did
+not modify the member. A fresh writable owner sealed the exact 9/189
+successor. After another VM kill, native and FUSE recovered the same new
+nanosecond values. The unarmed run also selected 9/189.
+
+Pre-release cutover: if the previous implementation left a prepared native
+checkpoint, settle it with the originating build before switching packages.
+A KVM trial (same-source modules on the Ubuntu comparison kernel) confirmed
+refusal without a member change, then exact native and FUSE reads of the
+settled member after the originating build sealed it. No alternate recovery
+path was added. Handoff manifest SHA-256:
+`a16b317c6ac9ef169c5f2f9c82c3cd0de755cf1b2816bd98de1fdae97e5c696c`.
+
+Evidence: behavior `tidefs/tidefs@c7b16e6d5`; exact pinned package
+`tidefs/tidefs@71d7343acdd7d6a8b383ddee42ea7f87c6097a0c`, authorized
+Proxmox guest `tidefs-dev-b851`, `m3-native-metadata-fsync-exact.TS6VKk`,
+`pack/result=0`, `pack/trial.result=0`, 82 VM consoles, verified manifest
+SHA-256 `1056e67095bd5cc9cac000682636f66b9381316f1d86f74a91c4af11d3607e50`.
+The earlier exact attempt did not count: a kernel message interrupted the
+serial timestamp. The rerun separates the ring-buffer report and keeps the
+exact comparison. This result excludes general buffered writes, directory
+sync, other inode layouts, timed xfstests, and physical power removal.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
