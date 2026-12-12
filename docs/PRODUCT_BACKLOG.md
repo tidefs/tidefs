@@ -28641,6 +28641,28 @@ were QEMU cuts, not physical power loss. Linux CLI SHA-256:
 `5a7900fb0041aaa1506e6962967c446ad10a691e901ee0e5277409771a7cc282`.
 QA archive SHA-256: `5900e3a93c0e8c3a7462e06f6f31288e40533da04e68fe495a38d47ae2fc0c6b`.
 
+**Read a small selected receipt in one clean FLUSH request.** The Store now
+uses its existing bounded raw-frame reader for the live clean volume check.
+It still rereads the selectors, checks the exact receipt birth and digest,
+and verifies the selected Pool root. A short transfer returns an I/O error
+without another read; a complete corrupt frame fences the owner. Cold replay
+and larger frames keep their existing read paths.
+
+On Linux 7.0.0-44, the focused trace showed one 246-byte request for the
+small fixture receipt. A 245-byte return was not retried; restoring the
+fixture allowed another observation before a complete corrupt body fenced
+the test owner. The 64 MiB Linux loop case and all 49 raw checkpoint tests
+passed. On the named ublk device, healthy singleton FLUSH passed; selected
+root damage on one member and receipt damage on either or both mirror
+members returned `EIO` and fenced subsequent writes. Cold attach refused
+without changing the damaged images. Restoring only the test bits recovered
+the exact live and snapshot bytes and allowed a new synced write. These were
+QEMU guest cuts; no throughput or physical power-loss claim follows.
+`ReceiptedCheckpoint.v` checks abstract selection, not the decoder or I/O.
+The tested CLI was built from `9b669389a` plus this change (SHA-256
+`1116f370a97f65e704ff4470a12953f3a1b0377df3b279f2f326492f739d8627`).
+Evidence archive SHA-256: `40c28a67368dcad95e7674397c9e147155a628d4a9826fe6ec2057751f9d40fd`.
+
 **Landed — an oversized raw grant does not suppress ordinary cleanup.**
 An exact grant that cannot reopen enough append space still consumes one
 of the bounded request slots, but no longer spends the ordinary checkpoint

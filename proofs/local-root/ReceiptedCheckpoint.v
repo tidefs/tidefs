@@ -369,6 +369,38 @@ Theorem no_selector_cannot_be_interpreted_as_empty verify :
   read_selected_receipt verify None None = RefuseCheckpoint.
 Proof. reflexivity. Qed.
 
+(* Reading an indexed receipt in one bounded window still feeds its
+   verified frame to the same selection check. An issued short window is
+   a transfer failure, not a reason to try another frame or an old birth.
+   These observations assume the positioned read and verifier are sound. *)
+Inductive receipt_observation :=
+  | IncompleteReceipt | DamagedReceipt | VerifiedReceipt (birth : nat).
+
+Definition verify_observed_receipt expected seen :=
+  match seen with
+  | VerifiedReceipt observed => Nat.eqb observed expected
+  | IncompleteReceipt | DamagedReceipt => false
+  end.
+
+Theorem complete_receipt_window_binds_selected_birth expected seen :
+  verify_observed_receipt expected seen = true -> seen = VerifiedReceipt expected.
+Proof.
+  destruct seen; simpl; try discriminate.
+  intros H. apply Nat.eqb_eq in H. now subst.
+Qed.
+
+Theorem bounded_receipt_failure_never_uses_an_older_birth expected backup :
+  let settled := {| selection_generation := 1; exact_receipt_birth := Some expected |} in
+  let old := {| selection_generation := 0; exact_receipt_birth := Some backup |} in
+  read_selected_receipt (fun birth => verify_observed_receipt birth IncompleteReceipt)
+      (Some settled) (Some old) = RefuseCheckpoint /\
+  read_selected_receipt (fun birth => verify_observed_receipt birth DamagedReceipt)
+      (Some settled) (Some old) = RefuseCheckpoint.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions complete_receipt_window_binds_selected_birth.
+Print Assumptions bounded_receipt_failure_never_uses_an_older_birth.
+
 (* Inventory addresses are not selection. A stable birth may move to any
    verified address. Staging another birth cannot alter the chosen one. *)
 Definition exact_inventory_lookup (digest expected : nat) (at_birth : option nat) :=

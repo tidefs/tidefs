@@ -2052,14 +2052,23 @@ impl LocalObjectStore {
     ) -> Result<Vec<u8>> {
         let mut frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
         let (payload, _) = frame.verify(path, location)?;
-        if Self::verified_raw_receipt_birth(frame.header, payload)? != birth {
+        Self::verify_selected_raw_receipt_birth(frame.header, payload, birth)?;
+        let len = payload.len();
+        frame.bytes.truncate(len);
+        Ok(frame.bytes)
+    }
+
+    fn verify_selected_raw_receipt_birth(
+        header: RecordHeader,
+        payload: &[u8],
+        birth: raw_receipt_selection::ReceiptBirth,
+    ) -> Result<()> {
+        if Self::verified_raw_receipt_birth(header, payload)? != birth {
             return Err(StoreError::InvalidOptions {
                 reason: "selected raw canonical receipt digest differs",
             });
         }
-        let len = payload.len();
-        frame.bytes.truncate(len);
-        Ok(frame.bytes)
+        Ok(())
     }
 
     // The Pool frontier tracks a continuous, framed record stream, not byte
@@ -10888,10 +10897,9 @@ impl LocalObjectStore {
             let location = self.index_location(&crate::pool::canonical_root_receipt_key())
                 .filter(|location| location.sequence == birth.sequence && !self.retired_raw_births.contains(&birth.sequence))
                 .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt birth is not live" })?;
-            Self::read_selected_raw_receipt_frame(
-                &self.current_file, &self.root, self.capacity_bytes(), location, birth,
-                RawPositionedIo::SingleAttempt,
-            )
+            let frame = self.read_indexed_raw_frame_once(location)?;
+            Self::verify_selected_raw_receipt_birth(frame.header, &frame.payload, birth)?;
+            Ok(frame.payload)
         })();
         result.inspect_err(|error| {
             if !matches!(error, StoreError::Io { .. }) {
@@ -16172,6 +16180,44 @@ mod block_device_open_tests {
                 matches!(damaged_read, Err(StoreError::ChecksumMismatch { offset, .. }) if offset == damaged.payload_offset)
             );
         }
+    }
+
+    #[test]
+    fn clean_raw_receipt_window_reads_only_the_selected_birth() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, StoreOptions::test_fast(), block_test_identity(),
+        ).unwrap();
+        let key = crate::pool::canonical_root_receipt_key();
+        let body = b"selected clean receipt";
+        store.put_pool_internal(key, body).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let location = store.index_location(&key).unwrap();
+        let len = LocalObjectStore::small_raw_frame_len(location, store.capacity_bytes()).unwrap();
+        assert_eq!(store.read_live_clean_receipt().unwrap(), body);
+
+        // The admitted range still fits the member's recorded geometry, but
+        // this transfer stops inside the trailer. It must not retry a split
+        // read or turn a transport failure into a durable corruption fence.
+        let mut frame = vec![0; len];
+        store.current_file.read_exact_at(&mut frame, location.record_offset).unwrap();
+        let capacity = store.current_file.metadata().unwrap().len();
+        store.current_file.set_len(location.record_offset + len as u64 - 1).unwrap();
+        assert!(matches!(store.read_live_clean_receipt(),
+            Err(StoreError::Io { operation: "read exact member frame", source, .. })
+                if source.kind() == io::ErrorKind::UnexpectedEof));
+        assert!(store.ensure_writable("retry clean observation").is_ok());
+        store.current_file.set_len(capacity).unwrap();
+        store.current_file.write_all_at(&frame, location.record_offset).unwrap();
+        store.current_file.sync_data().unwrap();
+        assert_eq!(store.read_live_clean_receipt().unwrap(), body);
+
+        // A complete transfer of damaged bytes must still fence this owner.
+        store.current_file.write_all_at(&[body[0] ^ 1], location.payload_offset).unwrap();
+        store.current_file.sync_data().unwrap();
+        assert!(matches!(store.read_live_clean_receipt(), Err(StoreError::ChecksumMismatch { .. })));
+        assert!(store.ensure_writable("damaged selected receipt").is_err());
     }
 
     #[test]
