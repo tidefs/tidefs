@@ -401,6 +401,58 @@ topology, or a matched OpenZFS zvol. No runtime, authority, or cache
 policy changed. The summary SHA-256 is
 `a35bfae64b657afe975af09371e679c9d1bc85b36cee648f818b7d4cfe1c94be`.
 
+#### Share one guest CPU under independent read load
+
+With a continuously ready peer, sharing the carrier vCPU reduced the
+foreground reader's p95 by 2–17% across eight matched pairs, but reduced
+aggregate bandwidth by 0.5–9.8% in every pair. Keep the affinity default
+unchanged: the two placements favor different workloads.
+
+Use the [saved span binary](#compare-bounded-member-body-reads) on an
+isolated Linux ublk guest with ext4 scratch. The runner attaches two
+separate canonical members. Both carriers and the peer client stay on
+one vCPU. Only the foreground client moves between that vCPU and a
+second guest core. The foreground offers one 4 KiB read every 500 µs;
+the busy peer issues serial 128 KiB reads without pacing. Both working
+sets are warm. In the idle control, both devices stay attached but only
+the foreground has work. Repeat with `--cpus 1 3` for the other pair:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-busy-affinity.py \
+  /absolute/path/to/candidate \
+  c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1 \
+  /absolute/path/to/new-scratch --cpus 2 4 --slots 4096
+```
+
+On Linux `7.0.0-44-generic`, all 131,072 foreground reads and 96,224
+peer reads returned exact bytes. The peer ran before, during, and after
+the foreground offer window. Aggregate bandwidth counts exact replies
+from both readers during that same fixed window, not setup or drain.
+Each foreground batch completed all 4,096 reads within the window, but
+some reads took longer than their own 500 µs slot. The table shows
+medians across four batches per case. Foreground p95 measures the time
+from the scheduled offer to completion, including client dispatch.
+
+| Guest vCPUs | Peer | Foreground client | Foreground p95 (ms) | Late reads per 4,096 | Aggregate MiB/s |
+| --- | --- | --- | ---: | ---: | ---: |
+| 2/4 | Idle | Same | 0.245 | 0 | 7.8 |
+| 2/4 | Idle | Split | 0.270 | 0 | 7.8 |
+| 2/4 | Busy | Same | 0.471 | 127.5 | 277.2 |
+| 2/4 | Busy | Split | 0.546 | 342.5 | 294.8 |
+| 1/3 | Idle | Same | 0.246 | 0.5 | 7.8 |
+| 1/3 | Idle | Split | 0.270 | 3 | 7.8 |
+| 1/3 | Busy | Same | 0.470 | 123.5 | 280.4 |
+| 1/3 | Busy | Split | 0.531 | 336.5 | 292.2 |
+
+Same-vCPU placement still missed individual deadlines under load, and
+one pair had more misses despite a lower p95. Use both a foreground
+latency objective and a background throughput floor to judge a shared
+worker policy. This test does not compare OpenZFS or Ceph, characterize
+physical CPUs, or establish that a different worker assignment would
+meet either objective. The summary SHA-256 is
+`f7fd8d725e77c625673b865153d79d8c17cf98ac4903d19c004540aa6ba1a1f4`.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,

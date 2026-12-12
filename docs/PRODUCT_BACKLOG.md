@@ -15141,10 +15141,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, check span CPU placement under independent read load.**
-Keep the foreground reader paced and place a continuously ready peer on
-the carrier CPU. Measure same versus split client placement, without
-changing the carrier, backend, or default affinity.
+**With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
+The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
+moved only the foreground client. Across eight loaded pairs, sharing
+the carrier vCPU lowered foreground p95 by 2–17% but cost 0.5–9.8% of
+aggregate bandwidth. Neither placement met every deadline. Evaluate
+shared-worker placement against both objectives; no default change.
 
 **Serial span reads were faster with the client and carrier on one guest vCPU.**
 The [pinned comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-for-the-serial-span-handoff)
