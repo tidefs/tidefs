@@ -61,3 +61,19 @@ Proof. unfold interval. lia. Qed.
 
 Print Assumptions same_id_different_birth_has_no_binding.
 Print Assumptions selected_adjacent_intent_ranges_do_not_overlap.
+
+(* Translate a checked request inside a selected relative extent. *)
+Theorem positioned_extent_stays_in_arena arena extent length offset bytes p :
+  extent + length <= arena -> offset + bytes <= length ->
+  interval (extent + offset) (extent + offset + bytes) p ->
+  p < arena.
+Proof. unfold interval. lia. Qed.
+
+Theorem positioned_extent_cannot_write_adjacent_extent left length right offset bytes p :
+  left + length <= right -> offset + bytes <= length ->
+  interval (left + offset) (left + offset + bytes) p ->
+  p < right.
+Proof. eapply positioned_extent_stays_in_arena. Qed.
+
+Print Assumptions positioned_extent_stays_in_arena.
+Print Assumptions positioned_extent_cannot_write_adjacent_extent.
