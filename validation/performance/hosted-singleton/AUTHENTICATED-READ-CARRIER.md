@@ -669,8 +669,9 @@ complete call undercounted the two-slot control.
 
 The first-unit route remains private. The result does not establish
 sustained or cold-media throughput, host-wide fairness, or behavior
-outside the qualified request. Test the two slots under a held write
-and retained timeout or interrupt credit before widening admission.
+outside the qualified request. The [deadline trial](#deadline-custody-and-write-progress) covers retained
+credit while a second Pool writes. Test a read under a held write and
+an interrupted read before widening admission.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -682,3 +683,35 @@ and retained timeout or interrupt credit before widening admission.
 | OpenZFS userspace / module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
 | 72 untraced rows | `5a0db6dd15d45a357d7a40554f5936d0ee4978f78186d9bebbdf50226a7bac50` |
 | 10 routing rows | `3059d61c9182ae2bb781cbe8aaf318e15d2d0dffc43bf2caa91e4cfe07e2d4ae` |
+
+## Deadline custody and write progress
+
+A two-second deadline ended the caller's wait without freeing the read
+slot. A held peer transfer occupied the second slot, so a third read
+returned `EAGAIN` before either gate opened. The peer read returned exact
+bytes after its own gate opened. The timed-out worker was still held.
+
+While that worker was held, a distinct Pool process completed an append
+and `fsync` through the separate `append-write` service. The append probe
+marked the transfer into that Pool's member; an `fsync` that fell back to
+local I/O would not satisfy the marker check. After releasing the timed-out
+worker, the fixture held two fresh reads at the service at once and checked
+their exact replies. Both Pool processes exported normally and both Pools
+reopened byte-exact. Three repetitions passed on disposable Linux mounts.
+
+The one-worker, two-worker, saturation, and shared worker exit controls also
+passed with the same fixture. The four occupancy and readiness lemmas in
+`HostedReadTwoSlots.v` closed under the global context. They model slot state,
+not the transport or kernel. The deadline trial does not qualify `EINTR`,
+nonterminal EOF retirement, or same-Pool write progress with this exact pair
+of held reads. The fixture changed; the runtime did not.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `fd2c49cd8a4b7ac4ebf836a9f7faa7cc560a74da` |
+| Deadline fixture revision | `ab9a67dac2f1c19e16a9d3bd12e26e8d4abe06c4` |
+| Deadline fixture bytes | `708f30f5732b81531ec5028bad0e8e9c84b4103951df4a36d2950d8e9355021d` |
+| Read worker hold probe | `2d29baa99c512c24385c3e334918ae555b55b3ec063750a7245780c15f73e05d` |
+| Write worker transfer probe | `3358fee792bf714955b546a9056f4bdb55449dcd2936b2948411f797ab19bc13` |
+| Three deadline runs | `fb7748d9ca70e68c3a8429243854d9bc36c87d0be59983377ed2a3e8c8b86c08` |
+| Four controls | `68178870f9824240c5dc69b22602277ed6945a84d576806145edc48b8bfddd8b` |

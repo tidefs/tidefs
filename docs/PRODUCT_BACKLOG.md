@@ -11280,9 +11280,11 @@ reached 205 MiB/s with two clients, up from 48 MiB/s with one slot.
 All 16 reads reached the host workers in a separate two-slot trace.
 OpenZFS reached 317 MiB/s. The runtime remains off master.
 
-**Taken — shared execution redesign:** hold one of two private hosted
-reads past its deadline. Check slot custody, the peer read, and a real
-write through the separate host service on a second disposable Pool.
+**Private mounted trial — read deadline and write progress.** A
+[held read](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-custody-and-write-progress)
+kept its slot after returning `EIO`. Another read on that mount and a
+hosted append `fsync` on a second Pool completed before the held
+transfer resumed. The runtime remains off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
