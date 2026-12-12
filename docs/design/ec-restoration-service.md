@@ -87,10 +87,11 @@ establish any provider bound or verify a Linux repair path.
 
 ## Validate a bound without adding a repair mode
 
-First trace a supported raw `2+1` full-rewrite repair on disposable media
-and verify the selected replacement on reopen. Attribute survivor read
-fan-in, destination and survivor writes, barriers, and serialized receipt
-publication separately. Compare the same affected set alone and with fixed
+The [raw `2+1` full-rewrite trace](../../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md)
+measured two reads per survivor, writes to all three targets, and receipt
+and reclaim handoff work. Read-only reopen verified the replacement
+receipt. Count those costs, not just reconstruction and the missing shard.
+Compare the same affected set alone and with fixed
 offered foreground work on the same backing bottleneck if the supported
 carrier permits it. Use a matched run on independent backing resources to
 check the attribution. If the repair path has no concurrent mounted caller,

@@ -13694,9 +13694,13 @@ loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
 
-**Taken — snajpagent, trace raw 2+1 repair through receipt publication.**
-Price the existing one-body-loss full rewrite and the two-loss refusal
-on disposable members. No mounted recovery or runtime change.
+**Raw `2+1` repair rereads the survivors and rewrites the stripe.**
+In two [Linux loop traces](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md),
+one absent body led to four survivor body reads, three new bodies,
+three replacement receipt copies and 17 member sync calls. Read-only
+reopen verified the exact replacement. Two absent bodies refused without
+writes or syncs. Charge the full path; this is neither mounted repair nor
+a deadline or runtime change.
 
 **Designed — bound EC restoration service through verified selection.**
 The [service design](design/ec-restoration-service.md) charges all shared
