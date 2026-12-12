@@ -134,3 +134,49 @@ Qed.
 Print Assumptions projected_receipt_ceiling_preserves_selection.
 Print Assumptions projected_receipt_ceiling_preserves_held_birth.
 Print Assumptions projected_receipt_ceiling_omits_only_unheld_predecessors.
+
+(* Split recovery is restricted to verified ordinary mirrors. An exact older
+   marker on the high member must name the low member's current ceiling.
+   Check the entire receipt inventory against that low ceiling, not the high
+   one: a split is never permission to accept a receipt issued above it.
+   The higher marker must still be the exact raw append tail on its member.
+   The data-root selection and Store replay rules are unchanged. *)
+Definition recoverable_ceiling_split (old high reserve max_batch : nat)
+    (high_parent : option nat) (high_at_tail : bool) (highest_receipt : nat) : bool :=
+  match high_parent with
+  | Some parent => (parent =? old) && (0 <? reserve) &&
+      (old + reserve <=? high) && (high <? old + reserve + max_batch) &&
+      high_at_tail && (highest_receipt <=? old)
+  | None => false
+  end.
+
+Theorem ceiling_split_never_licenses_receipts_above_old old high reserve batch parent tail highest :
+  recoverable_ceiling_split old high reserve batch parent tail highest = true ->
+  parent = Some old /\ tail = true /\ old < high /\ highest <= old.
+Proof.
+  destruct parent as [prior|]; simpl; [|discriminate].
+  intro R. repeat rewrite andb_true_iff in R.
+  destruct R as [[[[[P S] H] _] T] C].
+  apply Nat.eqb_eq in P. apply Nat.ltb_lt in S. apply Nat.leb_le in H, C.
+  subst prior tail. repeat split; try lia.
+Qed.
+
+(* While repairing, only the low copy can change. A cut leaves an accepted
+   split to retry, an unreadable copy to refuse, or two high copies. In the
+   last case reopen skips every generation in either observed reservation. *)
+Inductive ceiling_copy := OldCeiling | HighCeiling | MissingCeiling.
+Definition recover_ceiling low_verified old high :=
+  match low_verified with
+  | OldCeiling => Pending old high
+  | HighCeiling => Ready high
+  | MissingCeiling => Pending old high
+  end.
+
+Theorem interrupted_repair_cannot_reuse_burned_generation low old high first count i :
+  first = S high ->
+  may_stage (recover_ceiling low old high) first count = true ->
+  i < count -> low = HighCeiling /\ high < first + i.
+Proof. intros F H I. destruct low; try discriminate. split; [reflexivity|lia]. Qed.
+
+Print Assumptions ceiling_split_never_licenses_receipts_above_old.
+Print Assumptions interrupted_repair_cannot_reuse_burned_generation.
