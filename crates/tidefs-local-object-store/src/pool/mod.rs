@@ -25882,17 +25882,24 @@ mod tests {
                 }).collect();
                 Pool::open_admitted_volume(config.clone(), properties.clone(), &options, view, members)
             };
-            let probe = admitted(AdmittedVolumeOpen::VolumeProbe);
+            for view in [AdmittedVolumeOpen::VolumeProbe, AdmittedVolumeOpen::ReadOnly] {
+                let opened = admitted(view);
+                if !allowed {
+                    assert_invalid_options_reason_contains(opened, reason);
+                    continue;
+                }
+                let mut opened = opened.unwrap();
+                assert_eq!(opened.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
+                assert_eq!(opened.reserved_placement_receipt_generation_through, old);
+                assert_eq!(opened.next_placement_receipt_generation, 0);
+                assert!(opened.is_read_only());
+                assert!(opened.put_with_receipt(IoClass::Data, key, b"no write").is_err());
+            }
             if !allowed {
-                assert_invalid_options_reason_contains(probe, reason);
                 assert_invalid_options_reason_contains(admitted(AdmittedVolumeOpen::Writable), reason);
                 continue;
             }
-            let probe = probe.unwrap();
-            assert_eq!(probe.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
-            assert_eq!(probe.reserved_placement_receipt_generation_through, old);
-            assert!(probe.is_read_only());
-            drop(probe);
+            assert_invalid_options_reason_contains(Pool::open_read_only_existing(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
             let mut recovered = admitted(AdmittedVolumeOpen::Writable).unwrap();
             assert_eq!(receipt_generation_high_water_for_devices(&recovered.devices, recovered.pool_guid).unwrap(), high);
