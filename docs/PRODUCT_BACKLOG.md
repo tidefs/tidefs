@@ -4635,6 +4635,16 @@ again; cover wrong key, wrong kind, live custody and unchanged media.
 Do not substitute the canonical validation format or claim writable VFS or
 independent Pool import from a read-only mount.
 
+**Shared filesystem root decoder.** `tidefs/tidefs@e268deab6d2fb6865b8c6f0bfa3dee73cdaea2f1`
+reads the existing authenticated root envelope without allocating or changing
+its layout. Framing tests covered every truncated length, both old lengths
+without authentication, and a future version. The exact installed package
+refused the wrong key on FUSE and left the whole member unchanged. A fresh
+boot with the right key reopened the original nested file and modes. The
+canonical native mount still refused this ordinary member. This test did not
+mount it through the ordinary native VFS path. Installed evidence manifest
+SHA-256: `afc933bf69494bea6a3c1a5cc0c695962344c8c3c4002e517f5df599db35f152`.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
