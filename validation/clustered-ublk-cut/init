@@ -355,7 +355,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -546,6 +546,32 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
     pid=$!
+    if [ "$mode" = read-late-host-refusal ]; then
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MASK-CONTROL ] || fail 'missing control mask command'
+        [ -S "$socket" ] && [ -c /dev/ublk-control ] &&
+            [ -z "$(ls /sys/class/ublk-char)" ] || fail 'expected a pre-allocation reader'
+        : > /invalid-control
+        busybox mount --bind /invalid-control /dev/ublk-control || fail 'bind scratch control file'
+        [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'failed to mask control device'
+        grant_view CUT-LATE-CONTROL-BEFORE
+        echo 'CUT-READER-CONTROL-MASKED'
+        status=0
+        wait "$pid" || status=$?
+        cat /holder.log
+        busybox umount /dev/ublk-control || fail 'restore control path'
+        grant_view CUT-LATE-CONTROL-AFTER
+        [ "$status" = 1 ] && grep -Fq 'I/O loop failed with class host_not_admitted' /holder.log ||
+            fail 'missing late host refusal'
+        grep -Fq 'cache host admission reserved' /holder.log || fail 'reader never reached cache admission'
+        ! grep -Eq 'managed block endpoint serving|ublk carrier: serving' /holder.log || fail 'refused reader served'
+        [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'late refusal left a socket or device'
+        exec 4<>/run/tidefs/cache-ram/slot-0
+        consumer hold-cache-slot || fail 'late refusal left a host cache lock'
+        exec 4>&-
+        check_reader_return
+        echo 'CUT-IDLE-READER-RETURNED'
+        poweroff -f
+    fi
     if [ "$mode" = read-idle-return ] || [ "$mode" = read-start-stop ]; then
         refusal='permission denied'
         if [ "$mode" = read-start-stop ]; then

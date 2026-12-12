@@ -267,7 +267,7 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -418,7 +418,7 @@ class Lab:
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
-                                    'read-source-return', 'read-start-stop', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
+                                    'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
@@ -741,7 +741,10 @@ class Lab:
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or
-                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or self.opts.reader_start_stop or self.opts.reader_host_refusal or
+                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
+                                self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
+                                self.opts.idle_reader_return or self.opts.reader_start_stop or
+                                self.opts.reader_host_refusal or self.opts.late_reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall or self.opts.geometry_local):
                                 self.observe_successor_write(slot, dest, tcp)
@@ -1688,19 +1691,20 @@ def run(opts, tmp):
             require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
             print('PASS: no socket, reader grant traffic, device, or RAM reservation; distinct writer exact', flush=True)
             return
-        if opts.idle_reader_return or opts.reader_start_stop:
-            if opts.reader_start_stop:
+        if opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal:
+            if opts.reader_start_stop or opts.late_reader_host_refusal:
                 lab.wait('source grant before reader startup',
                          lambda: lab.has(source, 'cluster frame source: grant '), 60)
                 lab.cut_attach_pair = True
-                lab.spawn(6, 'read-start-stop', source)
+                mode = 'read-late-host-refusal' if opts.late_reader_host_refusal else 'read-start-stop'
+                lab.spawn(6, mode, source)
                 lab.wait('reader checking its source after acquisition',
                          lambda: lab.attach_pair_slot is not None, 60, holders=(6,))
                 commands = lab.vm[6].stdin
-                commands.write(b'STOP-READER\n')
+                commands.write(b'MASK-CONTROL\n' if opts.late_reader_host_refusal else b'STOP-READER\n')
                 commands.flush()
-                lab.wait('reader recorded shutdown before source routing resumed',
-                         lambda: lab.has(6, 'CUT-READER-SIGNAL'), 10, holders=(6,))
+                marker = 'CUT-READER-CONTROL-MASKED' if opts.late_reader_host_refusal else 'CUT-READER-SIGNAL'
+                lab.wait(marker, lambda: lab.has(6, marker), 60, holders=(6,))
                 lab.cut_attach_pair = False
             else:
                 lab.spawn(6, 'read-idle-return', source)
@@ -1708,7 +1712,22 @@ def run(opts, tmp):
             require(lab.has(6, 'CUT-IDLE-READER-RETURNED') and lab.has(6, 'CUT-READER-CACHE-DRAINED') and
                     any(lab.traffic[s, 6] for s in votes) and not any(lab.roce.values()),
                     'no exact idle return with reachable voters and no frame delivery')
-            if opts.reader_start_stop:
+            if opts.late_reader_host_refusal:
+                def confirmed_grants(marker):
+                    prefix = marker + ' '
+                    [line] = [row for row in lab.lines[6] if row.startswith(prefix)]
+                    report = json.loads(line.removeprefix(prefix))
+                    require(report['status'] == 'confirmed' and report['source'] == 'quorum',
+                            'expected a quorum-confirmed grant view')
+                    return report['grants']
+
+                before = confirmed_grants('CUT-LATE-CONTROL-BEFORE')
+                after = confirmed_grants('CUT-LATE-CONTROL-AFTER')
+                reader = [row for row in before if row['holder'] == READERS[1]]
+                require(len(reader) == 1 and reader[0]['mode'] == 'read' and
+                        after == [row for row in before if row not in reader],
+                        'late refusal did not return only the unused reader grant')
+            if opts.reader_start_stop or opts.late_reader_host_refusal:
                 with lab.vm[source].stdin as commands:
                     commands.write(b'STOP-SOURCE\n')
                 lab.wait('source committed return', lambda: source not in lab.vm, 90, holders=(source,))
@@ -1718,7 +1737,8 @@ def run(opts, tmp):
             lab.wait('distinct writer after unused reader return', lambda: 7 not in lab.vm, 120, holders=(7,))
             check_successor(lab, 7, 'after-idle-reader', opts.blocks)
             require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
-            reason = 'reader stopped during source check' if opts.reader_start_stop else 'no source grant'
+            reason = ('reader refused at the late host check' if opts.late_reader_host_refusal else
+                      'reader stopped during source check' if opts.reader_start_stop else 'no source grant')
             print(f'PASS: {reason}, no reader device or RXE payload; host slot free and distinct writer exact', flush=True)
             return
         if opts.rxe_root:
@@ -2556,6 +2576,8 @@ def main():
                         help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--reader-host-refusal', action='store_true',
                         help='refuse a noncharacter ublk control path before contacting voters')
+    parser.add_argument('--late-reader-host-refusal', action='store_true',
+                        help='mask ublk control after grant acquisition; check exact return and writer handoff')
     parser.add_argument('--reader-start-stop', action='store_true',
                         help='stop the reader while its pre-device source check is pending')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
@@ -2596,8 +2618,8 @@ def main():
         require(opts.blocks == 2 and opts.rxe_root and not other and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--reader-acquire-cut requires RXE and --blocks 2 without another scenario')
-    if opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal:
-        selected = next(name for name in ('idle_reader_return', 'reader_start_stop', 'reader_host_refusal')
+    if opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal:
+        selected = next(name for name in ('idle_reader_return', 'reader_start_stop', 'late_reader_host_refusal', 'reader_host_refusal')
                         if getattr(opts, name))
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
@@ -2697,7 +2719,7 @@ def main():
     require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
-    require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
+    require(opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
             (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
             '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
@@ -2758,7 +2780,7 @@ def main():
                 'geometry requires an isolated two-block case and 192 MiB members')
     opts.guests = (7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
-                   7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
