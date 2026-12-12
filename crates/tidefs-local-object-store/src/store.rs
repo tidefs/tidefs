@@ -15136,6 +15136,74 @@ mod block_device_open_tests {
         image
     }
 
+    #[test]
+    fn reserved_intent_tail_is_neither_append_space_nor_replay() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let ordinary_end = block_bootstrap_data_end();
+        let arena = raw_member_wire::IntentArena { start: ordinary_end, end: ordinary_end + 32 * 1024 };
+        let id = block_test_identity();
+        let member = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        member.set_len(arena.end + POOL_LABEL_SIZE as u64).unwrap();
+        let header = raw_member_wire::encode_intent_header(id, arena);
+        assert_eq!(raw_member_wire::decode_geometry(&header), Ok(Some((id, Some(arena)))));
+        assert_eq!(raw_member_wire::decode(header[..80].try_into().unwrap()),
+            Err("block-device store format header has an incompatible version or size"));
+        member.write_all_at(&header, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        let untouched = vec![0xa7; (arena.end - arena.start) as usize];
+        member.write_all_at(&untouched, ordinary_end).unwrap();
+        member.sync_all().unwrap();
+        let opts = StoreOptions::test_fast();
+        assert!(LocalObjectStore::open_block_device(&image, opts.clone()).is_err());
+        assert!(LocalObjectStore::initialize_block_device_bootstrap(&image, id).is_err());
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(&image, opts.clone(), id).unwrap();
+        assert_eq!(writer.retained_byte_member().unwrap().1, arena.end + POOL_LABEL_SIZE as u64);
+        assert_eq!(writer.capacity_bytes(), ordinary_end);
+        assert_eq!(writer.raw_read_source().unwrap().unwrap().data_end, ordinary_end);
+        let overhead = LocalObjectStore::checked_record_total_len_u64(0);
+        let remaining = ordinary_end - writer.current_offset - overhead - RECORD_HEADER_LEN_U64;
+        let key = ObjectKey::from_name(b"exact last ordinary raw record");
+        let bytes = vec![0xa1; remaining as usize];
+        let out_of_bounds = vec![0xb2; remaining as usize + 1];
+        assert!(matches!(writer.put_direct(key, &out_of_bounds), Err(StoreError::NoSpace)));
+        writer.put_direct(key, &bytes).unwrap();
+        assert_eq!(writer.current_offset + RECORD_HEADER_LEN_U64, ordinary_end);
+        writer.sync_strict_pool_authority().unwrap();
+        drop(writer);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(&image, opts.clone(), id).unwrap();
+        assert_eq!(cold.capacity_bytes(), ordinary_end);
+        assert_eq!(cold.get(key).unwrap().as_deref(), Some(bytes.as_slice()));
+        let mut observed = vec![0; untouched.len()];
+        member.read_exact_at(&mut observed, ordinary_end).unwrap();
+        assert_eq!(observed, untouched);
+        drop(cold);
+        // A physically grown image cannot silently slide this reservation.
+        member.set_len(arena.end + POOL_LABEL_SIZE as u64 + 4096).unwrap();
+        assert!(LocalObjectStore::open_block_device_writable_existing(&image, opts, id).is_err());
+    }
+
+    #[test]
+    fn reserved_intent_header_rejects_torn_and_invalid_geometry() {
+        let end = block_bootstrap_data_end() + 16 * 1024;
+        let good = raw_member_wire::IntentArena { start: block_bootstrap_data_end(), end };
+        assert_eq!(good.ordinary_end(end, block_bootstrap_data_end()), Ok(good.start));
+        for invalid in [
+            raw_member_wire::IntentArena { start: good.start - 4096, ..good },
+            raw_member_wire::IntentArena { start: good.start + 1, ..good },
+            raw_member_wire::IntentArena { start: end + 4096, ..good },
+            raw_member_wire::IntentArena { start: end - 4096, ..good },
+            raw_member_wire::IntentArena { end: end + 4096, ..good },
+        ] {
+            assert!(invalid.ordinary_end(end, block_bootstrap_data_end()).is_err());
+        }
+        let header = raw_member_wire::encode_intent_header(block_test_identity(), good);
+        for i in [8, 12, 16, 32, 48, 56, 64, 95] {
+            let mut torn = header;
+            torn[i] ^= 0x80;
+            assert!(raw_member_wire::decode_geometry(&torn).is_err(), "byte {i}");
+        }
+    }
+
     fn block_bootstrap_data_end() -> u64 {
         BLOCK_IMAGE_BYTES - POOL_LABEL_SIZE as u64
     }
