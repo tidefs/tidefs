@@ -6060,17 +6060,31 @@ not a physical power-loss test. Evidence: authorized Proxmox guest
 `pack/trial.result=0`, verified manifest SHA-256
 `4badf3cba24f9fb410a0c1ce7149873df7e7adbadb3174d442d252bca3656b7d`.
 
-**Taken — session b851, M3 live native filesystem range-log rollover.**
-After the verified 32-entry log fills on one existing, singly linked, fully
-allocated inline file, keep the same writable native mount and descriptors
-open across the next write. At the existing write serialization point,
-checkpoint the acknowledged log, then re-admit the selected data and append
-the pending write. Preserve the mounted inode and immutable namespace used
-by directory readers. Inject a lower selector write failure before advancing
-the normal copies; the old owner must fence and a cold owner must recover
-only the acknowledged prefix. Scope: the ordinary native VFS file I/O and
-mount lifetime, its proof, and its VM fixture; no new storage format,
-metadata edits, multi-chunk allocation, block writes, or FUSE changes.
+**Installed live native filesystem range-log rollover.** The offline
+package at `tidefs/tidefs@4b7104f39ae1694054f35b9b9836a1dc85f3364c`
+passed the ordinary native VFS and block trials in a Linux 7.0 KVM guest.
+The 33rd partial `O_DSYNC` overwrite completed on the original writable
+mount with both descriptors open. A separate descriptor read the exact
+updated bytes and still reported the same device, inode, link count and
+file size. After `fdatasync` and a VM kill, native VFS and FUSE both read
+those bytes.
+
+In the separate lower-selector fault arm, the live owner fenced reads,
+writes and `fdatasync`, then refused remount. The two normal copies stayed
+at generation 8 (receipt birth 161); only the witness advanced to generation
+9 (birth 279). Cold read-only native VFS returned the 32 acknowledged writes
+without modifying the member. A fresh writable owner completed the checkpoint
+and accepted the next write. Native VFS and FUSE then agreed after another
+VM kill. `NativeLiveCheckpoint.v` checks the acknowledgment and fencing
+order; it does not model lower I/O or prove physical durability.
+
+Scope remains one existing singly linked file with one fully allocated plain
+data chunk of at most 4 KiB. Multi-chunk and multi-inode rollover, sustained
+space reclaim, full metadata `fsync`, and physical power loss remain open.
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-live-rollover-master.JfKbGh`, `pack/result=0`, `pack/trial.result=0`,
+verified manifest SHA-256
+`58e3a3d9ff9fa38cb3f6b28ecf489ffc086250d39a2633dadd3325210307e94c`.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
