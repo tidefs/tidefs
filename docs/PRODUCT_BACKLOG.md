@@ -17475,10 +17475,18 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
-**Taken — Pool cache delivery:** charge mounted inode ARC ghost buffers to
-the existing `InodeState` dataset and Pool limits. A denied history allocation
-must not fail the filesystem read or displace another dataset's cache. Check
-ordinary Linux FUSE pressure and release; no change to receipt or read routing.
+**Mounted inode ARC history spends the existing RAM allowance.** Linux
+FUSE charges the buffers that remember evicted inode IDs to the same
+per-dataset and Pool limits as resident inode state. If there is no room
+for more history, a funded inode replacement still succeeds. The cache
+returns the buffer's charge when the history lane becomes empty or the
+cache is cleared.
+
+The [mounted pressure test](../validation/mounted-ram-admission/README.md)
+read 93 exact extended attributes with the busy dataset below 4 MiB and
+no change to the quiet sibling's charge. Detach and read-only reopen
+also passed. This covers the history buffers, not allocator RSS or
+cluster-wide RAM. It does not qualify performance.
 
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
