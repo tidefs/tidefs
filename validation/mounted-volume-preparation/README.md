@@ -232,6 +232,44 @@ on `session6/mounted-ublk-exact-frame`. No read contract changed on `master`.
 | Established timing log | `2eb83d8b4669f63fa47375c2dfa19fde7fe11f5bc376e3cea503ddd620593712` |
 | Same-allocation timing log | `b6784708d8c92b1e9471296bb955746ef72d4e1fc759c538ad8f52c3f19f941f` |
 
+### Share the open member
+
+The installed `cc164af0a` candidate shares the Store's open file and member
+path with each raw source and lease. The old reader duplicated the member
+file twice per mounted request: 32 `F_DUPFD_CLOEXEC` calls for 16 exact
+reads on installed `006747a3f`, versus zero on the candidate. The existing
+lease, generation fence and fresh frame verification remained in place.
+
+Both builds synced FUSE while the allocation receipt read was held, refused
+warmed allocation damage without changing the caller buffer, and reopened
+with exact file and block bytes. The candidate also passed root and child
+FUSE abort and final-sync `EIO` propagation. With new descriptor allocation
+blocked in the live owner, both builds still read the exact bytes once the
+receipt interposer was disarmed. The earlier failure with it armed did not
+isolate member duplication. The candidate passed 1,384 Store unit tests;
+three failed with the same assertions on its unmodified parent `7440ee13a`.
+
+The established 64 MiB mounted workload used three rotated rounds. Medians
+below are IOPS and p95 in milliseconds. OpenZFS 4 KiB p95 and the trial's
+32 KiB p95 varied by more than 5%. The run does not qualify a timing gain.
+
+| Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | ---: | ---: |
+| Control | 1,853 / 0.648 ms | 1,791 / 0.663 ms |
+| Trial | 1,865 / 0.617 ms | 1,766 / 0.681 ms |
+| OpenZFS | 8,187 / 0.189 ms | 7,397 / 0.199 ms |
+
+Keep the runtime and trace at `4392bd8fc` on
+`session6/shared-raw-read-handle`; no runtime change reached `master`.
+The comparison did not measure allocation or copy totals.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed trial CLI | `fff43b77c79d8b7b43b3791ba756115d2f514ca8c5b28aa02a50f89a4bdfdc10` |
+| Control descriptor trace summary | `18315625813eb0f1620e5ef6e0e600813d0cec0641f856dc091b0373f75d9be4` |
+| Installed trial with descriptor pressure and reopen | `81c066c02edef96c04879c489f2b1832fe5dec8ce14126e776501841622ed1d6` |
+| Matched timing | `73f31c372c4979d0bff55af85e714b15ae10415df637314b0aaa525f65a9b0e6` |
+
 ### Read the header and tail together
 
 The installed `0664855cf` trial changed only the exact published allocation
