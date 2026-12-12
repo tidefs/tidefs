@@ -32056,13 +32056,17 @@ and both volumes reopened exactly. The timeout control still returned
 held read. The [carrier comparison](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 does not qualify sustained mixed-load tail latency or OpenZFS parity.
 
-**Taken — session six, standalone ublk zero-range admission.** Check
-`BLKZEROOUT` with a pinned sibling read at the ordinary raw singleton append
-limit. If the ioctl refuses before staging, apply the existing one-second
-checkpoint turn used by standalone writes to zero-range admission as well.
-Verify that the original request completes after pin release, still preserves
-its mappings, and survives flush and cold reopen. Keep timeout refusal and
-mounted, clustered, and mirror admission and durability rules unchanged.
+**Installed — standalone ublk zero-range admission at the append limit.**
+After 222 synced 64 KiB overwrites on a 16 MiB raw member, the previous
+installed build returned `ENOSPC` from `BLKZEROOUT` while a sibling read
+held a pin. `tidefs/tidefs@daaa06f39` shares the existing write admission turn:
+retry the same range once after the pins drain and the checkpoint turn finishes.
+The exact installed `tidefs/tidefs@bc1e6f5b7` build synced the original ioctl
+without a caller retry. Reopen verified the zeroed allocation, adjacent hole,
+and sibling data. Shrink still refused to remove the mapped allocation. A pin
+held through the budget still returned `ENOSPC` and reopened the predecessor.
+See the [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#zero-a-mapped-range-at-the-append-limit).
+No durability order, mounted or clustered admission, or wire format changed.
 
 **A held standalone leaf read can exhaust reusable append space.**
 On a 16 MiB raw member, the sibling completed 222 synced 64 KiB

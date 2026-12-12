@@ -206,6 +206,22 @@ acknowledged data. Use `--zeroout early-refusal` on the older build to
 reproduce immediate refusal. These checks cover admission and clean reopen,
 not physical power loss or performance parity.
 
+The default Nix install from `tidefs/tidefs@bc1e6f5b7156fe14cda2f4db7242a2d88149636d`
+passed both zeroout cases and the ordinary write control on Linux
+`7.0.0-44-generic`. The same package passed `--ordinary-ublk-map` in KVM:
+a fresh guest recovered the zeroed bytes and mapping after a cut following
+`fdatasync`. The pressure test uses clean export and reopen; the cut test
+does not hold a read pin.
+
+| Artifact | Digest |
+| --- | --- |
+| Installed `tidefsctl` (SHA-256) | `9d0484d6f734e55d175b334992280a9fd966a200e1dbf569a3666d2844424abe` |
+| Installed NAR (SRI) | `sha256-FJGHX0qhmD5+6nqbwwkeugNdSs7VTa1ADZ9Lam2y3wA=` |
+| Prior installed `tidefs/tidefs@f755ac7a9` early refusal log (SHA-256) | `2b07e415366f05dcffbdd2f533a3a6dead8c4f649f965ca0ce09e2575a5fac5c` |
+| Pin release and exact reopen log (SHA-256) | `a83a76a9e96358b709b59f01e8edf1ab35d21017d1fc4b2f5e81f2daea6f4093` |
+| Timeout and exact predecessor log (SHA-256) | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
+| Zeroout guest cut log (SHA-256) | `38da7829c189581d912b4be5fe5395a01b5be048ca6da4edfc20cd550d473112` |
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read
