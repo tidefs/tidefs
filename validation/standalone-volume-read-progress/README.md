@@ -266,3 +266,23 @@ other hardware, Ceph, or higher queue depths.
 | Control CLI, `tidefs/tidefs@1bf853c60` | `b825b590cfe6593b2bf08c0081a70ec69387491e45579e657f4dc70a7ba74928` |
 | Integrated CLI, `tidefs/tidefs@fbd5c3b58` | `30c7ea64c590798f73a710ada33042aa72fe09c1c25d2e366f60050fe34d4a8e` |
 | Integrated carrier and timing log | `661924c10329247bef0bc0c1aee2d1b055f7b667a2631b701f887a9d366a8dff` |
+
+## Two ready FLUSHes share one Pool publication
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --flush-pair success
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --flush-pair fault
+```
+
+Stage one direct 4 KiB overwrite on each of two volumes. Hold a third
+volume's clean FLUSH in a real member sync, then send both dirty FLUSHes
+through their Linux devices. Neither may reply during the hold. After
+release, look for one new canonical Pool root, not two. Reopen all three
+volumes and check both edits and the unchanged guard.
+
+The fault arm returns `EIO` before the first normal receipt selector write,
+after the batch prepared its root. Both FLUSHes and both same-descriptor
+retries must fail. Stop the fenced owner and reopen the two predecessors
+and the unchanged guard. The presence of a prepared root in the raw image
+does not show that recovery selected it. This is a carrier ordering and
+recovery test, not a throughput or physical power-loss measurement.

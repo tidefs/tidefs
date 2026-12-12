@@ -81,24 +81,29 @@ static void after_member_write(const void *buf, ssize_t written) {
     errno = previous_errno;
 }
 
+static ssize_t selector_write_error(const char *marker_path) {
+    int marker = open(marker_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (marker < 0 || close(marker)) _exit(191);
+    errno = EIO;
+    return -1;
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(199);
     int probe = before_member_write(fd, buf, count);
-    ssize_t result = real(fd, buf, count, offset);
-    /* Fault after the first normal selector write, not the prepare witness. */
+    /* Match the first normal selector write, not the prepare witness. */
     const char *fault = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     static atomic_flag selector_fault = ATOMIC_FLAG_INIT;
-    if (fault && member && arm && count == 80 && result == 80 &&
-        (offset == 282624 || offset == 286720) && !access(arm, F_OK) &&
-        exact_member(fd, member) && !atomic_flag_test_and_set(&selector_fault)) {
-        int marker = open(fault, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (marker < 0 || close(marker)) _exit(191);
-        errno = EIO;
-        return -1;
-    }
+    int match = fault && member && arm && count == 80 &&
+        (offset == 282624 || offset == 286720) && !access(arm, F_OK) && exact_member(fd, member);
+    int before = match && getenv("TIDEFS_TEST_FAIL_BEFORE_SELECTOR") != NULL;
+    if (before && !atomic_flag_test_and_set(&selector_fault)) return selector_write_error(fault);
+    ssize_t result = real(fd, buf, count, offset);
+    if (match && !before && result == 80 && !atomic_flag_test_and_set(&selector_fault))
+        return selector_write_error(fault);
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
     return result;
 }
