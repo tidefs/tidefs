@@ -740,9 +740,9 @@ Theorem predecessor_pin_keeps_checkpoint_exclusive :
   acquire_detached Exclusive = None.
 Proof. repeat split; reflexivity. Qed.
 
-(* Proposed standalone admission, not the current runtime: the same gate
-   covers a new detached read and a guarded read or continuation issuing
-   more media I/O. A closed turn does not cancel already admitted I/O. *)
+(* Standalone admission: the same gate covers new detached or guarded
+   reads and continuations that issue more media I/O. A closed turn does
+   not cancel already admitted I/O. *)
 Inductive checkpoint_turn := OpenTurn | DrainTurn.
 
 Inductive turn_step : (checkpoint_turn * (nat * pin_state)) ->
@@ -777,6 +777,34 @@ Theorem expired_turn_preserves_custody g pins :
 Proof. reflexivity. Qed.
 
 Print Assumptions expired_turn_preserves_custody.
+
+(* Data writes and zero-range edits share the admission rule. A space
+   refusal has not staged an edit. The checkpoint turn must finish before
+   the unchanged request can be readmitted once against the current inventory. *)
+Inductive edit_admission := EditAdmitted | EditNoSpace | EditFailed.
+Inductive turn_outcome := NoTurn | TurnExpired | TurnFailed | TurnFinished.
+
+Definition retry_admission (first : edit_admission) (due : bool)
+    (turn : turn_outcome) : bool :=
+  match first, due, turn with
+  | EditNoSpace, true, TurnFinished => true
+  | _, _, _ => false
+  end.
+
+Theorem retry_requires_space_refusal_and_finished_turn first due turn :
+  retry_admission first due turn = true <->
+    first = EditNoSpace /\ due = true /\ turn = TurnFinished.
+Proof.
+  destruct first, due, turn; simpl; split; try discriminate; try tauto;
+    intros [H [D T]]; discriminate.
+Qed.
+
+Theorem expired_turn_does_not_readmit_edit first due :
+  retry_admission first due TurnExpired = false.
+Proof. now destruct first, due. Qed.
+
+Print Assumptions retry_requires_space_refusal_and_finished_turn.
+Print Assumptions expired_turn_does_not_readmit_edit.
 
 (* A current-format indexed record has one contiguous header, payload and
    framing range. The platform distributes a complete positioned read into

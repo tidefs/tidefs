@@ -781,16 +781,13 @@ impl PoolVolumeBackend {
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let mut runtime = lock_standalone_media(runtime)?;
-                runtime
-                    .checkpoint_standalone_raw_retirement()
-                    .map_err(map_pool_runtime_error)?;
-                if preserve_mappings {
-                    volume.zero_mapped_blocks(&runtime, start_block, block_count)
-                } else {
-                    volume.zero_blocks(&runtime, start_block, block_count)
-                }
-                .map_err(map_pool_runtime_error)
+                admit_standalone_volume_edit(runtime, |runtime| {
+                    if preserve_mappings {
+                        volume.zero_mapped_blocks(runtime, start_block, block_count)
+                    } else {
+                        volume.zero_blocks(runtime, start_block, block_count)
+                    }
+                })
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let zero = if preserve_mappings {
@@ -983,32 +980,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let mut guard = lock_standalone_media(runtime)?;
-                // Keep the existing opportunistic turn while space suffices.
-                guard.checkpoint_standalone_raw_retirement().map_err(map_pool_runtime_error)?;
-                match volume.write_blocks(&guard, start_block, payload) {
-                    Err(error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })
-                        if guard.standalone_checkpoint_turn_needed() => {
-                        let admission = guard.standalone_checkpoint_admission();
-                        let turn = admission.reserve().expect("open standalone admission under the owner");
-                        let end = Instant::now() + std::time::Duration::from_secs(1);
-                        loop {
-                            let event = turn.event();
-                            if !guard.standalone_checkpoint_pins_active() {
-                                guard.finish_standalone_checkpoint_turn(&turn).map_err(map_pool_runtime_error)?;
-                                break;
-                            }
-                            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
-                                return Err(map_pool_runtime_error(error));
-                            };
-                            drop(guard);
-                            turn.wait(event, remaining);
-                            guard = lock_pool_runtime(runtime)?;
-                        }
-                        volume.write_blocks(&guard, start_block, payload).map_err(map_pool_runtime_error)?;
-                    }
-                    result => result.map_err(map_pool_runtime_error)?,
-                }
+                admit_standalone_volume_edit(runtime, |runtime| {
+                    volume.write_blocks(runtime, start_block, payload)
+                })?;
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
@@ -1075,6 +1049,45 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
 
     fn is_read_only(&self) -> bool {
         self.read_only
+    }
+}
+
+// Every admission closure reserves all required space before staging any edit.
+fn admit_standalone_volume_edit(
+    runtime: &SharedPoolRuntime,
+    mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+) -> Result<(), BackendError> {
+    let mut guard = lock_standalone_media(runtime)?;
+    guard
+        .checkpoint_standalone_raw_retirement()
+        .map_err(map_pool_runtime_error)?;
+    let error = match admit(&guard) {
+        Err(error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })
+            if guard.standalone_checkpoint_turn_needed() =>
+        {
+            error
+        }
+        result => return result.map_err(map_pool_runtime_error),
+    };
+    let admission = guard.standalone_checkpoint_admission();
+    let turn = admission
+        .reserve()
+        .expect("open standalone admission under the owner");
+    let end = Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let event = turn.event();
+        if !guard.standalone_checkpoint_pins_active() {
+            guard
+                .finish_standalone_checkpoint_turn(&turn)
+                .map_err(map_pool_runtime_error)?;
+            return admit(&guard).map_err(map_pool_runtime_error);
+        }
+        let Some(remaining) = end.checked_duration_since(Instant::now()) else {
+            return Err(map_pool_runtime_error(error));
+        };
+        drop(guard);
+        turn.wait(event, remaining);
+        guard = lock_pool_runtime(runtime)?;
     }
 }
 
