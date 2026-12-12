@@ -111,3 +111,34 @@ Theorem pack_link_requires_both_quota_identities directory_ok inode_ok :
 Proof. apply andb_true_iff. Qed.
 
 Print Assumptions pack_link_requires_both_quota_identities.
+
+(* The same locked filesystem observation supplies the block and inode
+   limits. An omitted inode ceiling keeps block-only admission unchanged. *)
+Definition pack_limit_admission identity blocks block_observed inodes inode_observed :=
+  quota_admission identity blocks block_observed &&
+  quota_admission true inodes inode_observed.
+
+Theorem no_inode_options_preserve_block_only identity blocks block_observed inode_observed :
+  pack_limit_admission identity blocks block_observed None inode_observed =
+  quota_admission identity blocks block_observed.
+Proof. unfold pack_limit_admission; simpl; apply andb_true_r. Qed.
+
+Theorem configured_inode_ceiling_requires_both_observed_limits
+    identity blocks block_observed inodes inode_observed :
+  pack_limit_admission identity blocks block_observed (Some inodes) inode_observed = true ->
+  exists project group, inode_observed = Some (project, group) /\
+    0 < project <= fst inodes /\ 0 < group <= snd inodes.
+Proof.
+  unfold pack_limit_admission. intros H. apply andb_true_iff in H as [_ H].
+  apply strict_admission_needs_both_observed_hard_limits in H. tauto.
+Qed.
+
+Theorem missing_inode_limit_prevents_link identity blocks observed pmax gmax :
+  quota_allows_link (pack_limit_admission identity blocks observed (Some (pmax, gmax)) None) true = false.
+Proof. unfold quota_allows_link, pack_limit_admission.
+  now destruct (quota_admission identity blocks observed).
+Qed.
+
+Print Assumptions no_inode_options_preserve_block_only.
+Print Assumptions configured_inode_ceiling_requires_both_observed_limits.
+Print Assumptions missing_inode_limit_prevents_link.
