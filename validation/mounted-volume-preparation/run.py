@@ -533,7 +533,7 @@ def scenario(cli, work, mode):
                 time.sleep(.025)
             raise AssertionError('carrier deadline expired')
 
-        def mount(phase, instrument=False, attach=True):
+        def mount(phase, instrument=False, attach=True, read_only=False):
             nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = env
@@ -565,6 +565,7 @@ def scenario(cli, work, mode):
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground',
                                   '--mountpoint', mnt, '--devices', member,
+                                  *(['--read-only'] if read_only else []),
                                   *(['--exit-on-unmount'] if exit_on_unmount else [])], stdin=sp.DEVNULL,
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
@@ -638,6 +639,41 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
+            if mode == 'pool-read-only-reimport':
+                seed = bytes(range(256)) * 64
+                mount('live', attach=False)
+                for roster in ((), ('--mountpoint', mnt, '--devices', member)):
+                    result = ctl('pool', 'import', pool, '--read-only', '--json', *roster)
+                    assert result.returncode == 1, ('read-only repeat did not refuse', result)
+                    error = json.loads(result.stdout)
+                    assert error['ok'] is False and 'writable owner' in error['error'], error
+                    result = ctl('pool', 'import', pool, '--json', *roster)
+                    assert result.returncode == 0, result
+                    active = json.loads(result.stdout)
+                    assert active['already_owned'] and active['pid'] == owner.pid, active
+                    assert active['mountpoint'] == str(mnt), active
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                export()
+                mount('read-only', attach=False, read_only=True)
+                for flags in ((), ('--read-only',), ('--read-only', '--mountpoint', mnt, '--devices', member)):
+                    result = ctl('pool', 'import', pool, '--json', *flags)
+                    assert result.returncode == 0, result
+                    active = json.loads(result.stdout)
+                    assert active['already_owned'] and active['pid'] == owner.pid, active
+                    assert active['mountpoint'] == str(mnt), active
+                assert file.read_bytes() == seed
+                try:
+                    with (mnt / 'write-refused').open('xb'):
+                        pass
+                except OSError as error:
+                    assert error.errno == errno.EROFS, error
+                else:
+                    raise AssertionError('read-only FUSE mount accepted create')
+                export()
+                print('read-only import refused a writable owner; clean read-only reopen kept exact bytes', flush=True)
+                return
             if remount:
                 alternate = row / 'alternate'
                 alternate.mkdir()
@@ -1202,6 +1238,7 @@ if __name__ == '__main__':
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
                                              'fuse-child-remount',
+                                             'pool-read-only-reimport',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
