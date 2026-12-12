@@ -8799,11 +8799,12 @@ candidate; its integrity verdict correctly refuses the malformed root.
 | Virtio block-member FUSE console | `4261ababf866cffae8f09cd9973972c74dfc9d1ee1266e9979b5cbe6c6577804` |
 | Installed local operator test log | `b77051d6665b31393df1c0741fd086403d9ffd0093d6cc73186f0baa50d04b65` |
 
-**Taken — session six, refuse unsupported `pool integrity-check` limits.**
-The operator CLI advertises record and byte limits but runs a full
-verification on both live and offline paths. Refuse either limit before
-verification, including requests from older clients to a live owner.
-Keep unbounded verification and canonical root selection unchanged.
+**Shipped — `pool integrity-check` refuses unsupported limits.**
+`--max-records` and `--max-bytes` now return exit status 2 instead of
+starting an unbounded verification. The CLI refuses before routing or
+opening devices; mounted owners also refuse limits sent by older clients.
+The [installed live and offline checks](../validation/mounted-volume-preparation/README.md#pool-integrity-check-limits)
+passed without limits, and offline inspection left the member unchanged.
 
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`

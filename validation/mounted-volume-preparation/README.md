@@ -115,6 +115,34 @@ This does not test physical power loss or performance.
 | Teardown error and recovery | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
 | Secondary-close retry and fresh guest recovery | `6421fe8eb92fe2e4102e898368b62cd1aba735e9beeda3535f10f1b156e971e8`, `2af6e13bafb4e69464d6406528059402e781921da1fe20e61a94bd1b095eb910` |
 
+### Pool integrity check limits
+
+Run `pool-integrity-limits` with the installed CLI in the same private
+mount namespace. It syncs a file through FUSE, checks the live owner,
+exports the Pool, and checks the explicit member offline. A zero record
+limit, a one-byte limit, and both limits together must return status 2
+without a verifier report. Without limits, both full checks succeed. The
+runner hashes the member before and after the offline checks, then
+reimports the Pool and compares the file bytes.
+
+The `cc164af0` control returned success and verified a content chunk
+with a zero record limit. The default install from `f7cf6de08` passed the
+new gate on Linux `7.0.0-44-generic`. Allocation-receipt overlap, mixed
+FUSE/ublk reopen, root FUSE abort, and teardown `EIO` also passed on that
+install. The owner regression test holds a filesystem borrow to check
+that a limit is refused before verification. An existing assertion about
+`statfs` availability after publishing an invalid development root still
+fails on both the candidate and the unmodified `5688a78f4` parent; that
+diagnostic behavior is unchanged.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `c70cb140a08b2d1abfb752b1f3d133022e717d5450cebd884aba298b98c69c33` |
+| Installed CLI | `f6dcf212bba14b070a149371061796ed5549375d0d15a007636128aa876ccb2e` |
+| Installed package NAR | `sha256-E5UoLnmd7F+k9xXrLBZVt2PI1eTq9usVfC2zlmRKeVc=` |
+| Control verification despite zero limit | `2ab6b683a4ee89ec263f9e14f855a6ba5009da30662b09bf38e8c002d06f680e` |
+| Installed live and offline checks | `7b31b767062e112ca63fd1d365a4f3d8eb9bfb2b33ba2e73e963be3732961d85` |
+
 ### Hold the allocation receipt
 
 Run `block-read-allocation-receipt-serial` on the `d63a3f7a8` control and
