@@ -420,6 +420,13 @@ read. On an uninstrumented build, use `--flush-pair fault` to check refusal
 and predecessor reopen. On a mirror also run `--flush-pair fault-one
 --pair-mirror` to check recovery without a mixed result.
 
+To check pairing in the presence of a serial-only request, run an
+uninstrumented build with `--flush-pair success --wide-flush-map
+--expect-generations 2`. The wide FLUSH queues between two eligible
+FLUSHes while a clean member sync is held. Use `--expect-generations 3`
+on the baseline. Add `--pair-mirror` to check both members. All four
+volumes must reopen with the exact edits, neighboring data, and holes.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
