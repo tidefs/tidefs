@@ -190,3 +190,19 @@ cases, not sustained write performance or official signing.
 | Transferred archive (71,646,295 bytes) | `bcdf9675189fa7fc9559691272ec0e15a866226ffc27329c72fb2067d0f9cbde` |
 | Identical producer and receiver closure manifests | `356987454e02b874009194bf33fee363f0aef39fb4dcc250931f9cf7cb5cda10` |
 | Receiver runtime hash list | `6d093631fb9def90fe1722581ce0420bb3e4ac552273480e4208958d57ee3a9c` |
+
+On December 12, 2026, the disconnected receiver repeated the installation
+on `tidefs/tidefs@cffc044a1c81e21c5971b67d121ff2b093fe1c3a`. It again refused all eight invalid bundles
+and verified 28 closure paths on packaged Linux `7.3.8`. The local FUSE
+and ublk cut recovered the acknowledged rename and volume flush and
+refused damaged data. The two native cases recovered the selected raw
+bytes and hard link, and the 2,048-block volume with a pending intent.
+This run used a disposable signer. It does not qualify clustered I/O,
+the separate mirror replacement test, or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `2a1991e1e589ce87e808c221f8988c745c0dd4addefaec3bc4e16abf23f2dd85` |
+| Transferred archive (71,898,361 bytes) | `064df67688ca46cf56462019354edfc9aa46c4d5667d966158b357034ea7a154` |
+| Identical producer and receiver closure manifests | `bf5ff65b6c1e90e7e7d12b44cd7acbb7de9d40aae7f905ad0f7d319b6268fb2b` |
+| Receiver runtime hash list | `7f2d928b93b884b15daaf21184a2d15f543ba32393a00a52e6bf52488da19aae` |
