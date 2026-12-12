@@ -466,19 +466,29 @@ impl FilesystemVoterMember {
         Ok(())
     }
 
-    fn take_owner(&mut self) -> Result<Box<LocalPool>, Error> {
+    fn take_owner(&mut self, edit_frames: u64) -> Result<Box<LocalPool>, Error> {
         match self.owner.take().ok_or(Error::FilesystemBindingMismatch)? {
             FilesystemOwner::Pending(mut pending) => {
                 // The cold member has already been matched to this exact
                 // committed prefix. A reclaiming takeover needs both mirrors
                 // before it can choose its allocator slot within the prefix.
-                if pending.member.format() == crate::MemberFormat::Reclaimable
-                    && pending.scanned.missing_copies() != Some(0)
-                {
-                    pending.repair_filesystem_replay(self.selected)?;
-                }
-                let (owner, ()) =
-                    pending.finish(0, || Ok(()), JoinedMember::new, JoinedMember::publish_root)?;
+                let append_frames = if pending.member.format() == crate::MemberFormat::Reclaimable {
+                    if pending.scanned.missing_copies() != Some(0) {
+                        pending.repair_filesystem_replay(self.selected)?;
+                    }
+                    // The edit can use marked holes after takeover.
+                    0
+                } else {
+                    // Do not publish a takeover that leaves the first
+                    // committed edit short of append space on this voter.
+                    edit_frames
+                };
+                let (owner, ()) = pending.finish(
+                    append_frames,
+                    || Ok(()),
+                    JoinedMember::new,
+                    JoinedMember::publish_root,
+                )?;
                 Ok(Box::new(owner))
             }
             FilesystemOwner::Active(owner) => Ok(owner),
@@ -495,16 +505,13 @@ impl FilesystemVoterMember {
         mode: RenameMode,
     ) -> Result<RootStamp, Error> {
         let next = self.selected.advance(stamp)?;
-        let reader = self.reader()?;
-        let view = self.selected.checked_view(reader)?;
-        if view
-            .rename_root(self.selected.binding.dataset, from, to, mode)?
-            .map(|(root, _)| root)
-            != Some(stamp.after)
-        {
+        let (after, frames) = self
+            .plan_committed_rename(from, to, mode)?
+            .ok_or(Error::FilesystemBindingMismatch)?;
+        if after != stamp.after {
             return Err(Error::FilesystemBindingMismatch);
         }
-        self.publish_committed_edit(next, |owner, selected| {
+        self.publish_committed_edit(next, frames, |owner, selected| {
             owner.publish_committed_rename(selected, stamp, from, to, mode)
         })
     }
@@ -512,9 +519,10 @@ impl FilesystemVoterMember {
     fn publish_committed_edit(
         &mut self,
         next: Enrollment,
+        frames: u64,
         publish: impl FnOnce(&mut LocalPool, Enrollment) -> Result<RootStamp, Error>,
     ) -> Result<RootStamp, Error> {
-        let mut owner = self.take_owner()?;
+        let mut owner = self.take_owner(frames)?;
         let result = (|| {
             let stamp = publish(&mut owner, self.selected)?;
             let view = next.checked_view(owner.member.reader())?;
@@ -563,9 +571,11 @@ impl FilesystemVoterMember {
         if after != stamp.after {
             return Err(Error::FilesystemBindingMismatch);
         }
-        self.publish_committed_edit(next, |owner, selected| {
-            owner.publish_file_edit(selected, stamp, inode, &contents)
-        })
+        self.publish_committed_edit(
+            next,
+            LocalPool::BOUND_BYTE_EDIT_FRAMES as u64,
+            |owner, selected| owner.publish_file_edit(selected, stamp, inode, &contents),
+        )
     }
 
     fn reader(&self) -> Result<&MemberReader, Error> {
