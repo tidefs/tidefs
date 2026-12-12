@@ -472,14 +472,26 @@ def scenario(cli, work, mode):
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
-    branch_hold = mode.startswith(('flush-map-branch-', 'flush-map-two-branches-', 'flush-map-three-branches-'))
-    branch_split = mode.startswith(('flush-map-two-branches-', 'flush-map-three-branches-'))
+    # Keep the existing dirty image and exact bottom-node hold, but vary
+    # capacity independently so each run exercises the intended map depth.
+    branch_map_floor = 0
+    branch_actor = mode.rsplit('-', 1)[0]
+    for label, floor in (('three-level', OUTER_RADIX_BOUNDARY),
+                         ('four-level', DEEP_RADIX_BOUNDARY),
+                         ('five-level', FIFTH_LEVEL_BOUNDARY)):
+        prefix = f'flush-map-{label}-'
+        if mode.startswith(prefix):
+            branch_map_floor = floor
+            branch_actor = 'flush-map-' + branch_actor.removeprefix(prefix)
+            break
+    branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
+    branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
     third_branch = mode == 'flush-map-three-branches-serial'
     map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
     prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
-    four_level_map = mode.startswith('flush-map-four-')
+    four_level_map = mode.startswith('flush-map-four-') and not branch_hold
     rewrite_boundary = (DEEP_RADIX_BOUNDARY if four_level_map else
                         OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY)
     deep_extra = RADIX_BOUNDARY if mode.endswith('-over-budget') else BOUNDARY
@@ -1115,7 +1127,7 @@ def scenario(cli, work, mode):
                             else FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
                             else wide_start + 32 * BLOCK + BOUNDARY)
                 if branch_hold:
-                    size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
+                    size = max(branch_map_floor, (2 if third_branch else 1) * RADIX_BOUNDARY) + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
@@ -1314,7 +1326,7 @@ def scenario(cli, work, mode):
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
             elif branch_hold:
-                block = start(mode.rsplit('-', 1)[0], disks['volume'])
+                block = start(branch_actor, disks['volume'])
             elif flat_rewrite:
                 block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
@@ -1610,6 +1622,13 @@ if __name__ == '__main__':
                                              'flush-map-branch-serial', 'flush-map-branch-overlap',
                                              'flush-map-two-branches-serial', 'flush-map-two-branches-overlap',
                                              'flush-map-three-branches-serial',
+                                             'flush-map-three-level-two-branches-serial',
+                                             'flush-map-three-level-two-branches-overlap',
+                                             'flush-map-four-level-two-branches-serial',
+                                             'flush-map-four-level-two-branches-overlap',
+                                             'flush-map-five-level-branch-serial',
+                                             'flush-map-five-level-branch-overlap',
+                                             'flush-map-five-level-two-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
