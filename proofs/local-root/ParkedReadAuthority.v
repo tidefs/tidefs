@@ -280,6 +280,18 @@ Proof.
   cbn. rewrite Nat.eqb_refl. apply negb_true_iff, Nat.eqb_neq. congruence.
 Qed.
 
+(* A successful typed punch preserves other admissions; an uncertain
+   result drops all admissions. Existing pins are not canceled. *)
+Definition punch_views dataset edited (ok : bool) views :=
+  if ok then withdraw_inode_views dataset edited views else nil.
+
+Theorem punch_withdraws_edited_but_keeps_untouched dataset edited reader views :
+  edited <> reader -> In (dataset, reader) views ->
+  ~ In (dataset, edited) (punch_views dataset edited true views) /\
+  In (dataset, reader) (punch_views dataset edited true views).
+Proof. intros Distinct Present. split; [apply typed_write_withdraws_edited_inode|
+  now apply typed_write_keeps_other_inode]. Qed.
+
 (* Sync can fold other inodes' accepted work. A parked view must not come
    from that pending set in the first place; later ingress withdraws it. *)
 Definition park_clean_inode pending (view : option child_read_stamp) :=
