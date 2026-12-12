@@ -13,7 +13,7 @@ use crate::helpers::parse_absolute_path;
 use crate::recovery::{load_state_from_transaction_pool_for_dataset, root_commit_from_summary};
 use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
-use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result};
+use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotExportSummary {
@@ -84,6 +84,7 @@ impl LocalFileSystem {
         root: impl AsRef<Path>,
         snapshot_name: impl AsRef<str>,
         mut config: LocalFileSystemOpenConfig<'_>,
+        read_cache_budget: tidefs_cache_core::Governor,
     ) -> Result<SnapshotExportSession> {
         let root = root.as_ref();
         let snapshot_name = snapshot_name.as_ref();
@@ -119,7 +120,8 @@ impl LocalFileSystem {
         fs.pending_permits.clear();
         fs.dirty_set = Default::default();
 
-        let mut engine = VfsLocalFileSystem::new(fs).with_read_only();
+        let owner = SharedPoolDatasetOwner::with_read_cache_budget(fs, read_cache_budget);
+        let mut engine = VfsLocalFileSystem::from_shared_filesystem(owner).with_read_only();
         engine.set_timestamp_policy(TimestampPolicy::Noatime)?;
         Ok(SnapshotExportSession {
             summary,
@@ -290,7 +292,9 @@ mod tests {
             fs.create_file("/after.txt", 0o644).expect("create after");
         }
 
-        let session = LocalFileSystem::open_snapshot_export(root.path(), "snap0", open_config())
+        let session = LocalFileSystem::open_snapshot_export(
+            root.path(), "snap0", open_config(), tidefs_cache_core::Governor::mounted_read_cache(),
+        )
             .expect("open export");
         let summary = session.summary().clone();
         assert_eq!(summary.snapshot.name, "snap0");

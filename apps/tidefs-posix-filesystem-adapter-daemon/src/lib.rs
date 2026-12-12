@@ -1785,9 +1785,16 @@ fn prepare_mount(
             recovery_policy: RecoveryPolicy::ReadOnly,
             block_devices: config.block_devices.as_deref(),
         };
-        let session =
-            PoolDatasetOwner::open_snapshot_export(&config.backing_dir, snapshot_name, open_config)
-                .map_err(|e| format!("open snapshot export `{snapshot_name}`: {e}"))?;
+        #[cfg(target_os = "linux")]
+        let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache_on_host();
+        #[cfg(not(target_os = "linux"))]
+        let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache();
+        let admission = read_cache_budget.mounted_read_cache_host_status();
+        let session = PoolDatasetOwner::open_snapshot_export(
+            &config.backing_dir, snapshot_name, open_config, read_cache_budget,
+        )
+        .map_err(|e| format!("open snapshot export `{snapshot_name}`: {e}"))?;
+        eprintln!("snapshot export: cache host admission {admission}");
         let summary = session.summary().clone();
         eprintln!(
             "tidefsctl: opened snapshot export `{}` at generation {} root inode {}",
