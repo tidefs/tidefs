@@ -6,6 +6,7 @@ use std::vec;
 
 use rayon::prelude::*;
 
+use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
@@ -1055,7 +1056,28 @@ struct BufferedManifestKey {
 /// Retention does not pin the member or grant access to data chunks.
 #[derive(Debug, Default)]
 pub(crate) struct BufferedReadManifest {
-    entry: Option<(BufferedManifestKey, ContentManifestObject)>,
+    entry: Option<RetainedBufferedManifest>,
+}
+
+#[derive(Debug)]
+struct RetainedBufferedManifest {
+    key: BufferedManifestKey,
+    manifest: ContentManifestObject,
+    // Drop the chunk table before returning its credit or the host slot.
+    _charge: BufferedManifestCharge,
+}
+
+#[derive(Debug)]
+struct BufferedManifestCharge {
+    governor: Governor,
+    dataset: BudgetPartitionKey,
+    bytes: u64,
+}
+
+impl Drop for BufferedManifestCharge {
+    fn drop(&mut self) {
+        self.governor.release_for_partition(self.dataset, BudgetCategory::DataCache, self.bytes);
+    }
 }
 
 impl BufferedReadManifest {
@@ -1064,6 +1086,7 @@ impl BufferedReadManifest {
     pub(crate) fn read_range(
         &mut self,
         reader: &MountedContentReadAuthority<'_>,
+        budget: &Governor,
         view: u64,
         record: &InodeRecord,
         offset: u64,
@@ -1083,9 +1106,9 @@ impl BufferedReadManifest {
         let read = |manifest: &ContentManifestObject| {
             read_manifest_range(manifest, offset, len, |ino, row| reader.read_chunk(ino, row))
         };
-        if let Some((retained, manifest)) = &self.entry {
-            if *retained == key {
-                return read(manifest).map(Some);
+        if let Some(retained) = &self.entry {
+            if retained.key == key {
+                return read(&retained.manifest).map(Some);
             }
         }
         self.entry = None;
@@ -1100,9 +1123,17 @@ impl BufferedReadManifest {
         if let ContentLayout::Chunked(manifest) = layout {
             let data = read(&manifest)?;
             let charge = manifest.chunks.capacity().checked_mul(std::mem::size_of::<ContentChunkRef>())
-                .and_then(|bytes| bytes.checked_add(std::mem::size_of::<(BufferedManifestKey, ContentManifestObject)>()));
-            if direct && charge.is_some_and(|bytes| bytes <= Self::MAX_ENTRY_BYTES) && selected() == Some(identity) {
-                self.entry = Some((key, manifest));
+                .and_then(|bytes| bytes.checked_add(std::mem::size_of::<RetainedBufferedManifest>()))
+                .filter(|&bytes| bytes <= Self::MAX_ENTRY_BYTES);
+            if let Some(bytes) = charge.filter(|_| direct && selected() == Some(identity)) {
+                let dataset = (*reader.keyspace.dataset_id().as_bytes()).into();
+                if let Ok(ticket) = budget.admit_for_partition(dataset, BudgetCategory::DataCache, bytes as u64) {
+                    self.entry = Some(RetainedBufferedManifest {
+                        key,
+                        manifest,
+                        _charge: BufferedManifestCharge { governor: budget.clone(), dataset, bytes: ticket.size },
+                    });
+                }
             }
             return Ok(Some(data));
         }

@@ -6880,7 +6880,9 @@ impl VfsLocalFileSystem {
         let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
         } else if self.read_only && self.retain_buffered_manifest {
-            self.fs.borrow().read_buffered_with_retained_manifest(fh.inode_id, offset, size as usize)
+            self.fs.borrow().read_buffered_with_retained_manifest(
+                &self.fs.read_cache_budget, fh.inode_id, offset, size as usize,
+            )
         } else {
             self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
         };

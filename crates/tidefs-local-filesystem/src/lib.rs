@@ -11544,7 +11544,7 @@ impl PoolDatasetOwner {
     }
 
     pub(crate) fn read_buffered_with_retained_manifest(
-        &self, inode: InodeId, offset: u64, length: usize,
+        &self, budget: &tidefs_cache_core::Governor, inode: InodeId, offset: u64, length: usize,
     ) -> Result<Vec<u8>> {
         let record = self.inode(inode)?;
         if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
@@ -11558,7 +11558,7 @@ impl PoolDatasetOwner {
         let clipped = length.min(usize::try_from(record.size - offset).unwrap_or(usize::MAX));
         let reader = self.mounted_content_reader();
         if let Some(data) = self.buffered_read_manifest.borrow_mut()
-            .read_range(&reader, self.generation(), &record, offset, clipped)?
+            .read_range(&reader, budget, self.generation(), &record, offset, clipped)?
         {
             return Ok(data);
         }

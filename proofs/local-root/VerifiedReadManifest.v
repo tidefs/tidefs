@@ -28,19 +28,23 @@ Proof.
   repeat rewrite Nat.eqb_eq. intros [[[[[[[Hd Hv] Hi] Hg] Ht] Hz] Hp] Hr]. now subst.
 Qed.
 
-Definition retain cap charge exact_verified current_direct chunked (key : Selection) :=
-  if exact_verified && current_direct && chunked && (charge <=? cap)
+Definition retain cap charge exact_verified current_direct chunked admitted (key : Selection) :=
+  if exact_verified && current_direct && chunked && (charge <=? cap) && admitted
   then Some (key, charge) else None.
 
-Theorem retained_is_verified_and_bounded : forall cap charge exact direct chunked key,
-  retain cap charge exact direct chunked key = Some (key, charge) ->
-  exact = true /\ direct = true /\ chunked = true /\ charge <= cap.
+Theorem retained_is_verified_and_bounded : forall cap charge exact direct chunked admitted key,
+  retain cap charge exact direct chunked admitted key = Some (key, charge) ->
+  exact = true /\ direct = true /\ chunked = true /\ charge <= cap /\ admitted = true.
 Proof.
   intros. unfold retain in H.
-  destruct (exact && direct && chunked && (charge <=? cap)) eqn:E; try discriminate.
-  repeat rewrite andb_true_iff in E. destruct E as [[[Ha Hb] Hc] Hcap].
+  destruct (exact && direct && chunked && (charge <=? cap) && admitted) eqn:E; try discriminate.
+  repeat rewrite andb_true_iff in E. destruct E as [[[[Ha Hb] Hc] Hcap] Hadmitted].
   apply Nat.leb_le in Hcap. intuition.
 Qed.
+
+Theorem refused_charge_leaves_no_retained_manifest : forall cap charge exact direct chunked key,
+  retain cap charge exact direct chunked false key = None.
+Proof. intros. unfold retain. now rewrite andb_false_r. Qed.
 
 Definition reusable readonly clean (current : option Selection) (slot : option (Selection * nat)) :=
   match current, slot with
@@ -63,5 +67,6 @@ Theorem bad_body_denies_retained_reply : forall reuse, body_reply reuse false = 
 Proof. intros []; reflexivity. Qed.
 
 Print Assumptions retained_is_verified_and_bounded.
+Print Assumptions refused_charge_leaves_no_retained_manifest.
 Print Assumptions reuse_requires_exact_selection.
 Print Assumptions bad_body_denies_retained_reply.
