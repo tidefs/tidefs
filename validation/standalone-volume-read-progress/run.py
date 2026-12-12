@@ -522,9 +522,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if cold_receipts:
             count = row / 'member-syncs'
-            fault = cold_receipts == 'fault'
+            fault = cold_receipts in ('fault', 'fault-right')
             del probed_env['TIDEFS_TEST_STALL_READ']
             probed_env['TIDEFS_TEST_COLD_SYNC_LOG'] = str(count)
+            if cold_receipts in ('count-right', 'fault-right'):
+                probed_env['TIDEFS_TEST_STALL_MEMBER'] = members[1]
             if fault:
                 probed_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
             else:
@@ -532,7 +534,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             devices = attach(probed_env, 'probe')
             mode = 'flush-fenced' if fault else 'flush'
             first = start_actor('primary', devices['primary'], 1, mode=mode)
-            before = max(pool_root_generations(image))
+            before = [max(pool_root_generations(path)) for path in images]
             arm.touch(exist_ok=False)
             start(first)
             if fault:
@@ -548,11 +550,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 15)[0]
                 assert first.stdout.readline() == b'fenced\n'
                 assert first.wait(timeout=15) == 0
-                assert before == max(pool_root_generations(image)), 'uncertain marker selected a root'
+                assert before == [max(pool_root_generations(path)) for path in images], 'uncertain marker selected a root'
                 print('reservation sync gave EIO, retry stayed fenced, no successor was appended', flush=True)
             else:
                 synced(first)
-                assert max(pool_root_generations(image)) == before + 1
+                assert [max(pool_root_generations(path)) for path in images] == [n + 1 for n in before]
             print('first dirty FLUSH member syncs:', count.stat().st_size, flush=True)
             arm.unlink()
             stop(devices, status=int(fault))
@@ -896,8 +898,8 @@ if __name__ == "__main__":
         parser.add_argument('--flush-pair', choices=('success', 'fault', 'fault-one'),
                             help='join two ready FLUSHes; optionally fail before selection')
         parser.add_argument('--pair-mirror', action='store_true',
-                            help='run the FLUSH pair probe on two mirrored raw members')
-        parser.add_argument('--cold-receipts', choices=('count', 'fault'),
+                            help='run the dedicated FLUSH probe on two mirrored raw members')
+        parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault'),
                             help='hold a fresh overwrite during the committed leaf read')
@@ -941,8 +943,10 @@ if __name__ == "__main__":
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
-        if args.pair_mirror and not args.flush_pair:
-            parser.error('--pair-mirror requires --flush-pair')
+        if args.pair_mirror and not (args.flush_pair or args.cold_receipts):
+            parser.error('--pair-mirror requires a dedicated FLUSH probe')
+        if args.cold_receipts in ('count-right', 'fault-right') and not args.pair_mirror:
+            parser.error('right member probes require --pair-mirror')
         if args.flush_pair and args.cold_receipts:
             parser.error('--flush-pair and --cold-receipts are separate probes')
         if args.zeroout and args.resume_at < 1:
