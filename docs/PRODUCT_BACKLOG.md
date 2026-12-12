@@ -523,6 +523,16 @@ returns `ENOSPC`; the uncut release arm refills on the original ublk and FUSE
 descriptors. This validates raw space recovery under a whole-guest cut, not
 physical power loss, authoritative external packs, or write latency.
 
+**Taken — session 926a, selected local packs on ordinary named ublk.**
+Qualify one bounded move of ordinary named-volume payloads to a configured
+sealed local pack under the existing Pool owner. The selected Pool must
+reopen without the old payload birth; an auxiliary copy or standalone
+canonical bank is not a substitute. Retire only a birth that no selectable
+root or held read still needs. Test a new allocation on the original ublk
+attachment at fixed capacity and exact live and snapshot recovery in a
+separate boot. First carrier: ordinary raw singleton, not mirrored placement,
+S3, native, filesystem payloads, or a change to the foreground sync contract.
+
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl
 block reclaim retire-one --socket PATH --instance ID` and poll the existing
