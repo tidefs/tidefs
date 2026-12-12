@@ -78,6 +78,17 @@ actual sibling member sync. The primary must return exact bytes before
 release. `--pending-read partial` stages only seven of the eight blocks
 and must wait. Both exports are checked after clean reopen.
 
+## Hold the private copy after write admission
+
+Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
+disposable source copies of the baseline and candidate before building.
+Run both with `--hold-edit-copy --edit-primary write --write-sibling`.
+Add `--require-overlap` for the candidate. The fixture gates the copy into
+the private map after capacity admission, not a member syscall. The sibling
+must write and sync while the primary write is still held. Both volumes
+must reopen byte-for-byte. Use an uninstrumented build for the
+[append-limit zero-range checks](#zero-a-mapped-range-at-the-append-limit).
+
 ## Hold the predecessor map during a dirty FLUSH
 
 Use `--hold-volume-map --flush-primary --write-sibling --require-overlap`

@@ -33633,10 +33633,13 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — standalone ublk edit copy after capacity admission (snajpagent):**
-keep the exact reservation and checkpoint retry, release the Pool owner
-before private staging, and hold the copy while a sibling writes and syncs.
-Check append-limit retry and reopen. Cluster admission is unchanged.
+**Standalone ublk stages admitted edits outside the Pool owner.** The
+reservation stays charged, and the export stays exclusively borrowed
+through the copy. In the matched Linux copy hold, a sibling wrote and synced
+before the primary write replied; the baseline waited. The append-limit
+zero-range operation still retried after pin release and returned `ENOSPC`
+when the pin stayed held. Reopen verified exact bytes in both cases.
+Clustered staging and publication order are unchanged.
 
 **Standalone ublk reads supplied entirely by staged edits bypass the Pool
 owner.** On Linux, a fully staged 32 KiB read, including a zeroed block,
