@@ -14988,6 +14988,10 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, trace the remaining I/O in fresh auxiliary-pack reads.**
+Use the existing ublk payback workload. Separate caller-thread authority
+and body reads from pack-builder I/O; no cache or pack runtime change.
+
 **Fresh auxiliary packs did not earn automatic admission for this trace.**
 In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),
 only one pair saved caller wait and kept p95 from rising in both windows.
