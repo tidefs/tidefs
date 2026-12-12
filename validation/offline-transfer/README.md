@@ -176,3 +176,17 @@ Linux `7.3.8` image. Archive SHA-256 (71,612,202 bytes):
 `071163920d7a97c82ade8b7cb456e99d1d646d8f5f217f26712e8558927f4173`.
 Gate log SHA-256:
 `80d819f97631ab08f27297ec1dc1c0bd50f96934ec1e24d5f7a714fcf65a7f06`.
+
+The disconnected install repeated on December 12, 2026 on
+`tidefs/tidefs@39d5cac6db7c0ef6c3041ece6755fde346646ba3`, which includes the
+serial FLUSH packing changes. All eight refusal cases and three local
+recovery tests passed. The receiver verified the same Linux `7.3.8` image
+and all 28 closure paths. This qualifies the installer and those recovery
+cases, not sustained write performance or official signing.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `287d0a03cc639e042c0cf3398440ecaca394cbfed42ff753784adb75005a865b` |
+| Transferred archive (71,646,295 bytes) | `bcdf9675189fa7fc9559691272ec0e15a866226ffc27329c72fb2067d0f9cbde` |
+| Identical producer and receiver closure manifests | `356987454e02b874009194bf33fee363f0aef39fb4dcc250931f9cf7cb5cda10` |
+| Receiver runtime hash list | `6d093631fb9def90fe1722581ce0420bb3e4ac552273480e4208958d57ee3a9c` |
