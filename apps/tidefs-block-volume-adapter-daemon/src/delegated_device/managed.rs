@@ -32,6 +32,15 @@ pub struct ManagedEndpoint {
     path: PathBuf,
     identity: (u64, u64),
 }
+/// Result of a managed reader stop before quorum return.
+#[cfg(feature = "delegated-peer-reader")]
+pub enum PeerReaderStop {
+    /// No device allocation was attempted, and no attachment pin remains.
+    Unused(io::Error),
+    /// Startup or teardown did not supply the required evidence.
+    Unconfirmed(io::Error),
+}
+
 impl ManagedEndpoint {
     /// Reserve a fresh socket under an existing, privately owned directory.
     pub fn bind(path: PathBuf) -> io::Result<Self> {
@@ -78,16 +87,31 @@ impl ManagedEndpoint {
         spec: ReaderDevice<'a>,
         sink: tidefs_pool_log::write_rpc::FrameSink<'a>,
         stop: Arc<AtomicBool>,
-    ) -> io::Result<()> {
-        let mut stopped = self.serve(
+    ) -> Result<(), PeerReaderStop> {
+        let mut allocation_attempted = false;
+        let stopped = self.serve(
             spec.holder,
             spec.offer,
             false,
             spec.client.volume_bytes(),
             &stop,
-            |ready| peer_reader::serve_canonical_with_ready(spec, sink, stop.clone(), Some(ready)),
-        )?;
-        stopped.finish_until(Instant::now() + IO_WAIT, || Ok(()))
+            |ready| {
+                peer_reader::serve_canonical_with_ready(
+                    spec,
+                    sink,
+                    stop.clone(),
+                    Some(ready),
+                    &mut allocation_attempted,
+                )
+            },
+        );
+        match stopped {
+            Ok(mut stopped) => stopped
+                .finish_until(Instant::now() + IO_WAIT, || Ok(()))
+                .map_err(PeerReaderStop::Unconfirmed),
+            Err(error) if !allocation_attempted => Err(PeerReaderStop::Unused(error)),
+            Err(error) => Err(PeerReaderStop::Unconfirmed(error)),
+        }
     }
 
     fn serve<T>(

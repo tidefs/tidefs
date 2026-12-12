@@ -267,3 +267,22 @@ Theorem reader_host_refusal_spends_no_grant_or_ram grant source_ready :
 Proof. reflexivity. Qed.
 
 Print Assumptions reader_host_refusal_spends_no_grant_or_ram.
+
+(* A managed reader takes its attachment pin before the first possible
+   device allocation. When it cannot reach that boundary, it can return
+   after local cache disposal without manufacturing a kernel clean-close
+   observation. Once it crosses the boundary, failure is not a receipt. *)
+Definition managed_reader_can_return (attempted quiesced cache_gone : bool) :=
+  cache_gone && (negb attempted || quiesced).
+
+Theorem unattempted_reader_can_return_after_cache_disposal :
+  managed_reader_can_return false false true = true.
+Proof. reflexivity. Qed.
+
+Theorem attempted_reader_without_quiescence_cannot_return cache_gone :
+  managed_reader_can_return true false cache_gone = false.
+Proof. destruct cache_gone; reflexivity. Qed.
+
+Theorem managed_reader_cannot_return_before_cache_disposal attempted quiesced :
+  managed_reader_can_return attempted quiesced false = false.
+Proof. reflexivity. Qed.
