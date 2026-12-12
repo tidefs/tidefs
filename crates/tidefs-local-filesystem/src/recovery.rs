@@ -5484,9 +5484,9 @@ fn load_state_from_superblock_with_content_validation(
         )?,
         None => (BTreeMap::new(), BTreeMap::new()),
     };
-    // The allocator sync still visits every tracked map, including the ones
-    // a later transaction can retain by immutable reference.
-    let dirty_extent_maps = extent_maps.keys().copied().collect();
+    // These maps are already selected. Hydrating the allocator does not
+    // dirty them; replay records only the maps it actually changes.
+    let dirty_extent_maps = BTreeSet::new();
     let mut snapshots = match manifest_entries {
         Some(entries) => manifest_snapshot_records(metadata, entries)?,
         None => BTreeMap::new(),

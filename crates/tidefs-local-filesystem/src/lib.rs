@@ -18220,6 +18220,9 @@ impl PoolDatasetOwner {
             directory_write_ids,
             extent_map_write_ids,
         );
+        // Every live dirty map has been projected into this selected root,
+        // even if it reused exact committed bytes instead of writing a frame.
+        self.filesystem.state.dirty_extent_maps.clear();
         self.clear_metalogue_dirty_tracking()
     }
 
