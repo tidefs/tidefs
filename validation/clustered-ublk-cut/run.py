@@ -1532,6 +1532,13 @@ def geometry_check(lab, votes, leader):
     print(f'HOST: offline snapshot outside labels unchanged={unchanged}', flush=True)
     require(found == ['CUT-LOCAL-SNAPSHOT 1 quorum'], f'expected quorum refusal: {found}')
     require(lab.has(1, 'CUT-LOCAL-SNAPSHOT-NOT-SELECTED'), 'refused snapshot was selected or inventory failed')
+    lab.spawn(1, 'rollback-local')
+    lab.wait('offline rollback command', lambda: 1 not in lab.vm, 100, holders=(1,))
+    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-ROLLBACK ')]
+    rollback_unchanged = after == geometry_media(member)
+    print(f'HOST: offline rollback outside labels unchanged={rollback_unchanged}', flush=True)
+    require(found == ['CUT-LOCAL-ROLLBACK 1 quorum'], f'expected rollback quorum refusal: {found}')
+    require(lab.has(1, 'CUT-LOCAL-ROLLBACK-INVENTORY-EXACT'), 'snapshot inventory did not survive rollback refusal')
     for slot in votes:
         lab.lines[slot] = []
         lab.spawn(slot, 'reopen')
@@ -1539,9 +1546,10 @@ def geometry_check(lab, votes, leader):
     lab.spawn(7, 'after-idle-reader')
     lab.wait('new Linux writer', lambda: 7 not in lab.vm, 120, holders=(7,))
     check_successor(lab, 7, 'after-idle-reader', opts.blocks)
-    require(len(lab.boot_ids) == 10, f'missing distinct boots: {lab.boot_ids}')
+    require(len(lab.boot_ids) == 11, f'missing distinct boots: {lab.boot_ids}')
     require(unchanged, 'snapshot refusal changed media outside the import/export labels')
-    print('PASS: offline local resize and snapshot refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
+    require(rollback_unchanged, 'rollback refusal changed media outside the import/export labels')
+    print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
 def run(opts, tmp):
@@ -2809,12 +2817,21 @@ def main():
             inventory = sp.check_output([opts.cli, 'snapshot', 'list', 'tidelocalgeometry', '--devices', control], text=True)
             require("volume snapshot 'test@localonly' source='test' kind=volume" in inventory, f'unbound snapshot control did not reopen: {inventory!r}')
             print('HOST: unbound snapshot created and listed after reopening', flush=True)
+            quiet(opts.cli, 'volume', 'resize', target, '--size', str(64 << 20), '--devices', control)
+            quiet(opts.cli, 'snapshot', 'rollback', snapshot, '--devices', control)
+            verified = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', control]))
+            refreshed = sp.check_output([opts.cli, 'snapshot', 'list', 'tidelocalgeometry', '--devices', control], text=True)
+            require(verified['volume_bytes'] == 32 << 20 and refreshed == inventory,
+                    'unbound rollback did not restore the 32 MiB geometry and retain its snapshot')
+            print('HOST: unbound rollback restored 32 MiB and retained the exact snapshot inventory after reopen', flush=True)
         seed = tmp / 'seed.img'
         with seed.open('xb') as f:
             f.truncate(opts.member_mib << 20)
         target = 'tidecutseed/test'
         quiet(opts.cli, 'pool', 'create', 'tidecutseed', '--no-mount', '--file-devices', '--devices', seed)
         quiet(opts.cli, 'volume', 'create', target, '--size', str(64 << 20), '--devices', seed)
+        if opts.geometry_local:
+            quiet(opts.cli, 'snapshot', 'create', target + '@before-enrollment', '--devices', seed)
         report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
         pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
         require(all(re.fullmatch(r'[0-9a-f]{32}', v) for v in (pool, dataset)) and

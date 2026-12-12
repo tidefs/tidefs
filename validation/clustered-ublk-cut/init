@@ -134,6 +134,23 @@ snapshot-local)
     cat /snapshot-list.log
     if ! grep -Fq "volume snapshot 'test@localonly'" /snapshot-list.log; then printf '%s\n' CUT-LOCAL-SNAPSHOT-NOT-SELECTED; fi
     poweroff -f;;
+rollback-local)
+    [ "$slot" = 1 ] && [ -b /dev/vdb ] && [ ! -e /dev/vdc ] || fail 'unexpected rollback device roster'
+    inventory() { tidefsctl snapshot list tidecutseed --devices /dev/vdb --units raw; }
+    inventory >/rollback-before.log || { cat /rollback-before.log; fail 'snapshot inventory before rollback'; }
+    grep -Fq "volume snapshot 'test@before-enrollment' source='test' kind=volume" /rollback-before.log || {
+        cat /rollback-before.log; fail 'missing pre-enrollment snapshot';
+    }
+    rc=0
+    tidefsctl snapshot rollback tidecutseed/test@before-enrollment --devices /dev/vdb >/rollback.log 2>&1 || rc=$?
+    cat /rollback.log
+    reason=other
+    if grep -Fq 'replicated volume requires the voter quorum' /rollback.log; then reason=quorum; fi
+    printf 'CUT-LOCAL-ROLLBACK %s %s\n' "$rc" "$reason"
+    inventory >/rollback-after.log || { cat /rollback-after.log; fail 'snapshot inventory after rollback'; }
+    busybox cmp /rollback-before.log /rollback-after.log || fail 'rollback changed snapshot inventory'
+    echo CUT-LOCAL-ROLLBACK-INVENTORY-EXACT
+    poweroff -f;;
 create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then

@@ -62,7 +62,13 @@ both resize attempts have released the offline import owner, it runs
 `snapshot create` on the enrolled member. Require the quorum refusal, no
 selected snapshot, and exact member bytes outside the labels. The final
 voter reopen and Linux ublk write also follow this refusal. This does not
-exercise a coordinated quorum snapshot or a snapshot restore.
+exercise a coordinated quorum snapshot. The enrolled seed also keeps a
+snapshot from before enrollment. After the writer returns its grant, a
+local `snapshot rollback` must refuse to replace the enrolled root,
+preserve the snapshot inventory and non-label bytes, and let the original
+voters reopen. The unbound control grows and then restores the captured
+32 MiB geometry, retaining its snapshot. This does not exercise a
+coordinated quorum restore.
 
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 192` to check interrupted provisioning on one disposable Linux voter. The
