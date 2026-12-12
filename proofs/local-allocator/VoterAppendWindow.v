@@ -134,3 +134,47 @@ Theorem interrupted_edit_discards_credit durable selected frontier high
   (complete = true -> selected = durable) ->
   recover_start complete mirrored frontier top = top.
 Proof. intros H gap equal. destruct complete; [specialize (equal eq_refl); lia|reflexivity]. Qed.
+
+(* Only the first refill after abandoning credit. One allocator followed by
+   the pending edit. During either seal write a cut can preserve the old
+   bound or expose at most the proposed new one. After the seal neither
+   takeover nor the edit needs a further refill before root selection. *)
+Definition retry_limit (start frames : nat) := start + S frames.
+
+Theorem one_refill_covers_allocator_and_edit start frames offset :
+  permitted start (retry_limit start frames) offset = true <->
+  offset = start \/ (S start <= offset < S start + frames).
+Proof. rewrite permission_is_a_half_open_interval. unfold retry_limit. lia. Qed.
+
+Theorem retry_seal_cut_bounded c start frames written :
+  highest c = Some start ->
+  (written = None \/ exists n, written = Some n /\ n <= retry_limit start frames) ->
+  forall interrupted,
+    (interrupted = update_weak c written \/
+     interrupted = update_other c written (retry_limit start frames)) ->
+    exists next, highest interrupted = Some next /\
+                 start <= next <= retry_limit start frames.
+Proof.
+  intros H W interrupted [-> | ->];
+    destruct c as [[a|] [b|]], written as [w|]; simpl in H; try discriminate;
+    injection H as <-; unfold update_weak, update_other, keep_first;
+    simpl; try destruct (b <=? a) eqn:B;
+    try apply Nat.leb_le in B; try apply Nat.leb_gt in B;
+    destruct W as [E|[n [E N]]]; try discriminate; try injection E as <-;
+    unfold retry_limit in *.
+  all: eexists; split; [reflexivity | lia].
+Qed.
+
+Inductive retry_cuts (frames : nat) : nat -> nat -> nat -> Prop :=
+| no_cut start : retry_cuts frames 0 start start
+| retry_cut k start next last :
+    start <= next <= retry_limit start frames -> retry_cuts frames k next last ->
+    retry_cuts frames (S k) start last.
+
+Theorem repeated_retry_funds_suffix frames k start last suffix capacity :
+  retry_cuts frames k start last ->
+  start + S k * S frames + suffix <= capacity ->
+  retry_limit last frames + suffix <= capacity.
+Proof.
+  intros H. induction H; unfold retry_limit in *; simpl in *; lia.
+Qed.

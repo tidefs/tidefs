@@ -119,6 +119,22 @@ needed. The log and member stay locked throughout. This covers the
 at this open, not another crash, edits yet to arrive from a peer, or a
 reclaimable member whose peak depends on which frames can be reused.
 
+**Repeated cuts at one edit.** When append-only takeover skips an
+abandoned reservation, the next refill covers just one allocator and
+the first edit. Recovery already has the exact charge before issuing
+either write. Once this edit selects its root, the frontier meets the
+new seal. A later refill can again amortize the two syncs over 32 frames.
+Resuming between completed edits and reclaiming marked slots are unchanged.
+
+For an edit costing `d` frames, a cut during this retry can therefore
+strand at most `1 + d` more frames above the old limit. Even if the new
+allocator was selected, the remaining frames may have been submitted, so
+skip the whole reservation on the next attempt. With `k` retries cut at
+this same edit, `(k + 1) * (1 + d)` frames beyond the first abandoned
+window cover these attempts and one success. Add the rest of the pending
+suffix separately. This does not price the first loss of a normal window
+or cuts at later edits. No new credit is granted at election or on retry.
+
 **Remaining recovery requirement.** An initial limit is an upper bound,
 not a reservation. Restart can discard part of a sealed window and charge
 an allocator frame. Reclaimable voters check local allocation but publish

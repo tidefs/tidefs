@@ -15,6 +15,7 @@ pub(super) struct Window {
     limits: [Option<u64>; 2],
     // Only the pending owner uses this. It never changes the durable seals.
     takeover_start: u64,
+    next_credit: u64,
 }
 
 fn scope(member: &MemberReader, binding: FilesystemBinding) -> [u8; 32] {
@@ -71,6 +72,7 @@ impl Window {
             scope: scope(member, binding),
             limits: [None; 2],
             takeover_start: base,
+            next_credit: CREDIT,
         }
         .seal(member, base)
     }
@@ -97,6 +99,7 @@ impl Window {
             scope,
             limits,
             takeover_start,
+            next_credit: CREDIT,
         })
     }
 
@@ -108,6 +111,18 @@ impl Window {
         if self.limits[0] == self.limits[1] {
             self.takeover_start = frontier;
         }
+    }
+
+    pub(super) fn plan_takeover(&mut self, frontier: u64, frames: u64) -> Result<(), Error> {
+        if self.takeover_start > frontier {
+            // Exactly one allocator and the pending edit. Another cut here
+            // must not strand a normal batch of speculative write credit.
+            self.next_credit = frames
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(BLOCK))
+                .ok_or(Error::InvalidAllocation)?;
+        }
+        Ok(())
     }
 
     pub(super) fn admit(&mut self, member: &MemberReader, offset: u64) -> Result<(), Error> {
@@ -125,7 +140,8 @@ impl Window {
             {
                 return Err(Error::InvalidAllocation);
             }
-            self.seal(member, offset.saturating_add(CREDIT).min(end))?;
+            self.seal(member, offset.saturating_add(self.next_credit).min(end))?;
+            self.next_credit = CREDIT;
         }
         Ok(())
     }

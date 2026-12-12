@@ -522,6 +522,11 @@ impl FilesystemVoterMember {
                 } else {
                     // Do not publish a takeover that leaves the first
                     // committed edit short of append space on this voter.
+                    pending
+                        .filesystem_window
+                        .as_mut()
+                        .ok_or(Error::InvalidAllocation)?
+                        .plan_takeover(pending.first_free, edit_frames)?;
                     edit_frames
                 };
                 let (owner, ()) = pending.finish(
