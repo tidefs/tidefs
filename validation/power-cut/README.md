@@ -912,6 +912,30 @@ pages and the zero guards on a fresh boot. The Pool must export cleanly.
 This tests sparse write admission and sibling reservation isolation, not
 sustained space reuse or performance.
 
+<a id="grouped-flush-guest-cut"></a>
+
+### Cut after two grouped standalone FLUSH replies
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings group-cut
+```
+
+The fixture seeds three 8 MiB named volumes on one raw member and stages
+one direct 4 KiB overwrite on each of the first two. A clean `fsync` on
+the third volume holds a real member sync. Neither dirty request may
+reply during the hold. After release, the host waits for both successes
+and kills QEMU while all descriptors and the owner remain live. It then
+checks that the two normal selectors and the witness agree and advanced
+exactly once. A fresh guest attaches all three volumes and reads every
+page using direct I/O, including the two edits, all holes, and the
+unchanged guard volume.
+
+The Rocq model assumes one initial selection, no unrelated publisher,
+and recovery through the selected root. The fixture checks the selector
+and the real recovered bytes separately. This test does not measure
+throughput or establish physical power-loss durability.
+
 ## Pending host requests across owner loss
 
 ```sh

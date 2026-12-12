@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -12,6 +13,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FRAME 4096
@@ -557,6 +560,85 @@ static void volume_receipt_peer(const char *path, unsigned char choices[3][80], 
     }
     CHECK(memcmp(choices[0], zero, 8) != 0 && memcmp(choices[0] + 8, zero, 8) != 0);
     CHECK(close(fd) == 0);
+}
+
+static pid_t group_sync_actor(int fd, int replies)
+{
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        CHECK(write(replies, "i", 1) == 1);
+        CHECK(fsync(fd) == 0);
+        CHECK(write(replies, "s", 1) == 1);
+        _exit(0);
+    }
+    return child;
+}
+
+static void volume_group(const char *const paths[3], int cut)
+{
+    const unsigned char seed[3] = {'A', 'K', 'U'};
+    const unsigned char edit[3] = {'E', 'O', 0};
+    int fd[3];
+    for (size_t i = 0; i < 3; i++) {
+        fd[i] = open(paths[i], (cut ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+        CHECK(fd[i] >= 0);
+        uint64_t capacity;
+        CHECK(ioctl(fd[i], BLKGETSIZE64, &capacity) == 0 && capacity == 8388608);
+        for (off_t block = 0; block < 8388608 / FRAME; block++) {
+            unsigned char want = block == 0 ? seed[i] : block == 8 ? seed[i] + 1 :
+                block == 2 && !cut ? edit[i] : 0;
+            map_page(fd[i], block * FRAME, want, 0);
+        }
+        if (!cut) CHECK(close(fd[i]) == 0);
+    }
+    if (!cut) return;
+
+    map_page(fd[0], 2 * FRAME, edit[0], 1);
+    map_page(fd[1], 2 * FRAME, edit[1], 1);
+    unsigned char choices[3][80];
+    volume_receipt_peer("/dev/vda", choices, 0);
+    uint64_t generation;
+    memcpy(&generation, choices[0], sizeof generation);
+    printf("M2:group-pair-predecessor %llu\n", (unsigned long long)le64toh(generation));
+    CHECK(fflush(stdout) == 0);
+
+    int gate = open("/stall-release", O_RDWR | O_CLOEXEC);
+    CHECK(gate >= 0);
+    int arm = open("/stall-arm", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    CHECK(arm >= 0 && close(arm) == 0);
+    // The guard owns the real member sync until both dirty callers are queued.
+    // A reply pipe for each caller proves that neither finished during that hold.
+    int results[3][2];
+    pid_t children[3];
+    for (size_t i = 0; i < 3; ++i) CHECK(pipe2(results[i], O_CLOEXEC) == 0);
+    children[2] = group_sync_actor(fd[2], results[2][1]);
+    char byte;
+    CHECK(read(results[2][0], &byte, 1) == 1 && byte == 'i');
+    unsigned tries = 0;
+    while (access("/stall-ready", F_OK) == -1) {
+        CHECK(errno == ENOENT && ++tries < 250);
+        CHECK(nanosleep(&(struct timespec){.tv_nsec = 20 * 1000 * 1000}, NULL) == 0);
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        children[i] = group_sync_actor(fd[i], results[i][1]);
+        CHECK(read(results[i][0], &byte, 1) == 1 && byte == 'i');
+    }
+    struct pollfd dirty[2] = {{.fd = results[0][0], .events = POLLIN},
+                              {.fd = results[1][0], .events = POLLIN}};
+    CHECK(poll(dirty, 2, 250) == 0);
+    puts("M2:group-pair-no-early-reply");
+    CHECK(write(gate, "g", 1) == 1 && close(gate) == 0);
+    for (size_t i = 0; i < 3; ++i) {
+        int status;
+        CHECK(waitpid(children[i], &status, 0) == children[i] &&
+              WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(read(results[i][0], &byte, 1) == 1 && byte == 's');
+    }
+    puts("M2:group-pair-acked");
+    CHECK(fflush(stdout) == 0);
+    // Keep the original three open descriptors and the owner live at the cut.
+    for (;;) pause();
 }
 
 static size_t damage_selected_body(int raw, unsigned char *image, size_t size,
@@ -1247,6 +1329,10 @@ int main(int argc, char **argv)
         map_page(9, 0, next, 1);
         map_page(9, 8 * FRAME, next + 1, 1);
         CHECK(fsync(9) == 0);
+    } else if (argc == 5 && (!strcmp(argv[1], "volume-group-cut") ||
+                              !strcmp(argv[1], "volume-group-check"))) {
+        const char *paths[3] = {argv[2], argv[3], argv[4]};
+        volume_group(paths, !strcmp(argv[1], "volume-group-cut"));
     } else if (strcmp(argv[1], "volume-sparse-batch-write") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 1);
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)

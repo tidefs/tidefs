@@ -208,3 +208,22 @@ Print Assumptions ready_pair_requires_both_live_disjoint_funded.
 Print Assumptions ready_pair_adopts_both_or_neither.
 Print Assumptions failed_ready_pair_cannot_retry.
 Print Assumptions pair_spend_protects_outside_claims.
+
+(* The cut observer pins one predecessor and admits no other publisher.
+   Each selection advances the same counter once. Recovery reads the
+   exact selected root, not an arbitrary mix of two per-volume roots. *)
+Definition pair_restart {A} (outcome : ready_pair_outcome)
+    (before after : A * A) (guard : A) :=
+  (pair_live outcome before after, guard).
+
+Theorem cut_after_both_ready_flush_replies A outcome (before after : A * A) (guard : A) :
+  pair_ack outcome = (true, true) ->
+  pair_restart outcome before after guard = (after, guard).
+Proof. destruct outcome; intro Ack; try discriminate Ack; reflexivity. Qed.
+
+Theorem one_selector_advance_excludes_two_publications predecessor selections :
+  predecessor + selections = S predecessor -> selections = 1.
+Proof. lia. Qed.
+
+Print Assumptions cut_after_both_ready_flush_replies.
+Print Assumptions one_selector_advance_excludes_two_publications.

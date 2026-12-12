@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -eu
 [ "$$" = 1 ]; bb=/bin/busybox; phase=$1
-trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /retry.log /scrub.out /scrub.err /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "M2:exit=$rc"; if [ "$rc" != 0 ]; then for f in /owner.log /retry.log /guard.log /scrub.out /scrub.err /sibling.log /duplicate.log /resize.log /mount.log /busy-export.log /retired-export.log /status-*.out /status-*.err; do if [ -f "$f" ]; then $bb tail -30 "$f"; fi; done; fi; $bb poweroff -f' EXIT
 if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]; [ ! -e /dev/ublkb0 ]
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=0000000000000000000000000000000000000000000000000000000000000001
@@ -1176,41 +1176,67 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
-siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen)
+siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen|siblings-group-cut|siblings-group-reopen)
     sibling="$pool/sibling"
-    if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ] || [ "$phase" = siblings-space-cut ]; then
+    if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ] || [ "$phase" = siblings-space-cut ] || [ "$phase" = siblings-group-cut ]; then
         size=8388608
         if [ "$phase" = siblings-space-cut ]; then size=1073741824; fi
         tidefsctl pool create "$pool" --no-mount --devices /dev/vda
         tidefsctl volume create "$volume" --size "$size" --devices /dev/vda
         tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda
     fi
-    attach_sibling() {
+    attach_peer() {
+        peer_name=$1; shift
         # The disk node proves kernel readiness, not a responsive Pool owner.
         tries=0
         until tidefsctl pool status "$pool" >/status-siblings.out 2>/status-siblings.err &&
               $bb grep -Fxq '  block attachment: live /dev/ublkb0' /status-siblings.out; do
             kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 200 ]; $bb sleep 0.05
         done
-        tidefsctl block attach "$sibling" "$@" --queue-depth 8 >/sibling.log 2>&1 & child=$!
+        tidefsctl block attach "$pool/$peer_name" "$@" --queue-depth 8 >"/$peer_name.log" 2>&1 & child=$!
         tries=0
         while :; do
             if ! kill -0 "$child" 2>/dev/null; then
                 wait "$child" || :
-                $bb cat /sibling.log
+                $bb cat "/$peer_name.log"
                 return 1
             fi
             if tidefsctl pool status "$pool" >/status-siblings.out 2>/status-siblings.err; then
-                disk=$($bb sed -n 's/^  block attachment: sibling \(\/dev\/ublkb[0-9][0-9]*\)$/\1/p' /status-siblings.out)
+                disk=$($bb sed -n 's/^  block attachment: '"$peer_name"' \(\/dev\/ublkb[0-9][0-9]*\)$/\1/p' /status-siblings.out)
                 if [ -n "$disk" ] && [ -b "$disk" ]; then return 0; fi
             fi
             tries=$((tries+1)); [ "$tries" -lt 400 ] || return 1; $bb sleep 0.05
         done
     }
+    attach_sibling() { attach_peer sibling "$@"; }
+    if [ "$phase" = siblings-group-cut ]; then
+        tidefsctl volume create "$pool/guard" --size 8388608 --devices /dev/vda
+        export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+        export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
+        $bb mkfifo /stall-release
+        export LD_PRELOAD=/stall.so
+    fi
     if [ "$phase" = siblings-fault ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
     attach
     ! mounted
     case "$phase" in
+    siblings-group-cut|siblings-group-reopen)
+        attach_sibling; sibling_disk=$disk; sibling_owner=$child
+        attach_peer guard; guard_disk=$disk; guard_owner=$child
+        [ "$sibling_disk" != /dev/ublkb0 ] && [ "$guard_disk" != /dev/ublkb0 ] && [ "$guard_disk" != "$sibling_disk" ]
+        if [ "$phase" = siblings-group-cut ]; then
+            m2-consumer volume-sibling-write /dev/ublkb0 A
+            m2-consumer volume-sibling-write "$sibling_disk" K
+            m2-consumer volume-sibling-write "$guard_disk" U
+            m2-consumer volume-group-cut /dev/ublkb0 "$sibling_disk" "$guard_disk"
+            exit 1 # Only the host may end the cut arm.
+        fi
+        m2-consumer volume-group-check /dev/ublkb0 "$sibling_disk" "$guard_disk"
+        kill -TERM "$owner"; wait "$guard_owner"; wait "$sibling_owner"; wait "$owner"
+        [ ! -e /dev/ublkb0 ]; [ ! -e "$sibling_disk" ]; [ ! -e "$guard_disk" ]
+        tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+        echo M2:group-pair-cold-exact
+        ;;
     siblings-space-cut)
         attach_sibling
         m2-consumer volume-sparse-batch-write /dev/ublkb0 "$disk"

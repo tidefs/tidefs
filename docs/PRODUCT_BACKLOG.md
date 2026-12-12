@@ -32252,6 +32252,14 @@ whole-group acknowledgment, no retry after uncertainty, and outsider credit;
 it does not prove the allocator, Linux, or media. No QD1 or OpenZFS-class
 performance claim follows from this grouped I/O count.
 
+A separate [whole-VM cut](../validation/power-cut/README.md#grouped-flush-guest-cut)
+on offline-verified `tidefs/tidefs@9e8b90da` observed both successful
+FLUSH replies with the owner and descriptors still live. The selector
+advanced from 6 to 7, and all three 8 MiB volumes reopened byte for byte.
+Both repeats passed. The same fixture on pre-grouping `tidefs/tidefs@d18cfa27`
+advanced from 6 to 8, rejecting the one-publication assertion. The grouped
+fixture log SHA-256 is `67f1b90db824e22f395103e88f40695c210e259d532c0e135e930d73b28b334c`.
+
 | Installed evidence | SHA-256 |
 | --- | --- |
 | CLI | `5548534c46a30b8ac02a299751e9b4042075efec53eca30f31ba1184175db348` |
