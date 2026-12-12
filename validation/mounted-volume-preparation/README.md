@@ -40,6 +40,27 @@ different leaf in the same branch. `flush-map-two-branches-serial` and
 read. `flush-map-three-branches-serial` adds an edit in a third branch and
 still waits. Reopen checks the changed data, holes and untouched data.
 
+### Hold deeper predecessor map reads
+
+Use the uninstrumented CLI with the fixture's `stall.c` read hold. These
+modes vary the sparse volume capacity while keeping the staged edits and
+physical bottom-node hold the same. In the two-path cases the hold targets
+the second bottom node.
+
+| Map shape | Baseline `609b5df23` | Candidate `206ec0ed1` |
+| --- | --- | --- |
+| Three levels, two bottom paths | `flush-map-three-level-two-branches-serial` | `flush-map-three-level-two-branches-overlap` |
+| Four levels, two bottom paths | `flush-map-four-level-two-branches-serial` | `flush-map-four-level-two-branches-overlap` |
+| Five levels, one bottom path | `flush-map-five-level-branch-serial` | `flush-map-five-level-branch-overlap` |
+
+On Linux `7.0.0-44-generic`, unrelated FUSE sync finished before release
+in all three candidate cases and waited in all three baseline cases.
+`flush-map-five-level-two-branches-serial` still waited on the candidate:
+its paths need six objects. `flush-map-two-branches-overlap` still overlapped.
+No FLUSH replied early. Reopen verified the FUSE file, changed blocks,
+untouched data and holes in every case. The candidate CLI SHA-256 was
+`efc361956044e4d9770b7d5f7b3e943513ef043c58ebc55cea75169e7389d1a9`.
+
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
 case holds one exact member read for a clean direct ublk request under a
