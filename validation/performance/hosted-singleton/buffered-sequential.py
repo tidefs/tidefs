@@ -105,6 +105,8 @@ def run(args):
             if readonly:
                 if retained:
                     config['TIDEFS_EXPERIMENT_RETAIN_BUFFERED_MANIFEST'] = '1'
+                if args.digest_phases:
+                    config['TIDEFS_QA_BUFFERED_DIGEST'] = '1'
                 argv += ['--read-only']
                 if args.trace:
                     argv = ['strace', '-f', '-qq', '-ttt', '-s', '0', '-e', 'pread64', '-P', disk,
@@ -161,8 +163,15 @@ def run(args):
             owner, imported = None, False
             if args.trace:
                 trace_passes(args.trace, passes)
+            if args.digest_phases:
+                with args.digest_phases.open('xb') as out, (root / 'reopened.log').open('rb') as log:
+                    out.writelines(row for row in log if row.startswith(b'QA_BUFFERED '))
+                for read in passes:
+                    read.pop('MiB_s')
+                    read.pop('p95_ms')
             print(json.dumps({'arm': args.arm, 'round': args.round, 'trace': bool(args.trace),
-                              'sha256': digest, 'size': SIZE, 'passes': passes}, sort_keys=True))
+                              'sha256': digest, 'size': SIZE, 'passes': passes,
+                              'digest_phases': bool(args.digest_phases)}, sort_keys=True))
         finally:
             if imported:
                 command('zpool', 'export', name)
@@ -178,7 +187,10 @@ if __name__ == '__main__':
     parser.add_argument('arm', choices=('tide', 'retained', 'zfs'))
     parser.add_argument('round', type=int)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
+    parser.add_argument('--digest-phases', type=lambda s: Path(s).resolve())
     options = parser.parse_args()
+    if options.digest_phases and (options.arm != 'retained' or options.trace or options.digest_phases.exists()):
+        parser.error('digest phases need retained metadata, no syscall tracer, and an unused output path')
     if options.trace and (options.arm == 'zfs' or options.trace.exists()):
         parser.error('trace needs an unused output path for the TideFS arm')
     run(options)
