@@ -168,8 +168,17 @@ fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
     let encoded = encode_witness(pool, receipt, witness);
     // Independent strict reread is a test oracle only, not the witness source.
     assert_eq!(encoded, encode_sealed_dependency(pool, key, data).unwrap());
-    assert!(pool.raw_primary_store().plain_units_from_verified_batch(key).unwrap().is_none());
-    assert!(pool.seal_plain_unit_dependency(key, data).unwrap().is_none());
+    assert!(
+        pool.raw_primary_store()
+            .plain_units_from_verified_batch(key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pool.seal_plain_unit_dependency(key, data)
+            .unwrap()
+            .is_none()
+    );
     encoded
 }
 
@@ -311,13 +320,24 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     assert!(fresh.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
     let fault_key = ObjectKey::from_name(b"unverified plain unit");
     super::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
-    assert!(matches!(pool.seal_plain_unit_dependency(fault_key, &old_data),
-        Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
+    assert!(
+        matches!(pool.seal_plain_unit_dependency(fault_key, &old_data),
+        Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure")
+    );
     assert!(!super::FAIL_BATCH_READBACK.with(|armed| armed.get()));
     assert!(pool.mutation_requires_reopen());
-    assert!(pool.raw_primary_store().plain_units_from_verified_batch(fault_key).unwrap().is_none());
+    assert!(
+        pool.raw_primary_store()
+            .plain_units_from_verified_batch(fault_key)
+            .unwrap()
+            .is_none()
+    );
     let fault_frontier = pool.raw_member_next_records();
-    assert!(pool.seal_plain_unit_dependency(fault_key, &old_data).unwrap().is_none());
+    assert!(
+        pool.seal_plain_unit_dependency(fault_key, &old_data)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(pool.raw_member_next_records(), fault_frontier);
     drop(pool);
     let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();

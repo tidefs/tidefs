@@ -38,8 +38,12 @@ impl LocalObjectStore {
         &self,
         key: ObjectKey,
     ) -> Result<Option<SealedPlainUnits>> {
-        let Some(location) = self.location_of(key) else { return Ok(None); };
-        let Some(record) = self.prepublication_readback_record(location) else { return Ok(None); };
+        let Some(location) = self.location_of(key) else {
+            return Ok(None);
+        };
+        let Some(record) = self.prepublication_readback_record(location) else {
+            return Ok(None);
+        };
         if record.compression_algorithm != 0 || !valid_plain_unit_len(location.payload_len) {
             return Ok(None);
         }
@@ -49,16 +53,32 @@ impl LocalObjectStore {
             reason: "plain unit readback is outside its verified frame",
         };
         let bytes = &self.prepublication_readback_bytes;
-        let header_start = record.payload_start.checked_sub(RECORD_HEADER_LEN).ok_or_else(invalid)?;
-        let header = bytes.get(header_start..record.payload_start).ok_or_else(invalid)?;
-        let decoded = decode_header(header.try_into().map_err(|_| invalid())?, location.segment_id, location.record_offset)?;
+        let header_start = record
+            .payload_start
+            .checked_sub(RECORD_HEADER_LEN)
+            .ok_or_else(invalid)?;
+        let header = bytes
+            .get(header_start..record.payload_start)
+            .ok_or_else(invalid)?;
+        let decoded = decode_header(
+            header.try_into().map_err(|_| invalid())?,
+            location.segment_id,
+            location.record_offset,
+        )?;
         if decoded.format_version != RECORD_FORMAT_VERSION {
             return Ok(None);
         }
-        let payload = bytes.get(record.payload_start..record.payload_end).ok_or_else(invalid)?;
-        let end = record.payload_end.checked_add(RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN).ok_or_else(invalid)?;
+        let payload = bytes
+            .get(record.payload_start..record.payload_end)
+            .ok_or_else(invalid)?;
+        let end = record
+            .payload_end
+            .checked_add(RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN)
+            .ok_or_else(invalid)?;
         let tail = bytes.get(record.payload_end..end).ok_or_else(invalid)?;
-        Ok(Some(SealedPlainUnits::from_verified_frame(location, header, payload, tail)))
+        Ok(Some(SealedPlainUnits::from_verified_frame(
+            location, header, payload, tail,
+        )))
     }
 }
 
@@ -67,11 +87,20 @@ pub(crate) fn valid_plain_unit_len(len: u64) -> bool {
 }
 
 impl SealedPlainUnits {
-    fn from_verified_frame(location: ObjectLocation, header: &[u8], payload: &[u8], tail: &[u8]) -> Self {
+    fn from_verified_frame(
+        location: ObjectLocation,
+        header: &[u8],
+        payload: &[u8],
+        tail: &[u8],
+    ) -> Self {
         let mut envelope = blake3::Hasher::new();
         envelope.update(header);
         envelope.update(tail);
-        Self { location, envelope: envelope.finalize(), units: payload.chunks(UNIT).map(blake3::hash).collect() }
+        Self {
+            location,
+            envelope: envelope.finalize(),
+            units: payload.chunks(UNIT).map(blake3::hash).collect(),
+        }
     }
 }
 
@@ -112,7 +141,10 @@ impl RawReadLease {
         }
         // Hash framing from the same observation that verified the full payload.
         Ok(SealedPlainUnits::from_verified_frame(
-            at, &frame.header_bytes, payload, &frame.bytes[payload.len()..],
+            at,
+            &frame.header_bytes,
+            payload,
+            &frame.bytes[payload.len()..],
         ))
     }
 }
