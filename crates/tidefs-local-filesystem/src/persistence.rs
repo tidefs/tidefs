@@ -2246,6 +2246,12 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_keeps_views_when_validated_birth_changes() {
+        signed_serial_rebake_cold_open(RebakeCase::ValidatedBirthReborn);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2261,6 +2267,7 @@ mod prior_manifest_tests {
         CommitBarrierShort,
         DemandAtCollection,
         StagedLayoutReborn,
+        ValidatedBirthReborn,
     }
 
     #[cfg(target_os = "linux")]
@@ -2385,7 +2392,7 @@ mod prior_manifest_tests {
         let selector_guard = vec![0x95; 256 * 1024];
         let sibling_root = {
             let mut owner = primary.borrow_mut();
-            if case == RebakeCase::Select {
+            if matches!(case, RebakeCase::Select | RebakeCase::ValidatedBirthReborn) {
                 owner.create_file("/selector-guard", 0o600).unwrap();
                 owner.write_file("/selector-guard", 0, &selector_guard).unwrap();
                 owner.sync_all().unwrap();
@@ -3268,10 +3275,66 @@ mod prior_manifest_tests {
         assert_eq!(move_credit.final_read.reads - left.final_read.reads, final_read.reads);
         assert_eq!(move_credit.final_read.bytes - left.final_read.bytes, final_read.bytes);
         let (inherited, old) = inherited;
+        if case == RebakeCase::ValidatedBirthReborn {
+            let mut owner = child.borrow_mut();
+            let runtime = owner.pool_runtime_mut("replace a validated receipt birth").unwrap();
+            let pool = runtime.pool_mut();
+            let (bytes, old_receipt) = pool.get_with_current_receipt(
+                DeviceIoClass::Metadata, inherited_directory,
+            ).unwrap().unwrap();
+            let (_, new_receipt) = pool.put_with_receipt(
+                DeviceIoClass::Metadata, inherited_directory, &bytes,
+            ).unwrap();
+            assert_ne!(old_receipt.generation, new_receipt.generation);
+            pool.sync_all().unwrap();
+        }
         // The foreground guard append uses the broad mutating borrow, so
         // publish an exact old view again before testing scoped withdrawal.
         child.publish_open_read(inode, 9, 1);
         assert!(has_view());
+        if case == RebakeCase::ValidatedBirthReborn {
+            let sibling = primary.borrow().stat("/selector-guard").unwrap().inode_id;
+            primary.publish_open_read(sibling, 10, 1);
+            let view_count = || child.open_file_reads.lock().unwrap().iter().flatten().count();
+            assert_eq!(view_count(), 2);
+            let (stats, frontier) = {
+                let owner = child.borrow();
+                let pool = owner.pool_runtime().pool();
+                (pool.stats(), pool.raw_member_next_records())
+            };
+            let commit = validated.remaining_commit();
+            let read = validated.remaining_final_read();
+            let (outcome, displaced) = try_select_and_install_file(
+                &child, &mut validated, old_reference, inode, &demand,
+            ).unwrap().unwrap();
+            assert_eq!(outcome, FilesystemReplacementOutcome::EvidenceChanged);
+            assert!(displaced.is_none());
+            assert_eq!(validated.remaining_commit(), commit);
+            assert_eq!(validated.remaining_final_read(), read);
+            assert_eq!(view_count(), 2);
+            {
+                let owner = child.borrow();
+                let runtime = owner.pool_runtime();
+                let pool = runtime.pool();
+                assert_eq!(pool.stats().total_read_ops, stats.total_read_ops);
+                assert_eq!(pool.stats().total_write_ops, stats.total_write_ops);
+                assert_eq!(pool.raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!runtime.publication_requires_reopen());
+            }
+            assert_eq!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().unwrap(),
+                       selector_guard);
+            drop(old_read);
+            primary.borrow_mut().rollback_transaction().unwrap();
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.stat("/data").unwrap(), old_inode);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            return;
+        }
         let (governor, partition) = child.read_cache_budget();
         let inode_bytes = |partition| governor.partition_pressure_state(
             partition, tidefs_cache_core::BudgetCategory::InodeState,

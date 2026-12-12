@@ -760,18 +760,31 @@ impl Validated {
     }
 
     pub(crate) fn select(&mut self, runtime: &mut PoolRuntime) -> Result<FilesystemReplacementOutcome> {
-        if std::mem::replace(&mut self.selection_started, true) {
+        Ok(self.select_after_admission(runtime, || Ok(true))?.expect("unconditional admission"))
+    }
+
+    fn select_after_admission(
+        &mut self,
+        runtime: &mut PoolRuntime,
+        admit: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<FilesystemReplacementOutcome>> {
+        if self.selection_started {
             return Err(refuse("rebake selection already attempted"));
         }
         if !exact_births_current(runtime.pool(), &self.evidence) {
-            return Ok(FilesystemReplacementOutcome::EvidenceChanged);
+            self.selection_started = true;
+            return Ok(Some(FilesystemReplacementOutcome::EvidenceChanged));
         }
-        Ok(runtime.publish_filesystem_root_replacement_with_credit(
+        if !admit()? {
+            return Ok(None);
+        }
+        self.selection_started = true;
+        Ok(Some(runtime.publish_filesystem_root_replacement_with_credit(
             &self.captured,
             &self.staged,
             &mut self.final_read,
             &mut self.commit,
-        )?)
+        )?))
     }
 }
 
@@ -862,18 +875,19 @@ pub(crate) fn try_select_and_install_file(
     if !shared.supports_open_read() {
         return Err(refuse("rebake read view scope unavailable"));
     }
-    {
+    let outcome = validated.select_after_admission(&mut owner.store, || {
         let mut views = match shared.open_file_reads.try_lock() {
             Ok(views) => views,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
             Err(std::sync::TryLockError::Poisoned(_)) => return Err(refuse("rebake read views unavailable")),
         };
         if demand.load(Ordering::Acquire) {
-            return Ok(None);
+            return Ok(false);
         }
         views.fill(None);
-    }
-    let outcome = validated.select(&mut owner.store)?;
+        Ok(true)
+    })?;
+    let Some(outcome) = outcome else { return Ok(None); };
     let displaced = if outcome == FilesystemReplacementOutcome::Selected {
         *record = replacement;
         *committed_key = key;

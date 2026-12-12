@@ -30,6 +30,22 @@ Definition admit g v :=
 Definition before_selector (_ : gate) := Closed.
 Definition after_fault (_ : gate) := Closed.
 
+(* The owner verifies births before it withdraws views. A refused attempt
+   never enters the selector, even if it is otherwise ready to issue. *)
+Definition issue_selection g births_current admitted :=
+  if births_current && admitted then before_selector g else g.
+
+Theorem stale_birth_preserves_existing_admission g admitted v :
+  admit (issue_selection g false admitted) v = admit g v.
+Proof. reflexivity. Qed.
+
+Theorem admitted_selection_still_closes_every_view g v :
+  admit (issue_selection g true true) v = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions stale_birth_preserves_existing_admission.
+Print Assumptions admitted_selection_still_closes_every_view.
+
 Lemma exact_attempt a b : same_attempt a b = true -> a = b.
 Proof.
   destruct a, b. unfold same_attempt. simpl.

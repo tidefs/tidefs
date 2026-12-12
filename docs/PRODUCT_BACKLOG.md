@@ -18985,9 +18985,12 @@ write, or one selection barrier issued no member calls at capture and did
 not start a copy worker. The funded control selected and reopened the
 successor. The exact per-step debits and the mounted gate are unchanged.
 
-**Taken — snajpagent, preserve detached reads on a stale signed rebake.**
-Check the validated record births before the signed filesystem fixture
-withdraws Pool-wide views. Keep selection fencing and release behavior.
+**The signed rebake fixture preserves detached reads on stale evidence.**
+A new receipt birth for identical bytes refused selection before member
+I/O or view withdrawal. Both views stayed installed, a sibling read
+returned exact bytes, and cold reopen kept the predecessor and snapshot.
+The fixture still withdraws views before admitted selection. No release
+path changed.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)

@@ -132,6 +132,14 @@ pin during the final staged-root reread. A sibling read with an existing
 pin completed before release. This checks the signed fixture and shared
 view table, not a held selector write or a production FUSE transition.
 
+The signed fixture now checks validated record births under the same
+owner borrow before withdrawing views. On a Linux file-backed singleton,
+an inherited dependency with identical bytes and a new receipt birth
+refused without member I/O or a credit debit. Both views stayed installed
+and a sibling read returned exact bytes. Cold reopen kept the predecessor
+and snapshot. The fixture still closes all detached views before admitted
+selector work; this does not enable production rebake.
+
 ## Acceptance on the mounted carrier
 
 [RebakeReadViewScope.v](../../proofs/local-root/RebakeReadViewScope.v)
