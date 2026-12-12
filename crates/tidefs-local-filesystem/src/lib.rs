@@ -3443,6 +3443,53 @@ impl SharedPoolDatasetOwner {
         (self.borrow_mut(), Some(retained))
     }
 
+    #[cfg(target_os = "linux")]
+    fn capture_truncate_read_descriptors(&self, owner: &SharedPoolOwnerGuard<'_>, edited: InodeId)
+        -> Option<(u64, [Option<OpenReadView>; PUBLISHED_READ_DESCRIPTORS])>
+    {
+        if self.request_view_mode() != Some(true)
+            || !std::env::var_os("TIDEFS_EXPERIMENT_HOST_RENEW_ON_TRUNCATE").is_some_and(|value| value == "1")
+        {
+            return None;
+        }
+        let views = self.open_file_reads.lock().unwrap();
+        let descriptors = std::array::from_fn(|i| views[OPEN_READ_VIEWS + i].as_ref().filter(|view| {
+            view.dataset == self.dataset && view.read.record.inode_id != edited && view.source.is_some()
+        }).cloned());
+        Some((owner.dataset_mount_id(), descriptors))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn renew_truncate_read_descriptors(&self, owner: &SharedPoolOwnerGuard<'_>,
+        (mount, mut descriptors): (u64, [Option<OpenReadView>; PUBLISHED_READ_DESCRIPTORS]),
+        binding_is_live: impl Fn(InodeId, (u64, u64)) -> bool,
+    ) {
+        if owner.mutation_requires_reopen() || owner.dataset_mount_id() != mount
+            || owner.mounted_dataset_id() != self.dataset || descriptors.iter().all(Option::is_none)
+        {
+            return;
+        }
+        let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
+        let source = Arc::new(source);
+        for slot in &mut descriptors {
+            let Some(view) = slot else { continue; };
+            let inode = view.read.record.inode_id;
+            if Self::clean_open_read_record(owner, inode).ok().flatten().as_ref() != Some(&view.read.record) {
+                *slot = None;
+                continue;
+            }
+            for binding in &mut view.bindings {
+                if binding.is_some_and(|binding| !binding_is_live(inode, binding)) { *binding = None; }
+            }
+            if view.bindings.iter().all(Option::is_none) { *slot = None; continue; }
+            view.source = Some(Arc::clone(&source));
+            view.reclaim_join = None;
+        }
+        // The entire mutation used the original broad withdrawal. Only publish
+        // descriptors here; never reinstall an in-flight reply registration.
+        self.open_file_reads.lock().unwrap()[OPEN_READ_VIEWS..].clone_from_slice(&descriptors);
+    }
+
     fn punch_open_handle(
         &self,
         inode: InodeId,

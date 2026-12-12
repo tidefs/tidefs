@@ -7110,11 +7110,30 @@ impl VfsEngine for VfsLocalFileSystem {
             // write that extended the file but hasn't been flushed yet.
             let logical_size = fs.effective_file_size(inode);
             let size_changed = attr.size != logical_size;
+            // The mounted adapter follows the shrink with an effective
+            // SETATTR at the new size; that pass withdraws views too.
+            #[cfg(target_os = "linux")]
+            let read_descriptors = if attr.size <= logical_size {
+                self.fs.capture_truncate_read_descriptors(&fs, inode)
+            } else {
+                None
+            };
             if size_changed {
                 fs.truncate_file_by_inode_with_manifest(inode, attr.size, retained.as_mut())
                     .map_err(|e| map_errno(&e))?;
             }
             Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, size_changed)?;
+            #[cfg(target_os = "linux")]
+            if let Some(descriptors) = read_descriptors {
+                let handles = self.file_handle_table.borrow();
+                self.fs.renew_truncate_read_descriptors(&fs, descriptors, |inode, (handle, generation)| {
+                    handles.lookup(tidefs_vfs_engine::FileHandleId::new(handle)).is_some_and(|live| {
+                        live.inode_id == inode && live.generation == generation
+                            && live.open_flags & tidefs_posix_semantics::O_DIRECT != 0
+                            && open_flags_allow_read(live.open_flags) && !open_flags_allow_write(live.open_flags)
+                    })
+                });
+            }
         } else {
             Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, false)?;
         }
