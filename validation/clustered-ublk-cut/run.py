@@ -1761,8 +1761,9 @@ def run(opts, tmp):
                     lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
             connects = lab.frame_connects
             require(connects, 'no frame connection during warmup')
-            with lab.vm[6].stdin as commands:
-                commands.write(b'READ-AFTER-RETURN\n')
+            commands = lab.vm[6].stdin
+            commands.write(b'READ-AFTER-RETURN\n')
+            commands.flush()
             if opts.standby_source:
                 lab.wait('exact standby probe', lambda: lab.has(6, 'CUT-STANDBY-PROBE'), 30)
                 active = opts.standby_source == 'enabled'
