@@ -4956,6 +4956,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach both boundary reads for clean FUSE hole punch (snajpagent):**
+verify the two partial materialized chunks and their parent under one bounded
+lease. Recheck all births before use. Hold each boundary read and verify
+unrelated sync, exact reopen and guarded refusal outside the eligible shape.
+
 **Clean FUSE hole punch within one chunk verifies the old chunk outside
 the Pool lock.** On primary and attached mounts, an unrelated writer
 synced while the old chunk read was held; both baselines waited. Reopen
