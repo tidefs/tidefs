@@ -220,7 +220,7 @@ fn flush_release_open_close_clean_file_returns_no_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn snapshot_capacity_refusal_does_not_depend_on_retained_ram() {
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use std::os::unix::fs::symlink;
     use tidefs_cache_core::BudgetCategory::InodeState;
     use tidefs_local_filesystem::{
         LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
@@ -258,12 +258,20 @@ fn snapshot_capacity_refusal_does_not_depend_on_retained_ram() {
     });
     let path = mnt.path("payload");
     let (governor, dataset, grant) = budget.unwrap();
-    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open(&path).unwrap();
-    assert_eq!(file.write_at(&[0x51], grain).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    let absent = mnt.path("new-link");
+    // Creating a symlink plans its one-grain allocation before changing
+    // the namespace. The live file and its snapshot already use both grains.
+    let error = symlink("payload", &absent).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
     assert_eq!(governor.partition_used(dataset, InodeState), grant);
-    assert_eq!(read_file(&path), [0x42; 32]);
-    drop(file);
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let live = read_file(&path);
+    assert_eq!(live.len(), 32);
+    assert_eq!(live, [0x42; 32]);
     governor.release_for_partition(dataset, InodeState, grant);
     mnt.remount();
-    assert_eq!(read_file(&path), [0x42; 32]);
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let reopened = read_file(&path);
+    assert_eq!(reopened.len(), 32);
+    assert_eq!(reopened, live);
 }
