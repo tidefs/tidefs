@@ -19222,6 +19222,10 @@ an append, then used the last reserved receipt to select the successor.
 Cold read-only recovery found the same file bytes, hole, and snapshot.
 The fixture does not yet run under the exported Pool's import claim.
 
+**Taken — snajpagent, run the signed cold move under exported singleton custody.**
+Open the retained member without mount activation or startup writeback.
+Exercise the signed move on that owner before exposing an operator command.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
