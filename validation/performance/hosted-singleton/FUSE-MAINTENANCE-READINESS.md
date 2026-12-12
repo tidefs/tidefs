@@ -36,3 +36,40 @@ reopen, and account for work deferred to later maintenance or export.
 | CLI | `a8a27164d64d576548103e2d3344c1df71203393588ce05c00da685907a5b004` |
 | Private probe | `52711ed5d94da910bcacc71c6be8acd9b7f9526e1e100ce39a3e2c924c154115` |
 | Two-trial log | `72aecd20343a617ea2ba0d432cab6ebfbf3f946ca19839508e21a47f9eb7d5bf` |
+
+## The private scheduler pilot defers before dispatch
+
+On the same Linux kernel, the pilot held only the FUSE receiver before
+its next dequeue. The live scheduler kept running. It sampled the
+current writable root's channel after planning and before dispatching
+an armed test service. The control recorded the same sample but did not
+act on it. Run order was control, veto, veto, control, each with a fresh
+file-backed Pool and private mount namespace.
+
+| State at the scheduler sample | Control, two runs | Veto, two runs |
+| --- | --- | --- |
+| Request queued on the initial root | Test tick ran while the request waited | Two successive samples deferred the tick; it ran after request completion |
+| Root detached, same Pool owner | Test tick ran | No current channel; the test tick did not run |
+| Request queued on the replacement root | Test tick ran while the request waited | Two successive samples deferred the tick; it ran after request completion |
+
+Both root attachments served exact bytes in all four runs. Each run
+exported cleanly and reopened both files read-only. The replacement
+root served under the same owner, and Linux reused the numeric connection
+ID. The probe borrowed the current session from the live mount inventory
+rather than retaining a descriptor across detach. Twelve focused scheduler
+tests also passed.
+
+The test service witnesses admission, not durable reclaim. This trial
+did not measure a real retirement backlog, request latency, or the cost
+of moving work to later ticks or export. It also did not cover multiple
+active carriers or a roster change between sampling and issue. Keep the
+release behavior unchanged until a matched run shows a useful foreground
+benefit without pushing required work out of its service window.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Private pilot source | `tidefs/tidefs@9556ce8be` |
+| Diff against `tidefs/tidefs@e8ab4f4a3` | `c9a0de0abec2bb1ec593669fa9b85969b8b26d4fcabe4b2588da3055f5347578` |
+| Optimized pilot CLI | `6f409726b16058ca133dc787aa31ac5504451807f62a3da8299a7987dfe1d5c6` |
+| Fixture | `85067b69d907b86b8b274da6b1cac2b5310ab556047f1894327e3db47e91e3bd` |
+| Four-run log | `d733e429bf9fdcaae7d5b44746aa76521b073f26960852d19163c73c344505d8` |

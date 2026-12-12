@@ -13178,9 +13178,13 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
-**Taken — snajpagent, exercise the queued FUSE maintenance gate.**
-Use the current single-root Linux carrier and hold the receiver before
-its next dequeue. Keep the candidate private through carrier validation.
+**Keep the queued FUSE maintenance gate private.** In
+[two matched pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-private-scheduler-pilot-defers-before-dispatch),
+the scheduler deferred a test tick while a request waited on either the
+initial or the replacement root, then ran it after dispatch. It also
+deferred while the root was detached. Exact reads and reopen passed.
+Measure foreground wait and real deferred reclaim through drain before
+enabling this policy. No runtime change.
 
 **A queued FUSE request is visible before dispatch.** On the
 [Linux mount probe](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md),

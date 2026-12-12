@@ -103,6 +103,13 @@ checks that only a quiet, current sample with complete carrier coverage
 and no sampled active dispatch can preserve eligibility. It does not
 model kernel queue internals, admission races or a service bound.
 
+The [private scheduler pilot](../../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-private-scheduler-pilot-defers-before-dispatch)
+deferred a test tick on both the original and the replacement root and
+resumed it after the queued request. It also deferred while no root was
+attached. The result qualifies only the sampled admission decision. An
+enabled version must still handle a roster change between the sample and
+issue; the sample does not grant custody of the mount roster.
+
 **Is this good enough?** One probe per eligible maintenance admission
 adds no syscall to the ordinary request path. It can still suppress useful
 retirement under steady demand, so compare foreground wait and verified
