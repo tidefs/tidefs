@@ -33755,11 +33755,31 @@ and performance were not qualified. Keep the candidate off `master` at
 `tidefs/tidefs@27068c1a9` (`experiment/clustered-fuse-packed-captures`).
 No wire-format or configured cache-limit change landed.
 
-**Taken — Pool cache delivery:** let clustered filesystem observations
-reuse the exact namespace and requested bytes checked against the logical
-root within the same request. No retained namespace across calls, no
-quorum or map format change. Verify exact mounted replies, refusal and
-recovery; measure the eliminated voter-side reads separately from latency.
+**Measured, not shipped — request-local clustered filesystem reads.**
+The voter prototype answers from the same namespace and payload bytes it
+checks against the committed logical root. It retains nothing across
+requests and changes neither quorum nor the on-disk format. On Linux
+7.0.0-44-generic with real FUSE and three voter processes, eight identical
+17-byte `pread` calls at offset 7 used 184 → 152 successful 4 KiB member
+`pread64` calls (23 → 19 per reply). Both builds clipped reads at EOF,
+refused the read with `EIO` after an unrelated inode was damaged on all
+three test members, and recovered exact bytes on the same descriptor
+when the original bytes were restored. The fixture also checked minority
+refusal, cold recovery and committed handback. Control/candidate trace
+log SHA-256: `d19bfd5cd6df4390d5e09514c6d3f59722063e35811941a6fd5b5a8553f10f91`
+and `3d217d4e47c4e82e886571f7949ad1435aa1e917e9935159af9bb2cc75f6d8ae`.
+The count measures voter system calls, not physical storage reads.
+
+Three alternating pairs without tracing each verified 256 partial reads,
+then passed the same minority/restart/handback sequence. Rates (reads/s)
+were 724.342, 662.542, and 715.464 on the control; 449.563, 346.939, and
+804.387 on the candidate. Corresponding p95 latencies were 1.675, 3.004,
+and 2.757 ms versus 5.769, 10.007, and 1.415 ms. Variation exceeded 5%
+and the candidate median missed both control metrics. This does not
+establish a latency improvement or a causal regression. Keep the
+prototype, proof, and both runners at `tidefs/tidefs@cd7c25c46900`
+(`experiment/cluster-fs-checked-read`). No OpenZFS, virtiofs, node or
+cluster budget qualification follows from this experiment.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
