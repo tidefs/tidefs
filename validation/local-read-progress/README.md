@@ -162,6 +162,9 @@ check exact EOF and bytes after reopen and zeros after regrowth.
 the baseline and `--require-overlap` on the candidate. The larger
 `shrink-zero-cold-seal` control still uses `--expect-wait`. Both check
 that the reopened file is empty and regrows as zeros.
+`shrink-zero-cold-batch` uses the same hold and reopen checks on a cold
+seven-chunk file. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
