@@ -831,7 +831,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 let mut guard = lock_standalone_media(runtime)?;
                 let admission = guard.standalone_checkpoint_admission();
                 if self.clustered_authority.is_none() {
-                    if let Ok(Some(map)) = self.volume.prepare_level_zero_volume_map(&guard, start_block, block_count) {
+                    if let Ok(Some(map)) = self.volume.prepare_standalone_volume_map(&guard, start_block, block_count) {
                         drop(guard);
                         let map = map.read();
                         admission.read_stage_finished();

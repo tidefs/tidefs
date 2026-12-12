@@ -2285,7 +2285,7 @@ fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result
 /// The receipt cap and the combined member-read budget are separate.
 pub const DETACHED_MEMBER_METADATA_LIMIT: u64 = 8 * 1024;
 
-/// One pin for the published root node and at most one authenticated child.
+/// One pin for up to two authenticated radix nodes and one leaf.
 /// Neither the raw index nor the read result grants visibility authority.
 pub struct PreparedMemberNodeWalk {
     raw: crate::store::RawReadSource,
@@ -2308,6 +2308,18 @@ impl ObservedMemberNode {
         pool.raw_receipt_identity(IoClass::Data, key) == Some(self.birth)
             && pool.raw_primary_store().expected_read_checksum(key)
                 .is_none_or(|expected| self.checksum == Some(expected))
+    }
+}
+
+pub struct ObservedMemberPath {
+    maps: [Option<ObservedMemberNode>; 2],
+    pub leaf: Option<(ObservedMemberNode, Vec<u8>)>,
+}
+
+impl ObservedMemberPath {
+    #[must_use]
+    pub fn maps_are_current(&self, pool: &Pool) -> bool {
+        self.maps.iter().flatten().all(|node| node.is_current(pool))
     }
 }
 
@@ -2344,23 +2356,35 @@ impl PreparedMemberNodeWalk {
         self.read_node(self.root, self.digest).ok()?
     }
 
-    /// Select a child only from verified root bytes. An absent edge performs
-    /// no child I/O. Both observations require owner revalidation on return.
-    pub fn read(
+    /// Follow only references selected from verified map bytes. An absent
+    /// edge performs no child I/O. The owner must recheck all observations.
+    pub fn read_path(
         self,
-        select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
-    ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
-        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let Some((key, digest)) = select_child(&bytes)? else { return Some((root, None)); };
-        if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
-            || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
-        {
+        level: u8,
+        mut select_child: impl FnMut(u8, &[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
+    ) -> Option<ObservedMemberPath> {
+        if level > 1 {
             return None;
         }
-        let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
-        let birth = RawReceiptIdentity { payload, receipt, ..self.root };
-        let child = self.read_node(birth, digest).ok()??;
-        Some((root, Some(child)))
+        let mut maps: [Option<ObservedMemberNode>; 2] = [None, None];
+        let mut current = self.read_node(self.root, self.digest).ok()??;
+        for depth in (0..=level).rev() {
+            let (node, bytes) = current;
+            maps[usize::from(depth)] = Some(node);
+            let Some((key, digest)) = select_child(depth, &bytes)? else {
+                return Some(ObservedMemberPath { maps, leaf: None });
+            };
+            if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_strict_pool_authority_key(key)
+                || maps.iter().flatten().any(|map| map.birth.payload.key == key)
+            {
+                return None;
+            }
+            let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
+            let birth = RawReceiptIdentity { payload, receipt, ..self.root };
+            current = self.read_node(birth, digest).ok()??;
+        }
+        Some(ObservedMemberPath { maps, leaf: Some(current) })
     }
 }
 
@@ -33108,7 +33132,7 @@ mod tests {
         assert!(pool.pending_deletions.is_empty());
         let prepare = |pool: &Pool| pool.prepare_published_member_node_walk(map, digest32(leaf.as_bytes()))
             .unwrap().unwrap();
-        let complete = |walk: PreparedMemberNodeWalk| walk.read(|bytes| {
+        let complete = |walk: PreparedMemberNodeWalk| walk.read_path(0, |_, bytes| {
             assert_eq!(bytes, leaf.as_bytes());
             Some(Some((leaf, digest32(b"span bytes"))))
         }).unwrap();
@@ -33123,10 +33147,11 @@ mod tests {
             // instant with both pin slots empty. Give reclaim a chance
             // after every exact completion with only one pin left.
             let next = prepare(&pool);
-            let (map_view, child) = complete(walk);
-            let (leaf_view, bytes) = child.unwrap();
+            let path = complete(walk);
+            assert!(path.maps_are_current(&pool));
+            let (leaf_view, bytes) = path.leaf.unwrap();
             assert_eq!(bytes, b"span bytes");
-            assert!(map_view.is_current(&pool) && leaf_view.is_current(&pool));
+            assert!(leaf_view.is_current(&pool));
             assert!(!pool.has_raw_online_checkpoint_work());
             let (reclaimed, retired) = pool
                 .checkpoint_one_raw_member_online_with_retirement(None, &[], |_, _| unreachable!())
@@ -33136,10 +33161,11 @@ mod tests {
             assert_eq!(pool.raw_primary_store().version_locations(key).len(), 16);
             walk = next;
         }
-        let (map_view, child) = complete(walk);
-        let (leaf_view, bytes) = child.unwrap();
+        let path = complete(walk);
+        assert!(path.maps_are_current(&pool));
+        let (leaf_view, bytes) = path.leaf.unwrap();
         assert_eq!(bytes, b"span bytes");
-        assert!(map_view.is_current(&pool) && leaf_view.is_current(&pool));
+        assert!(leaf_view.is_current(&pool));
         // Even with the same physical pair, a conflicting configured digest
         // must refuse the detached observation before the caller can use it.
         let wrong = tidefs_checksum_tree::ObjectDigest::compute(

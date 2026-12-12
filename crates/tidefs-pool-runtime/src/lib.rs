@@ -27,7 +27,7 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    ObservedMemberNode, PreparedMemberNodeWalk, PreparedMemberReads, RawCanonicalSelection, RawReceiptIdentity,
+    ObservedMemberNode, ObservedMemberPath, PreparedMemberNodeWalk, PreparedMemberReads, RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{ReplacementCommitCredit, ReplacementReadCredit};
@@ -3971,38 +3971,40 @@ pub enum LocalExportBlockRead<'a> {
 /// The export borrow fixes its root and dirty overlay. The shared raw pin
 /// survives only through the fresh map read, not the next owner admission.
 #[must_use]
-pub struct PreparedLevelZeroVolumeMap<'a> {
+pub struct PreparedLocalVolumeMap<'a> {
     volume: &'a PoolVolume,
-    digit: u8,
+    chunk: u64,
+    level: u8,
     within: usize,
     len: usize,
     read: PreparedMemberNodeWalk,
 }
 
 #[must_use]
-pub struct ResolvedLevelZeroVolumeMap<'a> {
+pub struct ResolvedLocalVolumeMap<'a> {
     volume: &'a PoolVolume,
-    map: ObservedMemberNode,
+    path: ObservedMemberPath,
     within: usize,
     len: usize,
     leaf: Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>,
 }
 
-impl<'a> PreparedLevelZeroVolumeMap<'a> {
-    pub fn read(self) -> Option<ResolvedLevelZeroVolumeMap<'a>> {
-        let (map, child) = self.read.read(|bytes| {
-            let leaf = select_volume_map_child(bytes, 0, self.digit).ok()?;
-            Some(leaf.map(|leaf| (leaf.object_key, leaf.digest)))
+impl<'a> PreparedLocalVolumeMap<'a> {
+    pub fn read(self) -> Option<ResolvedLocalVolumeMap<'a>> {
+        let mut path = self.read.read_path(self.level, |level, bytes| {
+            let digit = volume_map_digit(self.chunk, level);
+            let child = select_volume_map_child(bytes, level, digit).ok()?;
+            Some(child.map(|child| (child.object_key, child.digest)))
         })?;
-        let leaf = match child {
-            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),
+        let leaf = match path.leaf.take() {
+            Some((node, bytes)) => Some((node, volume_ranges::decode(&bytes).ok()?)),
             None => None,
         };
-        Some(ResolvedLevelZeroVolumeMap { volume: self.volume, map, within: self.within, len: self.len, leaf })
+        Some(ResolvedLocalVolumeMap { volume: self.volume, path, within: self.within, len: self.len, leaf })
     }
 }
 
-impl<'a> ResolvedLevelZeroVolumeMap<'a> {
+impl<'a> ResolvedLocalVolumeMap<'a> {
     /// No pin remains. Recheck the same import and exact current frame
     /// identities before using verified spans or verified absence. A clean
     /// span in one published allocation can take a separate pin for the
@@ -4010,7 +4012,7 @@ impl<'a> ResolvedLevelZeroVolumeMap<'a> {
     pub fn finish(self, runtime: &PoolRuntime) -> Result<Option<LocalExportBlockRead<'a>>> {
         self.volume.claim.check_owner(runtime, self.volume.dataset_id)?;
         let pool = runtime.pool();
-        if pool.mutation_requires_reopen() || !self.map.is_current(pool) {
+        if pool.mutation_requires_reopen() || !self.path.maps_are_current(pool) {
             return Ok(None);
         }
         let Some((leaf, spans)) = self.leaf else {
@@ -4335,23 +4337,43 @@ impl PoolVolume {
         Ok(output)
     }
 
-    /// Admit one small, clean, level-zero map under the local Pool owner.
-    /// Unsupported geometry or an unavailable shared pin stays guarded.
+    /// Admit one small, clean, level-zero map under a mounted owner.
     pub fn prepare_level_zero_volume_map(
         &self,
         runtime: &PoolRuntime,
         start_block: u64,
         block_count: u64,
-    ) -> Result<Option<PreparedLevelZeroVolumeMap<'_>>> {
+    ) -> Result<Option<PreparedLocalVolumeMap<'_>>> {
+        self.prepare_export_volume_map(runtime, start_block, block_count, 0)
+    }
+
+    /// Admit one clean path through at most two map nodes on a standalone export.
+    pub fn prepare_standalone_volume_map(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+    ) -> Result<Option<PreparedLocalVolumeMap<'_>>> {
+        self.prepare_export_volume_map(runtime, start_block, block_count, 1)
+    }
+
+    fn prepare_export_volume_map(
+        &self,
+        runtime: &PoolRuntime,
+        start_block: u64,
+        block_count: u64,
+        max_level: u8,
+    ) -> Result<Option<PreparedLocalVolumeMap<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         let within = offset % VOLUME_CHUNK_SIZE;
-        let chunk = offset / VOLUME_CHUNK_SIZE;
+        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let level = self.root.geometry.map_level();
         let pool = runtime.pool();
-        if self.export_pin.is_none() || self.root.geometry.map_level() != 0
+        if self.export_pin.is_none() || level > max_level
             || len == 0 || len > PAYLOAD_BLOCKS * BLOCK || within + len > VOLUME_CHUNK_SIZE
-            || self.dirty_ranges.contains_key(&(chunk as u64)) || pool.mutation_requires_reopen()
+            || self.dirty_ranges.contains_key(&chunk) || pool.mutation_requires_reopen()
         {
             return Ok(None);
         }
@@ -4359,7 +4381,7 @@ impl PoolVolume {
         let Some(read) = pool.prepare_published_member_node_walk(map.object_key, map.digest)? else {
             return Ok(None);
         };
-        Ok(Some(PreparedLevelZeroVolumeMap { volume: self, digit: chunk as u8, within, len, read }))
+        Ok(Some(PreparedLocalVolumeMap { volume: self, chunk, level, within, len, read }))
     }
 
     /// Select one standalone export block under the owner. If a member pin
