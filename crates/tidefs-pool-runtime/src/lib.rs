@@ -5639,7 +5639,7 @@ impl PoolVolume {
         let level = self.root.geometry.map_level();
         let paths = match level {
             0 => [None, None],
-            1..=3 => {
+            1..=4 => {
                 let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf >> 8);
                 let first = prefixes.next().expect("dirty range");
                 let second = prefixes.find(|&prefix| prefix != first);
@@ -11055,6 +11055,35 @@ mod tests {
         assert_eq!(*owner.dataset_root(id).unwrap(), root);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(volume.dirty_ranges.len(), 2);
+    }
+
+    #[test]
+    fn prepared_committed_five_level_flush_pins_one_path_but_not_two() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let capacity = ((1_u64 << 32) * u64::from(BLOCKS) + 1) * BLOCK as u64;
+        let second_prefix = 256 * u64::from(BLOCKS);
+        owner.create_volume("vol", id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), 4);
+        let bottom = read.children.iter().find(|(_, node)| node.level == 0).unwrap().0.object_key;
+        let prepared = read.prepare(&mut volume).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, bottom, b"other bytes").unwrap();
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 1);
+        volume.write_blocks(&owner, second_prefix, &[3; BLOCK]).unwrap();
+        assert!(volume.can_capture_local_flush_map());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
     }
 
     #[test]
