@@ -15258,6 +15258,11 @@ restart regression also confirmed that a stranded pack stays charged but
 is not adopted. This does not make administrative changes atomic with
 allocation or linking, and does not change unconfigured attachments.
 
+**Taken — Pool cache delivery: recheck the staged inode's quota IDs at
+auxiliary pack publication.** Exercise a group change after sync, with
+real project and group accounting, without changing pack planning,
+retirement, or owner marker semantics.
+
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
 replacing only the `limit` inode let the old build admit a second cache.
