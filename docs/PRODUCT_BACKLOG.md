@@ -13694,6 +13694,11 @@ loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
 
+**Taken — snajpagent, distinguish EC reconstruction inputs from rollback images.**
+Check the existing repair's rollback at receipt verification on disposable
+raw members, and specify which observations could avoid rereading. No
+new repair path or change to recovery, placement, or retirement.
+
 **Raw `2+1` repair rereads the survivors and rewrites the stripe.**
 In two [Linux loop traces](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md),
 one absent body led to four survivor body reads, three new bodies,
