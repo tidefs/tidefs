@@ -10528,6 +10528,13 @@ verified owner retention, and terminal custody across Pool processes.
 and mapped I/O against the same transactional view. Preserve carrier
 semantics and measure copies rather than adding a staging copy by default.
 
+**Taken — session six, local FUSE mixed I/O recovery.** Use aligned
+`O_DIRECT` and normal descriptors beside an active shared mapping on the
+same file in the existing writeback profile. Check live visibility and
+recover the exact image after `msync` and file and directory `fsync`
+without closing the descriptors. This does not claim enabling mmap on
+strict direct opens, the native path, or cache policy changes.
+
 **Detached singleton body range on the current inventory, private:**
 the existing raw checkpoint installer reserved a range outside serial
 append and staging. A selected body reference survived a later serial
