@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -114,12 +114,13 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                        for point in points]
             guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
             mutation = request(0, 'rename') if read_progress and not owner_loss else None
-            a = request(0, 'owner-loss' if owner_loss else 'sync')
+            a = request(0, 'deadline' if timed_out else 'owner-loss' if owner_loss else 'sync')
             b = request(1, 'sync')
             for process in (a, b):
                 process.stdin.write(b'w')
                 process.stdin.flush()
                 expect(process, b'staged\n')
+            begun = time.monotonic()
             start(a)
             until(held.is_file, a)
             if mutation:
@@ -142,10 +143,20 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             if mutation:
                 assert not select([mutation.stdout], [], [], .1)[0], 'rename bypassed the reserved write'
             if owner_loss:
+                if timed_out:
+                    assert select([a.stdout], [], [], 7)[0] and a.stdout.readline() == b'failed twice\n'
+                    assert 4.5 <= time.monotonic() - begun <= 8
+                    assert a.wait(timeout=3) == 0 and active[0].poll() is None
+                    assert provider.poll() is None
+                    second_read = request(0, 'read')
+                    start(second_read)
+                    expect(second_read, b'exact\n')
+                    print('fsync expired and retry returned EIO before release; live owner still served exact guard bytes', flush=True)
                 active[0].kill()
                 assert active[0].wait(timeout=3) == -signal.SIGKILL
-                expect(a, b'disconnected\n')
-                assert a.wait(timeout=3) == 0
+                if not timed_out:
+                    expect(a, b'disconnected\n')
+                    assert a.wait(timeout=3) == 0
                 if guard:
                     assert guard.wait(timeout=3) == 0
                 sp.run(['umount', points[0]], check=True, timeout=5)
@@ -242,7 +253,7 @@ def actor(operation, path):
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
-        if operation in ('sync', 'owner-loss'):
+        if operation in ('sync', 'owner-loss', 'deadline'):
             assert sys.stdin.buffer.read(1) == b'w'
             assert os.write(fd, PAYLOAD) == len(PAYLOAD)
             print('staged', flush=True)
@@ -256,6 +267,15 @@ def actor(operation, path):
             else:
                 raise AssertionError('owner-loss fsync replied success')
             print('disconnected', flush=True)
+        elif operation == 'deadline':
+            for _ in range(2):
+                try:
+                    os.fsync(fd)
+                except OSError as error:
+                    assert error.errno == errno.EIO
+                else:
+                    raise AssertionError('timed-out write replied success')
+            print('failed twice', flush=True)
         elif operation == 'sync':
             os.fsync(fd)
         elif operation == 'rename':
@@ -269,7 +289,7 @@ def actor(operation, path):
         try:
             os.close(fd)
         except OSError as error:
-            assert operation in ('owner-loss', 'read-loss') and error.errno in disconnected
+            assert operation in ('owner-loss', 'read-loss', 'deadline') and error.errno in disconnected
 
 
 if __name__ == '__main__':
@@ -283,8 +303,11 @@ if __name__ == '__main__':
     parser.add_argument('width', type=int, choices=(1, 2))
     parser.add_argument('--owner-loss', action='store_true')
     parser.add_argument('--read-progress', action='store_true')
+    parser.add_argument('--deadline', action='store_true')
     args = parser.parse_args()
+    if args.deadline and not (args.owner_loss and args.read_progress):
+        parser.error('the deadline row also requires --owner-loss and --read-progress')
     if args.owner_loss and args.width != 2:
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
-             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress)
+             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline)
