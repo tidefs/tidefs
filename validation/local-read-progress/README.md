@@ -323,6 +323,13 @@ the untouched inode must complete before release and only the rewritten
 inode must wait. The fixture checks both primary files and the writer after
 reopen.
 
+Run `child --nonzero-offset --punch reader --expect-wait --second-file overlap`
+to check the same two views after a hole punch. The punched inode must wait
+and return zeros; its untouched neighbor must complete before release. Use
+`--second-file serial` on the baseline, and add `--primary-reader --sibling-writer`
+to test the same case on the primary mount. Reopen checks the hole and both
+files' exact bytes.
+
 For the reverse stall, use `child --nonzero-offset --sibling-writer
 --primary-reader --read-first --require-overlap`. The primary reader opens
 with `O_RDWR | O_DIRECT`, so it cannot use a retained read view. The
