@@ -636,6 +636,22 @@ comparison, a physical-network test, or a voter replacement test.
 | One-slot run | `0711a955541d6bc318ab23057948ffa981e04121bc57009f82c36dfba815e093` |
 | Uncapped control | `7809d832ed115b24726df4679c7eb6f362bfa0fb8cc8194cf6597472ea704a95` |
 
+### Check the cluster cache allowance when the first node is full
+
+Use `experiment/host-first-cluster-peer-ram` and add `--peer-cache-slots 1`
+to the cross-node test. Run `--cluster-ram-host-full control` with the
+previous executable from `tidefs/tidefs@bf9779f5b`. Run
+`--cluster-ram-host-full host-first` with the candidate. Use fresh output
+directories. Both runs hold the first reader's host slot with a kernel
+lock, while the second reader starts with a free host slot.
+
+The control charges the first reader, even though neither reader can
+retain a block. The candidate gives the first reader a plain grant and
+lets the second retain a block. The first reader stays uncached when its
+local slot later frees. Both runs check exact direct reads through an
+election, drain and committed return, and reuse by a third reader. These
+checks do not qualify latency or throughput.
+
 ### Check cluster peer RAM after a lost acquisition reply
 
 On the `experiment/capped-peer-ram-acquire-reply` branch, add
