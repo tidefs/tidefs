@@ -97,6 +97,23 @@ pending until the held worker finished. The call then returned `EINTR`.
 A retry succeeded on the same live owner, and read-only reopen returned
 the exact synced payload.
 
+## Mounted file reads on the shared read service
+
+Two independent mounted Pool owners used the same read service. The
+fixture held A's read worker before its first member transfer. With one
+read worker, B's read waited for release. With two, B's read reached its
+member and returned exact bytes before A was released. A's read then
+returned exact bytes while A's write worker was still held. The original
+write-width and rename checks passed, and both Pools reopened with the
+exact synced data.
+
+This path covers a clean, plain 128 KiB direct read on a `noatime`
+singleton mount. The worker transfers the leased receipt and file frames;
+the owner verifies them before replying to FUSE. A separate Pool-level
+test rejected a corrupted payload after transfer. Buffered and transformed
+reads still use their existing paths. Mounted read cancellation, stale
+reads racing a write to the same file, and matched throughput remain open.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Runtime source | `280c239ffb9c1174517a79fabf1652b9e9586057` |
@@ -121,3 +138,9 @@ the exact synced payload.
 | Mounted progress and owner-loss log | `5605862e9fbe2c2c0a72945fa65bf84dd8db4dbda0e48d7a09cbb219d213d412` |
 | Deadline and interrupt fixture | `bbf785baf8fd28f0e540b135a8a102b686b31d97` |
 | Mounted deadline and interrupt log | `869a62623c1734d5ef02b9b9cf37ff3f4e52df53e7e5d0501d655a66ff611ea6` |
+| Mounted read runtime | `e1a1b0a78ef0bc1f728f0917d2dbb0c0e1309af8` |
+| Mounted read-width fixture | `0a0f96072a6af4402732811412f880de7333eb14` |
+| Linux CLI, hosted file read | `0e76ddb0a0d8f1037f7e34b361d7b2a348f5da6809325320706f4253b0415a9e` |
+| Linux read worker, width fixture | `dea8f4bd6e52d68e9be44ae337e114607c280234019365909005ba13b5a4a6dd` |
+| Mounted read-width log | `91089131176812e5da495358aa5cecb1ca317e9c4b6cde1c9b7e33dd5c18997a` |
+| Pool read success and corruption log | `edddc39797d3192ec9bfc9a17acb09470ce473c03480678028f7491713b00bcc` |
