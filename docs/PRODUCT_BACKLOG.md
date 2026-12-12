@@ -17536,10 +17536,27 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
-**Taken — Pool cache delivery:** trial reserving host RAM before requesting
-an experimental cluster cache charge. Verify a reader on a full host keeps
-serving exact reads without denying a reader on another node. Keep the
-uncapped path, quorum protocol, and committed return proofs unchanged.
+**Measured, not shipped — reserve host RAM before charging cluster RAM.**
+With one 128 KiB cluster slot on Linux ublk with software RDMA, the
+control charged a reader whose host slot was full. A reader on a
+separate node had free RAM but fetched from its source on repeat reads.
+The candidate gave the first reader an ordinary read grant. The second
+reader then served exact warm reads with no peer traffic, including
+after a voter election. The first reader still fetched after its host
+slot freed; an existing grant never upgrades. Both arms drained and
+returned their grants, and a third reader reused the allowance.
+
+The candidate also passed the lost-acquisition-reply, uncapped, and
+zero-slot checks. It holds a local reservation during a capped grant
+attempt and releases it if quorum does not charge the grant. It does not
+expire an unreturned cluster charge or change the quorum protocol. The
+experiment is `tidefs/tidefs@83fcebbeb`; no admission code landed on
+`master`. These checks do not qualify latency or throughput.
+
+| Linux `7.0.0-44-generic` log | SHA-256 |
+| --- | --- |
+| Cluster first | `508ef4d56d536e696d3312ef63d0d4ca5e631f90ccbc2d210bbdaaf48b79d627` |
+| Host first | `4b59d0ce87e635467861eacfd9f4bcac8dd2b5e63afbeb71122e710646b570c9` |
 
 **Measured, not shipped — recovery of a charged reader grant after a lost reply.**
 On Linux ublk with software RDMA, a separate observer saw the committed
