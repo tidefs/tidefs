@@ -1671,6 +1671,33 @@ not a routing fix or an identified authority error.
 | Installed rejoin diagnostic | `067b889584155f9fac71ac40e4391d64def3dba8a964be9a6b470514b8684859` |
 | Checked-in fixture, three arms | `2448161576aa4b0d98ed3ae4088197aa329b025d57e2d989f9ee07bc7c2c8deb` |
 
+On the uninstrumented default `tidefs/tidefs@debaa3c4` package, actual minority
+reads refused in all three runs. Both rejoin runs read the warm block exactly,
+then got `EIO` at sector 16400 on the first cold read. Both reached the frame
+source's TLS port. In one run the source reported a TLS EOF before it could
+send a frame. Its `read pair not established` message covers both the second
+source pair lookup and the subsequent block-witness lookup on one voter. The
+message does not identify which call failed. The other run did not log a
+source refusal. Holding the cut through the cold read dropped five source Raft
+packets, recovered exact bytes, and verified grant return and the next writer.
+
+A diagnostic build with per-lookup tracing passed both rejoin runs. In each,
+the reader obtained a witness from voter 1. Its pair lookup for the second
+frame got EOF from voter 1, then found the exact pair through voter 2 in a fresh
+TLS round. This shows one successful leader transition, not the cause of the
+uninstrumented failures. For session nine's next comparison, distinguish the
+first source pair lookup, the second source pair lookup, and the block witness
+before `SEND`. Keep actual-minority refusal, exact request identity, and the
+first cold read as separate checks; a TLS EOF is not a checked negative reply.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Uninstrumented installed CLI | `32ca91335ec1b769eeac47295277022ee433945ab67228021b38231aded582af` |
+| Uninstrumented rejoin A console summary | `f8621fa6ae8d9395e14cb1914627b0a9247fafc544ccc9d83161b954998456ee` |
+| Uninstrumented rejoin B console summary | `a5acec3b58597805c24475d6bee3eaa50ab3128c9e59d78a75347975c5835d50` |
+| Uninstrumented held-cut console summary | `f54bd5f49ff90e6843d15e33beccf8526903a5c190fb31b9fd07ff888657300f` |
+| Switch-window comparison with diagnostic runs | `39320801cb8782687b289349bdf3924fd75aedabb4d5f14dbda2282e2f0cb12c` |
+
 ### Installed voter replacement reads and auxiliary quota refusal
 
 The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`
