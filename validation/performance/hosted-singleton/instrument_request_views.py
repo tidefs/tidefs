@@ -28,13 +28,13 @@ patch('crates/tidefs-local-filesystem/src/lib.rs', [
             } else { error }
         })?;
         let Some(record) = Self::clean_open_read_record'''),
-    ('''        let slot = self.open_read_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
-        let Some(reader) = source.pin() else { return Err(Errno::EAGAIN); };''', '''        let Some(slot) = self.open_read_slots().find(|&slot| views[slot].is_none()) else {
-            eprintln!("QA_DIRECT refuse registered-full {}", inode.get());
+    ('''        let slot = self.primary_request_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
+        let Some(reader) = source.pin() else { return Err(Errno::EAGAIN); };''', '''        let Some(slot) = self.primary_request_slots().find(|&slot| views[slot].is_none()) else {
+            eprintln!("QA_DIRECT refuse registered-full {}", record.inode_id.get());
             return Err(Errno::EAGAIN);
         };
         let Some(reader) = source.pin() else {
-            eprintln!("QA_DIRECT refuse pin {}", inode.get());
+            eprintln!("QA_DIRECT refuse pin {}", record.inode_id.get());
             return Err(Errno::EAGAIN);
         };'''),
 ])
@@ -73,4 +73,32 @@ patch('crates/tidefs-local-object-store/src/host_manifest_read.rs', [
     }
     Ok(())
 }'''),
+])
+
+patch('apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs', [
+    ('''    fn has_work(&self) -> bool {
+        std::time::Instant::now() >= self.next_tick
+            && self''', '''    fn has_work(&self) -> bool {
+        // The fixture requests this once, after preopening the exact handles.
+        if let Some(gate) = std::env::var_os("TIDEFS_QA_REQUEST_OWNER_GATE") {
+            let gate = std::path::Path::new(&gate);
+            let requested = gate.join("request");
+            let held = gate.join("held");
+            if requested.is_file() && !held.is_file() {
+                if let Some(_owner) = self.owner.try_borrow_mut() {
+                    std::fs::write(&held, b"").expect("signal held Pool owner");
+                    let release = gate.join("release");
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    while !release.is_file() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    if !release.is_file() {
+                        std::fs::write(gate.join("expired"), b"").expect("signal expired Pool owner hold");
+                    }
+                }
+            }
+            return false;
+        }
+        std::time::Instant::now() >= self.next_tick
+            && self'''),
 ])

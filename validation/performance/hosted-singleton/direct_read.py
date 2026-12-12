@@ -60,8 +60,24 @@ def direct_counters(pool):
             if (row := line.split()) and row[0] in ('direct_read_count', 'direct_read_bytes')}
 
 
-def timed(rows, clients, trace=False, preopen=False):
+def timed(rows, clients, trace=False, preopen=False, owner_gate=None):
     gate = Barrier(clients + 1)
+    closed = None
+
+    def start_hold():
+        (owner_gate / "request").touch(exist_ok=False)
+        deadline = time.monotonic() + 4
+        while not (owner_gate / "held").exists():
+            assert time.monotonic() < deadline, "owner hold not reached"
+            time.sleep(.005)
+
+    def release_hold():
+        assert not (owner_gate / "expired").exists(), "hold expired before read completion"
+        (owner_gate / "release").touch(exist_ok=False)
+
+    if owner_gate:
+        gate = Barrier(clients + 1, action=start_hold)
+        closed = Barrier(clients, action=release_hold)
 
     def read_batch(batch):
         samples = []
@@ -95,6 +111,8 @@ def timed(rows, clients, trace=False, preopen=False):
                         os.close(fd)
                 samples.append((time.monotonic_ns() - start, opened - start, read - opened,
                                 checked - read, 0 if preopen else time.monotonic_ns() - checked))
+            if closed:
+                closed.wait(timeout=6)
         return samples
 
     with ThreadPoolExecutor(clients) as pool:
@@ -153,6 +171,9 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch) as root:
         root = Path(root)
         member, point, runtime = [root / part for part in ('member', 'mount', 'run')]
+        owner_gate = root / 'owner-gate' if args.hold_owner else None
+        if owner_gate:
+            owner_gate.mkdir()
         point.mkdir()
         runtime.mkdir(mode=0o700)
         with member.open('xb') as image:
@@ -164,6 +185,7 @@ def run(args):
         imported = False
         result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
                   'phases': args.phases is not None, 'request_views': args.request_views,
+                  'published_views': args.published_views, 'hold_owner': args.hold_owner,
                   'preopen': args.preopen, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
@@ -173,7 +195,9 @@ def run(args):
                     config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = str(args.read_slots)
                     if args.request_views:
-                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = '1'
+                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = 'published' if args.published_views else '1'
+                    if owner_gate:
+                        config['TIDEFS_QA_REQUEST_OWNER_GATE'] = str(owner_gate)
                     if use_units:
                         config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 process = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
@@ -238,7 +262,7 @@ def run(args):
                 log.flush()
                 start = log.tell()
                 result['first_read'] = timed(rows, args.clients, trace=args.trace is not None or args.phases is not None,
-                                             preopen=args.preopen)
+                                             preopen=args.preopen, owner_gate=owner_gate)
                 if before is not None:
                     result['zfs_dio'] = {field: value - before[field] for field, value in direct_counters(name).items()}
                     assert result['zfs_dio'] == {'direct_read_count': ROWS, 'direct_read_bytes': ROWS * CHUNK}, result
@@ -317,11 +341,17 @@ if __name__ == '__main__':
     parser.add_argument('clients', type=int, choices=(1, 2))
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--request-views', action='store_true')
+    parser.add_argument('--published-views', action='store_true')
+    parser.add_argument('--hold-owner', action='store_true')
     parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
     args = parser.parse_args()
+    if args.published_views and not args.request_views:
+        parser.error('published views require request views')
+    if args.hold_owner and not (args.request_views and args.preopen and args.phases):
+        parser.error('owner hold requires a preopened request-view diagnostic')
     if args.request_views and (args.mode != 'hosted-unit' or args.read_slots != 2):
         parser.error('request views require hosted-unit and two completion slots')
     if args.phases and args.mode == 'zfs':
