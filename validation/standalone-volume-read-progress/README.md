@@ -353,7 +353,12 @@ The fixture seeds and exports two volumes, reopens them, then syncs one
 and checks exact bytes after another reopen. The fault case returns `EIO`
 at the first reservation sync; the same descriptor must remain fenced, no
 successor Pool root may be appended, and the next owner must read both prior
-images. This fixture counts I/O calls; it does not measure throughput or p95.
+images. Add `--pair-mirror` to run the same check on two direct raw members.
+On the mirror, `count` and `fault` observe the first member; `count-right`
+and `fault-right` observe its peer. Run each member separately. The
+[mirror reservation crash gate](../power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+also checks a cut during repair. The count fixture measures member sync
+calls, not throughput or p95.
 
 ## Hold a committed leaf during a fresh overwrite
 
