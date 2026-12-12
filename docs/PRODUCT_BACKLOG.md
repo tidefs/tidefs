@@ -12158,6 +12158,10 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, attribute signed singleton rebake staging time.**
+Measure both fresh seals on the Linux loop fixture. Distinguish predecessor
+checks from append, barrier and readback. Keep mounted dispatch disabled.
+
 **The bounded signed rebake fixture signs the successor off-owner.**
 The existing worker signs without reserving the append frontier. On a
 Linux loop member, foreground append and sync completed while the signer
