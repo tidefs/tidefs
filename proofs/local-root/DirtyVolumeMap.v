@@ -417,3 +417,34 @@ Theorem flush_branches_require_every_observation parent left right :
   flush_branches_current parent left right = true ->
   parent = true /\ left <> Some false /\ right <> Some false.
 Proof. destruct parent, left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Standalone retirement closes admission to new media stages. The edit
+   drops its prefix pin before it waits to reacquire the open owner. The
+   sibling may advance the Pool while the pin is held, but the edit must
+   observe its own root and the selected births under the reopened owner. *)
+Definition standalone_fresh_edit open_ pinned owner root parent child
+    (verified guarded : option nat) reserve left old next :=
+  if open_ && negb pinned then
+    admit_private_and_fresh (owner && root)
+      (fresh_edit_leaf owner root parent child verified guarded) reserve left old next
+  else (old, false).
+
+Theorem standalone_edit_cannot_reserve_in_closed_turn pinned owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit false pinned owner root parent child verified guarded reserve left old next = (old, false).
+Proof. reflexivity. Qed.
+
+Theorem standalone_edit_waits_without_pin open_ owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit open_ true owner root parent child verified guarded reserve left old next = (old, false).
+Proof. now destruct open_. Qed.
+
+Theorem standalone_edit_after_relocation_reprices_guarded owner root parent
+    verified guarded reserve left old next :
+  standalone_fresh_edit true false owner root parent (Some false) verified guarded reserve left old next =
+  admit_private_and_fresh (owner && root) guarded reserve left old next.
+Proof. apply stale_leaf_uses_guarded_edit. Qed.
+
+Print Assumptions standalone_edit_cannot_reserve_in_closed_turn.
+Print Assumptions standalone_edit_waits_without_pin.
+Print Assumptions standalone_edit_after_relocation_reprices_guarded.
