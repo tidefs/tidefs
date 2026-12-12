@@ -9472,6 +9472,75 @@ mod tests {
     }
 
     #[test]
+    fn selected_file_grant_remains_held_across_writable_reclaim() {
+        const GRANT: u64 = 4 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let selected = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"with selected file grant",
+            unwritten_bytes: GRANT,
+        };
+        owner.publish_metadata_with_roots(&[selected]).unwrap();
+        let selected_ref = *owner.dataset_root(ROOT_DATASET_ID).unwrap();
+        create_volume(&mut owner, "released", 43);
+        let mut volume = owner.open_volume("released").unwrap();
+        volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+        assert!(!candidates.is_empty());
+        let pending_generation = owner.generation();
+        let config = owner.pool().config().clone();
+        let device = dir.path().join("device.img");
+        drop(owner);
+
+        let read_only = || PoolRuntime::open_block_devices_read_only(
+            dir.path(), std::slice::from_ref(&device), "tank", PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        ).unwrap();
+        let check_grant = |owner: &PoolRuntime| {
+            assert_eq!(owner.dataset_root(ROOT_DATASET_ID), Some(&selected_ref));
+            assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), selected.bytes);
+            assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), GRANT);
+            let physical = owner.physical_capacity().unwrap().available_bytes;
+            let unreserved = owner.unreserved_capacity(std::iter::empty()).unwrap().available_bytes;
+            let floor = owner.file_append_floor(GRANT).unwrap();
+            assert!(floor > GRANT && physical > floor);
+            assert_eq!(physical - unreserved, floor);
+            // An unstaged release is not credit for a sibling.
+            assert_eq!(owner.unreserved_capacity(std::iter::once((ROOT_DATASET_ID, 0))).unwrap().available_bytes, unreserved);
+            floor
+        };
+        let inspect = read_only();
+        assert_eq!(inspect.generation(), pending_generation);
+        assert_eq!(inspect.pending_volume_reclaim_objects(), candidates.len() as u64);
+        let floor = check_grant(&inspect);
+        drop(inspect);
+
+        let pool = Pool::open(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let mut owner = PoolRuntime::open(pool).unwrap();
+        assert!(owner.generation() > pending_generation);
+        assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        assert_eq!(owner.last_volume_reclaim_outcome().handed_off_objects, candidates.len() as u64);
+        assert_eq!(check_grant(&owner), floor);
+        println!("selected logical grant {GRANT}; withheld append floor {floor}; reclaimed {} objects", candidates.len());
+
+        let released = DatasetRootUpdate { semantic_generation: 3, bytes: b"without file grant", unwritten_bytes: 0, ..selected };
+        owner.publish_metadata_with_roots(&[released]).unwrap();
+        drop(owner);
+        let inspect = read_only();
+        assert_eq!(inspect.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), released.bytes);
+        assert_eq!(inspect.filesystem_reserved_bytes(ROOT_DATASET_ID), 0);
+        assert_eq!(inspect.physical_capacity().unwrap(), inspect.unreserved_capacity(std::iter::empty()).unwrap());
+    }
+
+    #[test]
     fn volume_reclaim_retry_protects_recreated_object_lifetime() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

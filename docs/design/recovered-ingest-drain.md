@@ -144,6 +144,26 @@ charge one residual budget, and that neither queue can spend when the
 hold uses all available credit. These properties assume a conservative
 charge for each complete operation; they do not supply those charges.
 
+The existing selected file grant is a control for durable accounting,
+not an ingest hold. On a 64 MiB Linux file-backed singleton, the root
+selected a 4 MiB logical file grant. Both read-only open and writable
+open withheld 4,928,512 bytes from the Runtime's unreserved append
+capacity. Writable open completed a pending volume reclaim of four
+objects with ample space, preserving the grant and the exact filesystem
+root reference. A zero live projection did not release space to a
+sibling; selecting the successor root with a zero grant did. The
+fixture used synthetic filesystem root bodies and did not test cleanup
+near capacity. Linux log SHA-256:
+`a5d9b13d044521a9ef184689589556a5f18456859101eba8b1dc60a93dd185a8`.
+
+Reuse the rule that unselected releases are not spendable, not the file
+grant field. That field prices logical unwritten bytes for the current
+layout; it does not bind a stream, log head, exact operand births, or
+per-member completing and retiring costs. An ingest descriptor must
+bind those under the existing selected Pool authority. Counting its
+debt only in Runtime's `unreserved_capacity` would still leave early
+Pool cleanup free to spend it.
+
 **Is this good enough?** Do not run a read-only preflight and scan the
 same member again to restore the hold. A second full replay increases
 restart I/O on inexpensive media and makes recovery on wide Pools wait

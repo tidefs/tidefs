@@ -12937,9 +12937,12 @@ append-spending cleanup path. The [model and result](design/recovered-ingest-dra
 do not establish hold restoration or writable activation. No runtime or
 format change landed.
 
-**Taken — snajpagent, selected file grant as an ingest recovery control.**
-Exercise a real root-selected capacity promise across singleton open.
-Do not treat a file grant as an ingest descriptor or change publication.
+**Selected file grant survives singleton open and reclaim.**
+The [Linux control](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+withheld 4,928,512 append bytes for a selected 4 MiB logical grant,
+including after volume reclaim. Only a selected successor released it.
+This verifies Runtime capacity reporting, not enforcement of an ingest
+hold during open. No runtime change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
