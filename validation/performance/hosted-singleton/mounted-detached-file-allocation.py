@@ -34,13 +34,14 @@ cases = parser.add_mutually_exclusive_group()
 cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
 cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
+cases.add_argument('--read-width', type=int, choices=[1, 2])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
     parser.error('--cut requires an absolute --shim path to the selector interposer')
-if args.held_read and not args.provider:
-    parser.error('--held-read requires --provider')
+if (args.held_read or args.read_width) and not args.provider:
+    parser.error('--held-read and --read-width require --provider')
 cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
 root.mkdir()
@@ -145,6 +146,86 @@ def corrupt_and_restore(record, check):
             os.fsync(f.fileno())
 
 
+def cross_pool_read(first, A, B):
+    runtime = root / 'host'
+    held, ready_peer, release = (root / mark for mark in ('held', 'peer', 'release'))
+    point_b = root / 'mount-peer'
+    member_b = root / 'member-peer'
+    name_b = name + 'b'
+    point_b.mkdir()
+    runtime.mkdir(mode=0o700)
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    worker = peer_owner = left = right = None
+    with member_b.open('xb') as f:
+        f.truncate(128 << 20)
+
+    def until(check, process, timeout):
+        deadline = time.monotonic() + timeout
+        while not check():
+            assert process.poll() is None and time.monotonic() < deadline, 'cross-Pool rendezvous timed out'
+            time.sleep(.005)
+
+    def read_at(path):
+        return sp.Popen([sys.executable, __file__, '--read-actor', path], stdout=sp.PIPE, stderr=sp.PIPE)
+
+    def exact(process, payload):
+        out, err = process.communicate(timeout=3)
+        assert process.returncode == 0 and out.strip() == f'data {len(payload)} {hashlib.sha256(payload).hexdigest()}'.encode(), (out, err)
+
+    try:
+        export()
+        ctl('pool', 'create', name_b, '--file-devices', '--no-mount', '--devices', member_b)
+        marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held), QA_READ_RELEASE=str(release),
+                     QA_READ_PEER_MEMBER=str(member_b), QA_READ_PEER=str(ready_peer))
+        with (root / 'provider.log').open('xb') as log:
+            worker = sp.Popen([args.provider.resolve(strict=True), runtime, str(args.read_width)],
+                              env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
+        until((runtime / 'manifest-read').is_socket, worker, 3)
+        env['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
+        mount('width-primary')
+        with (root / 'width-peer.log').open('xb') as log:
+            peer_owner = sp.Popen([cli, 'pool', 'import', name_b, '--foreground', '--mountpoint',
+                                   point_b, '-o', 'noatime', '--devices', member_b], env=env,
+                                  stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+        until(lambda: os.path.ismount(point_b), peer_owner, 15)
+        assert owner.pid != peer_owner.pid
+        with (point_b / 'file').open('wb') as f:
+            assert f.write(B) == len(B)
+            f.flush()
+            os.fsync(f.fileno())
+        waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point_b.stat().st_dev)}/waiting')
+        left = read_at(point / 'file')
+        until(lambda: held.is_file() and held.stat().st_size != 0, left, 1)
+        assert int(held.read_text()) == first[0]
+        right = read_at(point_b / 'file')
+        if args.read_width == 1:
+            until(lambda: int(waiting.read_text()) > 0, right, .5)
+            assert not select([right.stdout], [], [], .15)[0] and not ready_peer.exists()
+        else:
+            until(ready_peer.is_file, right, .75)
+            exact(right, B)
+        assert not select([left.stdout], [], [], 0)[0]
+        os.write(gate, b'g')
+        exact(left, A)
+        if args.read_width == 1:
+            exact(right, B)
+        assert ready_peer.is_file()
+        print(f'shared READ width {args.read_width}: peer {"waited for release" if args.read_width == 1 else "completed before release"}; both payloads exact', flush=True)
+        ctl('pool', 'export', name_b)
+        assert peer_owner.wait(timeout=10) == 0 and not os.path.ismount(point_b)
+        export()
+    finally:
+        os.write(gate, b'g' * 8)
+        os.close(gate)
+        for process in (left, right, peer_owner, worker):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        if os.path.ismount(point_b):
+            sp.run(['umount', '--lazy', '--no-canonicalize', point_b], timeout=10, check=True)
+
+
 def hosted_case(first, original, A, B, C):
     runtime = root / 'host'
     held, release, released = (root / mark for mark in ('held', 'release', 'released'))
@@ -241,6 +322,9 @@ try:
     assert (point / 'file').read_bytes() == A
     if args.held_read:
         hosted_case(result[0], result, A, B, C)
+        sys.exit(0)
+    if args.read_width:
+        cross_pool_read(result[0], A, B)
         sys.exit(0)
     ctl('snapshot', 'create', name + '@hold')
     write('file', b'')

@@ -138,9 +138,9 @@ all three live files.
 
 This test qualifies one aligned 128 KiB clean direct read on the experimental
 singleton. The two writers used ordinary FUSE and the original Pool publisher.
-They did not run through a host WRITE worker in this test. It did not qualify
-host-wide capacity for detached reads, the buffered read path, or matched
-performance.
+They did not run through a host WRITE worker in this test. The tests below
+cover shared direct-read capacity. Buffered reads and matched performance
+remain unqualified.
 
 | Artifact | Revision or SHA-256 |
 | --- | --- |
@@ -149,3 +149,18 @@ performance.
 | Instrumented Linux READ provider | `a3224a755b17da0db4a82f1b940dfa02fd0d70996c64c70640ed09d5b95a3ca6` |
 | Held-read runner | `89dfbe5195af177a783033d2df4275cf4a60af238b85f52d69c74b3c0cb2f86f` |
 | Linux mounted held-read run | `990e4927475e97255acb382a9a56e9f7d0bbaa41243b03f0b7ee749ca79fb961` |
+
+
+## Two Pool owners share detached READ capacity
+
+Run the same fixture with `--read-width 1` and `--read-width 2`. Each run
+starts two foreground Pool processes on distinct disposable members. Both
+submit through one host READ service. The worker holds Pool A before the
+media transfer. Pool B's request waits in FUSE at width one and completes
+before A is released at width two. The provider reports a transfer for
+both members, and the fixture checks each returned payload in full.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Cross-Pool runner | `8af7e26b0719ddbf2429ef12f3a0833db5082786015f1668364554602f1e1406` |
+| Linux mounted width run | `a7d7441dde703892676f55dd989d7793a8270565c94cde54e13516112cc529fc` |
