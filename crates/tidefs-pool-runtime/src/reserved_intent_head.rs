@@ -290,9 +290,13 @@ mod tests {
         };
         let root_before = pool.generation();
         assert!(pool.open_reserved_intent_log(a_id, a_birth).is_err()); // nonzero, not formatted
+        let pool_id = pool.pool.pool_guid();
+        let genesis = encode_head(&binding(pool_id, a), SECTOR as u64, Head::default());
         for extent in [a, b] {
-            write_at(&mut pool, extent, 0, &[0; SECTOR]);
-            write_at(&mut pool, extent, SECTOR as u64, &[0; SECTOR]);
+            let digest = binding(pool_id, extent);
+            for offset in [0, SECTOR as u64] {
+                write_at(&mut pool, extent, offset, &encode_head(&digest, offset, Head::default()));
+            }
         }
         assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 0);
         assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().append(b"first in a").unwrap(), 1);
@@ -304,7 +308,7 @@ mod tests {
         assert_eq!(&second[HEADER..HEADER + 11], b"second in a");
 
         // The record is already durable. Model a cut before its head was written.
-        write_at(&mut pool, a, head_offset(2), &[0; SECTOR]);
+        write_at(&mut pool, a, head_offset(2), &genesis);
         drop(pool);
         let mut pool = open();
         assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 1);
@@ -321,10 +325,28 @@ mod tests {
         write_at(&mut pool, a, head_offset(2), &newer);
         drop(pool);
         let mut pool = open();
-        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 2);
+        let first = read_at(&pool, a, 0);
+        for offset in [0, SECTOR as u64] {
+            write_at(&mut pool, a, offset, &[0; SECTOR]);
+        }
+        drop(pool);
+        let mut pool = open();
+        assert!(matches!(pool.open_reserved_intent_log(a_id, a_birth), Err(PoolRuntimeError::CorruptRoot(_))));
+        write_at(&mut pool, a, 0, &first);
+        write_at(&mut pool, a, head_offset(2), &newer);
+        let wanted = *pool.dataset_root(a_id).unwrap();
+        let log = pool.open_reserved_intent_log(a_id, a_birth).unwrap();
+        assert!(matches!(log.read_verified_prefix(2 * SECTOR as u64 - 1), Err(PoolRuntimeError::Bounds)));
+        let verified = log.read_verified_prefix(2 * SECTOR as u64).unwrap();
+        let rows: Vec<_> = verified.records().map(|record| (record.sequence, record.base, record.payload)).collect();
+        assert_eq!(rows, [(1, wanted, b"first in a".as_slice()), (2, wanted, b"second in a".as_slice())]);
         let mut corrupt_record = second;
         corrupt_record[HEADER] ^= 0x80;
-        write_at(&mut pool, a, record_offset(2), &corrupt_record);
+        // Change the final record after opening. The snapshot must not
+        // release even record 1. Its previously verified owned copy stays exact.
+        write_at(log.owner, a, record_offset(2), &corrupt_record);
+        assert!(matches!(log.read_verified_prefix(2 * SECTOR as u64), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(verified.records().last().unwrap().payload, b"second in a");
         drop(pool);
         let mut pool = open();
         assert!(matches!(pool.open_reserved_intent_log(a_id, a_birth), Err(PoolRuntimeError::CorruptRoot(_))));
@@ -354,6 +376,7 @@ mod tests {
         let mut log = pool.open_reserved_intent_log(b_id, b_birth).unwrap();
         assert_eq!(log.selected_records(), 2);
         assert!(matches!(log.append(b"read-only"), Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::ReadOnly { .. }))));
+        println!("verified snapshot: exact base refs and records; budget refusal, no partial delivery, erased heads refused");
         println!("head cuts: staged tail ignored; torn head, selected corruption and foreign head refused; {capacity} records full in A while B advances");
     }
 }
