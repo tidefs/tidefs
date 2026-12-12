@@ -6670,6 +6670,13 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native filesystem append-window rollover.**
+Reproduce the out-of-window `ENOSPC` on the ordinary named native filesystem.
+Reuse the native block Store inventory rollover for this VFS writer without
+changing the selected file graph, raw format, or reclaim policy. Scope: the
+shared retaining rollover and VFS EOF-publication retry. Check selector
+faults, cold FUSE readback, and the unchanged xfstests `generic/001`.
+
 **M3 native buffered append across chunk boundaries.** The installed Linux
 7.3.8 test package passed all 123 named native carrier cases. A 4 KiB append
 at 393,199 bytes replaced the partial EOF grain and added one new grain.
