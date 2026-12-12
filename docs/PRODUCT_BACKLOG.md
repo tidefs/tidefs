@@ -7315,10 +7315,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — detach one two-level map path for mounted ublk edits (snajpagent):**
-use one bounded lease for the map root, branch, and one fresh span leaf. Verify
-all observed births before admission. Hold the leaf on Linux. Keep other
-shapes and standalone admission unchanged.
+**Mounted ublk edits can verify one fresh leaf in a two-level map outside
+the Pool lock.** One pin covers the root, branch, and leaf. Every observed
+birth is checked before admission, including a branch that certifies a hole.
+On Linux, FUSE synced during the held leaf read. The baseline, two-fresh-leaf
+and three-level controls waited. Exact writes and holes survived reopen.
+Standalone admission is unchanged.
 
 **Mounted ublk edits can verify two fresh leaves of a flat map outside the
 Pool lock.** One shared pin covers the map and both leaves. A changed birth

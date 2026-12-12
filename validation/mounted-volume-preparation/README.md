@@ -674,9 +674,11 @@ the retained prefix, exact update, and holes on reopen.
 
 `plan-committed-leaf-serial` and `plan-committed-leaf-overlap` hold the
 committed span leaf's physical read, with no source instrumentation.
-`plan-committed-leaf-deep-serial` runs the same edit against a two-level map
-and still waits. All three check the exact write and surrounding holes after
-reopen.
+For the same edit against a two-level map, use
+`plan-committed-leaf-deep-serial` on the baseline and
+`plan-committed-leaf-deep-overlap` on the candidate. A three-level map
+(`plan-committed-leaf-three-level-serial`) still waits. The fixture checks
+the exact write and surrounding holes after reopen.
 
 For a 256 KiB edit across two fresh leaves, use
 `plan-wide-committed-leaf-serial` and `plan-wide-committed-leaf-overlap`.
