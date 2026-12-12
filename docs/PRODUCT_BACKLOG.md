@@ -5746,6 +5746,21 @@ check both sides of publication with a VM cut or lower I/O failure.
 No alternate format, userspace writer, or raw window reclamation in
 this slice. Coordinate before changing the native block publisher.
 
+**Native read-only admission after root selection and before head retirement.**
+The offline-installed package at `tidefs/tidefs@b9c0b688556827a9493e7f78a68206325cb0a6ff`
+read the exact folded file through Linux 7.0 native VFS and left the
+whole member unchanged. FUSE had selected receipt birth 280 in all
+three selector copies, but the VM was killed before submission of the
+intent-head tombstone. The fixture found the original head (32 entries)
+at byte 393683 and verified that no tombstone had reached the append.
+The baseline package refused the filesystem at this boundary with
+`EUCLEAN`. The test restores the fixture's two exported Pool labels
+before native admission; it does not qualify recovery of an active
+label. It does not publish a root from native VFS or prove slot reuse.
+`OrdinaryNativeFold.v` checks coverage and publication ordering.
+Evidence manifest SHA-256:
+`fa157b8c99ca378a19aaa6dc0e21f23e82fc863d55148371408034c06e16a11c`.
+
 **Native read-only admission after an interrupted Pool prepare.**
 The offline-installed package at `tidefs/tidefs@a219c0c1fe508adecb47efdb8de1219032ccb347`
 passed on Linux 7.0 in nested KVM. A native block overwrite on a member
