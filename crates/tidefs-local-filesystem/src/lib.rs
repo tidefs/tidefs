@@ -3010,14 +3010,13 @@ impl SharedPoolDatasetOwner {
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
         // Zero truncate may have to drain an earlier acknowledged prefix.
         // It must not carry a speculative read through that drain.
-        let warm_zero = |owner: &PoolDatasetOwner, record: &InodeRecord| {
+        let clean_zero = |owner: &PoolDatasetOwner, record: &InodeRecord| {
             !owner.filesystem.in_transaction
                 && owner.filesystem.mutation_delta.is_none()
                 && !owner.has_buffered_file_state(inode)
                 && !owner.inode_has_pending_sync_work(inode)
                 && record.nlink != 0
                 && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
-                && owner.filesystem.authenticated_content_allocation_cache.live_entries(record).is_some()
         };
         let owner = self.borrow_mut();
         let prepared = (|| {
@@ -3026,7 +3025,7 @@ impl SharedPoolDatasetOwner {
             }
             let record = owner.inode(inode).ok()?;
             if !Self::plain_member_file(&owner, &record) || size == record.size
-                || (size == 0 && !warm_zero(&owner, &record))
+                || (size == 0 && !clean_zero(&owner, &record))
             {
                 return None;
             }
@@ -3055,7 +3054,7 @@ impl SharedPoolDatasetOwner {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
-        if size == 0 && !owner.inode(inode).is_ok_and(|record| warm_zero(&owner, &record)) {
+        if size == 0 && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
             return (owner, None);
         }
         let (cold, tail, confirm) = (|| {
@@ -3083,19 +3082,22 @@ impl SharedPoolDatasetOwner {
             }
         })().unwrap_or_default();
         if cold.is_none() && tail.is_none() && confirm.is_none() {
-            return (owner, Some(retained));
+            // A zero truncate without a verification plan stays guarded.
+            return (owner, (size != 0).then_some(retained));
         }
         drop(owner);
         // Failure leaves the original guarded read authoritative.
         if let Some(plan) = cold {
-            let _ = retained.read_cold_allocation(plan, size);
+            if retained.read_cold_allocation(plan, size).is_none() && size == 0 {
+                return (self.borrow_mut(), None);
+            }
         } else if let Some(tail) = tail {
             let _ = retained.read_warm_resize_tail(tail, size);
         } else if let Some(read) = confirm {
             let _ = retained.confirm_resize_manifest(read, &receipt);
         }
         let owner = self.borrow_mut();
-        if size == 0 && !owner.inode(inode).is_ok_and(|record| warm_zero(&owner, &record)) {
+        if size == 0 && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
             return (owner, None);
         }
         (owner, Some(retained))
