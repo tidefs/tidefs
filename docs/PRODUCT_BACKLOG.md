@@ -510,12 +510,20 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — session 926a, repair one lost pack-bank root copy at full-tail takeover.**
-Extend the local pinned ublk recovery only when one descriptor is missing,
-both retained graphs verify, and the repaired copy is read back before the
-allocator spends a prefix slot. Check the sole newest root and the
-predecessor independently, including failure to confirm the repair. No
-ordinary write, replayable, raw Pool, or S3 scope.
+**Local ublk full-tail recovery with one missing root copy.** An exact-digest
+writable attach now repairs one missing descriptor, checks that the same
+two roots both have complete pairs, and only then spends a dead prefix slot
+for the allocator. The previous build refused with `ENOSPC` before repair.
+The Linux release build from `7aa3d8e9a` passed 13 QEMU cuts and separate
+cold boots. The two new cases filled the append tail before a cut, then
+independently erased one copy of the tip or predecessor. A wrong digest or
+an injected descriptor write `EIO` left every member and sealed-pack byte
+unchanged. A healthy retry attached writable, synced a new allocation and
+recovered exact live and snapshot bytes. The focused Rocq check verified
+the admission predicate and slot exclusion for both retained graphs. The
+console manifest SHA-256 is
+`374a3da939598856881903c11ceb4495da13e2cf6b2c47cea17f94be1612ccae`.
+No ordinary write barrier, replayable recovery, or format changed.
 
 **Local ublk pack-bank takeover after a full unsealed tail.** An interrupted
 write can leave all remaining append frames occupied without publishing a
