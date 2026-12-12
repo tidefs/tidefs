@@ -86,9 +86,11 @@ def main():
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
         p.error('--rename-preflight requires a mounted rename workload')
-    if args.observation_member_reads and (not args.mounted or not args.rename_preflight
-            or args.observe_stream or args.reply_cut or args.shared_directories):
-        p.error('--observation-member-reads requires its own mounted rename-preflight scenario')
+    if args.observation_member_reads and (not args.mounted or args.rename_preflight
+            or args.observe_stream or args.reply_cut or args.shared_directories
+            or args.overwrite or args.resize or args.exhaust_overwrite or args.measure_overwrite
+            or args.reclaim_follower or args.virtiofs):
+        p.error('--observation-member-reads requires its own mounted rename scenario')
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
@@ -126,7 +128,7 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
-            if args.rename_preflight:
+            if args.rename_preflight or args.observation_member_reads:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
         root = lab.seed(i)
@@ -638,7 +640,7 @@ def main():
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)
             return
-        guards = ['alias', 'occupied'] if args.rename_preflight else []
+        guards = ['alias', 'occupied'] if args.rename_preflight or args.observation_member_reads else []
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
