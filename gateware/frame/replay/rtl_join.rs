@@ -965,9 +965,14 @@ fn lost_completion(
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sim = std::env::args_os()
-        .nth(1)
-        .ok_or_else(|| io::Error::other("usage: rtl_join COMPILED_VVP"))?;
+    let mut args = std::env::args_os().skip(1);
+    let usage = || io::Error::other("usage: rtl_join COMPILED_VVP [--handoff-only]");
+    let sim = args.next().ok_or_else(usage)?;
+    let handoff_only = match args.next() {
+        None => false,
+        Some(arg) if arg == "--handoff-only" && args.next().is_none() => true,
+        _ => return Err(usage().into()),
+    };
     let mut rtl = Rtl::open(sim.clone())?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("member");
@@ -1580,7 +1585,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reopened.read_frame(&binding.placement)?,
         b"same writer after clean release"
     );
+    // Nothing remains outstanding. Only quarantine can prevent a new arm.
+    let successor = third.get() + 1;
+    rtl.edge(b"X".to_vec())?;
+    assert!(!rtl.arm(successor)?, "armed on reserved lifecycle");
+    assert!(!rtl.arm(successor)?, "armed after sampled lifecycle fault");
+    let mut reset = [0; 216];
+    reset[32] = 8;
+    rtl.tick(&reset)?;
+    assert!(rtl.arm(successor)?, "reset failed to clear quarantine");
     rtl.close()?;
+    if handoff_only {
+        println!("Eight placements reopened across clean handoffs; lifecycle upset fenced rearm until reset");
+        return Ok(());
+    }
     pool::recovery(sim.clone(), id)?;
     let mut drain = Rtl::open(sim.clone())?;
     drain_retired_read(&mut drain, id, key)?;
