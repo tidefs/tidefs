@@ -14945,6 +14945,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, measure auxiliary-pack payback from attachment.**
+Compare the same offered ublk demand with and without a fresh auxiliary
+pack, including fill overlap and clean drain. This does not claim named
+Pool cache delivery, pack allocation, or a new runtime policy.
+
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
 optional retention, a read grant, or a tier move. It keeps tail latency,
