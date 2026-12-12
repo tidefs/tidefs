@@ -138,28 +138,44 @@ pub(super) struct WriteBase {
     pub(super) last_used_generation: u64,
 }
 
-struct Admitted {
-    volume: super::volume_root_wire::Volume,
+// Authority and inventory come from the same held member and selected
+// birth. Keep them together; a dataset decoder must not reopen by path or
+// combine this root with the index of another selection.
+struct VerifiedPoolRoot<'a> {
+    member: &'a Member,
+    id: BlockStoreIdentity,
+    epoch: u64,
     index: Index,
     end: u64,
     canonical_receipt_key: [u8; 32],
     reserved: u64,
-    write: Option<WriteHeader>,
+    next: u64,
+    bytes: KVVec<u8>,
+    write: Option<WriteCursor>,
 }
 
-struct WriteHeader {
+impl VerifiedPoolRoot<'_> {
+    fn objects(&self) -> super::ordinary_volume::Objects<'_> {
+        super::ordinary_volume::Objects {
+            index: &self.index,
+            member: self.member,
+            end: self.end,
+            canonical_receipt_key: self.canonical_receipt_key,
+            device: self.id.device_guid,
+            epoch: self.epoch,
+            reserved: self.reserved,
+        }
+    }
+}
+
+struct WriteCursor {
     choice: Choice,
     window_epoch: u64,
     span: raw_span_wire::Selector,
     stop: u64,
     append_end: u64,
     space_end: u64,
-    next: u64,
     records: usize,
-    reference: super::pool_root_wire::Dataset,
-    row: usize,
-    frontier: usize,
-    root: KVVec<u8>,
 }
 
 #[inline(never)]
@@ -171,17 +187,36 @@ pub(super) fn check(
     name: &str,
     write: bool,
 ) -> Result<(Verified, Option<WriteBase>)> {
-    let admitted = admit(member, limit, id, epoch, name, write)?;
-    let authority = super::ordinary_volume::Objects {
-        index: &admitted.index,
-        member,
-        end: admitted.end,
-        canonical_receipt_key: admitted.canonical_receipt_key,
-        device: id.device_guid,
-        epoch,
-        reserved: admitted.reserved,
+    let admitted = admit_pool_root(member, limit, id, epoch, write)?;
+    let (index_in_catalog, reference) = ordinary_catalog::resolve(
+        admitted.bytes.as_slice(),
+        name,
+        id.device_guid,
+        admitted.next,
+        write,
+    )?;
+    let authority = admitted.objects();
+    let named = super::volume_map_wire::Reference {
+        key: reference.key,
+        digest: reference.digest,
     };
-    let volume = admitted.volume;
+    let object = authority.locate(named, true)?;
+    let payload = object.read(admitted.member, super::volume_root_wire::LEN)?;
+    let volume = super::volume_root_wire::Volume::decode(payload.as_slice()).map_err(|why| {
+        pr_err!("ordinary member: {}\n", why);
+        dirty()
+    })?;
+    if volume.generation != reference.generation {
+        return Err(dirty());
+    }
+    let publication = match admitted.write.as_ref() {
+        Some(_) if write => Some(volume_publication_offsets(
+            admitted.bytes.as_slice(),
+            index_in_catalog,
+        )?),
+        None if !write => None,
+        _ => return Err(dirty()),
+    };
     let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume)?;
     pr_info!(
         "ordinary named volume map verified: generation={} bytes={} extents={}\n",
@@ -189,26 +224,29 @@ pub(super) fn check(
         volume.capacity,
         extents.len()
     );
-    let base = admitted.write.map(|w| WriteBase {
-        id,
-        placement_epoch: epoch,
-        window_epoch: w.window_epoch,
-        span: w.span,
-        stop: w.stop,
-        append_end: w.append_end,
-        space_end: w.space_end,
-        member_end: limit,
-        next: w.next,
-        records: w.records,
-        choice: w.choice,
-        reference: w.reference,
-        row: w.row,
-        frontier: w.frontier,
-        pool_root: w.root,
-        index: admitted.index,
-        reserved: admitted.reserved,
-        last_used_generation: admitted.reserved,
-    });
+    let base = admitted
+        .write
+        .zip(publication)
+        .map(|(w, (row, frontier))| WriteBase {
+            id: admitted.id,
+            placement_epoch: admitted.epoch,
+            window_epoch: w.window_epoch,
+            span: w.span,
+            stop: w.stop,
+            append_end: w.append_end,
+            space_end: w.space_end,
+            member_end: admitted.end,
+            next: admitted.next,
+            records: w.records,
+            choice: w.choice,
+            reference,
+            row,
+            frontier,
+            pool_root: admitted.bytes,
+            index: admitted.index,
+            reserved: admitted.reserved,
+            last_used_generation: admitted.reserved,
+        });
     Ok((
         Verified {
             volume,
@@ -217,6 +255,12 @@ pub(super) fn check(
         },
         base,
     ))
+}
+
+#[inline(never)]
+fn volume_publication_offsets(bytes: &[u8], index: usize) -> Result<(usize, usize)> {
+    let root = super::pool_root_wire::Root::decode(bytes).map_err(|_| dirty())?;
+    root.singleton_volume_offsets(index).ok_or_else(unsupported)
 }
 
 #[inline(never)]
@@ -251,14 +295,13 @@ pub(super) fn read_selected_receipt(
 // Read both inventory-backed and post-checkpoint references from the held
 // member. Only the exact selected append range may extend the inventory.
 #[inline(never)]
-fn admit(
+fn admit_pool_root(
     member: &Member,
     limit: u64,
     id: BlockStoreIdentity,
     epoch: u64,
-    name: &str,
     write: bool,
-) -> Result<Admitted> {
+) -> Result<VerifiedPoolRoot<'_>> {
     let choice = read_receipt_choice(member, id, write)?;
     let birth = choice
         .receipt
@@ -267,7 +310,15 @@ fn admit(
     let key = pool_keys_wire::placement_receipt_key(root_key);
     let reservation_key = pool_keys_wire::generation_high_water_key();
     let mut index = Index::new();
-    let scan = ordinary_checkpoint::select(member, limit, id, key, birth.sequence, Some(&mut index), None)?;
+    let scan = ordinary_checkpoint::select(
+        member,
+        limit,
+        id,
+        key,
+        birth.sequence,
+        Some(&mut index),
+        None,
+    )?;
     if write && !scan.settled {
         return Err(unsupported());
     }
@@ -393,35 +444,7 @@ fn admit(
             "Pool root digest disagrees with selected receipt",
         ));
     }
-    let (index_in_catalog, reference) =
-        ordinary_catalog::resolve(bytes.as_slice(), name, id.device_guid, sequence, write)?;
-    let authority = super::ordinary_volume::Objects {
-        index: &index,
-        member,
-        end: limit,
-        canonical_receipt_key: key,
-        device: id.device_guid,
-        epoch,
-        reserved,
-    };
-    let named = super::volume_map_wire::Reference {
-        key: reference.key,
-        digest: reference.digest,
-    };
-    let object = authority.locate(named, true)?;
-    let payload = object.read(member, super::volume_root_wire::LEN)?;
-    let volume = super::volume_root_wire::Volume::decode(payload.as_slice()).map_err(|why| {
-        pr_err!("ordinary member: {}\n", why);
-        dirty()
-    })?;
-    if volume.generation != reference.generation {
-        return Err(dirty());
-    }
     let write = if write {
-        let root = super::pool_root_wire::Root::decode(bytes.as_slice()).map_err(|_| dirty())?;
-        let (row, frontier) = root
-            .singleton_volume_offsets(index_in_catalog)
-            .ok_or_else(unsupported)?;
         // An inventory window bounds ordinary replay. Before genesis hits
         // its first Store seal threshold, roll to a self-contained inventory;
         // never publish or repair a serial span from native custody.
@@ -430,29 +453,28 @@ fn admit(
         } else {
             scan_limit
         };
-        Some(WriteHeader {
+        Some(WriteCursor {
             choice,
             window_epoch: scan.epoch,
             span: scan.selection,
             stop: at,
             append_end,
             space_end: scan.end,
-            next: sequence,
             records,
-            reference,
-            row,
-            frontier,
-            root: bytes,
         })
     } else {
         None
     };
-    Ok(Admitted {
-        volume,
+    Ok(VerifiedPoolRoot {
+        member,
+        id,
+        epoch,
         index,
         end: limit,
         canonical_receipt_key: key,
         reserved,
+        next: sequence,
+        bytes,
         write,
     })
 }
