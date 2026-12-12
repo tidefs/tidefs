@@ -5223,10 +5223,12 @@ impl Pool {
             (0..config.devices.len()).map(|_| None).collect()
         };
 
-        // Only a named carrier with an exact import claim and ordinary
-        // complete raw mirror may recover a marker-only reservation cut.
+        // Only a named carrier with an exact import claim and complete
+        // raw mirror may accept a marker-only cut. Read-only views keep the
+        // lower limit; only the writable serving view may repair the split.
         let allow_split = admitted_volume
-            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe | PoolOpenMode::Writable)
+            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe
+                | PoolOpenMode::ReadOnlyExisting | PoolOpenMode::Writable)
             && !label_is_encrypted
             && selected_lifecycle.is_none()
             && expected_device_count == 2
