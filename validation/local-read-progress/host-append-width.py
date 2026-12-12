@@ -17,6 +17,7 @@ import time
 PAYLOAD = hashlib.shake_256(b'foreground append width').digest(131072)
 GUARD = PAYLOAD[::-1]
 UNIT_GUARD = GUARD + hashlib.shake_256(b'host unit guard tail').digest((1 << 20) - len(GUARD))
+SAME_MOUNT_GUARD = UNIT_GUARD[::-1]
 
 
 def until(predicate, witness, timeout=5):
@@ -26,7 +27,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, units, unit_fault):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, units, unit_fault, same_mount_reads):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -63,6 +64,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             if hosted and read_provider_bin:
                 config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(sockets)
                 opts.extend(['-o', 'noatime'])
+                if same_mount_reads:
+                    config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = '2'
+                    config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
             log = row / f'{stage}-{index}.log'
             with log.open('xb') as out:
                 owner = sp.Popen([cli, 'pool', 'import', names[index], '--foreground', '--mountpoint',
@@ -82,7 +86,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'read-eio': 'guard', 'rename': 'warm'}.get(operation, 'payload')
+            point = points[index] / {'read-peer': 'same-mount-guard', 'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'read-eio': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -105,6 +109,10 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 with (points[i] / 'guard').open('xb', buffering=0) as file:
                     assert file.write(guard_bytes) == len(guard_bytes)
                     os.fsync(file.fileno())
+                if same_mount_reads and i == 0:
+                    with (points[i] / 'same-mount-guard').open('xb', buffering=0) as file:
+                        assert file.write(SAME_MOUNT_GUARD) == len(SAME_MOUNT_GUARD)
+                        os.fsync(file.fileno())
                 unmount(i, owner)
             active = [mount(i, 'active', hosted=True) for i in range(2)]
             if read_progress:
@@ -127,6 +135,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                                   QA_READ_PEER=str(read_peer))
                 if units:
                     read_marks['QA_READ_UNIT'] = '1'
+                if same_mount_reads:
+                    read_marks['QA_READ_SECOND'] = str(read_peer)
                 with (row / 'reader.log').open('xb') as log:
                     reader = sp.Popen([read_provider_bin, sockets, str(read_width)], env=dict(env, **read_marks),
                                       stdout=log, stderr=sp.STDOUT)
@@ -144,7 +154,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 process.stdin.flush()
                 expect(process, b'staged\n')
             guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read-eio' if unit_fault else 'read')
-            peer_guard = request(1, 'read') if read_provider_bin else None
+            peer_guard = request(0, 'read-peer') if same_mount_reads else request(1, 'read') if read_provider_bin else None
             begun = time.monotonic()
             start(a)
             until(held.is_file, a)
@@ -159,10 +169,12 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                         assert a.poll() is None
                         start(peer_guard)
                         if read_width == 1:
-                            until(lambda: int(waiting[1].read_text()) > 0, peer_guard, timeout=.5)
+                            if not same_mount_reads:
+                                until(lambda: int(waiting[1].read_text()) > 0, peer_guard, timeout=.5)
                             assert not select([peer_guard.stdout], [], [], .15)[0] and not read_peer.exists()
                         else:
-                            until(read_peer.is_file, peer_guard, timeout=.5)
+                            until(lambda: read_peer.is_file() and (not same_mount_reads or read_peer.stat().st_size != 0),
+                                  peer_guard, timeout=.75)
                             expect(peer_guard, b'exact\n')
                         assert a.poll() is None and not select([guard.stdout], [], [], 0)[0]
                         if unit_fault:
@@ -183,8 +195,10 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                             os.write(read_gate, b'g')
                         if read_width == 1:
                             expect(peer_guard, b'exact\n')
-                        assert peer_guard.wait(timeout=3) == 0 and read_peer.is_file()
-                        print(f'read width={read_width}: B {"waited for A" if read_width == 1 else "read before A release"}', flush=True)
+                        assert read_peer.is_file()
+                        if not same_mount_reads:
+                            assert peer_guard.wait(timeout=3) == 0
+                        print(f'read width={read_width}: peer {"waited for read A" if read_width == 1 else "read before read A release"}', flush=True)
                     if unit_fault:
                         print('first-unit read returned EIO after corruption; restored the byte', flush=True)
                     else:
@@ -193,6 +207,11 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                         print('exact hosted file worker served A guard before A write release', flush=True)
                     # The read replied, but FLUSH/RELEASE may park until A drains.
                     assert a.poll() is None
+                    if same_mount_reads:
+                        assert not select([a.stdout], [], [], 0)[0], 'write fsync replied before gate release'
+                        assert int(read_held.read_text()) != int(read_peer.read_text())
+                        print(f'both exact same-mount reads returned under held write; offsets {read_held.read_text()} {read_peer.read_text()}',
+                              flush=True)
             start(b)
             if width == 1:
                 until(lambda: int(waiting[1].read_text()) > 0, b, timeout=2)
@@ -294,6 +313,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             if not read_progress:
                 expect(guard, b'exact\n')
             assert guard.wait(timeout=5) == 0
+            if same_mount_reads:
+                expect(a, b'synced\n')
+                assert peer_guard.wait(timeout=5) == 0
             if mutation:
                 expect(mutation, b'renamed\n')
                 assert mutation.wait(timeout=5) == 0
@@ -304,6 +326,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 owner = mount(i, 'reopen', readonly=True)
                 assert (points[i] / 'payload').read_bytes() == PAYLOAD
                 assert (points[i] / 'guard').read_bytes() == guard_bytes
+                if same_mount_reads and i == 0:
+                    assert (points[i] / 'same-mount-guard').read_bytes() == SAME_MOUNT_GUARD
                 if mutation and i == 0:
                     assert not (points[i] / 'warm').exists()
                     assert (points[i] / 'renamed').read_bytes() == b'native generation warmup'
@@ -377,6 +401,7 @@ def actor(operation, path):
             print('failed twice', flush=True)
         elif operation == 'sync':
             os.fsync(fd)
+            print('synced', flush=True)
         elif operation == 'read-eio':
             with mmap.mmap(-1, len(GUARD)) as block:
                 try:
@@ -391,7 +416,8 @@ def actor(operation, path):
             print('renamed', flush=True)
         else:
             with mmap.mmap(-1, len(GUARD)) as block:
-                assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == GUARD
+                expected = SAME_MOUNT_GUARD[:len(GUARD)] if operation == 'read-peer' else GUARD
+                assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == expected
             print('exact', flush=True)
     finally:
         try:
@@ -421,10 +447,14 @@ if __name__ == '__main__':
     parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
     parser.add_argument('--units', action='store_true')
     parser.add_argument('--unit-fault', action='store_true')
+    parser.add_argument('--same-mount-reads', action='store_true')
     args = parser.parse_args()
     if args.unit_fault and not (args.units and args.read_width == 2 and args.width == 2
                                and not (args.owner_loss or args.deadline or args.interrupt)):
         parser.error('the corruption control requires --units, two workers per lane, and no other fault')
+    if args.same_mount_reads and not (args.units and args.width == 2
+                                       and not (args.owner_loss or args.deadline or args.interrupt or args.unit_fault)):
+        parser.error('the same-mount row requires --units, two write workers, and no other fault')
     if args.units and not args.host_read_provider:
         parser.error('the first-unit row requires its provider probe')
     if args.host_read_provider and not args.read_progress:
@@ -437,4 +467,5 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.units, args.unit_fault)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.units, args.unit_fault,
+             args.same_mount_reads)
