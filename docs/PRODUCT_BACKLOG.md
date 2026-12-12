@@ -14697,10 +14697,28 @@ checkpoints only after both members match the completed topology.
 
 With two 96 MiB members, `--mirror-grant-cut --mirror-grant-rebuild` now
 reaches a writable pair. Both 4 MiB file prefixes and the 63 MiB volume
-prefix survived the cut and rebuild. This fixes rebuild capacity, not the
-remaining reservation failure: the files still had 4 MiB reserved apiece,
-and a write into one of those reservations returned `ENOSPC`. The final
-power-cut check for the fully spent reservations remains open.
+prefix survived the cut and rebuild. On an independent default install
+of `tidefs/tidefs@debaa3c4`, both balances reopened at 4 MiB, but a write
+into the second file's reservation returned `ENOSPC` at offset 4,755,456.
+The healthy control on the same package and member size spent both grants
+and recovered exact files, volume, and zero balances after the second
+cut. The rebuilt pair did not reach that cut. The remaining defect is
+usable reserved space after replacement, not loss of the acknowledged prefix.
+
+The same package passed the [blank and partial replacement cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild)
+on 128 MiB members. A fresh recovery-only mount refused a different target
+without changing the media. Retrying the same target kept its identity;
+a fresh read-only mount recovered the live files and retained snapshot
+exactly. These guest cuts do not establish physical power-loss behavior
+or reservation capacity. The six checked claims in `MissingRebuildRead.v`
+cover abstract admission and selection, not the allocator's available space.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `32ca91335ec1b769eeac47295277022ee433945ab67228021b38231aded582af` |
+| Four-arm guest-cut results | `b268abfca9dfa0dd1151018a417ca2f43a1fa5e7f3f020098aebe9bd86b113b2` |
+| Rebuilt-pair refusal console | `515ed4582b922058aae13ff72901ab279ea24204c865259120d928c74d8cd3fd` |
+| Healthy mirror run | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
 
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
