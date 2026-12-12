@@ -17308,13 +17308,13 @@ impl Pool {
     /// Canonical roots use a separate selector and must not use this identity.
     #[must_use]
     pub fn raw_receipt_identity(&self, class: IoClass, key: ObjectKey) -> Option<RawReceiptIdentity> {
-        if !self.has_single_raw_checkpoint_inventory()
+        if !matches!(class, IoClass::Data | IoClass::Metadata)
+            || !self.has_single_raw_checkpoint_inventory()
             || self.devices[0].status().state != DeviceState::Online
             || key == Self::canonical_root_key()
             || crate::is_pool_placement_scan_internal_key(key)
-            || self.pending_deletions.values().any(|entry| {
-                entry.class == class && entry.receipt.object_key == key
-            })
+            // Data and Metadata address the same raw pair on this member.
+            || self.pending_deletions.values().any(|entry| entry.receipt.object_key == key)
         {
             return None;
         }
@@ -23707,6 +23707,44 @@ mod tests {
         pool.devices[0].delete_pool_internal(receipt_key).unwrap();
         assert_eq!(pool.raw_receipt_identity(class, key), None);
         assert_eq!(pool.raw_receipt_identity(class, Pool::canonical_root_key()), None);
+    }
+
+    #[test]
+    fn singleton_fast_read_refuses_a_same_key_handoff_in_either_class() {
+        for deletion_class in [IoClass::Data, IoClass::Metadata] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let props = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+            let key = ObjectKey::from_name(b"subject of cross-class deletion");
+            let other = ObjectKey::from_name(b"unrelated selected subject");
+            let bytes = b"identical bytes";
+            pool.put_with_receipt(deletion_class, key, bytes).unwrap();
+            pool.put_with_receipt(IoClass::Data, other, bytes).unwrap();
+            pool.sync_all().unwrap();
+            let prepare = |pool: &Pool, key| {
+                pool.prepare_published_member_read_by_digest(key, digest32(bytes), bytes.len() as u64)
+                    .unwrap()
+            };
+            assert!(prepare(&pool, key).is_some());
+            pool.fail_post_deletion_publication_cleanup_once = true;
+            assert!(pool.delete(deletion_class, key).unwrap());
+            let frontier = pool.raw_member_next_records();
+            drop(pool);
+
+            let cold = Pool::open_read_only_existing(config, props, &options).unwrap();
+            assert_eq!(cold.raw_member_next_records(), frontier);
+            assert!(cold.pending_deletion_for_subject(deletion_class, key).is_some());
+            let slot = cold.raw_primary_store();
+            assert!(slot.raw_evidence_locations(key, placement_receipt_object_key(key)).is_some());
+            for class in [IoClass::Data, IoClass::Metadata] {
+                assert!(cold.raw_receipt_identity(class, key).is_none());
+            }
+            assert!(prepare(&cold, key).is_none());
+            let plan = prepare(&cold, other).expect("an unrelated handoff is not a read fence");
+            assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        }
     }
 
     #[test]

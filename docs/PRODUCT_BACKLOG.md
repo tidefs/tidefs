@@ -13251,10 +13251,11 @@ retires the exact assignment. A reserved completion must prove disjoint
 authority rather than wait for unrelated deletion cleanup. No runtime or
 format change.
 
-**Taken — snajpagent, refuse raw singleton read witnesses for a shared deletion slot.**
-On the direct singleton, withhold an indexed witness when a pending
-deletion in either I/O class names the same physical pair. Leave strict
-reads and checkpoint publication unchanged.
+**Raw singleton fast reads refuse a handoff for the same key in either class.**
+On Linux, Data and Metadata handoffs each refused an indexed witness
+even while the payload and receipt records remained present. An unrelated
+key with the same bytes stayed readable. Strict reads and checkpoint
+publication are unchanged.
 
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority

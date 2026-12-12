@@ -259,6 +259,13 @@ the first replayable reply, and keep later mutations from introducing
 one. Until that is enforced and a reserved completion works with an
 unrelated handoff still pending, keep replayable replies disabled.
 
+On a direct singleton, Data and Metadata share the same physical payload
+and receipt slots. The indexed fast-read witness now refuses a same-key
+handoff from either class. The Linux regression kept both records present
+on reopen, refused the affected key, and read an unrelated key with the
+same bytes. This checks name overlap for the read witness, not physical
+range disjointness or permission to publish a checkpoint.
+
 Test exact fit with one unrelated committed deletion and one pending
 volume cursor. Require the completion and retirement to select while
 both queues remain pending, then verify both can finish. Repeat with an

@@ -298,3 +298,19 @@ Proof.
 Qed.
 
 Print Assumptions cold_root_admission_requires_exact_authority.
+
+(* The I/O class routes the request but is not part of a direct singleton's
+   physical key. Withhold a fast witness for any matching handoff. *)
+Definition admits_singleton_witness key (handoffs : list (nat * nat)) :=
+  negb (existsb (fun row => fst row =? key) handoffs).
+
+Theorem same_slot_handoff_blocks_witness key class handoffs :
+  In (key, class) handoffs -> admits_singleton_witness key handoffs = false.
+Proof.
+  intros Pending. unfold admits_singleton_witness.
+  assert (existsb (fun row => fst row =? key) handoffs = true) as Hit.
+  { apply existsb_exists. exists (key, class). split; [exact Pending|apply Nat.eqb_refl]. }
+  now rewrite Hit.
+Qed.
+
+Print Assumptions same_slot_handoff_blocks_witness.
