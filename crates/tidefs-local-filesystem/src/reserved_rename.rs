@@ -150,6 +150,24 @@ pub(super) mod tests {
         let id = fs.filesystem.state.dataset_id();
         let (_, _, _, birth, _, _) = fs.store.dataset_catalog().get_by_id(&id).unwrap();
         match mode.as_str() {
+            "initialize" | "activate-child" => {
+                let (id, birth) = if mode == "activate-child" {
+                    let id = fs.store.dataset_catalog().mount_lookup("alpha").unwrap();
+                    let (_, _, _, birth, _, _) = fs.store.dataset_catalog().get_by_id(&id).unwrap();
+                    (id, birth)
+                } else {
+                    (id, birth)
+                };
+                let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
+                fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
+                fs.store.activate_reserved_intent_for_test(id, birth).unwrap();
+                if mode == "activate-child" {
+                    assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().append(b"uncovered child record").unwrap(), 1);
+                }
+            }
+            "erase-head" => {
+                fs.store.write_sync_reserved_intent(id, birth, 0, &[0; 4096]).unwrap();
+            }
             "stage" | "mismatch" => {
                 let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
                 fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();

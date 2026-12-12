@@ -181,14 +181,25 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                 assert fixture.returncode == -signal.SIGABRT and marker in fixture.stderr, fixture
                 print(marker, flush=True)
 
+            def refuse_both(message):
+                for readonly in (True, False):
+                    refuse(args.current, readonly, message)
+                print(f'RO/RW mount refused without writes: {message}', flush=True)
+
+            rename_replay('initialize')
+            for readonly in (True, False):
+                mount(args.current, readonly=readonly)
+                assert entry.read_bytes() == successor and not (point / 'replayed').exists()
+                inode = entry.stat().st_ino
+                unmount(args.current)
+            rename_replay('erase-head')
+            refuse_both('invalid reserved intent head')
+            shutil.copyfile(baseline, image)
             rename_replay('mismatch')
             rename_replay('refuse')
             shutil.copyfile(baseline, image)
             rename_replay('stage')
-            mount(args.current, readonly=True)
-            assert entry.read_bytes() == successor and not (point / 'replayed').exists()
-            inode = entry.stat().st_ino
-            unmount(args.current)
+            refuse_both('reserved intent log requires explicit replay before mount')
             staged = root / 'selected-intent.img'
             shutil.copyfile(image, staged)
             renamed = point / 'replayed'
@@ -225,10 +236,7 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                 else:
                     rename_replay(cut, selected_at_death=(cut == 'die-after-selection'))
                 if cut in ('die-before-selection', 'selector-prefix-eio'):
-                    mount(args.current, readonly=True)
-                    assert not renamed.exists() and entry.read_bytes() == successor
-                    assert entry.stat().st_ino == inode
-                    unmount(args.current)
+                    refuse_both('reserved intent log requires explicit replay before mount')
                     rename_replay('replay')
                 rename_replay('covered')
                 mount(args.current, readonly=True)
@@ -237,9 +245,30 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                 unmount(args.current)
                 print(f'{cut}: mounted rename recovery preserved source inode and payload', flush=True)
             staged.unlink()
+            mount(args.current)
+            assert not entry.exists() and renamed.read_bytes() == successor and renamed.stat().st_ino == inode
+            unmount(args.current)
             rename_replay('restore-genesis')
             rename_replay('refuse-old-head')
+            refuse_both('reserved intent heads precede selected Pool coverage')
             shutil.copyfile(baseline, image)
+            if args.bindings:
+                rename_replay('activate-child')
+                mount(args.current)
+                sibling = root / 'sibling'
+                sibling.mkdir()
+                for readonly in (True, False):
+                    prior = sha()
+                    result = sp.run([args.current, 'filesystem', 'mount', f'{name}/alpha', sibling,
+                                     *(['--read-only'] if readonly else [])], env=env, capture_output=True,
+                                    text=True, timeout=15)
+                    assert result.returncode != 0, result
+                    assert 'requires explicit replay before mount' in result.stderr + result.stdout, result
+                    assert not os.path.ismount(sibling) and sha() == prior
+                    assert entry.read_bytes() == successor
+                unmount(args.current)
+                print('RO/RW live attachment refused only the active child with pending replay', flush=True)
+                shutil.copyfile(baseline, image)
             baseline.unlink()
         if args.bindings:
             def check_bindings(**opts):
