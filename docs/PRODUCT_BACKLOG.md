@@ -11683,6 +11683,10 @@ rejected invalid output and improved ordinary two-client reads in this
 bracket. It did not consistently improve the held-open case. Keep the
 prototype off master.
 
+**Taken — shared execution redesign:** measure socket setup, output
+allocation, and descriptor handoff on the mounted first-unit read path.
+Keep the existing host worker routing and custody while measuring.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
