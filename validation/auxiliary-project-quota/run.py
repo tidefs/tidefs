@@ -65,6 +65,7 @@ HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 HARD_INODE_LIMITS = sys.argv[4:] == ['hard-inode-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
+RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
 STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
@@ -84,7 +85,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1108,6 +1109,7 @@ def live_quota_owner(left, right):
             os.setxattr(left.directory, marker, foreign, flags=os.XATTR_CREATE)
         else:
             os.removexattr(left.directory, marker)
+        before_detach = project_charge(21)
         write(a, 0x43)
         if control:
             installed(left, a, 0x43, old=old)
@@ -1123,8 +1125,21 @@ def live_quota_owner(left, right):
         assert new_attempts, 'attach-only control did not attempt a new pack'
     else:
         assert not new_attempts, new_attempts
-    assert not left.packs() and project_charge(21) == (20, 2 * BLOCK if unmarked else BLOCK)
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE if unmarked else os.XATTR_CREATE)
+    if control:
+        assert not left.packs()
+    else:
+        assert left.packs() == {old} and project_charge(21) == before_detach
+        assert 'auxiliary pack detach retirement stopped:' in log.read_text()
+    if unmarked:
+        os.removexattr(left.directory, marker)
+    # This fixture owns the old pack. Restore the original admission before
+    # removing it explicitly; a fresh worker does not claim an existing name.
+    if not unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    if not control:
+        old.unlink()
+    if unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
     with left.attached('owner-restored', follow=True, require_quota_owner=True, **strict) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (20, 5 * BLOCK)
@@ -1135,6 +1150,45 @@ def live_quota_owner(left, right):
     print(f'PASS: observed {len(new_attempts)} anonymous creates after marker change, '
           f'{"published" if control else "discarded"} the synced stage after marker drift, '
           'and independently reopened exact member bytes', flush=True)
+
+
+def retire_quota_owner(left, right):
+    marker = 'user.tidefs.pack-quota-owner'
+    owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
+    foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48',
+                  require_quota_owner=True)
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    before = project_charge(21)
+    with right.attached('retire-owner-neighbor', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq = right.diskseq
+        with left.attached('retire-owner-drift', **policy) as (a, log):
+            pack = installed(left, a, 0x21)
+            inode, payload = pack.stat().st_ino, pack.read_bytes()
+            charged = project_charge(21)
+            assert charged == (before[0], before[1] + len(payload))
+            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+            assert project_charge(21) == charged
+            exact(a, 0x21)
+        report = log.read_text()
+        print(report, end='', flush=True)
+        assert 'shutdown phase: backend flush complete' in report
+        retained = pack.exists()
+        print(f'OWNER-RETIRE retained={retained} charge={project_charge(21)}', flush=True)
+        assert retained, 'previous owner unlinked a pack after the marker changed'
+        assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
+        assert project_charge(21) == charged and os.getxattr(left.directory, marker) == foreign
+        assert 'auxiliary pack detach retirement stopped:' in report and 'auxiliary pack quota owner mismatch' in report
+        assert ' retired=0 ' in report
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq
+        with left.attached('retire-owner-reopen', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, BLOCK)
+    with right.attached('retire-neighbor-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: changed marker preserved the exact pack and quota charge; both volumes reopened exact', flush=True)
 
 
 def stage_quota_identity(left, right):
@@ -3121,6 +3175,10 @@ if PAYLOAD_FAULT:
 
 if QUOTA_OWNER:
     quota_owner(left, right)
+    sys.exit(0)
+
+if RETIRE_QUOTA_OWNER:
+    retire_quota_owner(left, right)
     sys.exit(0)
 
 if LIVE_QUOTA_OWNER:
