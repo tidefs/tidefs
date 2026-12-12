@@ -4786,6 +4786,17 @@ selected filesystem ID, root generation and transaction. Exercise the
 ordinary FUSE-to-native member handoff and require refusal if any required
 object cannot be verified. No root dentry until namespace validation.
 
+**Native authenticated transaction envelope.**
+`tidefs/tidefs@56eacb9d41615afb0ec00c4885bd96468f085e0f` verifies the
+receipt-backed superblock and logical manifest selected by the authenticated
+named filesystem root. On the exact installed package, separate fresh
+boots rejected one damaged byte in each dependency without changing the
+member. After restoring the bytes, FUSE reopened the original file and
+matched its contents and modes. The fixture covered an inline manifest;
+paged manifests still need carrier coverage. The kernel still publishes no
+namespace. Evidence manifest SHA-256:
+`7684ef84e8689abd10e0dffe5e22c3182e631dc0c686e3c9cd634e01e11aa8b7`.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
