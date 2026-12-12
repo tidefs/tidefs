@@ -19001,6 +19001,11 @@ returned exact bytes, and cold reopen kept the predecessor and snapshot.
 The fixture still withdraws views before admitted selection. No release
 path changed.
 
+**Taken — snajpagent, choose the first operational signed rebake carrier.**
+Specify how an exported singleton can run one verified move without
+registering the current blocking seal on the mounted idle scheduler.
+Do not change import, export, or mounted queue behavior in this slice.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
