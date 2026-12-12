@@ -21453,6 +21453,15 @@ mod tests {
 
     #[test]
     fn missing_member_rebuild_grows_the_survivor_window_across_live_data() {
+        check_mirror_window_growth(true);
+    }
+
+    #[test]
+    fn missing_member_rebuild_grows_both_windows_for_current_pairs() {
+        check_mirror_window_growth(false);
+    }
+
+    fn check_mirror_window_growth(written_before_loss: bool) {
         const MIB: usize = 1 << 20;
         let dir = tempfile::tempdir().unwrap();
         let mut config = two_regular_file_pool_config(dir.path());
@@ -21470,11 +21479,14 @@ mod tests {
         let root = Pool::canonical_root_key();
         let [before, bridge, after, fence, tail] = [1, 2, 3, 4, 5].map(|i| ObjectKey::from_name([i]));
         let live = vec![0x6a; 2 * MIB];
-        pool.put(IoClass::Data, before, &vec![0x61; 2 * MIB]).unwrap();
-        pool.put(IoClass::Data, bridge, &live).unwrap();
-        pool.put(IoClass::Data, after, &vec![0x62; 2 * MIB]).unwrap();
-        pool.put(IoClass::Data, fence, &vec![0x63; 3 * MIB]).unwrap();
-        pool.put(IoClass::Data, tail, &vec![0x64; 5 * MIB / 2]).unwrap();
+        let fill = |pool: &mut Pool| {
+            pool.put(IoClass::Data, before, &vec![0x61; 2 * MIB]).unwrap();
+            pool.put(IoClass::Data, bridge, &live).unwrap();
+            pool.put(IoClass::Data, after, &vec![0x62; 2 * MIB]).unwrap();
+            pool.put(IoClass::Data, fence, &vec![0x63; 3 * MIB]).unwrap();
+            pool.put(IoClass::Data, tail, &vec![0x64; 5 * MIB / 2]).unwrap();
+        };
+        if written_before_loss { fill(&mut pool); }
         pool.put(IoClass::Data, root, b"old").unwrap();
         let missing = pool.device_guids[1];
         drop(pool);
@@ -21491,34 +21503,46 @@ mod tests {
 
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         pool.put(IoClass::Data, root, b"current").unwrap();
-        // Give the replacement a direct successor. Only the survivor must
-        // copy the 2 MiB bridge to join two 2 MiB holes into a useful gap.
-        let free = ObjectKey::from_name(b"released suffix");
-        pool.devices[1].put(free, &vec![0x55; 3 * MIB]).unwrap();
-        pool.devices[1].retire_deleted_raw_current(free).unwrap().unwrap();
-        for key in [fence, tail] {
-            pool.devices[0].store_mut().pin_snapshot_extent("fixed", ReclaimObjectKey(*key.as_bytes()));
+        if written_before_loss {
+            // Give the replacement a direct successor. Only the survivor must
+            // move the bridge to join two 2 MiB holes in this case.
+            let free = ObjectKey::from_name(b"released suffix");
+            pool.devices[1].put(free, &vec![0x55; 3 * MIB]).unwrap();
+            pool.devices[1].retire_deleted_raw_current(free).unwrap().unwrap();
+        } else {
+            // No old receipt remains on these objects. Both members must
+            // relocate the bridge for the shared retirement to fit.
+            fill(&mut pool);
+        }
+        let members = if written_before_loss { 1 } else { 2 };
+        for member in &mut pool.devices[..members] {
+            for key in [fence, tail] {
+                member.store_mut().pin_snapshot_extent("fixed", ReclaimObjectKey(*key.as_bytes()));
+            }
         }
         pool.sync_all().unwrap();
-        let source = pool.devices[0].store();
-        let (_, previous) = source.pool_member_append_capacity().unwrap();
-        assert!((3 << 20..5 << 20).contains(&previous), "survivor has {previous}");
-        let prior = source.location_of(bridge).unwrap();
-        let pinned = source.location_of(fence);
+        let positions: Vec<_> = pool.devices[..members].iter().map(|member| {
+            let store = member.store();
+            let (_, previous) = store.pool_member_append_capacity().unwrap();
+            assert!((3 << 20..5 << 20).contains(&previous), "member has {previous}");
+            (previous, store.location_of(bridge).unwrap(), store.location_of(fence).unwrap())
+        }).collect();
         let receipt = pool.get_with_current_receipt(IoClass::Data, bridge).unwrap().unwrap().1;
         let (progress, _) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
             .select(&BTreeSet::from([before, after]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
             .unwrap();
-        assert!(progress > 0, "verified source history must reopen the fragmented window");
+        assert!(progress > 0, "verified retirement must reopen the fragmented window");
         drop(pool);
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
-        let source = cold.devices[0].store();
-        assert!(source.pool_member_append_capacity().unwrap().1 > previous);
-        assert_eq!(source.location_of(fence), pinned);
-        let moved = source.location_of(bridge).unwrap();
-        assert_ne!(moved.record_offset, prior.record_offset);
-        assert_eq!(moved.sequence, prior.sequence);
+        for (idx, (previous, prior, pinned)) in positions.into_iter().enumerate() {
+            let store = cold.devices[idx].store();
+            assert!(store.pool_member_append_capacity().unwrap().1 > previous);
+            assert_eq!(store.location_of(fence), Some(pinned));
+            let moved = store.location_of(bridge).unwrap();
+            assert_ne!(moved.record_offset, prior.record_offset);
+            assert_eq!(moved.sequence, prior.sequence);
+        }
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, bridge).unwrap(), Some((live, receipt)));
         for key in [before, after] {
             assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
