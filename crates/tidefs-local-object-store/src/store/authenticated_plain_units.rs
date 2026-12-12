@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use super::{
     INTEGRITY_TRAILER_V2_LEN, LocalObjectStore, ObjectLocation, RECORD_FOOTER_LEN,
-    RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RawPositionedIo, RawReadLease, Result,
-    StoreError, decode_header, decode_footer, decode_integrity_trailer_v2, record_wire,
-    io_error, validate_location_header,
+    RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RawPositionedIo, RawReadLease, Result, StoreError,
+    decode_footer, decode_header, decode_integrity_trailer_v2, io_error, record_wire,
+    validate_location_header,
 };
 
 pub(super) const UNIT: usize = 128 * 1024;
@@ -31,22 +31,33 @@ pub(super) struct SealedPlainUnits {
 
 impl RawReadLease {
     pub(super) fn observe_sealed_plain_units(
-        &self, record: &super::LeasedRawRecord, submitted: &[u8],
+        &self,
+        record: &super::LeasedRawRecord,
+        submitted: &[u8],
     ) -> Result<SealedPlainUnits> {
         assert!(self.held, "raw member read requires a held generation");
         let at = record.location;
         let invalid = || StoreError::CorruptHeader {
-            segment_id: at.segment_id, offset: at.record_offset,
+            segment_id: at.segment_id,
+            offset: at.record_offset,
             reason: "sealed plain unit record disagrees with submitted bytes",
         };
-        if !(1..=MAX_UNITS * UNIT).contains(&submitted.len()) || at.payload_len != submitted.len() as u64 {
+        if !(1..=MAX_UNITS * UNIT).contains(&submitted.len())
+            || at.payload_len != submitted.len() as u64
+        {
             return Err(invalid());
         }
         LocalObjectStore::validate_indexed_payload_offset(at)?;
         let frame = LocalObjectStore::read_raw_record_tail_with_read(
-            &self.current_file, &self.path, self.data_end, at, RawPositionedIo::SingleAttempt,
+            &self.current_file,
+            &self.path,
+            self.data_end,
+            at,
+            RawPositionedIo::SingleAttempt,
         )?;
-        if frame.header.format_version != RECORD_FORMAT_VERSION || frame.header.compression_algorithm != 0 {
+        if frame.header.format_version != RECORD_FORMAT_VERSION
+            || frame.header.compression_algorithm != 0
+        {
             return Err(invalid());
         }
         let (payload, _) = frame.verify(&self.path, at)?;
@@ -83,46 +94,78 @@ impl RawReadLease {
     /// Read one run of complete units, including a possibly short last unit.
     /// Do not use this as a whole-record scrub verdict.
     pub(super) fn read_authenticated_plain_units(
-        &self, witness: &PlainUnitWitness<'_>, request: Range<usize>,
+        &self,
+        witness: &PlainUnitWitness<'_>,
+        request: Range<usize>,
     ) -> Result<VerifiedUnits> {
         assert!(self.held, "raw member read requires a held generation");
         let at = witness.location;
         let corrupt = |reason| StoreError::CorruptHeader {
-            segment_id: at.segment_id, offset: at.record_offset, reason,
+            segment_id: at.segment_id,
+            offset: at.record_offset,
+            reason,
         };
-        let len = usize::try_from(at.payload_len).map_err(|_| corrupt("plain unit length overflow"))?;
+        let len =
+            usize::try_from(at.payload_len).map_err(|_| corrupt("plain unit length overflow"))?;
         if !(1..=MAX_UNITS * UNIT).contains(&len)
             || witness.units.len() != len.div_ceil(UNIT)
-            || request.start >= request.end || request.end > len
+            || request.start >= request.end
+            || request.end > len
         {
             return Err(corrupt("invalid selected plain unit geometry"));
         }
         LocalObjectStore::validate_indexed_payload_offset(at)?;
-        let range = record_wire::checked_record_range(RECORD_FORMAT_VERSION, at.payload_len, at.record_offset)
-            .ok_or_else(|| corrupt("selected plain record range overflows"))?;
+        let range = record_wire::checked_record_range(
+            RECORD_FORMAT_VERSION,
+            at.payload_len,
+            at.record_offset,
+        )
+        .ok_or_else(|| corrupt("selected plain record range overflows"))?;
         if range.end_offset > self.data_end {
-            return Err(corrupt("selected plain record extends beyond the admitted member"));
+            return Err(corrupt(
+                "selected plain record extends beyond the admitted member",
+            ));
         }
 
         let mut envelope = [0; ENVELOPE_LEN];
         let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN);
-        let read = |bytes: &mut [u8], offset| RawPositionedIo::SingleAttempt.read_at(&self.current_file, bytes, offset)
-            .map_err(|error| io_error("read authenticated plain units", &self.path, error));
+        let read = |bytes: &mut [u8], offset| {
+            RawPositionedIo::SingleAttempt
+                .read_at(&self.current_file, bytes, offset)
+                .map_err(|error| io_error("read authenticated plain units", &self.path, error))
+        };
         read(header, at.record_offset)?;
         read(tail, range.footer_offset)?;
         if blake3::hash(&envelope) != witness.envelope {
-            return Err(corrupt("plain record envelope differs from selected mapping"));
+            return Err(corrupt(
+                "plain record envelope differs from selected mapping",
+            ));
         }
-        let header = decode_header(envelope[..RECORD_HEADER_LEN].try_into().unwrap(), at.segment_id, at.record_offset)?;
+        let header = decode_header(
+            envelope[..RECORD_HEADER_LEN].try_into().unwrap(),
+            at.segment_id,
+            at.record_offset,
+        )?;
         validate_location_header(at, header)?;
         if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
-            return Err(corrupt("selected plain unit record is not a plain production frame"));
+            return Err(corrupt(
+                "selected plain unit record is not a plain production frame",
+            ));
         }
         let footer_end = RECORD_HEADER_LEN + RECORD_FOOTER_LEN;
-        decode_footer(envelope[RECORD_HEADER_LEN..footer_end].try_into().unwrap(), header, at.segment_id, range.footer_offset)?;
+        decode_footer(
+            envelope[RECORD_HEADER_LEN..footer_end].try_into().unwrap(),
+            header,
+            at.segment_id,
+            range.footer_offset,
+        )?;
         let trailer = decode_integrity_trailer_v2(envelope[footer_end..].try_into().unwrap())?;
-        record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, header.format_version)
-            .map_err(corrupt)?;
+        record_wire::verify_trailer_header(
+            trailer.format_version,
+            trailer.digest_suite,
+            header.format_version,
+        )
+        .map_err(corrupt)?;
 
         let first = request.start / UNIT;
         let stop = request.end.div_ceil(UNIT);
@@ -135,6 +178,9 @@ impl RawReadLease {
                 return Err(corrupt("plain unit differs from selected mapping"));
             }
         }
-        Ok(VerifiedUnits { buffer, reply: request.start - start..request.end - start })
+        Ok(VerifiedUnits {
+            buffer,
+            reply: request.start - start..request.end - start,
+        })
     }
 }

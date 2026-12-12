@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
-    ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreOptions,
-    StoreError, pool::placement_receipt_object_key,
+    ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreError, StoreOptions,
+    pool::placement_receipt_object_key,
 };
 
 const GROUP: usize = MAX_UNITS * UNIT;
@@ -56,7 +56,8 @@ impl AdmittedUnit {
         }
         let generation = u64::from_le_bytes(bytes[120..HASHES].try_into().unwrap());
         let receipt = pool.placement_receipt_for_key(IoClass::Data, key).ok()??;
-        if receipt.generation != generation || receipt.payload_len != location.payload_len
+        if receipt.generation != generation
+            || receipt.payload_len != location.payload_len
             || bytes[HASHES + count * 32..].iter().any(|&byte| byte != 0)
         {
             return None;
@@ -68,19 +69,27 @@ impl AdmittedUnit {
             location,
             lease,
             envelope: blake3::Hash::from_bytes(bytes[80..112].try_into().unwrap()),
-            digests: (0..count).map(|i| {
-                let offset = HASHES + 32 * i;
-                blake3::Hash::from_bytes(bytes[offset..offset + 32].try_into().unwrap())
-            }).collect(),
+            digests: (0..count)
+                .map(|i| {
+                    let offset = HASHES + 32 * i;
+                    blake3::Hash::from_bytes(bytes[offset..offset + 32].try_into().unwrap())
+                })
+                .collect(),
         })
     }
 
-    fn verify_range(&self, range: Range<usize>) -> crate::Result<super::authenticated_plain_units::VerifiedUnits> {
-        self.lease.read_authenticated_plain_units(&PlainUnitWitness {
-            location: self.location,
-            envelope: self.envelope,
-            units: &self.digests,
-        }, range)
+    fn verify_range(
+        &self,
+        range: Range<usize>,
+    ) -> crate::Result<super::authenticated_plain_units::VerifiedUnits> {
+        self.lease.read_authenticated_plain_units(
+            &PlainUnitWitness {
+                location: self.location,
+                envelope: self.envelope,
+                units: &self.digests,
+            },
+            range,
+        )
     }
 
     // Conservative fixture rule for a current-view reply: any root change
@@ -104,9 +113,17 @@ impl AdmittedUnit {
     }
 }
 
-fn encode_sealed_dependency(pool: &Pool, key: ObjectKey, submitted: &[u8]) -> crate::Result<Vec<u8>> {
-    let invalid = || StoreError::InvalidOptions { reason: "no exact sealed plain-unit dependency" };
-    if !(1..=GROUP).contains(&submitted.len()) || pool.raw_receipt_identity(IoClass::Data, key).is_none() {
+fn encode_sealed_dependency(
+    pool: &Pool,
+    key: ObjectKey,
+    submitted: &[u8],
+) -> crate::Result<Vec<u8>> {
+    let invalid = || StoreError::InvalidOptions {
+        reason: "no exact sealed plain-unit dependency",
+    };
+    if !(1..=GROUP).contains(&submitted.len())
+        || pool.raw_receipt_identity(IoClass::Data, key).is_none()
+    {
         return Err(invalid());
     }
     let store = pool.raw_primary_store();
@@ -115,7 +132,9 @@ fn encode_sealed_dependency(pool: &Pool, key: ObjectKey, submitted: &[u8]) -> cr
     let record = source.record(key).ok_or_else(invalid)?;
     // Strict Pool authority includes the receipt and its exact bytes. This
     // first trial deliberately keeps its whole-object check at selection.
-    let (observed, receipt) = pool.get_with_current_receipt(IoClass::Data, key)?.ok_or_else(invalid)?;
+    let (observed, receipt) = pool
+        .get_with_current_receipt(IoClass::Data, key)?
+        .ok_or_else(invalid)?;
     if observed != submitted {
         return Err(invalid());
     }
@@ -137,7 +156,8 @@ fn encode_sealed_dependency(pool: &Pool, key: ObjectKey, submitted: &[u8]) -> cr
 }
 
 fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
-    pool.prepare_canonical_root_dependencies(&[(key, data)]).unwrap();
+    pool.prepare_canonical_root_dependencies(&[(key, data)])
+        .unwrap();
     pool.sync_all().unwrap();
     encode_sealed_dependency(pool, key, data).unwrap()
 }
@@ -164,7 +184,9 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let properties = PoolProperties::default();
     let options = StoreOptions::default();
     let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
-    let old_data: Vec<_> = (0..GROUP).map(|pos| ((pos / UNIT + pos * 13) % 251) as u8).collect();
+    let old_data: Vec<_> = (0..GROUP)
+        .map(|pos| ((pos / UNIT + pos * 13) % 251) as u8)
+        .collect();
     let old = stage(
         &mut pool,
         ObjectKey::from_name(b"old partial unit"),
@@ -178,7 +200,10 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     assert!(control.finish(&pool, |unit| assert_eq!(unit, old_data[UNIT..2 * UNIT])));
     let inflight = AdmittedUnit::admit(&pool).unwrap();
     let cross = UNIT - 37..UNIT + 49;
-    assert_eq!(inflight.verify_range(cross.clone()).unwrap().as_ref(), &old_data[cross.clone()]);
+    assert_eq!(
+        inflight.verify_range(cross.clone()).unwrap().as_ref(),
+        &old_data[cross.clone()]
+    );
     assert!(inflight.verify_range(GROUP..GROUP + 1).is_err());
     assert!(inflight.verify_range(0..0).is_err());
     let damage = |offset, check: &dyn Fn()| {
@@ -203,13 +228,21 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         inflight.location.payload_offset + GROUP as u64 + 20,
         inflight.location.payload_offset + UNIT as u64 + 6000,
     ] {
-        damage(offset, &|| assert!(inflight.verify_range(cross.clone()).is_err()));
+        damage(offset, &|| {
+            assert!(inflight.verify_range(cross.clone()).is_err())
+        });
     }
     let untouched = 6 * UNIT + 123;
     damage(inflight.location.payload_offset + untouched as u64, &|| {
-        assert_eq!(inflight.verify_range(cross.clone()).unwrap().as_ref(), &old_data[cross.clone()]);
+        assert_eq!(
+            inflight.verify_range(cross.clone()).unwrap().as_ref(),
+            &old_data[cross.clone()]
+        );
         assert!(inflight.verify_range(untouched..untouched + 1).is_err());
-        assert!(pool.get_with_current_receipt(IoClass::Data, inflight.location.key).is_err());
+        assert!(
+            pool.get_with_current_receipt(IoClass::Data, inflight.location.key)
+                .is_err()
+        );
     });
     let new_data = vec![0x72; 2 * UNIT + 819];
     let new_key = ObjectKey::from_name(b"new partial unit");
@@ -218,35 +251,67 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     wrong[UNIT] ^= 1;
     assert!(encode_sealed_dependency(&pool, new_key, &wrong).is_err());
     let new_location = pool.raw_primary_store().location_of(new_key).unwrap();
-    damage(new_location.payload_offset + new_data.len() as u64 + 20, &|| {
-        assert!(encode_sealed_dependency(&pool, new_key, &new_data).is_err());
-        assert_eq!(pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
-            .unwrap().unwrap().1, inflight.root);
-    });
-    let (_, new_receipt_location) = pool.raw_primary_store()
+    damage(
+        new_location.payload_offset + new_data.len() as u64 + 20,
+        &|| {
+            assert!(encode_sealed_dependency(&pool, new_key, &new_data).is_err());
+            assert_eq!(
+                pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                inflight.root
+            );
+        },
+    );
+    let (_, new_receipt_location) = pool
+        .raw_primary_store()
         .raw_evidence_locations(new_key, placement_receipt_object_key(new_key))
         .unwrap();
     damage(new_receipt_location.payload_offset + 7, &|| {
         assert!(encode_sealed_dependency(&pool, new_key, &new_data).is_err());
-        assert_eq!(pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
-            .unwrap().unwrap().1, inflight.root);
+        assert_eq!(
+            pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
+                .unwrap()
+                .unwrap()
+                .1,
+            inflight.root
+        );
     });
-    assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
+    assert_eq!(
+        inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(),
+        &old_data[UNIT..2 * UNIT]
+    );
     started = false;
     assert_eq!(
         pool.replace_canonical_root_if_current(&inflight.root, ROOT_LEN, 0, &mut started, |_| new)
             .unwrap(),
-        crate::pool::CanonicalRootReplacement::Selected { pool_barrier_complete: true },
+        crate::pool::CanonicalRootReplacement::Selected {
+            pool_barrier_complete: true
+        },
     );
     assert!(started);
-    assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
+    assert_eq!(
+        inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(),
+        &old_data[UNIT..2 * UNIT]
+    );
     assert!(!inflight.finish(&pool, |_| panic!("a stale read must not reply")));
     let fresh = AdmittedUnit::admit(&pool).unwrap();
     assert!(fresh.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
     drop(pool);
     let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
     let reopened = AdmittedUnit::admit(&pool).unwrap();
-    assert_eq!(reopened.verify_range(2 * UNIT - 37..new_data.len()).unwrap().as_ref(), &new_data[2 * UNIT - 37..]);
-    assert!(reopened.verify_range(new_data.len() - 1..new_data.len() + 1).is_err());
+    assert_eq!(
+        reopened
+            .verify_range(2 * UNIT - 37..new_data.len())
+            .unwrap()
+            .as_ref(),
+        &new_data[2 * UNIT - 37..]
+    );
+    assert!(
+        reopened
+            .verify_range(new_data.len() - 1..new_data.len() + 1)
+            .is_err()
+    );
     assert!(reopened.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
 }
