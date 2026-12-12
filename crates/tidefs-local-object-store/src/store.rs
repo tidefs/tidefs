@@ -989,11 +989,12 @@ impl RawReadLease {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn host_frames(
-        &self, directory: &Path, fence: &File, pair: [&LeasedRawRecord; 2],
-    ) -> Result<crate::host_manifest_read::PendingManifestFrames> {
+        &self, directory: &Path, fence: &File, kind: crate::host_manifest_read::FrameReadKind,
+        pair: [&LeasedRawRecord; 2],
+    ) -> Result<crate::host_manifest_read::PendingReadFrames> {
         use std::os::fd::AsRawFd;
         assert!(self.held);
-        let invalid = || StoreError::InvalidOptions { reason: "host manifest exceeds the leased frame range" };
+        let invalid = || StoreError::InvalidOptions { reason: "host read exceeds the leased frame range" };
         let [first, second] = pair.map(|record| {
             let loc = record.location;
             let len = LocalObjectStore::checked_record_total_len_u64(loc.payload_len);
@@ -1004,8 +1005,8 @@ impl RawReadLease {
         // Reopen the already pinned description read-only, not its pathname.
         let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
             .map_err(|error| io_error("open leased member read-only", &self.path, error))?;
-        crate::host_manifest_read::post(directory, &member, fence, [first?, second?])
-            .map_err(|error| io_error("post leased manifest frames", directory, error))
+        crate::host_manifest_read::post(directory, &member, fence, kind, [first?, second?])
+            .map_err(|error| io_error("post leased read frames", directory, error))
     }
 
     #[cfg(target_os = "linux")]

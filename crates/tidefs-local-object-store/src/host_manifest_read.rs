@@ -17,8 +17,11 @@ use rustix::net::{connect, recvmsg, sendmsg, socket_with, AddressFamily, RecvAnc
     SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::pipe::{pipe_with, splice, PipeFlags, SpliceFlags};
 
-const MAGIC: [u8; 4] = *b"TMR1";
-const MAX_FRAME: usize = 9 * 1024;
+const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
+const FILE_MAGIC: [u8; 4] = *b"TFR1";
+const READ_LANE: &str = "manifest-read";
+const MAX_SMALL_FRAME: usize = 9 * 1024;
+const MAX_FILE_FRAME: usize = 132 * 1024;
 const REQUEST_BYTES: usize = 4 + 2 * 12;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 const APPEND_MAGIC: [u8; 4] = *b"TAW1";
@@ -48,13 +51,28 @@ fn immutable_seals() -> SealFlags {
     SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
 }
 
-fn check_ranges(ranges: [(u64, usize); 2]) -> io::Result<usize> {
-    for (offset, len) in ranges {
-        if !(1..=MAX_FRAME).contains(&len) || offset > i64::MAX as u64 - len as u64 {
-            return Err(invalid("host manifest range outside the admitted bound"));
-        }
+#[derive(Clone, Copy)]
+pub(crate) enum FrameReadKind {
+    Manifest,
+    File,
+}
+
+impl FrameReadKind {
+    fn magic(self) -> [u8; 4] {
+        match self { Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC }
     }
-    Ok(ranges[0].1 + ranges[1].1)
+
+    fn checked_len(self, ranges: [(u64, usize); 2]) -> io::Result<usize> {
+        // Both requests start with a small receipt. Only File allows a
+        // full data frame as the second range. Total output stays bounded.
+        let payload_max = match self { Self::Manifest => MAX_SMALL_FRAME, Self::File => MAX_FILE_FRAME };
+        for ((offset, len), max) in ranges.into_iter().zip([MAX_SMALL_FRAME, payload_max]) {
+            if !(1..=max).contains(&len) || offset > i64::MAX as u64 - len as u64 {
+                return Err(invalid("host read range outside the admitted bound"));
+            }
+        }
+        Ok(ranges[0].1 + ranges[1].1)
+    }
 }
 
 #[derive(Debug)]
@@ -108,13 +126,13 @@ impl HostStatus {
 /// One submitted read. The socket becomes readable only after the worker
 /// drops its member, import lock and output descriptors. The import lock
 /// protects takeover even if the submitting owner exits without polling.
-pub struct PendingManifestFrames {
+pub struct PendingReadFrames {
     status: HostStatus,
     output: File,
     len: usize,
 }
 
-impl PendingManifestFrames {
+impl PendingReadFrames {
     /// Register this descriptor until the reply or EOF has been consumed.
     pub fn readiness(&self) -> BorrowedFd<'_> {
         self.status.stream.as_fd()
@@ -131,7 +149,7 @@ impl PendingManifestFrames {
             return Ok(None);
         }
         if !fcntl_get_seals(&self.output)?.contains(immutable_seals()) || self.output.metadata()?.len() != self.len as u64 {
-            return Err(invalid("host manifest output is not sealed at the exact size"));
+            return Err(invalid("host read output is not sealed at the exact size"));
         }
         let mut frames = vec![0; self.len];
         self.output.read_exact_at(&mut frames, 0)?;
@@ -141,14 +159,15 @@ impl PendingManifestFrames {
 
 /// Submit two already selected physical frames on the same member. A full
 /// socket backlog fails without transferring custody; no caller waits here.
-pub fn post(directory: &Path, member: &File, import_fence: &File, ranges: [(u64, usize); 2])
-    -> io::Result<PendingManifestFrames>
-{
-    let len = check_ranges(ranges)?;
-    let stream = connect_lane(directory, "manifest-read")?;
-    let output: File = memfd_create("tidefs-manifest-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
+pub(crate) fn post(
+    directory: &Path, member: &File, import_fence: &File, kind: FrameReadKind,
+    ranges: [(u64, usize); 2],
+) -> io::Result<PendingReadFrames> {
+    let len = kind.checked_len(ranges)?;
+    let stream = connect_lane(directory, READ_LANE)?;
+    let output: File = memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
     let mut request = [0; REQUEST_BYTES];
-    request[..4].copy_from_slice(&MAGIC);
+    request[..4].copy_from_slice(&kind.magic());
     for (row, (offset, len)) in request[4..].chunks_exact_mut(12).zip(ranges) {
         row[..8].copy_from_slice(&offset.to_le_bytes());
         row[8..].copy_from_slice(&(len as u32).to_le_bytes());
@@ -156,7 +175,7 @@ pub fn post(directory: &Path, member: &File, import_fence: &File, ranges: [(u64,
     if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
         return Err(invalid("partial host manifest request"));
     }
-    Ok(PendingManifestFrames { status: HostStatus::new(stream), output, len })
+    Ok(PendingReadFrames { status: HostStatus::new(stream), output, len })
 }
 
 fn copy_frames(member: &File, output: &File, ranges: [(u64, usize); 2]) -> io::Result<()> {
@@ -203,21 +222,23 @@ fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u
 
 fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     let (request, [member, _fence, output]) = receive_request::<REQUEST_BYTES>(stream)?;
-    if request[..4] != MAGIC {
-        return Err(invalid("unknown host manifest request"));
-    }
+    let kind = match request[..4].try_into().unwrap() {
+        MANIFEST_MAGIC => FrameReadKind::Manifest,
+        FILE_MAGIC => FrameReadKind::File,
+        _ => return Err(invalid("unknown host read request")),
+    };
     let mut ranges = [(0, 0); 2];
     for ((offset, len), row) in ranges.iter_mut().zip(request[4..].chunks_exact(12)) {
         *offset = u64::from_le_bytes(row[..8].try_into().unwrap());
         *len = u32::from_le_bytes(row[8..].try_into().unwrap()) as usize;
     }
-    check_ranges(ranges)?;
+    kind.checked_len(ranges)?;
     let member_kind = member.metadata()?.file_type();
     if !(member_kind.is_file() || member_kind.is_block_device())
         || fcntl_getfl(&member)?.intersects(OFlags::WRONLY | OFlags::RDWR | OFlags::PATH)
         || output.metadata()?.len() != 0 || !fcntl_get_seals(&output)?.is_empty()
     {
-        return Err(invalid("unexpected host manifest descriptor rights"));
+        return Err(invalid("unexpected host read descriptor rights"));
     }
     copy_frames(&member, &output, ranges)
 }
@@ -225,10 +246,10 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
-    run_lane(directory, "manifest-read", workers, serve_request)
+    run_lane(directory, READ_LANE, workers, serve_request)
 }
 
-/// The append transfer has its own listener and workers, never the manifest read queue.
+/// The append transfer has its own listener and workers, never the host read queue.
 pub fn run_append(directory: &Path, workers: usize) -> io::Result<()> {
     run_lane(directory, "append-write", workers, serve_append)
 }

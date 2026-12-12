@@ -2385,9 +2385,10 @@ impl PreparedMemberMetadata {
     /// Lend the bounded receipt and manifest reads without yielding local allocation custody.
     #[cfg(target_os = "linux")]
     pub fn post_hosted(&self, directory: &Path, import_fence: &std::fs::File)
-        -> Result<crate::host_manifest_read::PendingManifestFrames>
+        -> Result<crate::host_manifest_read::PendingReadFrames>
     {
-        self.lease.host_frames(directory, import_fence, [&self.copy, &self.payload])
+        self.lease.host_frames(directory, import_fence,
+            crate::host_manifest_read::FrameReadKind::Manifest, [&self.copy, &self.payload])
     }
 
     /// Check both frames against the leased raw locations and their receipt.

@@ -2747,7 +2747,7 @@ impl PendingFsyncAppend {
 /// One outstanding host manifest fetch, holding its exact raw generation.
 #[cfg(target_os = "linux")]
 pub struct PendingFsyncManifest {
-    frames: tidefs_local_object_store::host_manifest_read::PendingManifestFrames,
+    frames: tidefs_local_object_store::host_manifest_read::PendingReadFrames,
     read: InitialPatchManifestRead,
     identity: FsyncManifestIdentity,
     read_credit: PreparationPermit,
