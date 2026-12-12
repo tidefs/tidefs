@@ -83,6 +83,11 @@ return `EIO` without advancing the Pool selector. Restore the damaged map
 byte and retry on the same descriptor without restaging the write. Reopen
 must return the exact overwrite and both sets of unchanged bytes.
 
+Add `--flush-map-level 2` to either case to hold the bottom predecessor
+node in a three-level map. For the write-and-sync case, use
+`--flush-map-level 3` without `--require-overlap` for the four-level guarded
+control. `--flush-map-level 1` checks the existing two-level overlap.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
