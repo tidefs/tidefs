@@ -110,6 +110,13 @@ attached. The result qualifies only the sampled admission decision. An
 enabled version must still handle a roster change between the sample and
 issue; the sample does not grant custody of the mount roster.
 
+Under [matched mounted load](../../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-gate-did-not-improve-the-mixed-reclaim-workload),
+planning overlapped foreground I/O, but only two samples vetoed work and
+no idle slice handed off entries or wrote a checkpoint during the offered
+wave. The gate did not consistently improve wait or time through export.
+Keep the existing policy. Before revisiting this gate, require actual
+handoff or checkpoint overlap and report debt still owed at export.
+
 **Is this good enough?** One probe per eligible maintenance admission
 adds no syscall to the ordinary request path. It can still suppress useful
 retirement under steady demand, so compare foreground wait and verified

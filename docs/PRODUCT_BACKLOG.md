@@ -13247,9 +13247,12 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
-**Taken — snajpagent, measure queued FUSE admission with real idle reclaim.**
-Use a fixed mounted overwrite and read wave, retained snapshot and full
-export. No release scheduler, pressure reclaim, or rebake change.
+**Queued-demand veto did not improve the mixed reclaim wave.** Three
+[matched mounted pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-gate-did-not-improve-the-mixed-reclaim-workload)
+saw overlapping idle planning but only two vetoes and no idle handoff
+during the offered wave. Read and write p95 and time through export did
+not improve consistently. All six runs reopened exactly, but export
+left frontend reclaim debt. Keep the candidate private; no runtime change.
 
 **Keep the queued FUSE maintenance gate private.** In
 [two matched pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-private-scheduler-pilot-defers-before-dispatch),
