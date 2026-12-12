@@ -2077,7 +2077,7 @@ fn prepare_mount(
         .with_coherency_profile(config.coherency_profile);
 
     #[cfg(target_os = "linux")]
-    if mount && !managed_root && !snapshot_export && !effective_mode.read_only
+    if mount && !snapshot_export && !effective_mode.read_only
         && !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
         && !effective_mode.writeback_cache
         && config.block_devices.as_ref().is_some_and(|members| members.len() == 1)
