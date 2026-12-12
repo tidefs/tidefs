@@ -143,6 +143,13 @@ and bytes in text and JSON. `--siblings` checks whole files before and
 after child unmount and refill. With no concurrent readers, the retained
 payload and table bytes must add up to the Pool charge.
 
+Use `--read-window pair-control` with the one-window build and
+`--read-window pair` with paired windows. Alternate between page zero
+and page 37 of the same file. The control must miss all 256 timed
+reads. The new build must hit all 256 and charge 8 KiB plus tables.
+Check the gap, a read past the header, invalidation of both halves,
+truncation, sparse extension and read-only reopen.
+
 Run `--read-window interleave-control` with the single-hint build and
 `--read-window interleave` with four hints. The test scans four files
 without retaining a copy, then cycles through four 4 KiB ranges on

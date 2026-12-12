@@ -305,10 +305,16 @@ counts the retained index and eviction queue. Unmounting a child drops
 its entries from these totals but preserves its activity counters.
 
 On a local buffered `noatime` mount with writeback caching off, the daemon
-can retain one window per inode instead of a whole file. A read-only
-handle must repeat a miss at the same offset, length and generation.
-Each mount remembers one such miss per file for up to four files. A
-fifth file can displace the oldest hint without evicting any payload.
+can retain a window instead of a whole file. A read-only handle must
+repeat a miss at the same offset, length and generation. For up to four
+files per mount, the daemon remembers misses on the header and the
+most recent nonzero range of the same length. A fifth file can displace
+the oldest hint without evicting any payload.
+
+If both ranges repeat and don't overlap, the daemon can keep them in
+one entry. The second range needs room in the dataset and Pool budgets.
+If it doesn't fit, the first range stays. The two ranges count as two
+windows in `pool status`. Reading across the gap still misses.
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests that extend
 beyond a cached window go back to the filesystem. Windows and whole

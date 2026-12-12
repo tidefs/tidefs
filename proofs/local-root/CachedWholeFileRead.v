@@ -245,10 +245,10 @@ Proof. unfold resident_sample. induction left; simpl; lia. Qed.
 Print Assumptions complete_and_window_bytes_partition_payload.
 Print Assumptions detach_releases_residency.
 
-(* Remember at most one eligible miss per inode. An identity includes
-   the aligned offset, request length and inode generation. The history
-   confers no authority to read, and is not an admission reservation. *)
-Definition window_key := (nat * (nat * nat * nat))%type.
+(* One hint per inode: generation, length, last body page (zero if
+   absent), and whether the header missed. No data or admission credit. *)
+Definition hint := (nat * nat * nat * bool)%type.
+Definition window_key := (nat * hint)%type.
 Definition without_inode (ino : nat) (h : list window_key) :=
   filter (fun k => negb (Nat.eqb ino (fst k))) h.
 Definition remember_window (k : window_key) (h : list window_key) :=
@@ -258,7 +258,7 @@ Definition window_repeat (k : window_key) (h : list window_key) := In k h.
 Theorem four_window_hints_bound k h : length (remember_window k h) <= 4.
 Proof. unfold remember_window. rewrite length_cons, length_firstn. lia. Qed.
 
-Theorem next_miss_supersedes_same_inode ino now old h :
+Theorem new_hint_supersedes_same_inode ino now old h :
   window_repeat (ino, old) (remember_window (ino, now) h) -> old = now.
 Proof.
   intros [Same | Past]; [now inversion Same|].
@@ -278,7 +278,7 @@ Theorem invalidation_forgets_repeat k h :
   ~ window_repeat k (without_inode (fst k) h).
 Proof. intro Hit. apply filter_In in Hit. rewrite Nat.eqb_refl in Hit. intuition discriminate. Qed.
 Print Assumptions four_window_hints_bound.
-Print Assumptions next_miss_supersedes_same_inode.
+Print Assumptions new_hint_supersedes_same_inode.
 Print Assumptions another_file_preserves_repeat.
 Print Assumptions invalidation_forgets_repeat.
 
@@ -308,3 +308,54 @@ Proof. unfold count_payload, merge_counts, window_subset. simpl. lia. Qed.
 Print Assumptions window_subset_after_merge.
 Print Assumptions count_payload_preserves_subset.
 Print Assumptions complete_copy_is_not_a_window.
+
+Definition remember_part (prior : hint) version span page : hint :=
+  let '(v, n, body, header) := prior in
+  let keep := (v =? version) && (n =? span) in
+  if page =? 0 then (version, span, if keep then body else 0, true)
+  else (version, span, page, keep && header).
+
+Theorem alternate_header_and_body prior v n page : page <> 0 ->
+  remember_part (remember_part prior v n 0) v n page = (v, n, page, true) /\
+  remember_part (remember_part prior v n page) v n 0 = (v, n, page, true).
+Proof.
+  intro Nonzero. apply Nat.eqb_neq in Nonzero.
+  destruct prior as [[[g l] b] h]. unfold remember_part.
+  rewrite Nonzero. simpl. repeat rewrite Nat.eqb_refl. auto.
+Qed.
+
+(* Select a half by the original offset, not by indexing into the joined
+   buffer. Both halves must have the same size and generation. *)
+Definition pair_reply live span body current offset size :=
+  let base := if offset <? body then 0 else body in
+  window_reply (File (generation live) (range (bytes live) base span))
+    current base offset size.
+
+Theorem paired_hit_is_exact live span body current offset size result :
+  pair_reply live span body current offset size = Some result ->
+  current <= generation live /\ length result = size /\
+  result = range (bytes live) offset size /\
+  (offset + size <= span \/ (body <= offset /\ offset + size <= body + span)).
+Proof.
+  unfold pair_reply. intro Hit.
+  pose proof (current_window_is_exact _ _ _ _ _ _ _ Hit) as Exact.
+  unfold window_reply, range in Hit. simpl in Hit.
+  destruct (_ && _) eqn:ok; [|discriminate].
+  repeat rewrite andb_true_iff in ok. repeat rewrite Nat.leb_le in ok.
+  rewrite length_firstn in ok. destruct (offset <? body); intuition lia.
+Qed.
+
+Theorem equal_halves_recover_each_window (head tail : list nat) :
+  length head = length tail ->
+  let half := length (head ++ tail) / 2 in
+  firstn half (head ++ tail) = head /\ skipn half (head ++ tail) = tail.
+Proof.
+  intro Equal. rewrite length_app.
+  replace (length head + length tail) with (length head * 2) by lia.
+  rewrite Nat.div_mul by lia. cbv zeta.
+  rewrite firstn_app, skipn_app, firstn_all, skipn_all, Nat.sub_diag. simpl.
+  now rewrite app_nil_r.
+Qed.
+Print Assumptions alternate_header_and_body.
+Print Assumptions paired_hit_is_exact.
+Print Assumptions equal_halves_recover_each_window.

@@ -193,7 +193,9 @@ recent distinct inodes. Match the inode, offset, length and generation.
 A single mount-wide hint lost both files' evidence when readers alternated.
 Four inline slots let the daemon recognize interleaved reuse without a
 heap allocation or extra work on a hit. The fifth distinct miss drops
-the oldest hint. A new range on the same inode replaces its old hint.
+the oldest hint. A new length or generation replaces both
+parts of this inode's hint. At the same length and generation, remember
+whether the header missed and the last nonzero page that missed.
 Only a repeat can fill a window. Require a full reply, check the generation
 again, and use the same charged table, queue and copy as a whole file.
 Each inode can hold one entry. A first refusal leaves siblings untouched.
@@ -207,10 +209,25 @@ slot and caused two early refusals in the three-dataset refill check.
 Instead, store a 32-bit index in 4 KiB units. Offsets that do
 not round trip bypass retention. On 64-bit hosts the index fits beside
 the reference flag without enlarging the slot. Competing misses can
-replace the hint before a repeat. Alternating windows may miss on every
-request. Compare with the parent after dropping clean Linux pages
+replace the hint before a repeat. Alternating nonzero pages may still miss on every request. Compare with the parent after dropping clean Linux pages
 before each probe. Check exact
 bytes across a boundary, a write, truncation, sparse extension and reopen.
+
+At `tidefs/tidefs@e743f40ef`, alternating between a header and a later
+page erased all demand evidence. If both ranges repeat and have equal
+lengths, keep the two disjoint copies at one generation in one slot.
+Store the header first and the other range second, with its original
+page index. Split the allocation in half before checking coverage. Never
+read across the split or infer EOF from either half. A write invalidates
+both. The queue and the donor walk treat the pair as one entry; status
+counts two windows and charges both copies.
+
+Adding the second range needs fresh credit for its full length. Leave
+the original range in place on refusal. Pairing alone cannot displace
+another entry or take sibling credit. It costs a copy of the old range
+when the pair forms, but no second table lookup on hits. Compare the
+same alternating requests with the one-window owner and check the gap,
+reimport, the byte limit and the old single-window cost.
 
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. Keep the existing single refusal hint

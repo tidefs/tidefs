@@ -278,6 +278,7 @@ def interleaved_windows(cli, scratch, control):
 
 
 def read_window(cli, scratch, mode):
+    pair = mode.startswith('pair')
     header = mode.startswith('header')
     control = mode.endswith('control')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
@@ -301,27 +302,37 @@ def read_window(cli, scratch, mode):
 
             for i in range(16):
                 probe((i + 1) * page)
-            probe(offset)
-            pool.activity(hits=0, misses=17, fills=0, refused_fills=0)
+            starts = (0, offset) if pair else (offset,)
+            for pos in starts:
+                probe(pos)
+            pool.activity(hits=0, misses=16 + len(starts), fills=0, refused_fills=0)
             assert pool.status()['mounted_read_cache']['retained_bytes'] == 0
-            probe(offset)
-            pool.activity(hits=0, misses=18, fills=0 if control else 1,
-                          fill_bytes=0 if control else page)
+            for pos in starts:
+                probe(pos)
+            attempts = 16 + 2 * len(starts)
+            copies = 0 if control else len(starts)
+            pool.activity(hits=0, misses=attempts, fills=copies, fill_bytes=copies * page)
             used = pool.status()['mounted_read_cache']['retained_bytes']
-            assert used == 0 if control else page < used <= page + 1024, used
+            assert used == 0 if control else copies * page < used <= copies * page + 1024, used
             if not control:
-                print('window residency:', pool.payload_residency(windows=1, window_bytes=page))
+                print('window residency:', pool.payload_residency(windows=copies, window_bytes=copies * page))
             samples = []
-            for _ in range(256):
+            for i in range(256):
+                pos = starts[i % len(starts)]
                 start = time.perf_counter_ns()
-                probe(offset)
+                probe(pos)
                 samples.append(time.perf_counter_ns() - start)
             stats = pool.activity(hits=0 if control else len(samples),
-                                  misses=18 + (len(samples) if control else 0),
+                                  misses=attempts + (len(samples) if control else 0),
                                   hit_bytes=0 if control else len(samples) * page)
             print('forced partial reads:', json.dumps(dict(activity=stats,
                 reads_per_second=round(1e9 * len(samples) / sum(samples)),
                 p95_us=sorted(samples)[len(samples) * 95 // 100] / 1000)), flush=True)
+            if pair:
+                # Contiguous storage in the cache cannot bridge a file gap.
+                probe(0, 2 * page)
+                assert pool.activity()['misses'] > stats['misses']
+                probe(page)
             if header:
                 # A cached page at zero does not prove a 4 KiB EOF. Force a
                 # larger daemon request, then verify the next page separately.
@@ -336,6 +347,9 @@ def read_window(cli, scratch, mode):
                 assert os.pwrite(w.fileno(), b'changed', offset + 8) == 7
                 os.fsync(w.fileno())
                 pool.payload = pool.payload[:offset+8] + b'changed' + pool.payload[offset+15:]
+                if pair:
+                    pool.payload_residency()
+                    probe(0)
                 for _ in range(3):
                     probe(offset)
                 w.truncate(offset + 17)
@@ -1836,7 +1850,7 @@ if __name__ == '__main__':
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
-                                                 'interleave', 'interleave-control'),
+                                                 'interleave', 'interleave-control', 'pair', 'pair-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control'),
                       help='check repeated scans at the recent/frequent inode boundary')

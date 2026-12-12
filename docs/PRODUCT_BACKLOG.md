@@ -19256,10 +19256,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, cache alternating header and body reads.**
-Retain two equal, disjoint ranges at one generation in one mounted read
-cache slot. Check demand, coverage, invalidation, refusal, retained bytes
-and actual alternating reads against the one-window owner.
+**Mounted FUSE can retain a header and one disjoint range together.**
+The [alternating read check](../validation/mounted-ram-admission/README.md)
+saw 256 misses on `tidefs/tidefs@e743f40ef` and 256 hits with both
+4 KiB windows sharing one slot. Four alternating debug pairs measured
+677 versus 4,899 reads/s at the median. Timings varied under VM load.
+The Pool charged 8,192 payload bytes and 188 table bytes. A write to the
+second range dropped both copies, and reads across the gap still missed.
 
 **Pool status counts window hits, bytes, fills and refusals.** The
 `window_` fields in `mounted_read_cache.activity` are subsets of the

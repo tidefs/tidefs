@@ -23,12 +23,12 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 // A unit of cache addressing, independent of the kernel's page size.
 const WINDOW_UNIT: u64 = 4096;
 
-// Keep only demand evidence, not payloads or admission credit. The
-// nonzero request size leaves an empty slot representable in 24 bytes.
+// Keep only demand evidence. Body page zero means no body miss yet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WindowMiss {
     ino: u64,
-    page: u32,
+    body: u32,
+    header: bool,
     size: NonZeroU32,
     generation: u64,
 }
@@ -37,7 +37,7 @@ const WINDOW_HINTS: usize = 4;
 
 /// Bounded non-authoritative second-chance read cache keyed by inode ID.
 ///
-/// Each inode holds a whole file or one verified read window.
+/// Each inode holds a whole file, a window, or a header and one body window.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
@@ -199,9 +199,11 @@ struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
     // A header also starts at page zero. Only complete files prove EOF.
-    // Both flags fit beside the compact index on 64-bit hosts.
+    // A pair stores [header | body] in equal halves. All three flags fit
+    // beside the compact body index on 64-bit hosts.
     page: u32,
     complete: bool,
+    paired: bool,
     referenced: bool,
 }
 
@@ -302,7 +304,7 @@ impl ReadCache {
                 residency.whole_files += 1;
                 residency.whole_file_bytes += entry.bytes.len() as u64;
             } else {
-                residency.windows += 1;
+                residency.windows += if entry.paired { 2 } else { 1 };
                 residency.window_bytes += entry.bytes.len() as u64;
             }
         }
@@ -409,14 +411,22 @@ impl ReadCache {
                 return None;
             }
             let base = u64::from(entry.page) * WINDOW_UNIT;
+            // Split before checking coverage. Adjacent bytes in this buffer
+            // can be separated by a large gap in the file.
+            let (base, source) = if entry.paired {
+                let (header, body) = entry.bytes.split_at(entry.bytes.len() / 2);
+                if offset < base { (0, header) } else { (base, body) }
+            } else {
+                (base, entry.bytes.as_ref())
+            };
             let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
             let end = if through_eof && entry.complete {
-                end.min(entry.bytes.len())
+                end.min(source.len())
             } else {
                 end
             };
-            let bytes = entry.bytes.get(start..end)?;
+            let bytes = source.get(start..end)?;
             entry.referenced |= !bytes.is_empty();
             let served = bytes.len() as u64;
             self.stats.hits = self.stats.hits.saturating_add(1);
@@ -462,11 +472,16 @@ impl ReadCache {
         if u64::from(page) * WINDOW_UNIT != offset {
             return None;
         }
-        let miss = WindowMiss { ino, page, size: NonZeroU32::new(size)?, generation };
-        // Move this inode to the front, or overwrite the oldest slot.
-        // A different range must supersede this inode's prior evidence.
+        let size = NonZeroU32::new(size)?;
         let index = self.window_hint(ino).unwrap_or(WINDOW_HINTS - 1);
-        let repeat = self.window_misses[index] == Some(miss);
+        let mut miss = self.window_misses[index]
+            .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
+            .unwrap_or(WindowMiss { ino, generation, size, header: false, body: 0 });
+        let repeat = if page == 0 {
+            std::mem::replace(&mut miss.header, true)
+        } else {
+            std::mem::replace(&mut miss.body, page) == page
+        };
         self.window_misses.copy_within(..index, 1);
         self.window_misses[0] = Some(miss);
         repeat.then_some(page)
@@ -494,6 +509,47 @@ impl ReadCache {
         }
     }
 
+    // Adding the other half costs one window, no queue or table growth.
+    // None means use ordinary replacement. On refusal keep the first half.
+    fn try_pair(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Option<bool> {
+        let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
+        let entry = self.data.get_mut(&ino)?;
+        let len = data.len();
+        let body = page.max(entry.page);
+        if entry.complete || entry.paired || entry.generation != generation
+            || entry.bytes.len() != len || len == 0 || (page == 0) == (entry.page == 0)
+            || u64::from(body) * WINDOW_UNIT < len as u64
+        {
+            return None;
+        }
+        if self.current_bytes + tables > self.max_bytes - len {
+            return Some(false);
+        }
+        if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
+            if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, len as u64).is_err() {
+                return Some(false);
+            }
+        }
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(2 * len).is_err() {
+            self.release(len);
+            return Some(false);
+        }
+        let (header, tail) = if page == 0 {
+            (data, entry.bytes.as_ref())
+        } else {
+            (entry.bytes.as_ref(), data)
+        };
+        bytes.extend_from_slice(header);
+        bytes.extend_from_slice(tail);
+        entry.bytes = bytes.into_boxed_slice();
+        entry.page = body;
+        entry.paired = true;
+        self.current_bytes += len;
+        self.denied = None;
+        Some(true)
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
@@ -504,6 +560,11 @@ impl ReadCache {
         let entry_len = data.len();
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return false;
+        }
+        if let Some(page) = window {
+            if let Some(funded) = self.try_pair(ino, page, data, generation) {
+                return funded;
+            }
         }
         let tables = if self.budget.is_some() {
             let Some(tables) = self.prepare_tables(ino) else { return false };
@@ -585,6 +646,7 @@ impl ReadCache {
                 bytes: data.into(),
                 page: window.unwrap_or(0),
                 complete: window.is_none(),
+                paired: false,
                 generation,
                 referenced: false,
             },
@@ -859,6 +921,46 @@ mod tests {
     }
 
     #[test]
+    fn alternating_ranges_are_one_entry_and_never_serve_the_gap() {
+        for header_first in [true, false] {
+            let mut cache = ReadCache::with_byte_limit(1, 8);
+            let mut parts = [(0, b"head"), (9, b"body")];
+            if !header_first { parts.reverse(); }
+            for (page, data) in parts {
+                cache.fill(1, Some(page), data, 3);
+            }
+            let base = 9 * WINDOW_UNIT;
+            assert_eq!(cache.order, [1]);
+            assert_eq!(cache.used_bytes(), 8);
+            assert_eq!(cache.sample().residency.windows, 2);
+            assert_eq!(cache.get_through_eof(1, 0, 4, 3), Some(b"head".to_vec()));
+            assert_eq!(cache.get_through_eof(1, base + 1, 3, 3), Some(b"ody".to_vec()));
+            for start in [1, 4, base - 1, base + 1] {
+                assert_eq!(cache.get_through_eof(1, start, 4, 3), None);
+            }
+            assert_eq!(cache.get_through_eof(1, base, 4, 4), None);
+            assert_eq!(cache.get_range(1, base, 4, 3), None);
+            cache.invalidate(1);
+            assert_eq!(cache.used_bytes(), 0);
+            assert_eq!(cache.sample().residency.windows, 0);
+        }
+    }
+
+    #[test]
+    fn refused_pair_keeps_one_window_and_cannot_mix_generations() {
+        let mut cache = ReadCache::with_byte_limit(1, 7);
+        cache.fill(1, Some(0), b"head", 3);
+        cache.fill(1, Some(1), b"body", 3);
+        assert_eq!(cache.stats.window_refused_fills, 1);
+        assert_eq!(cache.used_bytes(), 4);
+        assert_eq!(cache.get_through_eof(1, 0, 4, 3), Some(b"head".to_vec()));
+        cache.fill(1, Some(1), b"next", 4);
+        assert_eq!(cache.sample().residency.windows, 1);
+        assert_eq!(cache.get_through_eof(1, 0, 4, 4), None);
+        assert_eq!(cache.get_through_eof(1, WINDOW_UNIT, 4, 4), Some(b"next".to_vec()));
+    }
+
+    #[test]
     fn a_replaced_window_is_not_a_second_copy() {
         let mut cache = ReadCache::new(2);
         cache.fill(1, Some(0), b"head", 1);
@@ -894,7 +996,8 @@ mod tests {
         assert_eq!(cache.repeated_window(1, 0, 4096, 1), None);
         assert_eq!(cache.repeated_window(4, 0, 4096, 1), Some(0));
         assert_eq!(cache.repeated_window(4, WINDOW_UNIT, 4096, 1), None);
-        assert_eq!(cache.repeated_window(4, 0, 4096, 1), None);
+        assert_eq!(cache.repeated_window(4, 0, 4096, 1), Some(0));
+        assert_eq!(cache.repeated_window(4, WINDOW_UNIT, 4096, 1), Some(1));
         assert_eq!(cache.repeated_window(4, 0, 8192, 1), None);
         assert_eq!(cache.repeated_window(4, 0, 8192, 2), None);
         assert_eq!(cache.used_bytes(), 0);
