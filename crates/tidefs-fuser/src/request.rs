@@ -738,6 +738,16 @@ impl<'a> Request<'a> {
                     .open(self, self.request.nodeid().into(), x.flags(), self.reply());
             }
             ll::Operation::Read(x) => {
+                #[cfg(target_os = "linux")]
+                let reply = if se.guest.is_none() && se.filesystem.defers_file_read() {
+                    let unique = self.request.unique().into();
+                    self.attach_abort(se.register_abort(unique));
+                    Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
+                } else {
+                    self.reply()
+                };
+                #[cfg(not(target_os = "linux"))]
+                let reply = self.reply();
                 se.filesystem.read(
                     self,
                     self.request.nodeid().into(),
@@ -746,7 +756,7 @@ impl<'a> Request<'a> {
                     x.size(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::Write(x) => {

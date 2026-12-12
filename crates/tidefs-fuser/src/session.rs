@@ -312,10 +312,12 @@ impl<FS: Filesystem> Session<FS> {
                         continue;
                     }
                 }
-                if let Some(completion) = self.dispatch.filesystem.pending_completion() {
+                let fs = &self.dispatch.filesystem;
+                let completions = [fs.pending_completion(), fs.pending_read_completion()];
+                if completions.iter().any(Option::is_some) {
                     let timeout = self.dispatch.filesystem.pending_completion_timeout()
                         .map(|left| std::time::Instant::now() + left);
-                    if !self.ch.wait_for_kernel(completion, prefer_kernel, parked.len() < PARKED_LIMIT, timeout)? {
+                    if !self.ch.wait_for_kernel(completions, prefer_kernel, parked.len() < PARKED_LIMIT, timeout)? {
                         prefer_kernel = true;
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         self.dispatch.filesystem.complete_pending();

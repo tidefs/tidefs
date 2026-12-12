@@ -38,14 +38,14 @@ impl Channel {
     #[cfg(target_os = "linux")]
     pub(crate) fn wait_for_kernel(
         &self,
-        completion: std::os::fd::BorrowedFd<'_>,
+        completions: [Option<std::os::fd::BorrowedFd<'_>>; 2],
         prefer_kernel: bool,
         accept_kernel: bool,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<bool> {
         let mut fds = [
             libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 },
-            libc::pollfd { fd: completion.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            read_completion_fd(completions[0]), read_completion_fd(completions[1]),
         ];
         loop {
             // SAFETY: poll writes only within this array. The channel and the
@@ -64,7 +64,8 @@ impl Channel {
                 if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                     return Ok(false);
                 }
-                return Ok(fds[1].revents == 0 || (fds[0].revents != 0 && prefer_kernel));
+                let completion_ready = fds[1..].iter().any(|entry| entry.revents != 0);
+                return Ok(!completion_ready || (fds[0].revents != 0 && prefer_kernel));
             }
             if rc < 0 {
                 let error = io::Error::last_os_error();
@@ -109,6 +110,11 @@ impl ReplySender for ChannelSender {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn read_completion_fd(fd: Option<std::os::fd::BorrowedFd<'_>>) -> libc::pollfd {
+    libc::pollfd { fd: fd.map_or(-1, |fd| fd.as_raw_fd()), events: libc::POLLIN, revents: 0 }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -122,10 +128,10 @@ mod tests {
         let (completion, mut provider) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
         provider.write_all(b"d").unwrap();
-        assert!(!channel.wait_for_kernel(completion.as_fd(), true).unwrap());
+        assert!(!channel.wait_for_kernel([Some(completion.as_fd()), None], true, true, None).unwrap());
         request.write_all(b"k").unwrap();
-        assert!(channel.wait_for_kernel(completion.as_fd(), true).unwrap());
-        assert!(!channel.wait_for_kernel(completion.as_fd(), false).unwrap());
+        assert!(channel.wait_for_kernel([Some(completion.as_fd()), None], true, true, None).unwrap());
+        assert!(!channel.wait_for_kernel([None, Some(completion.as_fd())], false, true, None).unwrap());
     }
 
     #[test]
@@ -135,7 +141,7 @@ mod tests {
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
         provider.write_all(b"d").unwrap();
         drop(request);
-        assert!(channel.wait_for_kernel(completion.as_fd(), false).unwrap());
+        assert!(channel.wait_for_kernel([None, Some(completion.as_fd())], false, true, None).unwrap());
         assert_eq!(channel.receive(&mut [0; 1]).unwrap(), 0);
     }
 }

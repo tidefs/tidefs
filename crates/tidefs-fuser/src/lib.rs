@@ -420,6 +420,14 @@ pub trait Filesystem {
         None
     }
 
+    /// Register interrupts for a filesystem that can park ordinary file reads.
+    #[cfg(target_os = "linux")]
+    fn defers_file_read(&self) -> bool { false }
+
+    /// A second independent completion, polled alongside the first.
+    #[cfg(target_os = "linux")]
+    fn pending_read_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> { None }
+
     /// While a private write owns raw space, retain mutation requests in
     /// order in the local session. Reads and interrupts can pass them.
     #[cfg(target_os = "linux")]
