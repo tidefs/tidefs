@@ -34192,6 +34192,10 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — ready singleton FLUSH pairs with three-level maps (snajpagent):**
+use the existing pin and node budget. Hold the bottom member read, check
+stale-child refusal across two paths, and keep four-level maps guarded.
+
 **Ready singleton FLUSH pairs also read two-level maps outside the Pool
 lock.** A third export synced during the held bottom-node read; the baseline
 and three-level control waited. Both paired FLUSHes published one generation,
