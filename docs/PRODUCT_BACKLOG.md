@@ -15680,11 +15680,15 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
-**Taken — Pool cache delivery:** apply the configured host RAM budget to
-local Linux rebuild-only FUSE mounts. Check exact reads with cache
-retention denied and preserve the degraded read-only and device-rebuild
-path on the same owner. No change to quorum, rebuild custody, or other
-carriers.
+**Linux rebuild-only FUSE mounts share the configured host RAM budget.**
+With one slot held by an ordinary Pool, the old degraded mount retained
+64 KiB of payload. The fixed mount retained no payload or inode-cache
+weight and returned the same exact bytes. It stayed uncached after the
+slot was released; a fresh rebuild-only import reserved the slot and
+completed a receipt-backed mirror replacement while remaining read-only.
+Both mounts exported cleanly and the replacement reopened with exact
+bytes. The two missing-member rebuild interruption tests also passed.
+This changes local retention, not rebuild custody or cluster-wide limits.
 
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot

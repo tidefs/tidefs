@@ -1,7 +1,7 @@
 # Host RAM reservation for mounted read caches
 
-An ordinary Linux FUSE Pool owner or a read-only snapshot export can reserve
-one 40 MiB envelope from the host policy: 32 MiB for whole-file payload
+An ordinary Linux FUSE Pool owner, a rebuild-only mount, or a read-only
+snapshot export can reserve one 40 MiB envelope from the host policy: 32 MiB for whole-file payload
 copies and 8 MiB for inode ARC
 records and daemon attribute and name replies. The respective per-dataset
 limits are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes
@@ -57,7 +57,7 @@ An explicitly zero-frame reader does not reserve anything. Neither
 admission nor local reservation release changes quorum, grant return, or
 frame validation.
 Nonparticipating mount namespaces, older versions, clustered FUSE,
-rebuild-only mounts, native mounts and other block paths
+native mounts, and other block paths
 are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
@@ -79,6 +79,15 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+
+Append `--rebuild-ram shared` to check a degraded mirror beside an ordinary
+Pool with one host slot. The degraded mount must return exact bytes and
+reject writes while the slot is held, without retaining payload or inode
+records. The open mount stays uncached after the healthy Pool exports. A
+fresh rebuild-only import can reserve that slot and complete a receipt-backed
+replacement without admitting namespace writes. The replacement and survivor
+must reopen with exact bytes. Use `--rebuild-ram control` with the old build
+to reproduce the unbudgeted retention.
 
 Pass `--strict-root-remount preserved` after the scratch path to test the
 root's coherency profile. A strict root retains no payload before or after
