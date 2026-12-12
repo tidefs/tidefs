@@ -3712,7 +3712,13 @@ higher-level placement guarantee. With members omitted, the separate
 reconstructed both root payloads with four survivors, but strict canonical
 selection refused the absent targets. Keep that refusal. A degraded open
 needs evidence that the surviving decision was selected, not just enough
-shards to reconstruct its bytes.
+shards to reconstruct its bytes. The [hidden-choice fixture](../../validation/performance/hosted-singleton/EC-HIDDEN-CHOICE.md)
+showed why: the same four survivors held the exact prepare at two cuts
+that recovered different roots with the complete roster. If any two
+members can be omitted, three distinct copies are the lower bound for
+availability of a completed decision witness, not a protocol for
+interrupted publication. Keep the refusal until a surviving proof can
+establish the exact decision.
 
 Start with a bounded direct check of the named cases and no extra work on
 healthy reads. For larger layouts, compile loss masks at the policy or

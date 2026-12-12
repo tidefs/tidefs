@@ -12999,10 +12999,12 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, check whether losing members hides a raw `4+2` decision.**
-Compare the same four survivors before and after the first canonical
-selection on an omitted member. Model the recovery boundary; do not
-change import, the selector format, or allocation.
+**A missing member can hide the first raw `4+2` canonical choice.**
+Two [Linux loop runs](../validation/performance/hosted-singleton/EC-HIDDEN-CHOICE.md)
+showed identical predecessor choices and successor prepares on four
+survivors before and after the first selection on an omitted member.
+The full roster recovered different roots at those cuts. Keep the
+subset refusal; a prepared stripe cannot prove a selected decision.
 
 **Cold `4+2` composition still refuses absent receipt targets.**
 In two [Linux loop runs](../validation/performance/hosted-singleton/EC-COLD-ROSTER.md),
