@@ -33394,23 +33394,35 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, recover a split receipt ceiling on an ordinary raw mirror.**
-On default Linux installs, an injected `EIO` on the first member's
-reservation sync fenced the active standalone ublk owner and selected no
-successor on either member. A fresh attach then refused the pool because
-its two ceiling markers differed. This affects the unchanged
-`tidefs/tidefs@891f2193e` and the bounded refill trial; a second-member
-injection in the same fixture reopened exact prior bytes. Recover only a
-provable interrupted extension on a complete mirror. Keep unknown marker
-conflicts and incomplete custody fail-closed. Verify the prior data after
-a guest cut and exercise a cut during recovery.
+**Installed — a named ublk mirror reopens after a split receipt reservation.**
+On a complete, ordinary raw two-member mirror, the admitted import claim
+lets TideFS finish an interrupted reservation without choosing a new data
+root. It checks matching selected root receipts and the higher marker's
+exact append-tail record and predecessor. It still validates receipt and
+deletion authority against the lower ceiling. Before admitting writes, it
+completes and verifies both copies and burns the whole reservation. Other
+marker conflicts remain fail-closed. `ReceiptCeiling.v` checks the abstract
+admission and generation rules; it does not prove Store replay or device I/O.
 
-The unpublished [bounded first-FLUSH trial](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen)
+The [crash gate](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+passed from exact default Nix install `tidefs/tidefs@27ee42d73` on Linux
+`7.0.0-44-generic`. At the first cut a synchronous write returned `EIO` and
+only the first member had the new ceiling. The control (`tidefs/tidefs@891f2193e`)
+refused the split. The landed build crossed a second cut during the repair
+sync, then read the prior 8 MiB byte-exact, acknowledged a new write, and
+reopened that write after clean export. The synchronous-write and receipt
+witness gates passed on the same install. NAR:
+`sha256-vQ6qPA4xQ2FbE/hmoP4o6WJeMMXO8aAezwzlKiAtykM=`; CLI SHA-256:
+`87167d03ede1f844f2c636955781bbbf3450b01f3de3c4ba4980dddf8b073f31`.
+This covers guest cuts, not host power loss or damaged/missing markers.
+
+The separate, unmerged bounded first-FLUSH trial
 (`session6/mirror-cold-ceiling-trial`, `tidefs/tidefs@138b0ca73`) reopened
-both named volumes exactly after a healthy flush. The fixture counted ten
-sync calls on each selected member in the control and two in the trial.
-These are syscall counts, not a latency or sustained performance result.
-Keep the trial out of `master` until the recovery failure is addressed.
+both named volumes exactly after a healthy flush, with ten member sync
+calls in the control and two in the trial. It still reproduced the old
+first-member sync failure. Revalidate it against the landed recovery code
+before integration; these syscall counts are neither latency nor sustained
+performance acceptance.
 
 **Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
 `tidefs/tidefs@57affab61` funds the receipt-generation reservation and
