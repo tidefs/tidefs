@@ -145,6 +145,12 @@ up to the new EOF.
 shrinking partway into a retained chunk. It checks the exact shortened
 file after reopen and verifies that regrowth returns zeros.
 
+`shrink-warm-seal` and `grow-warm-tail-seal` prime the allocation cache and
+hold the second manifest read during a resize that rewrites a boundary
+chunk. Use `--expect-wait` on the baseline and `--require-overlap` on the
+candidate. Reopen checks the retained bytes and exact EOF, including zero
+regrowth after shrink and a zero extension after growth.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle

@@ -4809,10 +4809,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — jointly verify the warm FUSE resize tail and parent (snajpagent):**
-use one bounded read plan for a warm clean resize that rewrites a committed
-boundary chunk. Hold the second parent read and check cross-mount sync,
-exact reopen and the guarded cold large-file control.
+**Warm FUSE resize verifies the boundary chunk and manifest together:**
+an unrelated writer synced during the held second manifest read for
+attached-mount shrink and primary-mount short-tail growth. Both baselines
+waited. Reopen verified exact bytes, lengths, and zero regrowth or extension.
+The writer checks the live parent and tail receipts before reusing either;
+the larger cold file still takes the guarded path.
 
 **Bounded cold shrink reuses the allocation batch's manifest:** on primary
 and attached FUSE mounts, old-manifest reads fell from three to two. An
