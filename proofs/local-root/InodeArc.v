@@ -2,7 +2,7 @@
 (* An ARC lane is observed in MRU-to-LRU order. The keyed unlink and link
    operations must preserve that order for every other inode. This models the
    order/identity and weight contracts, not Rust hashing or link memory. *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia Bool.
 Import ListNotations.
 
 Definition entry := (nat * nat)%type. (* inode key, weight *)
@@ -156,3 +156,25 @@ Proof. unfold arc_add. intros. lia. Qed.
 
 Print Assumptions history_signal_requires_miss.
 Print Assumptions detach_preserves_activity.
+
+(* Fallback after failed growth: no earlier victim, one local clean slot,
+   same or smaller final resident charge. History is funded separately. *)
+Definition exchange_inode (prior clean : bool) (victim incoming backing next : nat) :=
+  prior && clean && (victim <=? 2 * incoming) &&
+  (incoming + next <=? victim + backing).
+
+Theorem local_exchange_spends_only_resident_credit :
+  forall prior clean victim incoming backing next rest external cap,
+    exchange_inode prior clean victim incoming backing next = true ->
+    external + rest + victim + backing <= cap ->
+    prior = true /\ clean = true /\ victim <= 2 * incoming /\
+    external + rest + incoming + next <= cap /\
+    rest + incoming + next + (victim + backing - (incoming + next)) =
+      rest + victim + backing.
+Proof.
+  intros. unfold exchange_inode in *.
+  repeat rewrite Bool.andb_true_iff in *.
+  repeat rewrite Nat.leb_le in *. intuition lia.
+Qed.
+
+Print Assumptions local_exchange_spends_only_resident_credit.

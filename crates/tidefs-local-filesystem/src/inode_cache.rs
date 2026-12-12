@@ -425,6 +425,7 @@ pub(crate) struct InodeCache {
     b2: Ghosts,
     adaptive_p: u64,
     resident_bytes: u64,
+    denied: Option<InodeId>,
     hits: u64,
     misses: u64,
     insertions: u64,
@@ -502,6 +503,7 @@ impl InodeCache {
             b2: Ghosts::new(),
             adaptive_p: 0,
             resident_bytes: 0,
+            denied: None,
             hits: 0,
             misses: 0,
             insertions: 0,
@@ -698,35 +700,67 @@ impl InodeCache {
             if !evict {
                 continue;
             }
-            let entry = self.resident.entry(slot);
-            let lane = entry.recency.lane;
-            let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
-            drop(cached);
-            let ghosts = match lane {
-                ResidentLane::T1 => {
-                    self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
-                    &mut self.b1
-                }
-                ResidentLane::T2 => {
-                    self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
-                    &mut self.b2
-                }
-            };
-            // History may spend spare credit, never the incoming resident's
-            // charge. A denied history fill does not undo a funded replacement.
-            ghosts.remember(inode, len, |growth| {
-                self.budget.as_ref().is_none_or(|(governor, dataset)| {
-                    governor
-                        .admit_for_partition(*dataset, Self::budget_category(), growth)
-                        .is_ok()
-                })
-            });
-            self.resident_bytes = self.resident_bytes.saturating_sub(len);
-            self.evictions = self.evictions.saturating_add(1);
-            self.enforce_ghost_cap();
-            self.enforce_ghost_entry_cap();
-            self.release_empty_history();
+            self.evict_slot(slot);
         }
+    }
+
+    fn evict_slot(&mut self, slot: Slot) {
+        let entry = self.resident.entry(slot);
+        let lane = entry.recency.lane;
+        let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
+        drop(cached);
+        let ghosts = match lane {
+            ResidentLane::T1 => {
+                self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
+                &mut self.b1
+            }
+            ResidentLane::T2 => {
+                self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
+                &mut self.b2
+            }
+        };
+        // History may spend spare credit, never the incoming resident's
+        // charge. A denied history fill does not undo a funded replacement.
+        ghosts.remember(inode, len, |growth| {
+            self.budget.as_ref().is_none_or(|(governor, dataset)| {
+                governor
+                    .admit_for_partition(*dataset, Self::budget_category(), growth)
+                    .is_ok()
+            })
+        });
+        self.resident_bytes = self.resident_bytes.saturating_sub(len);
+        self.evictions = self.evictions.saturating_add(1);
+        self.enforce_ghost_cap();
+        self.enforce_ghost_entry_cap();
+        self.release_empty_history();
+    }
+
+    // Tables and other caches can exhaust the dataset allowance before
+    // the ARC reaches its own weight limit. On repeated refusal, reuse one
+    // funded slot. An unlucky scan must not walk the whole working set.
+    fn pressure_victim(&self, incoming: u64) -> Option<Slot> {
+        let [recent, frequent] = &self.resident.lanes;
+        let lanes = if self.resident_bytes < self.adaptive_p {
+            [frequent, recent]
+        } else {
+            [recent, frequent]
+        };
+        for lane in lanes {
+            let mut next = lane.oldest;
+            for _ in 0..4 {
+                let Some(slot) = next else { break };
+                let entry = self.resident.entry(slot);
+                next = entry.recency.newer;
+                if entry.weight >= incoming
+                    && entry.weight <= incoming.saturating_mul(2)
+                    && !entry.dirty_state.is_dirty()
+                    && !matches!(entry.reserve_guard, ReserveGuardClass::Hard | ReserveGuardClass::Pinned)
+                {
+                    return Some(slot);
+                }
+            }
+        }
+        None
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -798,7 +832,7 @@ impl InodeCache {
             self.admission_bypasses = self.admission_bypasses.saturating_add(1);
             return;
         };
-        let Some(refill) =
+        let Some(mut refill) =
             self.resident
                 .prepare_refill(self.total_resident(), victims, self.entry_capacity())
         else {
@@ -808,12 +842,25 @@ impl InodeCache {
         // Account for capacity, not live slots. An unsuccessful fill leaves
         // the tables and the working set as they were before admission.
         let before = self.resident_charge();
-        let after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
+        let mut after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
         let growth = after.saturating_sub(before);
         if growth != 0 && !self.admit_budget(growth) {
-            return;
-        }
-        if victims != 0 {
+            if victims != 0 || self.denied.replace(inode_id) != Some(inode_id) {
+                return;
+            }
+            let Some(slot) = self.pressure_victim(entry_size) else {
+                return;
+            };
+            let Some(reuse) = self.resident.prepare_refill(self.total_resident(), 1, self.entry_capacity()) else {
+                return;
+            };
+            after = self.resident_bytes - self.resident.entry(slot).weight + entry_size + reuse.bytes;
+            if after > before {
+                return;
+            }
+            refill = reuse;
+            self.evict_slot(slot);
+        } else if victims != 0 {
             let evicted = self.refill_victims(entry_size, true);
             assert_eq!(
                 evicted,
@@ -821,6 +868,7 @@ impl InodeCache {
                 "funded ARC victims changed"
             );
         }
+        self.denied = None;
         let expected = refill.bytes;
         self.resident.install_refill(refill);
         self.resident_bytes += entry_size;
@@ -834,6 +882,9 @@ impl InodeCache {
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
+        if self.denied == Some(inode_id) {
+            self.denied = None;
+        }
         if let Some(slot) = self.resident.find(inode_id) {
             let ArcEntry { weight, .. } = self.resident.remove(slot);
             self.resident_bytes = self.resident_bytes.saturating_sub(weight);
@@ -878,6 +929,7 @@ impl InodeCache {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.denied = None;
         let backing = self.resident.bytes();
         self.resident = Residents::default();
         let history = self.b1.clear() + self.b2.clear();
