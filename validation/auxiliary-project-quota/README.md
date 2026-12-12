@@ -343,7 +343,13 @@ accidental reuse by another volume. It does not protect against a user who
 can replace the marker, reserve a project ID exclusively on the whole
 filesystem, or restrict older TideFS binaries that do not check the marker.
 Stop the copy worker before changing the marker. The checks are not atomic
-with allocation or linking.
+with allocation, linking, or unlinking.
+
+Append `retire-quota-owner` to change the marker while a verified pack is
+in use. The worker must stop retirement on detach without unlinking or
+crediting the pack. The test checks the inode, bytes, and quota charge,
+then reopens both volumes and checks their data. If a prior unlink already
+succeeded, retrying its directory sync does not unlink again.
 
 Append `live-quota-owner` to replace the marker after an anonymous pack
 has synced, then test removing the marker before a new staging attempt.
