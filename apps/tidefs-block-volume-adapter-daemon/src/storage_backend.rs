@@ -1416,17 +1416,17 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
     if runtime.pack_before_wait && volume.can_prepare_local_flush()
         && (runtime.pack_populated_before_wait || !volume.can_capture_local_flush_map())
     {
+        match runtime.try_lock() {
+            Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
+            Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
         // A miss must stay guarded even after it obtains the owner.
         // Do not wait for scratch space or touch the ready slot.
         let Ok(_permit) = runtime.early_serial.try_lock() else {
             let mut guard = lock_pool_runtime(runtime)?;
             return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
         };
-        match runtime.try_lock() {
-            Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
-            Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
         if let Some(prepared) = volume.prepare_local_flush() {
             let mut guard = lock_pool_runtime(runtime)?;
             if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
@@ -1459,6 +1459,15 @@ fn flush_standalone_volume<'a>(
     if !admission.closed() {
         let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
         if pinned.is_some() || (volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root()) {
+            let _permit = if pinned.is_some() {
+                None
+            } else {
+                // Owner admission does not grant detached packing space.
+                let Ok(permit) = runtime.early_serial.try_lock() else {
+                    return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                };
+                Some(permit)
+            };
             drop(guard);
             if let Some(pinned) = pinned {
                 let read = pinned.read();

@@ -101,3 +101,12 @@ Theorem early_serial_miss_stays_guarded held :
   snd (try_early_serial held) = false ->
   serial_pack_detached (try_early_serial held) = false.
 Proof. exact (fun H => H). Qed.
+
+(* Owning the Pool permits guarded packing, not a second detached pack.
+   The same permit decision applies before or after owner admission. *)
+Definition serial_pack_route (owner permit : bool) : option bool :=
+  if permit then Some true else if owner then Some false else None.
+
+Theorem serial_owner_cannot_bypass_held_permit owner :
+  serial_pack_route owner (snd (try_early_serial true)) <> Some true.
+Proof. now destruct owner. Qed.
