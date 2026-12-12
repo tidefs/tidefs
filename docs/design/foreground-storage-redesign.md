@@ -74,9 +74,12 @@ required predecessor. Unrelated requests may continue to prepare and read.
    against the Pool's free-space map. The ordered publisher owns durable
    allocation and retirement changes. Workers cannot allocate, choose an
    alternate target or update a selector. A finished write outside the
-   selected allocation state is not a live birth. Initial scope is one
-   direct raw member; existing mirror and parity guarantees remain until
-   each equivalent durable roster path has passed its own tests.
+   selected allocation state is not a live birth. A withheld frame
+   header does not reserve a range inside the scanned tail: a later refill
+   can shift the scanner into staged payload bytes. See the
+   [cold replay control](../../validation/performance/hosted-singleton/RAW-HEADER-LAST.md).
+   Start with one direct raw member. Keep existing mirror and parity
+   guarantees until each equivalent durable roster path passes its tests.
 2. **Prepare the next work while the previous work commits.** Admit an
    immutable write image with file-version and conflict evidence, then
    release the owner. Independent writes can reserve, encode, checksum,

@@ -8974,6 +8974,11 @@ section. Apply this across foreground, maintenance and recovery. The next
 runtime gate is independent ordinary file placement on the same member,
 followed by ordered selection through the existing root. Preserve separate
 host-wide lanes and coordinate with the raw allocator/publication owners.
+A [cold replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
+rejected header-last staging inside the current append tail: a refill of
+another length let the scanner discover a record inside staged payload
+bytes. Carry the range in recoverable allocation geometry before testing
+mounted reuse. No runtime change landed.
 
 **Detached singleton body range on the current inventory, private:**
 the existing raw checkpoint installer reserved a range outside serial
