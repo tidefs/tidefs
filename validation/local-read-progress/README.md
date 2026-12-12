@@ -210,6 +210,12 @@ verdicts. `zero-range-clipped --expect-wait` holds the guarded boundary
 read when the request extends past EOF. Reopen checks the zeroed range,
 untouched bytes, file size, and unchanged `st_blocks`.
 
+`allocate-aligned` holds the manifest read for default `fallocate` one
+chunk past an aligned EOF. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `allocate-short-tail --expect-wait`
+starts with a file 4 KiB shorter. Reopen checks the original prefix, zero
+extension, and a block-count increase for only the allocated chunk.
+
 `punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
 tries to overwrite that chunk through another handle on the same inode.
 Linux FUSE serializes the rewrite after the punch, so reopen shows the
