@@ -10913,10 +10913,12 @@ authenticates the 44-byte content header and verifies file-aligned units
 inside a 1 MiB allocation. It uses the existing seal readback. There is
 no mounted consumer or ordinary manifest change.
 
-**Taken — shared execution redesign:** private mounted plain-range read
-trial. One bounded witness in the versioned file-content mapping, not
-filesystem transaction/inode/namespace publication. Keep the existing
-FUSE owner, full reads, recovery and scrub. Do not ship the trial format.
+**Private mounted trial — authenticated content range.** The
+[Linux FUSE trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#mounted-authenticated-range-trial)
+requested 133,439 member bytes for a 4 KiB read from a 1 MiB allocation,
+versus 1,051,132 for the strict path. Covered corruption returned `EIO`.
+The trial format and synchronous owner path remain off master; write
+cost, scrub, crash recovery, and throughput gates are open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

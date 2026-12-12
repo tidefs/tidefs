@@ -218,3 +218,46 @@ keep scrub and recovery on the strict full-read path.
 | --- | --- |
 | Focused Linux trial | `46aa1972ab67c4a5967f0364ffe0dc5e7adbd8c4` |
 | Focused Linux log | `9c7fd6010daf13d2467d88bfc41c41559b2674e0f82bfe3631e7c948a0e9fda1` |
+
+## Mounted authenticated range trial
+
+The private candidate serves real Linux FUSE range reads after a read-only
+reimport. A normal write on an opted-in singleton seals one full plain
+1 MiB chunk, then publishes its bounded witness in the same versioned
+content mapping used by the existing inode path. The reader checks the
+selected receipt, pins the raw frame, and verifies the content prefix and
+touched logical units. Whole-file reads still use the strict path.
+
+| Application request | 128 KiB strict bytes / calls | 1 MiB strict bytes / calls | 1 MiB unit bytes / calls |
+| --- | ---: | ---: | ---: |
+| 4 KiB at offset 8 KiB | 133,908 / 7 | 1,051,132 / 7 | 133,439 / 7 |
+| 8 KiB across offset 128 KiB | 266,234 / 11 | 1,051,132 / 7 | 264,511 / 7 |
+| Full 1 MiB | 1,059,697 / 34 | 1,050,639 / 6 | 1,050,943 / 6 |
+
+Two runs used the same executable for all three modes. Each wrote its own
+files, synced, exported, then issued aligned `O_DIRECT` reads after
+read-only reimport in a disposable mount namespace. All replies matched
+exactly and both traces gave the same counts. These are member syscall
+bytes, including layout and receipt work, not physical traffic or timing.
+
+The second run flipped one byte at a time on the disposable member.
+A damaged content header or touched unit caused `EIO`. A small read of
+an intact unit still returned exact bytes when another unit was damaged;
+a full read of that same file returned `EIO`.
+
+The trial is opt-in and limited to one full plain chunk. Its private
+mapping adds 304 bytes and uses a separate dependency seal before the
+parent write. The default writer emits no trial fields. This is not a
+production format or shared-executor change. Measure the extra seal,
+metadata and write credit before expanding the layout. Crash cuts, mapping
+reuse, scrub, writable mounted read admission and matched OpenZFS
+throughput remain unqualified.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `6c369427e9a5397c8b730ca9a067dc9aed283b8a` |
+| Trial branch with reproducer | `11d424ca31b0187f94aa5955f810fc8ea702e3c7` |
+| Executable | `c212f1bb39ec438e3788b20de1552b46d1bb23225a5cacea71ad458f95b2b7b6` |
+| First trace | `4c83aedbbc5727f714fa4b1d6e7eaf02a007ff236bc89fc5893d4206012da55e` |
+| Trace with corruption checks | `a29fea52223a59910b0bcbe131637134275ee4b3c9a1e7ea837d54b2c9511a6b` |
+| Corruption run log | `f5d593b1c521291b4c0f31f5ec753af3f240d4205cdfee1ea15a9511e88178d7` |
