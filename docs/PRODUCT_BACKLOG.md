@@ -14904,6 +14904,16 @@ its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
 
+**Taken — session four, ordinary mounted replacement rename:** model and
+verify one atomic durable replacement of a regular file on local mirrored
+FUSE, including both parents, exact file identities, surviving links and
+open handles on the displaced file. Check whether the filesystem can use
+one replay unit without folding the full root for each rename. Start with
+same-directory replacement; leave directory moves, exchange, clustered
+and native rename on their current paths. Pool log admission, durability,
+root selection and reclaim stay with their existing owners. Do not enable a
+shortcut without exact recovery after cuts and a matched mounted timing win.
+
 **Taken — session four, local mounted rename verification:** recheck the
 copy-chain row on the installed integrated master build and verify the
 reclaim fix once it lands. Session three owns reclaim ordering and root
