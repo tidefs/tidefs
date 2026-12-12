@@ -412,7 +412,8 @@ static int release_cursor(const char *mode) {
     const int retain = pressure && !strcmp(pressure, "retain");
     const int live = !strcmp(mode, "release-live");
     const int resume = !strcmp(mode, "release-resume");
-    const int verify_prefix = !live && !resume && pressure && !strcmp(pressure, "resume");
+    const int verify_prefix = !live && !resume &&
+        ((pressure && !strcmp(pressure, "resume")) || getenv("M2_RELEASE_RECOVERY"));
     const int fill_large = !strcmp(mode, "release-fill-large");
     const int fill_victim = !strcmp(mode, "release-fill");
     int v = open(getenv("M2_MIXED_DISK"), (live || resume || fill_victim || fill_large ? O_RDWR : O_RDONLY) | O_DIRECT);
@@ -490,7 +491,7 @@ static int release_cursor(const char *mode) {
             fill(key);
             if (pread(v, got, PAGE, (off_t)p * PAGE) != PAGE || memcmp(expected, got, PAGE))
                 fail("release pressure exact allocation");
-        } else if (p != NEW_PAGE || pressure) verify_page(v, 1, 1, p);
+        } else if (p != NEW_PAGE || pressure || verify_prefix) verify_page(v, 1, 1, p);
         else {
             fill(845);
             if (pread(v, got, PAGE, (off_t)p * PAGE) != PAGE || memcmp(expected, got, PAGE))

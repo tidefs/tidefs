@@ -305,6 +305,7 @@ case "$mode" in
             case "$arg" in
                 tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};;
                 tidefs_release_cut=*) export M2_RELEASE_CUT=${arg#*=};;
+                tidefs_release_recovery=1) export M2_RELEASE_RECOVERY=1;;
                 tidefs_release_oversized=1) export M2_RELEASE_OVERSIZED=1;;
                 tidefs_release_scrub=1) export M2_RELEASE_SCRUB=1;;
             esac

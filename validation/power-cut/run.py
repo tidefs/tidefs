@@ -1219,6 +1219,8 @@ def main():
                        help='cut a Linux guest during a missing-member rebuild')
     p.add_argument('--mixed-release-mirror', action='store_true',
                    help='run the mounted release cursor on two direct raw members')
+    p.add_argument('--mixed-release-mirror-cut', action='store_true',
+                   help='cut the mirror release after the first member syncs retirement')
     p.add_argument('--mixed-release-oversized', action='store_true',
                    help='with --mixed-release-cursor, queue an oversized plan before the victim')
     p.add_argument('--mixed-release-scrub', action='store_true',
@@ -1381,6 +1383,9 @@ def main():
         p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
     if opts.mixed_release_mirror and not opts.mixed_release_cursor:
         p.error('--mixed-release-mirror requires --mixed-release-cursor')
+    if opts.mixed_release_mirror_cut and (not opts.mixed_release_mirror or
+            opts.mixed_release_scrub or opts.mixed_release_oversized):
+        p.error('--mixed-release-mirror-cut requires a plain mirror release cursor')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
@@ -1503,6 +1508,15 @@ def main():
         if opts.mixed_release_scrub:
             cmdline = 'tidefs_release_scrub=1'
             extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')
+        if opts.mixed_release_mirror_cut:
+            boot(opts, 'mixed-release-live:volume-first', disk, members=peers,
+                 extra_cmdline='tidefs_release_cut=mirror',
+                 cut_when=('M2:mirror-release-left-retirement-synced ', 'M2:mixed-release-synced'),
+                 expect=('M2:mixed-release-held',), forbid=('M2:mixed-release-drained ',))
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers,
+                 extra_cmdline='tidefs_release_recovery=1',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+            return
         boot(opts, 'mixed-release-live:volume-first', disk, members=peers, extra_cmdline=cmdline,
              cut_when=('M2:mixed-release-live-exact',),
              expect=('M2:mixed-release-held', 'M2:mixed-release-synced',

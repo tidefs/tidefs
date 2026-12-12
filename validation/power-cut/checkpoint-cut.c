@@ -721,6 +721,10 @@ static _Thread_local int release_inventory_fd = -1;
 static _Thread_local unsigned char release_inventory_first[88], release_inventory_prior[88];
 static _Thread_local off64_t release_inventory_offset;
 
+static _Thread_local int release_retire_fd = -1;
+static _Thread_local off64_t release_retire_offset;
+static _Thread_local unsigned char release_retire_header[96];
+
 static _Thread_local int mirror_inventory_fd = -1;
 static _Thread_local unsigned char mirror_inventory_selector[88];
 static _Thread_local off64_t mirror_inventory_offset;
@@ -913,6 +917,19 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(lose_first_expected, buf, count);
         }
     }
+    const unsigned char *raw = buf;
+    if (n == (ssize_t)count && count >= 224 && !memcmp(raw, "VLOSREC1", 8) &&
+        raw[10] == 3 && !raw[11] && le64_at(raw + 24) == 0 &&
+        !access("/cut-release-mirror-retirement", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(68);
+        if (target.st_rdev == opened.st_rdev) {
+            release_retire_fd = fd;
+            release_retire_offset = offset;
+            memcpy(release_retire_header, raw, sizeof release_retire_header);
+        }
+    }
     if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
         observe_checkpoint_batch(fd, buf, count, offset);
     return n;
@@ -922,6 +939,15 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == release_retire_fd) {
+        int rc = real(fd);
+        if (rc) return rc;
+        unsigned char header[sizeof release_retire_header];
+        if (pread(fd, header, sizeof header, release_retire_offset) != sizeof header ||
+            memcmp(header, release_retire_header, sizeof header)) _exit(68);
+        mark("mirror-release-left-retirement-synced", release_retire_offset, le64_at(header + 16));
+        for (;;) pause();
+    }
     if (fd >= 0 && fd == release_inventory_fd) {
         unsigned char first[88], prior[88];
         int rc = real(fd);

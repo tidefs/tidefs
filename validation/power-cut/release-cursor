@@ -66,6 +66,7 @@ held)
     case "${M2_RELEASE_CUT:-}" in
         before) : >/cut-release-before-inventory;;
         first) : >/cut-release-first-inventory;;
+        mirror) : >/cut-release-mirror-retirement;;
         '') :;;
         *) exit 2;;
     esac
