@@ -12239,6 +12239,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, design one staging seal for a fresh signed rebake.**
+Check whether a non-owning receipt quote lets the worker sign ahead, then
+require the same owner to revalidate and issue one funded batch. This does
+not change raw geometry, intent-log reservations, or mounted dispatch.
+
 **Data barriers dominate traced signed singleton staging I/O.**
 Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median
 for the dependency and successor seals. In seven separate traced runs,
