@@ -1395,6 +1395,9 @@ also verified named volume zeroout and space reuse while a scrub held old data.
 The [combined capacity repeat](#installed-capacity-after-mirror-release)
 passed interrupted mirror deletion, but neither near-full refill nor spending a
 persisted reservation after mirror replacement.
+The [installed `ea1c26be` repeat](#installed-indexed-vfs-and-local-volume-lifecycle)
+verified native read-only handoff, the local ublk lifecycle, and necessary
+physical reuse after deleting a volume on a full mirror.
 
 **Verified — full-width joined root close.** With the default package from
 `tidefs/tidefs@c8232d20` on Linux `7.0.0-44-generic`, `filesystem umount`
@@ -1941,6 +1944,39 @@ These guest cuts do not verify physical power loss or performance.
 | Installed CLI | `98482e9d2fd7fe50c8f40983d7034a3bbd30b55624f41629fdec96d11eb797d4` |
 | Combined run | `49ec2b01c97bceac94eba8269ff7bcdfdd23ef5bf170ccb340009cb31615090d` |
 | Rebuilt-pair refusal console | `2d8c31511572d5674efe4d8c0e01b2d5356483e32ad35d6c01e848edc381aab5` |
+
+### Installed indexed VFS and local volume lifecycle
+
+One default install from `tidefs/tidefs@ea1c26be` passed all of these checks:
+
+- The [native fixture](../validation/ordinary-native-vfs/README.md) read
+  the same inline and indexed ordinary singleton filesystems after FUSE
+  export, with read-only custody. Separate boots rejected a damaged indexed
+  branch and leaf without changing the member; FUSE reopened the restored
+  members. This run used the matching packaged Linux 7.0 kernel and module.
+- Stock Linux `7.0.0-44-generic` enforced named ublk read-only authority
+  with and without a mounted FUSE owner. Reusing the same snapshot or
+  clone name produced distinct identities and recovered the correct data.
+  The named-volume radix-boundary test recovered a grow and zeroout across
+  separate guest cuts, refused shrink over mapped blocks, then verified
+  discard, shrink/regrow and snapshot rollback through ublk.
+- In a separate matched 16 MiB mirror pair, the retained victim forced
+  `ENOSPC`. Deleting it let the original attachment sync the same new
+  64 KiB write, overlapping 52,130 bytes of a known retired payload on
+  **each** member. Fresh boot verified the volume, file and snapshot.
+  The separate split-retirement cut also recovered exactly. A fixed-working-set
+  run recovered 12,288 acknowledged ublk overwrites and 1,536 interleaved FUSE
+  syncs after a guest cut; both inventories selected generation 57 and the
+  clone and volume rollback retained their expected bytes and hole.
+
+These runs do not establish native writes, physical power loss, sustained
+throughput against OpenZFS, or the ability to spend a reservation after rebuild.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b6a6941cf350ed71b6dff9435da5754442304588b6e84da35aa87b2ce21f6c0a` |
+| Native and ublk lifecycle run | `cff3012109ce5a0517530a250ffe452da832d5157133c2cf091e46459875614f` |
+| Mirror release and sustained reuse run | `eab83e5a1cf045885bc1d839b2b739261ea2d568a470f626ad574719efc445e6` |
 
 ### Installed loop replacement refusal and recovery
 
