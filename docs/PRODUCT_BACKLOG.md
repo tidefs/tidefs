@@ -565,7 +565,11 @@ framework is a deliverable.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
-3. **Choose targets without a global scan.** After policy binding, compare
+3. **Choose targets without a global scan.**
+   **Taken — session six, design and model only:** specify exact target
+   search under nested failure domains, including when a search cannot
+   justify refusal. No claim on batching, allocation or carrier code.
+   After policy binding, compare
    small-roster and indexed [planner](../crates/tidefs-placement-planner/src/lib.rs)
    paths against an exhaustive legal-assignment oracle on small topologies.
    Grow unrelated nodes and vary free runs, aliases, rack loss and stale
