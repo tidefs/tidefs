@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 from select import select
+import socket
 import stat
 import struct
 import subprocess as sp
@@ -807,6 +808,27 @@ def scenario(cli, work, mode):
                 for volume in volumes:
                     ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
                 mount('live')
+                prop = 'perf.write-workers'
+                ok('pool', 'set', pool, f'{prop}=2')
+                manifests = [json.loads(p.read_text()) for p in Path('/run/tidefs/pools').glob('*/owner.json')]
+                endpoint, = (m['socket_path'] for m in manifests if m['pool_name'] == pool)
+
+                def owner_streams():
+                    # Wait for accept, not just connect. Skip fd slots closed
+                    # while procfs enumerates them.
+                    fd_targets = set()
+                    for entry in Path(f'/proc/{owner.pid}/fd').iterdir():
+                        try:
+                            fd_targets.add(os.readlink(entry))
+                        except FileNotFoundError:
+                            continue
+                    streams = set()
+                    for line in Path('/proc/net/unix').read_text().splitlines()[1:]:
+                        fields = line.split(maxsplit=7)
+                        if (len(fields) == 8 and fields[5] == '03' and fields[7] == endpoint
+                                and f'socket:[{fields[6]}]' in fd_targets):
+                            streams.add(fields[6])
+                    return streams
                 with file.open('xb', buffering=0) as f:
                     assert f.write(b'before\n') == 7
                     os.fsync(f.fileno())
@@ -819,7 +841,7 @@ def scenario(cli, work, mode):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                with sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
+                with socket.socket(socket.AF_UNIX) as late, sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
                                'mount --bind "$1" "$2"; umount "$1"; cat "$2/file"; '
                                'read -r; printf "after\\n" | dd of="$2/file" conv=fsync status=none; '
                                'cat "$2/file"; umount "$2"', 'bash', mnt, alias],
@@ -829,6 +851,10 @@ def scenario(cli, work, mode):
                         assert not os.path.ismount(alias)
                         fd = os.open(busy_disk, os.O_RDWR | os.O_DIRECT)
                         try:
+                            before = owner_streams()
+                            late.settimeout(3)
+                            late.connect(endpoint)
+                            wait_until(lambda: owner_streams() - before, [owner, holder])
                             owner.terminate()
                             wait_until(lambda: not os.path.ismount(mnt), [owner, holder])
                             # The idle worker's stop confirms the owner has left
@@ -839,6 +865,12 @@ def scenario(cli, work, mode):
                                 time.sleep(.025)
                             assert not idle_disk.exists() and not idle_slot.exists()
                             assert busy_disk.is_block_device() and busy_slot.exists() and owner.poll() is None
+                            # The request is sent only after the listener stopped.
+                            request = dict(version=1, command='pool_set', pool=pool, output='human',
+                                           args={'assignment': dict(type='string', value=f'{prop}=3')})
+                            late.sendall(json.dumps(request).encode() + b'\n')
+                            with late.makefile('rb') as reply_stream:
+                                late_reply = json.loads(reply_stream.readline())
                             try:
                                 status = sp.run([cli, 'pool', 'status', pool, '--json'], env=env,
                                                 text=True, capture_output=True, timeout=3)
@@ -865,6 +897,9 @@ def scenario(cli, work, mode):
                 reply = json.loads(status.stdout)
                 assert reply['ok'] is False and reply['owner_required'] is True, status
                 mount('reopen')
+                result = ctl('pool', 'get', pool, prop, '--json')
+                assert result.returncode == 0, result
+                value = json.loads(result.stdout)['value']
                 assert file.read_bytes() == b'after\n'
                 for volume, want in zip(volumes, (PREFIX, SECOND_PAYLOAD[:BLOCK])):
                     fd = os.open(disks[volume], os.O_RDONLY | os.O_DIRECT)
@@ -873,7 +908,9 @@ def scenario(cli, work, mode):
                     finally:
                         os.close(fd)
                 export()
-                print('new status refused during shutdown; retained carriers synced and clean reopen matched',
+                assert (late_reply['exit_code'] == 1 and late_reply['body']['kind'] == 'error'
+                        and 'shutting down' in late_reply['body']['value']['message'] and value == 2), (late_reply, value)
+                print('new status and late property edit refused; retained carriers synced and clean reopen matched',
                       flush=True)
                 return
             if mode == 'pool-read-only-reimport':
