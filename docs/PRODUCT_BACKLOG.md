@@ -27582,6 +27582,18 @@ owner-loss checks hit `ENOSPC` on the first cold truncate. Do not treat
 this as a successful retry path. The next change must reduce live turnover
 cost instead of offering initial Data more of the same workspace.
 
+**Not shipped — one placement key per body and receipt.** The private
+packed-leaf trial kept the two exact frame identities and digests, but
+encoded their shared route once. At the measured copy-two refusal the
+120 placement pages held 491,520 Strict / 487,424 Writeback sector bytes.
+Both 256 MiB Linux loop mounts passed isolated truncate, direct write,
+`fsync`, and cold writable/read-only recovery after owner loss. Both
+refilled 256,376,832 bytes, 128 KiB more than the earlier dense-leaf run,
+but two files were still short. On the same binary, three physical-space
+variants increased initial fill without increasing refill. None reached
+copy three. Rocq checked expansion back to both exact lookup values, not
+the Rust codec, native import, or media. Keep the wire change private.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
