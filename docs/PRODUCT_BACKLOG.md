@@ -33200,6 +33200,12 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, first dirty standalone mirrored ublk FLUSH.**
+Try funding the exact receipt-ceiling renewal before a bounded direct-mirror
+checkpoint, using the existing all-member reservation and publisher. Keep
+mounted and grouped publication unchanged. Check the first FLUSH after
+reopen and reservation failure on either member before counting a win.
+
 **Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
 `tidefs/tidefs@57affab61` funds the receipt-generation reservation and
 checkpoint together, leaving sibling claims and filesystem grants untouched.
