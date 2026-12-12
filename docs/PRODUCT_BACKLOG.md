@@ -7249,6 +7249,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — detach one flat-map leaf read for mounted ublk edits (snajpagent):**
+use the existing node lease for the committed map and one fresh span leaf.
+Check live root and both observed births before reservation. Keep other shapes
+guarded. Hold the leaf read on Linux and verify exact edit and reopen.
+
 **Detached span decoding for bounded mounted ublk edits:** keep lookup and
 authentication under the Pool lock, then decode the owned span bytes outside
 it. On Linux, FUSE synced during held decoding for a 256 KiB write. It waited
