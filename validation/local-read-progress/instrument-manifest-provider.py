@@ -25,7 +25,11 @@ after = '''    for (index, (mut offset, mut left)) in ranges.into_iter().enumera
                     std::fs::OpenOptions::new().create_new(true).write(true).open(ready)?;
                     let mut byte = [0];
                     File::open(release)?.read_exact(&mut byte)?;
-                    if byte != [b'g'] { return Err(invalid("fixture release")); }
+                    match byte {
+                        [b'g'] => (),
+                        [b'e'] => return Err(rustix::io::Errno::IO.into()),
+                        _ => return Err(invalid("fixture release")),
+                    }
                 }
             }
         }

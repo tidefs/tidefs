@@ -159,7 +159,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
-            elif kind == "manifest-writer":
+            elif kind in ("manifest-writer", "manifest-writer-eio"):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -209,6 +209,15 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert f.write(payload) == len(payload)
                 if kind in PLACEMENT:
                     print("written", flush=True)
+            if kind == "manifest-writer-eio":
+                try:
+                    os.fsync(f.fileno())
+                except OSError as error:
+                    assert error.errno == errno.EIO, error
+                else:
+                    raise AssertionError("fsync acknowledged a failed manifest read")
+                print("EIO", flush=True)
+                assert sys.stdin.buffer.read(1) == b"g"
             os.fsync(f.fileno())
             print("verified", flush=True)
 
@@ -216,7 +225,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
@@ -404,7 +413,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             writer = start("write-A", writer_path)
         elif writer_manifest:
-            writer = start("manifest-writer", writer_path)
+            writer = start("manifest-writer-eio" if manifest_error else "manifest-writer", writer_path)
             if manifest_blocker:
                 blocker = start("write", blocker_path)
                 assert select([blocker.stdout], [], [], 5)[0]
@@ -637,7 +646,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not select(held, [], [], 0)[0], "a held fsync replied early"
         if hold_sync:
             os.write(sync_gate, b"g")
-        os.write(gate, b"g")
+        os.write(gate, b"e" if manifest_error else b"g")
+        if manifest_error:
+            assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"EIO\n"
+            arm.unlink()
+            writer.stdin.write(b"g")
+            writer.stdin.flush()
+            print("host failure reached fsync as EIO; retrying on the same handle", flush=True)
         if pressure:
             assert select([reader.stdout], [], [], 10)[0], "append did not return after manifest release"
             assert reader.stdout.readline() == b"ENOSPC\n"
@@ -885,7 +900,10 @@ if __name__ == "__main__":
                             help="read the primary mount while an attached sibling writes")
         parser.add_argument("--manifest-provider", type=Path,
                             help="use a separately instrumented host worker for the same-mount manifest hold")
+        parser.add_argument("--manifest-error", action="store_true", help="fail the held provider read and retry fsync")
         args = parser.parse_args()
+        if args.manifest_error and not args.manifest_provider:
+            parser.error("--manifest-error requires --manifest-provider")
         if args.manifest_provider and (args.mode != "same" or args.writer_manifest != "first"
                                       or not args.require_overlap):
             parser.error("--manifest-provider requires same --writer-manifest first --require-overlap")
@@ -989,4 +1007,5 @@ if __name__ == "__main__":
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
                  args.reader_manifest, args.overwrite_admission,
-                 args.manifest_provider.resolve(strict=True) if args.manifest_provider else None)
+                 args.manifest_provider.resolve(strict=True) if args.manifest_provider else None,
+                 args.manifest_error)
