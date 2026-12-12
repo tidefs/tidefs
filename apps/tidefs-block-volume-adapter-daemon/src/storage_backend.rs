@@ -1176,7 +1176,7 @@ fn apply_standalone_volume_edit(
     let mut guard = standalone_edit_owner(runtime)?;
     use tidefs_pool_runtime::LocalVolumeLeafAdmission;
     let mut edit = match edit
-        .pin_fresh_leaf(&guard)
+        .pin_fresh_leaves(&guard)
         .map_err(map_pool_runtime_error)?
     {
         LocalVolumeLeafAdmission::Guarded(edit) => edit,

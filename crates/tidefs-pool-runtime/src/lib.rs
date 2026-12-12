@@ -3977,7 +3977,7 @@ struct VolumeLeafRange {
     count: usize,
 }
 
-fn mounted_edit_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
+fn edit_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
     // At level k, leaf indices with the same prefix above the low k bytes
     // select the same node. Count holes too: admission must not need I/O.
     usize::from(level) + second.map_or(0, |second| {
@@ -4065,24 +4065,9 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         self.fresh_leaf_ranges().next().is_some()
     }
 
-    pub fn pin_fresh_leaf(
-        self,
-        runtime: &PoolRuntime,
-    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_path(runtime, false)
-    }
-
     pub fn pin_fresh_leaves(
         self,
         runtime: &PoolRuntime,
-    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_path(runtime, true)
-    }
-
-    fn pin_fresh_path(
-        self,
-        runtime: &PoolRuntime,
-        mounted: bool,
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
@@ -4092,10 +4077,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let mut fresh = self.fresh_leaf_ranges();
             let Some(first) = fresh.next() else { return Ok(None); };
             let second = fresh.next();
-            if !mounted && second.is_some() {
-                return Ok(None);
-            }
-            if mounted_edit_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
+            if edit_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
                 > PreparedMemberNodeWalk::MAX_PATH_INTERIOR
             {
                 return Ok(None);
@@ -8019,7 +8001,7 @@ mod tests {
         let bytes = [[0; BLOCK], [2; BLOCK]].concat();
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
             .plan_local_write(1, ClassifiedVolumeWrite::classify(&bytes))
-            .pin_fresh_leaf(&pool)
+            .pin_fresh_leaves(&pool)
             .unwrap()
         else {
             panic!("expected one pinned leaf");
@@ -8095,9 +8077,6 @@ mod tests {
         let replacement = [2; BLOCK];
         let write = ClassifiedVolumeWrite::classify(&replacement);
 
-        assert!(matches!(volume.plan_local_write(start - 1, ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]))
-            .pin_fresh_leaf(&pool).unwrap(),
-            LocalVolumeLeafAdmission::Guarded(_)));
         for (block, branch_present, leaf_present) in [(0, false, false), (start, true, true)] {
             let LocalVolumeLeafAdmission::Pinned(pinned) = volume
                 .plan_local_write(block, write).pin_fresh_leaves(&pool).unwrap()
@@ -8110,7 +8089,7 @@ mod tests {
         }
 
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
-            .plan_local_write(start + u64::from(BLOCKS), write).pin_fresh_leaf(&pool).unwrap()
+            .plan_local_write(start + u64::from(BLOCKS), write).pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected a pinned hole"); };
         let read = pinned.read();
         let path = read.verified.as_ref().unwrap();
@@ -8158,10 +8137,8 @@ mod tests {
         }
         let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
         if level == PreparedMemberNodeWalk::MAX_PATH_LEVEL {
-            assert!(matches!(volume.plan_local_write(start, write).pin_fresh_leaf(&pool).unwrap(),
-                LocalVolumeLeafAdmission::Guarded(_)));
             let LocalVolumeLeafAdmission::Pinned(pinned) = volume
-                .plan_local_write(start + 1, write).pin_fresh_leaf(&pool).unwrap()
+                .plan_local_write(start + 1, write).pin_fresh_leaves(&pool).unwrap()
             else { panic!("expected one pinned path at maximum depth"); };
             let read = pinned.read();
             assert_eq!(read.verified.as_ref().unwrap().branches.iter().flatten().count(), usize::from(level));
@@ -8200,7 +8177,7 @@ mod tests {
             volume.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
             volume.flush(&mut pool).unwrap();
             let boundary = 1_u64 << (split * 8);
-            assert_eq!(mounted_edit_interior_bound(level, boundary - 1, Some(boundary)), 7);
+            assert_eq!(edit_interior_bound(level, boundary - 1, Some(boundary)), 7);
             let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1,
                 ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]));
             assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
