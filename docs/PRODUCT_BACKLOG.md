@@ -13176,6 +13176,11 @@ A Linux readback fault after the retirement barrier returned an error
 before label upgrade and left the next handoff pending. A fresh open
 completed recovery. No new format or ingest admission API.
 
+**Taken — snajpagent, one receipt validation on the retained singleton member.**
+Use the existing non-writing Store replay on a held plain raw singleton.
+Keep the ceiling and receipt checks before any Pool writes. Do not change
+mirrored, degraded, or path-reopened import.
+
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority
 with the member already open for writing, but without running either
