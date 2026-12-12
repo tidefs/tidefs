@@ -12,7 +12,7 @@ fn console(s: &str) {
     )
     .unwrap();
 }
-fn root(f: &Fixture, g: u64) -> String {
+pub(super) fn root(f: &Fixture, g: u64) -> String {
     let mut digest = [0; 32];
     File::open(&f.member)
         .unwrap()

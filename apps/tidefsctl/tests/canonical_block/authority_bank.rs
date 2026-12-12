@@ -14,6 +14,166 @@ fn pack_move_keeps_completion_after_a_no_space_write() {
     exercise_append_pressure(true);
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn allocation_requires_cleaned_pack_source_on_same_open_device() {
+    use tidefs_canonical_frame::volume_wire::CHUNK;
+
+    const CAPACITY: usize = 256 * 1024;
+    const BRIDGE: u64 = 32768;
+    const HOLE: u64 = 65536;
+    const NEW_BYTES: usize = 17 * 4096;
+    const NEW_FRAMES: u64 = (HOLE + NEW_BYTES as u64 - 1) / CHUNK - HOLE / CHUNK + 1 + 3;
+    #[repr(align(4096))]
+    struct Wide([u8; 128 * 1024]);
+
+    let (control, control_volume) = Fixture::with_slots_and_capacity(36, Some(2), CAPACITY as u64);
+    let (clean, clean_volume) = Fixture::with_slots_and_capacity(36, Some(2), CAPACITY as u64);
+    let (control_owner, control_dev, control_fd) = control.attach(
+        control_volume["generation"].as_u64().unwrap(),
+        control_volume["root_digest"].as_str().unwrap(),
+    );
+    let (clean_owner, clean_dev, clean_fd) = clean.attach(
+        clean_volume["generation"].as_u64().unwrap(),
+        clean_volume["root_digest"].as_str().unwrap(),
+    );
+    let rdev = clean_fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let control_status = control.job("status", None);
+    let clean_status = clean.job("status", None);
+    let control_token = control_status["instance"].as_str().unwrap();
+    let clean_token = clean_status["instance"].as_str().unwrap();
+    let write = |fd: &File, at: u64, value: u8| {
+        fd.write_all_at(&Page([value; 4096]).0, at).unwrap();
+    };
+    for (f, fd, token) in [
+        (&control, &control_fd, control_token),
+        (&clean, &clean_fd, clean_token),
+    ] {
+        write(fd, 0, 0x11);
+        let g = f.job("status", None)["generation"].as_u64().unwrap();
+        f.snap(&"09".repeat(16), token, g);
+        write(fd, 0, 0x22);
+        write(fd, 8192, 0x33);
+        write(fd, 8192, 0x44);
+    }
+    let base = control.job("status", None)["generation"].as_u64().unwrap();
+    assert_eq!(clean.job("status", None)["generation"], base);
+    let identical = fs::read(&control.member).unwrap();
+    assert_eq!(fs::read(&clean.member).unwrap(), identical);
+
+    // Both arms spend the same three metadata frames and preserve every
+    // logical byte. An ordinary zero write to a hole publishes metadata
+    // but does not allocate data (unlike writing zeroes to a mapped row).
+    write(&control_fd, 16384, 0);
+    clean.job("recycle-one", Some(clean_token));
+    assert_eq!(clean.wait("complete")["generation"], base + 1);
+    assert_eq!(control.job("status", None)["generation"], base + 1);
+    let pack = clean.tier.join("tidefs-bank-0.tpack");
+    let sealed = fs::read(&pack).unwrap();
+    let source = identical
+        .chunks_exact(4096)
+        .position(|p| p == &sealed[4096..])
+        .unwrap()
+        * 4096;
+
+    // Age the old local row out of the clean arm's retained pair. The
+    // identical bridge writes exhaust both append suffixes.
+    write(&control_fd, BRIDGE, 0x55);
+    write(&clean_fd, BRIDGE, 0x55);
+    let cut = base + 2;
+    assert_eq!(control.job("status", None)["generation"], cut);
+    assert_eq!(clean.job("status", None)["generation"], cut);
+    assert_eq!(fs::read(&clean.member).unwrap()[source..source + 4096], sealed[4096..]);
+
+    let wide = Wide([0x66; 128 * 1024]);
+    let refuse = |fd: &File, len: usize| {
+        let e = fd.write_at(&wide.0[..len], HOLE).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOSPC));
+    };
+    let scan = |f: &Fixture, fd: &File, token: &str| {
+        let before = fs::read(&f.member).unwrap();
+        // Even the complete scan cannot admit this larger request. It
+        // yields a grant without running any foreground publication.
+        refuse(fd, wide.0.len());
+        let status = f.wait("complete");
+        assert_eq!(status["generation"], cut);
+        assert_eq!(status["paused"], false);
+        assert_eq!(status["slots_examined"], 36);
+        assert_eq!(fs::read(&f.member).unwrap(), before);
+        assert_eq!(status["instance"], token);
+        status["available_frames"].as_u64().unwrap()
+    };
+    let control_slots = scan(&control, &control_fd, control_token);
+    let clean_slots = scan(&clean, &clean_fd, clean_token);
+    // All grants matter: the control is exactly one short of the inline
+    // map transaction (new data plus map, catalog and allocator).
+    assert_eq!(control_slots + 1, NEW_FRAMES);
+    assert_eq!(clean_slots, NEW_FRAMES);
+    let control_before = fs::read(&control.member).unwrap();
+    refuse(&control_fd, NEW_BYTES);
+    assert_eq!(control.job("status", None)["generation"], cut);
+    assert_eq!(fs::read(&control.member).unwrap(), control_before);
+    assert_eq!(fs::read_dir(&control.tier).unwrap().count(), 0);
+
+    assert_eq!(clean_fd.write_at(&wide.0[..NEW_BYTES], HOLE).unwrap(), NEW_BYTES);
+    clean_fd.sync_all().unwrap();
+    let published = clean.job("status", None);
+    assert_eq!(published["generation"], cut + 1);
+    assert_eq!(published["available_frames"], 0);
+    assert_eq!(published["instance"], clean_token);
+    assert_ne!(
+        fs::read(&clean.member).unwrap()[source..source + 4096],
+        sealed[4096..]
+    );
+    assert_eq!(fs::read_to_string(&seq).unwrap(), diskseq);
+
+    let mut before = vec![0; CAPACITY];
+    before[..4096].fill(0x22);
+    before[8192..12288].fill(0x44);
+    before[BRIDGE as usize..BRIDGE as usize + 4096].fill(0x55);
+    let mut live = vec![0; CAPACITY];
+    control_dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, before);
+    let mut after = before.clone();
+    after[HOLE as usize..HOLE as usize + NEW_BYTES].fill(0x66);
+    clean_dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, after);
+
+    let mut snapshot = vec![0; CAPACITY];
+    snapshot[..4096].fill(0x11);
+    for (f, mut owner, dev, fd, generation, expected) in [
+        (control, control_owner, control_dev, control_fd, cut, before),
+        (clean, clean_owner, clean_dev, clean_fd, cut + 1, after),
+    ] {
+        let digest = super::power::root(&f, generation);
+        owner.0.kill().unwrap();
+        assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+        drop(fd);
+        drop(dev);
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(generation).unwrap();
+        assert_eq!(view.stamp().generation.get(), generation);
+        assert_eq!(
+            blake3::Hash::from_bytes(view.stamp().digest).to_hex().as_str(),
+            digest
+        );
+        for at in [0, 128 * 1024] {
+            let end = at + 128 * 1024;
+            assert_eq!(view.read_volume(VOL, at as u64, end - at).unwrap(), expected[at..end]);
+            assert_eq!(
+                view.read_volume_snapshot(VOL, [9; 16], at as u64, end - at).unwrap(),
+                snapshot[at..end]
+            );
+        }
+        if generation == cut + 1 {
+            assert_eq!(fs::read(&pack).unwrap(), sealed);
+        }
+    }
+    eprintln!("required clean: control {control_slots}, cleaned {clean_slots}; {NEW_BYTES} new bytes spent all clean grants and overwrote source {source} at generation {}", cut + 1);
+}
+
 fn exercise_append_pressure(queued_pressure: bool) {
     use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
 
