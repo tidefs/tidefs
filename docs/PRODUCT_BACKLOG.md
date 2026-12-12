@@ -15740,6 +15740,11 @@ shared pin and waited with the exclusive pin. Fresh opens still waited,
 the writable control kept the old behavior, and corruption reporting
 remained read-only and ordered. This does not qualify device-queue isolation.
 
+**Taken — snajpagent, measure mounted scrub and foreground service together.**
+On the existing read-only singleton mount, compare paced exact reads with
+and without an active live scrub. Count guest block traffic and completed
+scrub work; do not change read routing, writable scrub, or rebake admission.
+
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct
 read pins the raw generation, selects its own range, and checks the exact
