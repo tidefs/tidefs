@@ -5,6 +5,7 @@ mod create;
 mod directory;
 mod envelope;
 mod fold;
+mod growth;
 mod namespace;
 mod write;
 
@@ -13,7 +14,8 @@ use crate::{
     ordinary::{
         self,
         catalog::TargetKind,
-        receipt::{admit_filesystem_writer, admit_pool_root},
+        pool_root_wire::{self, Dataset},
+        receipt::{admit_filesystem_writer, admit_pool_root, VerifiedPoolRoot},
         Member,
     },
     root_authentication_wire as wire,
@@ -39,6 +41,35 @@ fn split_target(target: &str) -> Result<(&str, &str)> {
     Ok((pool, name))
 }
 
+fn prepared_commit(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+) -> Result<wire::Commit> {
+    let prepared = held.prepared.as_ref().ok_or_else(ordinary::dirty)?;
+    let root = pool_root_wire::Root::decode(&prepared.bytes).map_err(|_| ordinary::dirty())?;
+    let next = root.datasets().nth(row).ok_or_else(ordinary::dirty)?;
+    if next.id != reference.id
+        || next.kind != reference.kind
+        || next.generation
+            != reference
+                .generation
+                .checked_add(1)
+                .ok_or_else(ordinary::dirty)?
+    {
+        return Err(ordinary::dirty());
+    }
+    let bytes = held
+        .objects()
+        .locate(next.key, next.digest, true)?
+        .read(held.member, 192)?;
+    let commit = wire::Commit::decode(bytes.as_slice()).map_err(|_| ordinary::dirty())?;
+    if commit.generation != next.generation {
+        return Err(ordinary::dirty());
+    }
+    Ok(commit)
+}
+
 fn verify_root_once(
     member: &Member,
     target: &str,
@@ -47,6 +78,7 @@ fn verify_root_once(
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
     create: Option<(&create::Create<'_>, &mut bool)>,
+    grow: Option<(&growth::Extend<'_>, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = if writable {
@@ -105,13 +137,31 @@ fn verify_root_once(
     if held.prepared.is_some() {
         let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
         if ranges.is_empty() {
-            create::recover(&held, row, reference, &root, &state, key, started)?;
+            let next = prepared_commit(&held, row, reference)?;
+            if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
+                growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
+            } else {
+                create::recover(&held, row, reference, &root, &next, &state, key, started)?;
+            }
         } else {
             let file = ranges
                 .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
                 .ok_or_else(ordinary::unsupported)?;
             fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
         }
+        return Ok(None);
+    }
+    if let Some((request, started)) = grow {
+        if !owned || !writable || !ranges.is_empty() {
+            return Err(ordinary::unsupported());
+        }
+        let (graph, birth) = growth::plan(&held, reference, &root, &state, request, key, None)?;
+        use ordinary::publish::{self, WriteBase};
+        let mut base = WriteBase::from_held(held, row, reference)?;
+        if base.first_placement_generation()? != birth {
+            return Err(ordinary::dirty());
+        }
+        publish::publish(member, &mut base, &graph, started, &mut false, |_| Ok(()))?;
         return Ok(None);
     }
     if let Some((request, started)) = create {
@@ -176,13 +226,15 @@ fn verify_root(
         owned,
         writable.then_some(fold),
         None,
+        None,
     )? {
         return Ok(mount);
     }
     // Re-admit the selected image through the same receipt, object and
     // authentication checks used by cold native reads. The old head stays
     // in place until the first eligible overwrite reuses its slots.
-    verify_root_once(member, target, key, writable, owned, None, None)?.ok_or_else(ordinary::dirty)
+    verify_root_once(member, target, key, writable, owned, None, None, None)?
+        .ok_or_else(ordinary::dirty)
 }
 
 unsafe extern "C" {
@@ -487,6 +539,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     true,
                     None,
                     Some((&request, &mut started)),
+                    None,
                 )?
                 .is_some()
                     || !started
@@ -494,7 +547,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     return Err(ordinary::dirty());
                 }
                 let (ns, _, writer) =
-                    verify_root_once(member, target, &live.key, true, true, None, None)?
+                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
                         .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 let child = ns.lookup(parent, request.name)?;
@@ -655,6 +708,72 @@ unsafe extern "C" fn tidefs_ordinary_write(
                 slice::from_raw_parts(bytes, len),
                 timestamp,
             )
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_grow(
+    mount: *const c_void,
+    inode: u64,
+    offset: u64,
+    bytes: *const u8,
+    len: usize,
+    timestamp: u64,
+    attr: *mut namespace::Attr,
+) -> i32 {
+    // The C caller serializes I/O and pins the write buffer and inode.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let (_, _, prior) = live
+                .current
+                .as_ref()
+                .unwrap_or(&state.namespace)
+                .growth_base(inode, offset, growth::LIMIT)?;
+            let request = growth::Extend {
+                inode,
+                offset,
+                timestamp: timestamp.max(prior),
+                bytes: slice::from_raw_parts(bytes, len),
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    None,
+                    Some((&request, &mut started)),
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                *attr = ns.attr(inode)?;
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
         })()
     };
     result.map_or_else(|e| e.to_errno(), |()| 0)

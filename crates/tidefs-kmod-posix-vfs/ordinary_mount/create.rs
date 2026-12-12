@@ -3,7 +3,7 @@
 use super::{
     directory,
     envelope::{self, metadata_key, u16_at, u64_at},
-    fold::{alloc, push, replace_edge, set64, successor, verify_prepared_graph},
+    fold::{alloc, append_row, push, replace_edge, set64, successor, verify_prepared_graph},
     namespace::{read_edge, u32_at, CTIME_OFFSET, MAX_INODES, MTIME_OFFSET},
     wire, write,
 };
@@ -73,14 +73,6 @@ pub(super) struct Create<'a> {
     pub(super) uid: u32,
     pub(super) gid: u32,
     pub(super) stamp: i64,
-}
-
-fn append_row(manifest: &mut KVVec<u8>, role: u16, key: [u8; 32], bytes: &[u8]) -> Result<()> {
-    let mut row = [0; wire::MANIFEST_ROW_BYTES];
-    row[..2].copy_from_slice(&role.to_le_bytes());
-    replace_edge(&mut row, key, bytes);
-    manifest.extend_from_slice(&row, GFP_KERNEL)?;
-    Ok(())
 }
 
 fn add_bitmap(old: &[u8], child: u64, next: u64, count: u64, generation: u64) -> Result<KVVec<u8>> {
@@ -407,27 +399,18 @@ pub(super) fn recover(
     row: usize,
     reference: Dataset,
     selected: &wire::Commit,
+    requested: &wire::Commit,
     state: &envelope::Verified,
     key: &[u8; 32],
     started: &mut bool,
 ) -> Result<()> {
     let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
-    let next = pool_root_wire::Root::decode(&prepared.bytes)
-        .map_err(|_| dirty())?
-        .datasets()
-        .nth(row)
-        .ok_or_else(dirty)?;
-    if next.id != reference.id
-        || next.kind != reference.kind
-        || next.generation != reference.generation.checked_add(1).ok_or_else(dirty)?
+    if requested.next_inode != selected.next_inode.checked_add(1).ok_or_else(dirty)?
+        || requested.inode_count != selected.inode_count.checked_add(1).ok_or_else(dirty)?
     {
         return Err(dirty());
     }
     let objects = held.objects();
-    let root_bytes = objects
-        .locate(next.key, next.digest, true)?
-        .read(held.member, 192)?;
-    let requested = wire::Commit::decode(&root_bytes).map_err(|_| dirty())?;
     let id = reference.id;
     let child = selected.next_inode;
     let inode = objects.read_receipted(

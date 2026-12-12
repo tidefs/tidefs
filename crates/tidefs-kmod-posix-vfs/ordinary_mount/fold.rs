@@ -48,7 +48,20 @@ pub(super) fn replace_edge(row: &mut [u8], key: [u8; 32], bytes: &[u8]) {
     set64(row, 36, checksum64(bytes));
 }
 
-fn extent_key(dataset: [u8; 16], bytes: &[u8]) -> [u8; 32] {
+pub(super) fn append_row(
+    manifest: &mut KVVec<u8>,
+    role: u16,
+    key: [u8; 32],
+    bytes: &[u8],
+) -> Result<()> {
+    let mut row = [0; wire::MANIFEST_ROW_BYTES];
+    row[..2].copy_from_slice(&role.to_le_bytes());
+    replace_edge(&mut row, key, bytes);
+    manifest.extend_from_slice(&row, GFP_KERNEL)?;
+    Ok(())
+}
+
+pub(super) fn extent_key(dataset: [u8; 16], bytes: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(b"tidefs:filesystem:immutable-extent-map:v1");
     hash.update(bytes);

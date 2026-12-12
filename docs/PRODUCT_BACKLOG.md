@@ -6538,13 +6538,26 @@ The diagnostic named-mount run of the pinned upstream `generic/001` opens
 `m3-native-create-exact-row.Xs3CpP`, checks manifest SHA-256
 `2604123d19b918df946760f9219363553e5655b8f5da79adbb040e7875c6e349`.
 
-**Taken — session b851, M3 native buffered file growth.**
-Fix the demonstrated first write to an empty file on the ordinary named native
-inline mount. Use the existing data and extent formats and authenticated Pool
-publication. Check live growth, size and EOF, refusal before publication,
-interrupted publication and cold native-to-FUSE handoff. Keep the upstream row
-unchanged when reproducing what still fails. This claim does not cover FUSE
-writer changes, arbitrary sparse writes, or performance parity.
+**M3 native buffered file growth: development evidence.**
+The named native inline mount now accepts buffered writes at EOF up to
+4 KiB total file length, starting empty or with one contiguous, singly owned
+extent. It publishes the new bytes, size, space counters, and extent together
+using the authenticated Pool publisher. The 17-case development VM trial
+checked immediate EOF and size, refused a hole before publication, reopened
+both acknowledged writes via native VFS and FUSE, and rejected a corrupt
+prepared chunk without changing the member. See `NativeBufferedGrowth.v`
+for the checked model; media ordering and kernel execution remain separate.
+Evidence: `tidefs-dev-b851`, `m3-native-growth-fixture.WFHEvi`, manifest
+SHA-256 `9062edb48aa5464c5d9d7593767ecc8ab0a06f93746507639977893c09b2b85a`.
+
+The diagnostic `generic/001` run now writes `small`. The second 4 KiB write
+to `big` returns `EOPNOTSUPP`; the row continues, then reports copy and
+cleanup failures. It does not pass and no timing is credited. Evidence:
+`m3-native-growth-chain.Hsd3UM`, manifest SHA-256
+`84290902897566341e19379fb2e13baf07201314b4de8f1ac0016ed86debfe4f`.
+The native path does not yet support multiple extents, buffered overwrites,
+sparse growth, `O_APPEND`, or any existing-file truncation. It rechecks the
+whole selected root per write; these tests do not establish throughput.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the

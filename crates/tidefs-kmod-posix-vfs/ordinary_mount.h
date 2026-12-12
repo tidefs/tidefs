@@ -20,6 +20,8 @@ ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp);
+int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
+			 u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 int tidefs_ordinary_namespace_ready(const void *mount);
 int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t len,
@@ -231,51 +233,71 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 	return rc;
 }
 
-/* The bounded range writer commits data synchronously. It neither grows a
- * file nor allocates a hole. Full sync uses the shared checkpoint path. */
+/* Overwrites use the bounded O_DSYNC log. EOF growth publishes a complete
+ * successor before returning, even for an ordinary buffered descriptor. */
 static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	struct super_block *sb = inode->i_sb;
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	struct tidefs_ordinary_attr attr;
 	size_t len = iov_iter_count(from);
 	u8 *bytes;
 	u64 now;
 	ssize_t rc;
+	bool grow;
 
 	if (sb_rdonly(sb))
 		return -EROFS;
-	if (iocb->ki_pos < 0 || !(iocb->ki_flags & IOCB_DSYNC) ||
-	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)) ||
+	if (iocb->ki_pos < 0 || (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)) ||
 	    len > 4096)
 		return -EOPNOTSUPP;
 	if (!len)
 		return 0;
 	inode_lock(inode);
 	rc = generic_write_checks(iocb, from);
-	inode_unlock(inode);
 	if (rc < 0)
-		return rc;
-	if (rc != len)
-		return -EOPNOTSUPP;
+		goto unlock;
+	grow = iocb->ki_pos == i_size_read(inode);
+	if (rc != len || (!grow && !(iocb->ki_flags & IOCB_DSYNC))) {
+		rc = -EOPNOTSUPP;
+		goto unlock;
+	}
 	bytes = kmalloc(len, GFP_KERNEL);
-	if (!bytes)
-		return -ENOMEM;
+	if (!bytes) {
+		rc = -ENOMEM;
+		goto unlock;
+	}
 	if (!copy_from_iter_full(bytes, len, from)) {
-		kfree(bytes);
-		return -EFAULT;
+		rc = -EFAULT;
+		goto free;
 	}
 	mutex_lock(&view->io);
 	now = ktime_get_real_ns();
-	rc = tidefs_ordinary_write(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now);
+	if (grow) {
+		rc = tidefs_ordinary_grow(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now, &attr);
+		if (!rc) {
+			i_size_write(inode, attr.size);
+			inode->i_blocks = attr.blocks;
+			now = attr.times[1];
+		}
+	} else {
+		rc = tidefs_ordinary_write(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now);
+	}
 	if (!rc) {
 		inode_set_mtime_to_ts(inode, ns_to_timespec64(now));
 		inode_set_ctime_to_ts(inode, ns_to_timespec64(now));
 		iocb->ki_pos += len;
+		rc = len;
+	} else {
+		iov_iter_revert(from, len);
 	}
 	mutex_unlock(&view->io);
+free:
 	kfree(bytes);
-	return rc ? rc : (ssize_t)len;
+unlock:
+	inode_unlock(inode);
+	return rc;
 }
 
 static int tidefs_ordinary_fsync(struct file *file, loff_t start, loff_t end, int datasync)

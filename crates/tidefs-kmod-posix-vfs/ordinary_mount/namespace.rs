@@ -399,6 +399,35 @@ impl Namespace {
         Ok(Some((inode.data_version, data)))
     }
 
+    pub(super) fn size(&self, n: u64) -> Result<u64> {
+        self.0.get(&n).map(|inode| inode.size).ok_or_else(dirty)
+    }
+
+    pub(super) fn growth_base(
+        &self,
+        n: u64,
+        offset: u64,
+        limit: usize,
+    ) -> Result<(u64, &[u8], u64)> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != FILE
+            || inode.links != 1
+            || inode.size != offset
+            || inode.attr.mode & 0o6000 != 0
+        {
+            return Err(unsupported());
+        }
+        let data = if offset == 0 {
+            &[][..]
+        } else {
+            self.single_checkpoint_extent(n, limit)?
+                .ok_or_else(unsupported)?
+                .1
+        };
+        let stamp = inode.attr.times[1].max(inode.attr.times[2]).max(0) as u64;
+        Ok((inode.data_version, data, stamp))
+    }
+
     pub(super) fn max_data_version(&self) -> u64 {
         self.0
             .iter()

@@ -27,7 +27,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory'):
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -65,6 +65,9 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'repairseal': 'M3:ordinary-repairseal-cut',
               'partfault': 'M3:ordinary-partfault-cut',
               'partnext': 'M3:ordinary-partnext-cut',
+              'growlive': 'M3:ordinary-growlive-cut',
+              'growfault': 'M3:ordinary-growfault-cut',
+              'growrepair': 'M3:ordinary-growrepair-cut',
               'dircreate': 'M3:ordinary-dircreate-cut',
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
@@ -346,6 +349,85 @@ def native_create(seed, kind):
         assert inode(run(path, 'dirhandoff', f'handoff-{label}')) == expected * 2
         assert selectors(path) == [new] * 3
         path.unlink()
+
+
+def native_growth(seed):
+    slots = (282624, 286720, 290816)
+
+    def select(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def clone(src, dst):
+        sp.run(['cp', '--sparse=always', src, dst], check=True)
+
+    def run(path, phase, label, old=0, fault=None):
+        return boot(path, 'inline', phase, 'grow-' + label, fault=fault,
+                    extra=f'tidefs_growth_old={old}')
+
+    source = work / 'grow.raw'
+    clone(seed, source)
+    run(source, 'growseed', 'seed')
+    for old in (0, 1):
+        prior = select(source)
+        assert prior == [prior[0]] * 3
+        first = (u64(prior[0], 0) + 1) & 1
+        fault_disk = work / f'grow-fault-{old}.raw'
+        clone(source, fault_disk)
+        run(source, 'growlive', f'live-{old}', old)
+        aligned = select(source)
+        assert u64(aligned[0], 0) == u64(prior[0], 0) + 1
+        assert aligned == [aligned[0]] * 3
+        reopened = run(source, 'growhandoff', f'handoff-{old}', old)
+        assert f'M3:checked-growfuse-{old}' in reopened
+        assert select(source) == aligned
+        conf = evidence / f'grow-fault-{old}.conf'
+        conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                        f'sector = "{slots[first] // 512}"\n')
+        out = run(fault_disk, 'growfault', f'fault-{old}', old, fault=f'blkdebug:{conf}:{fault_disk}')
+        assert 'I/O error, dev vda' in out
+        pending = select(fault_disk)
+        new = pending[2]
+        assert pending[:2] == prior[:2] and u64(new, 0) == u64(aligned[0], 0)
+        run(fault_disk, 'growold', f'old-{old}', old)
+        assert select(fault_disk) == pending
+        if old:
+            bad = work / 'grow-bad.raw'
+            clone(fault_disk, bad)
+            with bad.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+                prefix = b'tidefs-growth-base\ntidefs-growth-second\n'
+                data = media.rfind(prefix)
+                assert data >= 44 and media[data-44:data-36] == b'VFSCHNK1'
+                media[data + len(prefix) - 3] ^= 0x80
+                media.flush()
+                os.fsync(f.fileno())
+            out = run(bad, 'growinvalid', 'bad', old)
+            assert f'payload checksum mismatch at {data - 44}' in out
+            assert select(bad) == pending
+            bad.unlink()
+            partial = work / 'grow-partial.raw'
+            clone(fault_disk, partial)
+            with partial.open('r+b') as f:
+                f.seek(slots[first])
+                assert f.write(new) == len(new)
+                f.flush()
+                os.fsync(f.fileno())
+            # This copy has exactly one normal advanced, independently of
+            # which writes the real batched selector fault let reach media.
+            assert select(partial)[first] == new and select(partial)[first ^ 1] == prior[first ^ 1]
+            run(partial, 'growrepair', 'repair-one-normal', old)
+            assert select(partial) == [new] * 3
+            out = run(partial, 'growhandoff', 'handoff-one-normal', old)
+            assert f'M3:checked-growfuse-{old}' in out
+            assert select(partial) == [new] * 3
+            partial.unlink()
+        run(fault_disk, 'growrepair', f'repair-{old}', old)
+        assert select(fault_disk) == [new] * 3
+        out = run(fault_disk, 'growhandoff', f'recovered-{old}', old)
+        assert f'M3:checked-growfuse-{old}' in out
+        assert select(fault_disk) == [new] * 3
+        fault_disk.unlink()
+    source.unlink()
 
 
 def native_metadata_sync(seed):
@@ -778,6 +860,7 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_metadata_sync(disk)
         native_create(disk, 'directory')
         native_create(disk, 'regular')
+        native_growth(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'

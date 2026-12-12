@@ -57,6 +57,15 @@ parent table must make writable recovery refuse without changing media. A
 separate copy advances only the first normal selector to test recovery at
 that exact prefix; the test does not claim the lower write fault produced it.
 
+The buffered growth trial uses ordinary descriptors on native VFS to write
+an empty file and then extend it without reopening for append. It checks
+size and EOF through the same file descriptor and refuses a positioned
+write beyond EOF. After a VM cut, native VFS and FUSE must read exactly the
+expected bytes. Both attempts also run with an injected selector write
+error. The trial checks old read-only visibility, writable recovery, and
+refusal of a damaged staged chunk without changing the member. A separate
+copy tests a single advanced normal selector.
+
 A third case writes across two unallocated grains and hard-links that file
 into another directory. FUSE and native VFS check read lengths, file and
 hole bytes, EOF, and identity through both names. After damaging the last
