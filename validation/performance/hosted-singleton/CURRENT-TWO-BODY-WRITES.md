@@ -208,3 +208,36 @@ manifests for each transaction.
 | Rocq retained-source and tentative release checks | `50ee86b4aae75e9462b94db032003a65c6562679` |
 | Linux test executable | `094eeb9bc9fc75c8c1379a232c46f0cd43b8265400ee3b7aef5485927a3dedce` |
 | Linux test log | `c8851e90e6b790700551e6f7898989d965f35edf0f3b548dbd7f73f87e3aa8c7` |
+
+
+## Mounted file commits select detached space
+
+An ordinary 128 KiB FUSE write and `fsync` selected a detached body on a
+file-backed Linux singleton. A snapshot kept its exact slot occupied across
+remount. After snapshot deletion, a new file write reused the slot at a new
+birth. Both current files returned the expected bytes after remount.
+
+In two more runs the owner stopped during snapshot deletion, immediately
+before a canonical selector write. The interrupted commands did not report
+success. Read-only import before the first copy recovered the snapshot and
+its original bytes. A new writable owner used another slot. After the first
+copy but before the second, import recovered the deletion and the next writer
+reused the original slot. Both cases preserved the unrelated file.
+
+Live Pool scrub and retained snapshot scrub detected a byte flip in the
+selected body on disposable media. After the fixture restored that byte, both
+scans passed. The live diagnostic still labels the damaged detached birth
+`receipt-missing`, although it reports the checksum failure separately.
+
+The implementation, commands and reproducer are on
+`experiment/mounted-root-bound-allocation` in
+`validation/performance/hosted-singleton/MOUNTED-ROOT-ALLOCATION-TRIAL.md`.
+This covers process loss, not power loss. Independent reader lifetime,
+bounded production bookkeeping, host-wide scheduling and matched performance
+remain unqualified.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Tested implementation | `dcb04ebc9f5ed289d72190c48ff10637d3a84844` |
+| Reproducer and scrub results | `7f00f5f27bf58dfb5079f85956cde6a60de2de94` |
+| Linux process-cut log | `153e8472d262913b12f7fe1cf17f2c4a3c4da3d8906e8b44be41f8226210225c` |

@@ -12664,9 +12664,11 @@ then reused an exact committed slot at four new births without moving
 that inventory. Process cuts at the canonical selector distinguished
 which ranges recovery could reissue. A [filesystem test](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#filesystem-roots-identify-the-exact-birth-to-retain)
 verified the exact births that the live file, snapshot and clone retain.
-Bind that evidence to the same selection as the mounted file commit, then
-add read protection before permitting reuse. Keep the prototype formats off
-`master`. Existing carrier, allocator, repair and membership claims keep
+The [mounted allocation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#mounted-file-commits-select-detached-space) now selects that evidence with ordinary file sync.
+Both selector cuts recovered the expected allocation, and live and snapshot
+scrub detected body damage. Next, hold an independent read across release
+and prove it cannot observe reused bytes. The format stays on its experiment
+branch. Existing carrier, allocator, repair and membership claims keep
 their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
