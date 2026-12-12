@@ -434,6 +434,7 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
+    edit_leaf_hold = mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
     pending_read = mode.startswith('block-read-pending-')
     pending_cross = mode.startswith('block-read-pending-cross-')
@@ -460,7 +461,7 @@ def scenario(cli, work, mode):
     branch_hold = mode.startswith(('flush-map-branch-', 'flush-map-two-branches-', 'flush-map-three-branches-'))
     branch_split = mode.startswith(('flush-map-two-branches-', 'flush-map-three-branches-'))
     third_branch = mode == 'flush-map-three-branches-serial'
-    map_wait = branch_hold or mode.startswith('flush-map-flat-rewrite-read-')
+    map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
     prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
@@ -469,7 +470,7 @@ def scenario(cli, work, mode):
                         OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY)
     deep_extra = RADIX_BOUNDARY if mode.endswith('-over-budget') else BOUNDARY
     first_map = mode.startswith('flush-map-') and not (branch_hold or mode.endswith('-existing') or '-rewrite-' in mode)
-    two_level_map = mode.startswith('flush-map-two-')
+    two_level_map = mode.startswith('flush-map-two-') or mode == 'plan-committed-leaf-deep-serial'
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
     fragment_start = 16 * BLOCK
@@ -558,7 +559,7 @@ def scenario(cli, work, mode):
                 if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
                 if map_wait or node_hold:
-                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST=f'volume-{node_hold or "map"}',
+                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if edit_leaf_hold else f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
                 if receipt_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
@@ -1219,7 +1220,7 @@ def scenario(cli, work, mode):
                 # the right child, which has one entry and is read second.
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                    prefix = (b'TFSVSP01' if node_hold == 'leaf' else
+                    prefix = (b'TFSVSP01' if node_hold == 'leaf' or edit_leaf_hold else
                               b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold or branch_split else 2, 0, 0]))
                     at = media.find(prefix)
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
@@ -1617,6 +1618,8 @@ if __name__ == '__main__':
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-empty-serial', 'plan-empty-overlap', 'plan-empty-plain',
                                              'plan-committed-serial', 'plan-committed-overlap', 'plan-committed-plain',
+                                             'plan-committed-leaf-serial', 'plan-committed-leaf-overlap',
+                                             'plan-committed-leaf-deep-serial',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
