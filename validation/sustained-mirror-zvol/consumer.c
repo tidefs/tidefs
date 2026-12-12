@@ -14,6 +14,9 @@ enum { PAGE = 4096, PAGES = 64 * 1024 * 1024 / PAGE, HOT = 32, WRITES = 12288 };
 static unsigned char expected[PAGE] __attribute__((aligned(PAGE)));
 static unsigned char actual[PAGE] __attribute__((aligned(PAGE)));
 static uint64_t samples[WRITES];
+#ifdef MEASURE_PHASES
+static uint64_t write_samples[WRITES], sync_samples[WRITES];
+#endif
 
 static void fail(const char *what) { perror(what); exit(1); }
 
@@ -59,6 +62,35 @@ static int compare(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+#ifdef MEASURE_PHASES
+static void measure_put(int fd, unsigned i)
+{
+    pattern(2 + HOT + i);
+    uint64_t start = now();
+    if (pwrite(fd, expected, PAGE, (off_t)(i % HOT) * PAGE) != PAGE) fail("pwrite");
+    uint64_t written = now();
+    if (fdatasync(fd)) fail("fdatasync");
+    uint64_t end = now();
+    write_samples[i] = written - start;
+    sync_samples[i] = end - written;
+}
+
+static void print_phases(unsigned count)
+{
+    uint64_t writes = 0, syncs = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        writes += write_samples[i];
+        syncs += sync_samples[i];
+    }
+    qsort(write_samples, count, sizeof(write_samples[0]), compare);
+    qsort(sync_samples, count, sizeof(sync_samples[0]), compare);
+    unsigned tail = (count * 95 + 99) / 100 - 1;
+    printf("M2:mirror-write-phases %u %llu %llu %llu %llu\n", count,
+           (unsigned long long)writes, (unsigned long long)syncs,
+           (unsigned long long)write_samples[tail], (unsigned long long)sync_samples[tail]);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
@@ -78,11 +110,18 @@ int main(int argc, char **argv)
         uint64_t start = now();
         for (unsigned i = 0; i < count; ++i) {
             uint64_t begin = now();
+#ifdef MEASURE_PHASES
+            measure_put(fd, i);
+#else
             put(fd, i % HOT, 2 + HOT + i);
+#endif
             samples[i] = now() - begin;
         }
         uint64_t elapsed = now() - start;
         qsort(samples, count, sizeof(samples[0]), compare);
+#ifdef MEASURE_PHASES
+        print_phases(count);
+#endif
         printf("M2:mirror-durable-writes %u %llu %llu\n", count, (unsigned long long)elapsed,
                (unsigned long long)samples[(count * 95 + 99) / 100 - 1]);
         if (fflush(stdout)) fail("fflush");

@@ -45,6 +45,25 @@ proof does not establish that either implementation persisted the bytes;
 the post-cut checks test that. The workload covers a small circular working
 set and virtual machine loss, not physical power loss or clustered I/O.
 
+## Diagnose write and sync time
+
+Pass `--phase-breakdown` to time the application's `pwrite` and
+`fdatasync` separately. Use the same CLI and guest inputs, and a fresh
+artifact directory. The diagnostic sends the same one-write, one-sync
+sequence, cuts after the final acknowledgment, and checks all pages after
+reopen. It reports total time and p95 for each syscall, plus elapsed time
+outside the measured intervals. The two syscall p95s do not add up to the
+p95 of the complete operation.
+
+The extra clock reads can perturb timing. Run the default fixture on the
+same setup for the performance verdict. A successful diagnostic reports
+`MIRRORED-WRITE-PHASES-EXACT`; it does not report a performance pass.
+[`MirroredWritePhaseObservation.v`](../../proofs/local-root/MirroredWritePhaseObservation.v)
+checks the order of effects and the partition of an acknowledged
+interval, assuming an ordered clock and exact observations. Neither the
+model nor the syscall split identifies an internal barrier or proves
+persistence. The whole-VM cut and cold read supply separate evidence.
+
 ## December 12, 2026 result
 
 All six trials recovered the full 64 MiB image exactly, and both TideFS

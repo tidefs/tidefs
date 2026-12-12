@@ -48,6 +48,7 @@ def stage(opts, power, dst):
             print('input', digest(path), str(source), str(target), flush=True)
         (root / 'test-key').write_text(os.urandom(32).hex())
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                *(['-DMEASURE_PHASES'] if opts.phase_breakdown else []),
                 HERE / 'consumer.c', '-o', root / 'bin/consumer'], check=True, timeout=30)
         print('consumer', digest(root / 'bin/consumer'), flush=True)
         names = ['./' + str(path.relative_to(root)) for path in sorted(root.rglob('*'))]
@@ -77,7 +78,11 @@ def measure(opts, power, dst, arm, run):
 
     marker = 'M2:mirror-durable-writes '
     boot('seed', 240, expect=(f'M2:mirror-seed-check-exact pages={PAGES}',))
-    rows = boot('write', 1500 if opts.profile == 'sustained' else 150, cut_when=(marker,))
+    phase_marker = 'M2:mirror-write-phases '
+    phase_requirement = ({'expect': (phase_marker,)} if opts.phase_breakdown
+                         else {'forbid': (phase_marker,)})
+    rows = boot('write', 1500 if opts.profile == 'sustained' else 150,
+                cut_when=(marker,), **phase_requirement)
     if arm == 'ublk' and opts.profile == 'sustained':
         epochs = [power['verify_inventory_selectors'](path, offset=PARTITION_OFFSET)[0] for path in media]
         if epochs[0] != epochs[1]:
@@ -90,6 +95,15 @@ def measure(opts, power, dst, arm, run):
         raise RuntimeError(f'invalid completed timing: {row}')
     result = dict(arm=arm, trial=run, exact_pages=PAGES, writes=count,
                   writes_per_s=count * 1e9 / elapsed, p95_ms=p95 / 1e6)
+    if opts.phase_breakdown:
+        (phase,) = [row for row in rows if row.startswith(phase_marker)]
+        n, write, sync, write_p95, sync_p95 = map(int, phase[len(phase_marker):].split())
+        if n != count or not (0 < write_p95 <= write and 0 < sync_p95 <= sync
+                              and write + sync <= elapsed):
+            raise RuntimeError(f'invalid completed phases: {phase}')
+        result.update(write_total_ms=write / 1e6, sync_total_ms=sync / 1e6,
+                      write_p95_ms=write_p95 / 1e6, sync_p95_ms=sync_p95 / 1e6,
+                      other_total_ms=(elapsed - write - sync) / 1e6)
     print(json.dumps(result), flush=True)
     for path in media:
         path.unlink()
@@ -118,6 +132,8 @@ def main():
     for name in ('cli', 'kernel', 'busybox', 'ublk', 'zfs', 'spl', 'zfs_tool', 'zpool_tool', 'artifacts'):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
     parser.add_argument('--profile', choices=('sustained', 'smoke'), default='sustained')
+    parser.add_argument('--phase-breakdown', action='store_true',
+                        help='time each syscall for diagnosis, not performance acceptance')
     opts = parser.parse_args()
     if not re.fullmatch('[0-9a-f]{40}', opts.revision) or digest(opts.cli) != opts.cli_sha256:
         parser.error('pass the exact revision and SHA-256 of the installed CLI')
@@ -127,7 +143,7 @@ def main():
         parser.error('need at least 774 MiB free in the private scratch directory')
     opts.artifacts.mkdir(mode=0o700)
     print('revision', opts.revision, 'CLI', opts.cli_sha256, 'kernel', digest(opts.kernel),
-          'profile', opts.profile, flush=True)
+          'profile', opts.profile, 'phase_breakdown', opts.phase_breakdown, flush=True)
     power = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))
     stage(opts, power, opts.artifacts)
     orders = [('zvol', 'ublk'), ('ublk', 'zvol'), ('zvol', 'ublk')]
@@ -135,6 +151,9 @@ def main():
     for run, arms in enumerate(orders if opts.profile == 'sustained' else orders[:1], 1):
         for arm in arms:
             samples[arm].append(measure(opts, power, opts.artifacts, arm, run))
+    if opts.phase_breakdown:
+        print('MIRRORED-WRITE-PHASES-EXACT (not timed acceptance)')
+        return 0
     if opts.profile == 'smoke':
         print('MIRRORED-CUT-SMOKE-EXACT (not timed acceptance)')
         return 0
