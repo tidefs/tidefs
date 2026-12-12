@@ -135,6 +135,14 @@ Section Write.
     punch_edge single parent row verified loaded fresh = fresh.
   Proof. destruct single, parent, row, verified; cbn; intuition discriminate. Qed.
 
+  Theorem punch_pair_refuses_either_stale_edge eligible parent left right verified loaded fresh :
+    (left = false \/ right = false) ->
+    punch_edge eligible parent (left && right)%bool verified loaded fresh = fresh.
+  Proof.
+    intros [H | H]; apply punch_edge_requires_live_parent_and_row;
+      right; left; rewrite H; destruct left; reflexivity.
+  Qed.
+
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
