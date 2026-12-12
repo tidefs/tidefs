@@ -2129,7 +2129,6 @@ fn start_mount(
     mount: bool,
     managed_root: bool,
 ) -> Result<StartedMount, String> {
-    use tidefs_local_filesystem::human::local_filesystem::StoreOptions;
     let snapshot_export = config.snapshot_name.is_some();
     let PreparedMount { mut adapter, effective_mode, dataset_id, shared_pool_owner } =
         prepare_mount(config, import_owner, mount, managed_root)?;
