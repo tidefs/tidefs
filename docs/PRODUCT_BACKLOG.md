@@ -4316,6 +4316,15 @@ checks covered export refusal before unmount, opener-busy detach, sibling I/O,
 and readback through a reattached volume. Rocq checked `OperatorLifecycle.v`
 and `MixedCarrierExport.v`.
 
+**Taken — session b851, M3 ordinary named native VFS admission.**
+Establish the installed baseline on a disposable ordinary singleton:
+create and sync a named filesystem through host FUSE, stop its owner,
+then attempt the explicit kernel Pool import and a real native mount of
+that same member. Prove refusal is non-mutating and that FUSE reopens
+exactly. Compare the native read path with the shared ordinary Pool
+format before proposing a narrowly scoped first native handback. No
+compatibility conversion, userspace proxy, or change to the pinned lane.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
