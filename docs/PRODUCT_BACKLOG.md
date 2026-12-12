@@ -6670,12 +6670,21 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native file growth past one chunk.**
-Remove the demonstrated buffered growth limit in the named native file path.
-Keep unchanged chunks and their receipts, and publish new EOF and accounting
-atomically using the existing formats. Check the upstream row unchanged, and
-verify cold recovery across a chunk boundary before taking on overwrite,
-rename, or cleanup failures. This does not cover the FUSE writer.
+**M3 native buffered append across chunk boundaries.** The installed Linux
+7.3.8 test package passed all 123 named native carrier cases. A 4 KiB append
+at 393,199 bytes replaced the partial EOF grain and added one new grain.
+The test checked all bytes and cold native-to-FUSE readback. A first-selector
+write fault and QEMU cut left the old file readable without media changes;
+explicit writable admission recovered the prepared successor and a fresh
+FUSE mount read it back. The proof checks prefix preservation and selection
+of one complete state, not executable conformance. Package evidence SHA-256:
+`5098783278c3a47bf680c6e2604f6ca3ab94bc1a5184c029fdad8c99351fa90d`.
+The unchanged xfstests `generic/001` still failed creating `sub/e000` with
+`ENOSPC` on a 2 GiB member. A separate dense native write reached 471,040
+bytes before its assumed-available raw append window filled on a 96 MiB
+member. This does not qualify allocator map representation transitions,
+sustained native writes, or the POSIX gate. Upstream row evidence SHA-256:
+`ea9f52cc48458c1e716705f03bd82750f9b2d9b5e728db5df3c00ad926e3d5d9`.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the

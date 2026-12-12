@@ -43,7 +43,7 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
+def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
@@ -83,11 +83,11 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
         if marker is None:
-            sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
+            sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=seconds, check=True)
         else:
             with sp.Popen(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT) as vm:
                 try:
-                    deadline = time.monotonic() + 100
+                    deadline = time.monotonic() + seconds
                     while time.monotonic() < deadline and vm.poll() is None:
                         if (marker + '\r\n').encode() in console.read_bytes():
                             break
@@ -427,6 +427,38 @@ def native_growth(seed):
         assert f'M3:checked-growfuse-{old}' in out
         assert select(fault_disk) == [new] * 3
         fault_disk.unlink()
+    source.unlink()
+
+    # The unaligned append replaces a 128 KiB EOF grain and adds another.
+    # Stay within one append window to test growth independently of rollover.
+    source = work / 'grow-chunked.raw'
+    clone(seed, source)
+    boot(source, 'inline', 'growseed', 'grow-chunked-seed', extra='tidefs_growth_old=2', seconds=900)
+    prior = select(source)
+    assert prior == [prior[0]] * 3
+    first = (u64(prior[0], 0) + 1) & 1
+    fault = work / 'grow-chunked-fault.raw'
+    clone(source, fault)
+    run(source, 'growlive', 'chunked-live', 2)
+    successor = select(source)
+    assert successor == [successor[0]] * 3 and u64(successor[0], 0) == u64(prior[0], 0) + 1
+    run(source, 'growhandoff', 'chunked-live-handoff', 2)
+    assert select(source) == successor
+    conf = evidence / 'grow-chunked-fault.conf'
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{slots[first] // 512}"\n')
+    out = run(fault, 'growfault', 'chunked-fault', 2, fault=f'blkdebug:{conf}:{fault}')
+    assert 'I/O error, dev vda' in out
+    pending = select(fault)
+    new = pending[2]
+    assert pending[:2] == prior[:2] and u64(new, 0) == u64(successor[2], 0)
+    run(fault, 'growold', 'chunked-old', 2)
+    assert select(fault) == pending
+    run(fault, 'growrepair', 'chunked-repair', 2)
+    assert select(fault) == [new] * 3
+    run(fault, 'growhandoff', 'chunked-repaired-handoff', 2)
+    assert select(fault) == [new] * 3
+    fault.unlink()
     source.unlink()
 
 

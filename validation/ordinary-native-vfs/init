@@ -327,11 +327,13 @@ dircreate|dirfault)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    $bb dmesg -n 1
     /bin/check-directory "$phase" /native "$create_kind"
     if [ "$phase" = dirfault ]; then
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 36; fi
         $bb grep -F 'Structure needs cleaning' /refusal
+        $bb dmesg
     fi
     echo "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
@@ -364,7 +366,7 @@ dirold|dirrepair|dirhandoff|dirinvalid)
     echo "M3:ordinary-named-$phase-verified";;
 growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
-    old=$($bb sed -n 's/.* tidefs_growth_old=\([01]\).*/\1/p' /proc/cmdline)
+    old=$($bb sed -n 's/.* tidefs_growth_old=\([012]\).*/\1/p' /proc/cmdline)
     access=range-writes
     case "$phase" in growold|growhandoff) access=read-only;; esac
     $bb insmod /vfs.ko
@@ -376,12 +378,14 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid)
         $bb sha256sum -c /before
     else
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+        $bb dmesg -n 1
         /bin/check-growth "$phase" /native "$old"
         case "$phase" in
         growfault)
             $bb umount /native
             if tidefsctl filesystem mount "$target" /native --owner kernel "--$access" >/refusal 2>&1; then exit 38; fi
-            $bb grep -F 'Structure needs cleaning' /refusal;;
+            $bb grep -F 'Structure needs cleaning' /refusal
+            $bb dmesg;;
         esac
         case "$phase" in
         growlive|growfault|growrepair)

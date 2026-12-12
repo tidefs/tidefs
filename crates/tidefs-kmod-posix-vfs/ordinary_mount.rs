@@ -6,6 +6,7 @@ mod directory;
 mod envelope;
 mod fold;
 mod growth;
+mod growth_map;
 mod namespace;
 mod write;
 
@@ -737,7 +738,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                 .current
                 .as_ref()
                 .unwrap_or(&state.namespace)
-                .growth_base(inode, offset, growth::LIMIT)?;
+                .growth_base(inode, offset)?;
             let request = growth::Extend {
                 inode,
                 offset,
