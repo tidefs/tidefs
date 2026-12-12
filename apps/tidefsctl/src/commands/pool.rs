@@ -35,7 +35,7 @@ pub enum ImportOwner {
     /// Start the local userspace owner (FUSE for filesystems)
     #[value(alias = "fuse")]
     Userspace,
-    /// Refuse: a kernel Pool lifecycle is not implemented
+    /// Hold a clean read-only ordinary singleton Pool in the native kernel
     #[value(alias = "native")]
     Kernel,
 }
@@ -248,6 +248,10 @@ pub enum PoolCommand {
     Export {
         /// Pool name to export
         pool_name: String,
+
+        /// Select the explicitly imported kernel owner rather than userspace
+        #[arg(long, value_enum, default_value_t = ImportOwner::Userspace)]
+        owner: ImportOwner,
 
         /// Devices for offline export; omit to export through the live pool owner
         #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -546,7 +550,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             pool_name,
             devices,
             force,
-        } => handle_pool_export(pool_name, devices, force),
+            owner,
+        } => handle_pool_export(pool_name, devices, force, owner),
         PoolCommand::Destroy {
             pool_name,
             devices,
@@ -991,13 +996,33 @@ fn handle_pool_import(
     let _guard = super::authz::require_local_only("pool import");
 
     if matches!(owner, ImportOwner::Kernel) {
-        let error = "kernel Pool import is not implemented; no owner was started or changed";
-        if json {
-            println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error}));
+        let result = if no_mount && read_only && !foreground && !exit_on_unmount && !rebuild_only
+            && mountpoint.is_none() && lock_dir.is_none() && encryption_envelope.is_none() {
+            match devices.as_deref() {
+                Some([member]) => super::kernel_pool::import(&pool_name, member),
+                _ => Err(std::io::Error::other("kernel Pool import requires exactly one block device")),
+            }
         } else {
-            eprintln!("tidefsctl pool import: {error}");
+            Err(std::io::Error::other("kernel Pool import requires --read-only --no-mount and no userspace options"))
+        };
+        match result {
+            Ok(()) => {
+                if json {
+                    println!("{}", serde_json::json!({"ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": true}));
+                } else {
+                    println!("pool imported read-only by kernel: {pool_name}");
+                }
+                return;
+            }
+            Err(error) => {
+                if json {
+                    println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error.to_string()}));
+                } else {
+                    eprintln!("tidefsctl pool import: {error}");
+                }
+                process::exit(1);
+            }
         }
-        process::exit(1);
     }
 
     let live_args = super::live_owner::live_admin_args([
@@ -1766,8 +1791,22 @@ fn print_offline_integrity_json(
 // pool export
 // ---------------------------------------------------------------------------
 
-fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: bool) {
+fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: bool, owner: ImportOwner) {
     let _guard = super::authz::require_local_only("pool export");
+
+    if matches!(owner, ImportOwner::Kernel) {
+        let result = if devices.is_some() || force {
+            Err(std::io::Error::other("kernel Pool export does not accept --devices or --force"))
+        } else {
+            super::kernel_pool::export(&pool_name)
+        };
+        if let Err(error) = result {
+            eprintln!("tidefsctl pool export: {error}");
+            process::exit(1);
+        }
+        println!("pool exported by kernel: {pool_name}");
+        return;
+    }
 
     let device_paths = match devices {
         Some(d) if !d.is_empty() => d,

@@ -61,6 +61,7 @@
 #include <linux/shmem_fs.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
+#include <linux/miscdevice.h>
 #include "../../kmod/src/ordinary/member.h"
 
 /*
@@ -814,6 +815,7 @@ enum {
 
 struct tidefs_posix_vfs_fs_context {
 	void *ordinary_state;
+	bool ordinary_owned;
 	struct file *ordinary_member;
 	struct file *ordinary_key;
 	char *ordinary_name;
@@ -7567,6 +7569,8 @@ out_free:
 	return ret;
 }
 
+#include "ordinary_owner.h"
+
 #define TIDEFS_ORDINARY_KEY_BYTES 32
 bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded);
 
@@ -7612,6 +7616,7 @@ struct tidefs_ordinary_job {
 	struct work_struct work;
 	const struct cred *cred;
 	struct file *input;
+	struct tidefs_ordinary_owner *owner;
 	const char *name;
 	u8 key[TIDEFS_ORDINARY_KEY_BYTES];
 	void *state;
@@ -7623,8 +7628,12 @@ static void tidefs_ordinary_job_run(struct work_struct *work)
 	struct tidefs_ordinary_job *job = container_of(work, struct tidefs_ordinary_job, work);
 	const struct cred *old = override_creds(job->cred);
 
-	job->result = tidefs_ordinary_open(job->input, job->name,
-					 strlen(job->name), job->key, &job->state);
+	if (job->owner)
+		job->result = tidefs_ordinary_open_owned(job->owner->member, job->owner, job->name,
+				strlen(job->name), job->key, &job->state);
+	else
+		job->result = tidefs_ordinary_open(job->input, job->name,
+				strlen(job->name), job->key, &job->state);
 	revert_creds(old);
 }
 
@@ -7639,13 +7648,21 @@ static int tidefs_ordinary_get_tree(struct fs_context *fc)
 	if (!(fc->sb_flags & SB_RDONLY))
 		return -EROFS;
 	if (fc->source || ctx->canonical || ctx->legacy_option ||
-	    !ctx->ordinary_member || !ctx->ordinary_key || !ctx->ordinary_name)
+	    (!!ctx->ordinary_member == ctx->ordinary_owned) ||
+	    !ctx->ordinary_key || !ctx->ordinary_name)
 		return -EINVAL;
 	rc = tidefs_ordinary_key_read(ctx->ordinary_key, job.key);
 	fput(ctx->ordinary_key);
 	ctx->ordinary_key = NULL;
 	if (rc)
 		goto out;
+	if (ctx->ordinary_owned) {
+		job.owner = tidefs_ordinary_owner_take(ctx->ordinary_name);
+		if (IS_ERR(job.owner)) {
+			rc = PTR_ERR(job.owner);
+			goto out;
+		}
+	}
 	job.cred = get_current_cred();
 	job.input = ctx->ordinary_member;
 	job.name = ctx->ordinary_name;
@@ -7674,7 +7691,7 @@ static int tidefs_posix_vfs_get_tree(struct fs_context *fc)
 	if (!ctx)
 		return -EINVAL;
 
-	if (ctx->ordinary_member || ctx->ordinary_key || ctx->ordinary_name)
+	if (ctx->ordinary_member || ctx->ordinary_owned || ctx->ordinary_key || ctx->ordinary_name)
 		return tidefs_ordinary_get_tree(fc);
 
 	if (ctx->canonical) {
@@ -7723,6 +7740,12 @@ static int tidefs_posix_vfs_parse_param(struct fs_context *fc,
 		if (param->type != fs_value_is_file || !param->file || *dst)
 			return -EINVAL;
 		*dst = get_file(param->file);
+		return 0;
+	}
+	if (!strcmp(param->key, "ordinary_owned")) {
+		if (ctx->ordinary_owned || param->type != fs_value_is_flag)
+			return -EINVAL;
+		ctx->ordinary_owned = true;
 		return 0;
 	}
 	if (!strcmp(param->key, "ordinary_name")) {
@@ -7879,10 +7902,14 @@ int tidefs_posix_vfs_register_fs(void)
 {
 	int ret;
 
-	ret = register_filesystem(&tidefs_posix_vfs_type);
+	ret = misc_register(&tidefs_ordinary_control);
 	if (ret)
+		return ret;
+	ret = register_filesystem(&tidefs_posix_vfs_type);
+	if (ret) {
+		misc_deregister(&tidefs_ordinary_control);
 		pr_err("tidefs_posix_vfs: register_filesystem(tidefs) failed: %d\n", ret);
-	else
+	} else
 		pr_info("tidefs_posix_vfs: registered filesystem type 'tidefs'\n");
 
 	return ret;
@@ -7892,6 +7919,7 @@ void tidefs_posix_vfs_unregister_fs(void)
 {
 	int ret;
 
+	misc_deregister(&tidefs_ordinary_control);
 	ret = unregister_filesystem(&tidefs_posix_vfs_type);
 	if (ret)
 		pr_warn("tidefs_posix_vfs: unregister_filesystem(tidefs) failed: %d\n", ret);

@@ -9,12 +9,16 @@
 #include <linux/capability.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/mutex.h>
 
 struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write);
 struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write);
 void tidefs_release_ordinary_member(struct file *member);
 ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size_t len);
 
+/* Linux permits multiple claims with the same holder address. Serialize
+ * acquisitions from this carrier and reject a nested claim for that disk. */
+static DEFINE_MUTEX(tidefs_ordinary_claim_mutex);
 static char tidefs_ordinary_holder;
 
 struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write)
@@ -36,11 +40,12 @@ struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool wri
 	/* Keep the original open through the exclusive claim, and compare the
 	 * actual bdev objects. No reopen by path or authority from a dev_t alone.
 	 */
+	mutex_lock(&tidefs_ordinary_claim_mutex);
 	member = bdev_file_open_by_dev(expected->bd_dev,
 			BLK_OPEN_READ | BLK_OPEN_RESTRICT_WRITES | (write ? BLK_OPEN_WRITE : 0),
 			&tidefs_ordinary_holder, NULL);
 	if (IS_ERR(member))
-		return member;
+		goto out_claim;
 	err = -EOPNOTSUPP;
 	held = file_bdev(member);
 	if (held != expected) {
@@ -64,17 +69,26 @@ struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool wri
 		mutex_unlock(&held->bd_disk->open_mutex);
 		goto fail_member;
 	}
+	/* Linux counts both the bdev and its whole disk, identical here. */
+	if (held->bd_holders != 2) {
+		err = -EBUSY;
+		mutex_unlock(&held->bd_disk->open_mutex);
+		goto fail_member;
+	}
 	if (xa_find(&held->bd_disk->part_tbl, &partition, ULONG_MAX, XA_PRESENT)) {
 		mutex_unlock(&held->bd_disk->open_mutex);
 		goto fail_member;
 	}
 	*bytes = bdev_nr_bytes(held);
 	mutex_unlock(&held->bd_disk->open_mutex);
-	return member;
+	goto out_claim;
 
 fail_member:
 	__fput_sync(member);
-	return ERR_PTR(err);
+	member = ERR_PTR(err);
+out_claim:
+	mutex_unlock(&tidefs_ordinary_claim_mutex);
+	return member;
 }
 
 struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write)

@@ -17,7 +17,6 @@ default = []
 block-volume = [
     "rustix/net", "rustix/event",
     "dep:tidefs-guest-block",
-    "dep:tidefs-linux-fsverity",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",
     "dep:tidefs-block-volume-adapter-ublk-control-runtime",
@@ -34,7 +33,6 @@ cluster = [
     "dep:rcgen",
     "dep:tempfile",
     "dep:time",
-    "dep:zeroize",
     "dep:tidefs-pool-log",
     "dep:tidefs-delegation-rpc",
     "dep:tidefs-cache-core",
@@ -136,10 +134,7 @@ tidefs-guest-block = { path = "../../crates/tidefs-guest-block", optional = true
 rcgen = { version = "0.13", default-features = false, features = ["ring", "x509-parser"], optional = true }
 tempfile = { workspace = true, optional = true }
 time = { version = "0.3", optional = true }
-zeroize = { workspace = true, optional = true }
+zeroize = { workspace = true }
 tidefs-guest-ring = { path = "../../crates/tidefs-guest-ring", features = ["canonical-lookup"], optional = true }
 tidefs-rdma-stage = { path = "../../crates/tidefs-rdma-stage", optional = true }
-tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity", optional = true }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
 tidefs-linux-fsverity = { path = "../../crates/tidefs-linux-fsverity" }

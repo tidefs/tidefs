@@ -21,12 +21,17 @@ fn key_rejected() -> Error {
     Error::from_errno(-(kernel::bindings::EKEYREJECTED as i32))
 }
 
-fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespace::Namespace> {
+fn split_target(target: &str) -> Result<(&str, &str)> {
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
     if pool.is_empty() || pool.len() > 63 || name.contains('@') {
         return Err(code::EINVAL);
     }
     ordinary::catalog_wire::validate_path(name).map_err(|_| code::EINVAL)?;
+    Ok((pool, name))
+}
+
+fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespace::Namespace> {
+    let (pool, name) = split_target(target)?;
     let held = admit_pool_root(member, pool, false)?;
     let (_, reference) = ordinary::catalog::resolve(
         held.bytes.as_slice(),
@@ -71,10 +76,83 @@ fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespac
     envelope::verify(&held.objects(), reference.id, &root, auth)
 }
 
+unsafe extern "C" {
+    fn tidefs_ordinary_owner_release(owner: *mut c_void);
+}
+
+struct OwnedMount(*mut c_void);
+
+impl Drop for OwnedMount {
+    fn drop(&mut self) {
+        // SAFETY: this token owns a C registry reservation.
+        unsafe { tidefs_ordinary_owner_release(self.0) }
+    }
+}
+
 struct Mount {
     namespace: namespace::Namespace,
     // Never used for I/O after verification; sole custody until kill_sb.
-    _member: Member,
+    _member: Option<Member>,
+    _owned: Option<OwnedMount>,
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_claim_pool(
+    input: *mut c_void,
+    name: *const u8,
+    len: usize,
+    out: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: the C worker pins the file, name and writable output.
+    let rc: Result<()> = unsafe {
+        (|| {
+            let name =
+                str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
+            let member = Member::claim_file(input)?;
+            admit_pool_root(&member, name, false)?;
+            *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
+            Ok(())
+        })()
+    };
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_release_pool(member: *mut c_void) {
+    // SAFETY: registry export owns the unique pointer and there are no borrowers.
+    unsafe { drop(KBox::from_raw(member.cast::<Member>())) };
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_open_owned(
+    member: *const c_void,
+    owner: *mut c_void,
+    name: *const u8,
+    len: usize,
+    key: *const [u8; 32],
+    out: *mut *mut c_void,
+) -> i32 {
+    // Construct the guard before any fallible operation. The caller transfers
+    // exactly one reservation, including if reading or allocating fails.
+    let owned = OwnedMount(owner);
+    let rc: Result<()> = unsafe {
+        (move || {
+            let name =
+                str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
+            let namespace = verify_root(&*member.cast::<Member>(), name, &*key)?;
+            *out = KBox::into_raw(KBox::new(
+                Mount {
+                    namespace,
+                    _member: None,
+                    _owned: Some(owned),
+                },
+                GFP_KERNEL,
+            )?)
+            .cast();
+            Ok(())
+        })()
+    };
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
 }
 
 #[no_mangle]
@@ -95,7 +173,8 @@ unsafe extern "C" fn tidefs_ordinary_open(
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
-                    _member: member,
+                    _member: Some(member),
+                    _owned: None,
                 },
                 GFP_KERNEL,
             )?)

@@ -56,8 +56,8 @@ int main(int argc, char **argv)
 	int member, key, wrong, ctx, writer, mountfd;
 	const int seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
 
-	check(argc == 2 || (argc == 3 && !strcmp(argv[2], "corrupt")),
-	      "usage: check-root member [corrupt]");
+	check(argc == 2 || (argc == 3 && (!strcmp(argv[2], "corrupt") || !strcmp(argv[2], "held"))),
+	      "usage: check-root member [corrupt|held]");
 	memset(good, 0x42, sizeof(good)); /* Public fixture, not a deployed key. */
 	memcpy(bad, good, sizeof(bad));
 	bad[31] ^= 1;
@@ -71,6 +71,10 @@ int main(int argc, char **argv)
 	check(!fcntl(wrong, F_ADD_SEALS, seals), "seal wrong key");
 	if (argc == 3) {
 		check(!fcntl(key, F_ADD_SEALS, seals), "seal fixture key");
+		if (!strcmp(argv[2], "held")) {
+			probe(member, "nativeqa/home", key, 1, EBUSY);
+			return 0;
+		}
 		probe(member, "nativeqa/home", wrong, 1, EKEYREJECTED);
 		probe(member, "nativeqa/home", key, 1, EUCLEAN);
 		return 0;

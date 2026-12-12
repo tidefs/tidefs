@@ -101,6 +101,51 @@ native)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-native-verified;;
+owned)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    refuse() {
+        want=$1; shift
+        if "$@" >/refusal 2>&1; then
+            printf 'Unexpected success: %s\n' "$*"; return 1
+        fi
+        $bb grep -F "$want" /refusal
+    }
+    kimport() { tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f" "$@"; }
+    kexport() { tidefsctl pool export "$p" --owner kernel "$@"; }
+    kmount() { tidefsctl filesystem mount "$target" /native --owner kernel --read-only "$@"; }
+    raw_write() { (exec 3<>"$f"); }
+    no_native_mount() { ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo; }
+    refuse 'No such device' kmount
+    no_native_mount
+    refuse 'No such file or directory' tidefsctl pool import notnativeqa --owner kernel --read-only --no-mount --devices "$f"
+    raw_write # Failed admission must release custody.
+    kimport --json | $bb grep -F '"ok":true'
+    no_native_mount
+    refuse 'Device or resource busy' kimport
+    refuse 'Device or resource busy' raw_write
+    if $bb rmmod tidefs_posix_vfs; then exit 6; fi
+    TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$($bb printf '%064d' 0) refuse 'Key was rejected' kmount
+    no_native_mount
+    refuse 'Operation not supported' tidefsctl filesystem mount "$p/volume" /native --owner kernel --read-only
+    /bin/check-root "$f" held
+    for n in 1 2; do
+        kmount
+        $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+        check_entries /native
+        [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+        refuse 'Device or resource busy' kexport
+        $bb umount /native
+        no_native_mount
+        refuse 'Device or resource busy' raw_write
+    done
+    kexport
+    refuse 'No such device' kmount
+    no_native_mount
+    raw_write # The open itself does not mutate the member.
+    $bb rmmod tidefs_posix_vfs
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-owned-verified;;
 corrupt)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

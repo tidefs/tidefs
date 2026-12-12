@@ -122,6 +122,8 @@ for shape in ('inline', 'indexed', 'sparse'):
         f.truncate(96 << 20)
     boot(disk, shape, 'seed')
     boot(disk, shape, 'native')
+    if shape == 'inline':
+        boot(disk, shape, 'owned')
     with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
         original = hashlib.sha256(image).digest()
         for tag, payload in list(fixture_targets(image, shape)):

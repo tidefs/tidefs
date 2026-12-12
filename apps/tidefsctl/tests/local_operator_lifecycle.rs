@@ -467,7 +467,7 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     let result = ctl().args(["pool", "import", &pool.name, "--owner", "kernel"])
         .output().unwrap();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("kernel Pool import is not implemented"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("kernel Pool import requires --read-only --no-mount"));
     let status = json(ctl().args(["pool", "status", &pool.name]));
     assert_eq!(status["pid"], imported["pid"]);
     assert_eq!(status["mountpoint"], imported["mountpoint"]);

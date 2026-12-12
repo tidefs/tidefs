@@ -73,3 +73,4 @@ pub fn project_identity(file: &File) -> io::Result<(u32, bool)> {
 
 pub mod pack_move;
 pub mod quota;
+pub mod pool_control;
