@@ -193,7 +193,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
-            elif kind in ("manifest-writer", "manifest-writer-eio"):
+            elif kind in ("manifest-writer", "manifest-writer-eio", "manifest-writer-eagain"):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -243,14 +243,15 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert f.write(payload) == len(payload)
                 if kind in PLACEMENT:
                     print("written", flush=True)
-            if kind == "manifest-writer-eio":
+            if kind in ("manifest-writer-eio", "manifest-writer-eagain"):
+                expected = errno.EIO if kind == "manifest-writer-eio" else errno.EAGAIN
                 try:
                     os.fsync(f.fileno())
                 except OSError as error:
-                    assert error.errno == errno.EIO, error
+                    assert error.errno == expected, error
                 else:
-                    raise AssertionError("fsync acknowledged a failed manifest read")
-                print("EIO", flush=True)
+                    raise AssertionError("fsync succeeded instead of returning the expected error")
+                print(errno.errorcode[expected], flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
             os.fsync(f.fileno())
             print("verified", flush=True)

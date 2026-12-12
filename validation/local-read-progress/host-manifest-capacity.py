@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Check one provider's worker limit with two independent mounted Pool owners."""
+"""Check bounded hosted sync progress on one mount or across Pool owners."""
 
 import argparse
 import os
@@ -36,7 +36,7 @@ def command(process):
     process.stdin.flush()
 
 
-def scenario(cli, provider_bin, scratch, width):
+def scenario(cli, provider_bin, scratch, width, same_mount):
     assert os.geteuid() == 0 and os.readlink("/proc/self/ns/mnt") != os.readlink("/proc/1/ns/mnt")
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
     env.pop("TIDEFS_EXPERIMENT_HOST_MANIFEST_READ", None)
@@ -54,9 +54,11 @@ def scenario(cli, provider_bin, scratch, width):
         arm, held, release, peer_entered = (row / k for k in ("arm", "held", "release", "peer-entered"))
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
-        names = ["qawidth" + secrets.token_hex(4) for _ in range(2)]
-        mounts = [row / k for k in ("a", "b")]
-        members = [row / k for k in ("member-a", "member-b")]
+        layout = ("a",) if same_mount else ("a", "b")
+        names = ["qawidth" + secrets.token_hex(4) for _ in layout]
+        mounts = [row / k for k in layout]
+        members = [row / f"member-{k}" for k in layout]
+        writers = ("writer-a", "writer-b") if same_mount else ("writer", "writer")
         before = [PREFIX[:3 * CHUNK], SECOND_FILE[:3 * CHUNK]]
         owners, clients, abort_fds = [], [], []
         provider = None
@@ -98,7 +100,10 @@ def scenario(cli, provider_bin, scratch, width):
                     media.truncate(256 << 20)
                 ctl("pool", "create", names[i], "--file-devices", "--no-mount", "--devices", member)
                 owner = mount(i, "seed")
-                for name, bytes_ in (("writer", before[i]), ("guard", PAYLOAD)):
+                seed = [(writers[i], before[i]), ("guard", PAYLOAD)]
+                if same_mount:
+                    seed.append((writers[1], before[1]))
+                for name, bytes_ in seed:
                     with (mounts[i] / name).open("xb", buffering=0) as file:
                         assert file.write(bytes_) == len(bytes_)
                         os.fsync(file.fileno())
@@ -108,16 +113,20 @@ def scenario(cli, provider_bin, scratch, width):
                 finally:
                     os.close(directory)
                 export(i, owner)
+            provider_env = dict(env, TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(held),
+                                TIDEFS_TEST_STALL_RELEASE=str(release), TIDEFS_TEST_STALL_MEMBER=str(members[0]))
+            if not same_mount:
+                provider_env.update(TIDEFS_TEST_PEER_MEMBER=str(members[1]), TIDEFS_TEST_PEER_ENTERED=str(peer_entered))
             with (row / "provider.log").open("xb") as log:
-                provider = sp.Popen([provider_bin, sockets, str(width)], stdout=log, stderr=sp.STDOUT,
-                                    env=dict(env, TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(held),
-                                             TIDEFS_TEST_STALL_RELEASE=str(release), TIDEFS_TEST_STALL_MEMBER=str(members[0]),
-                                             TIDEFS_TEST_PEER_MEMBER=str(members[1]), TIDEFS_TEST_PEER_ENTERED=str(peer_entered)))
+                provider = sp.Popen([provider_bin, sockets, str(width)], stdout=log, stderr=sp.STDOUT, env=provider_env)
             until((sockets / "manifest-read").is_socket, provider)
-            owners_ab = [mount(i, "cold", True) for i in range(2)]
-            assert owners_ab[0].pid != owners_ab[1].pid
-            a, b = [actor(i, "manifest-writer", "writer") for i in range(2)]
-            reader = actor(1, "read", "guard")
+            owners_ab = [mount(i, "cold", True) for i in range(len(layout))]
+            if not same_mount:
+                assert owners_ab[0].pid != owners_ab[1].pid
+            second_mount = 0 if same_mount else 1
+            a = actor(0, "manifest-writer-eio" if same_mount == "failed-head" else "manifest-writer", writers[0])
+            b = actor(second_mount, "manifest-writer-eagain" if same_mount == "control" else "manifest-writer", writers[1])
+            reader = actor(second_mount, "read", "guard")
             for writer in (a, b):
                 command(writer)
                 expect(writer, b"staged\n")
@@ -128,7 +137,13 @@ def scenario(cli, provider_bin, scratch, width):
             command(b)
             command(reader)
             expect(reader, b"verified\n")
-            if width == 1:
+            if same_mount == "control":
+                expect(b, b"EAGAIN\n")
+                print("control: B's fsync returned EAGAIN during the hold", flush=True)
+            elif same_mount:
+                assert not select([b.stdout], [], [], 1.5)[0]
+                print("candidate: B waited without blocking an ordinary read on the same mount", flush=True)
+            elif width == 1:
                 assert not select([b.stdout], [], [], 1.5)[0] and not peer_entered.exists()
                 print("one worker: B's dispatch is live but its sync waits for A's worker", flush=True)
             else:
@@ -136,21 +151,35 @@ def scenario(cli, provider_bin, scratch, width):
                 expect(b, b"verified\n")
                 print("two workers: B reached the shared worker and synced before A was released", flush=True)
             assert not select([a.stdout], [], [], 0)[0]
-            os.write(gate, b"g")
-            expect(a, b"verified\n")
-            if width == 1:
-                until(peer_entered.is_file, provider)
+            if same_mount:
+                arm.unlink()
+            os.write(gate, b"e" if same_mount == "failed-head" else b"g")
+            if same_mount == "failed-head":
+                expect(a, b"EIO\n")
                 expect(b, b"verified\n")
+                print("B synced before A retried its failed sync", flush=True)
+                command(a)
+                expect(a, b"verified\n")
+            else:
+                expect(a, b"verified\n")
+                if same_mount == "control":
+                    command(b)
+                if same_mount or width == 1:
+                    if not same_mount:
+                        until(peer_entered.is_file, provider)
+                    expect(b, b"verified\n")
             for process in clients:
                 assert process.wait(timeout=15) == 0
-            for i in range(2):
+            for i in range(len(layout)):
                 export(i, owners_ab[i])
                 reopened = mount(i, "reopen")
                 start = CHUNK + CHUNK // 4
-                assert (mounts[i] / "writer").read_bytes() == before[i][:start] + MANIFEST_PATCH + before[i][start + len(MANIFEST_PATCH):]
+                for writer in (0, 1) if same_mount else (i,):
+                    expected = before[writer][:start] + MANIFEST_PATCH + before[writer][start + len(MANIFEST_PATCH):]
+                    assert (mounts[i] / writers[writer]).read_bytes() == expected
                 assert (mounts[i] / "guard").read_bytes() == PAYLOAD
                 export(i, reopened)
-            print("both Pools reopened with exact writer and guard bytes", flush=True)
+            print("exact writer and guard bytes after cold reopen", flush=True)
             succeeded = True
         finally:
             if provider is not None and provider.poll() is None:
@@ -184,5 +213,9 @@ if __name__ == "__main__":
     parser.add_argument("provider_probe", type=Path)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("width", type=int, choices=(1, 2))
+    parser.add_argument("--same-mount", choices=("control", "queued", "failed-head"))
     args = parser.parse_args()
-    scenario(args.cli.resolve(strict=True), args.provider_probe.resolve(strict=True), args.scratch.resolve(strict=True), args.width)
+    if args.same_mount and args.width != 1:
+        parser.error("same-mount rows use one host worker")
+    scenario(args.cli.resolve(strict=True), args.provider_probe.resolve(strict=True),
+             args.scratch.resolve(strict=True), args.width, args.same_mount)
