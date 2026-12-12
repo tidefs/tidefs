@@ -60,6 +60,7 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
         members = [row / f"member-{k}" for k in layout]
         writers = ("writer-a", "writer-b") if same_mount else ("writer", "writer")
         before = [PREFIX[:3 * CHUNK], SECOND_FILE[:3 * CHUNK]]
+        cap_files = [f"queue-{i}" for i in range(32)] if same_mount == "hard-cap" else []
         owners, clients, abort_fds = [], [], []
         provider = None
 
@@ -107,6 +108,10 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                     with (mounts[i] / name).open("xb", buffering=0) as file:
                         assert file.write(bytes_) == len(bytes_)
                         os.fsync(file.fileno())
+                # Linux serializes concurrent fsyncs of one inode before
+                # FUSE ingress. Use distinct inodes to fill the daemon FIFO.
+                for name in cap_files:
+                    (mounts[i] / name).touch(exist_ok=False)
                 directory = os.open(mounts[i], os.O_DIRECTORY | os.O_RDONLY)
                 try:
                     os.fsync(directory)
@@ -129,7 +134,7 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
             reader = actor(second_mount, "read", "guard")
             # With A active and B queued, 31 more requests fit and one
             # reaches the hard cap. The kernel may dispatch them in any order.
-            cap_clients = [actor(0, "queue-cap-sync", "guard") for _ in range(32)] if same_mount == "hard-cap" else []
+            cap_clients = [actor(0, "queue-cap-sync", file) for file in cap_files]
             for writer in (a, b):
                 command(writer)
                 expect(writer, b"staged\n")
@@ -148,7 +153,7 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                     command(process)
                 by_pipe = {process.stdout: process for process in cap_clients}
                 blocked = select(list(by_pipe), [], [], 5)[0]
-                assert len(blocked) == 1, "expected exactly one refusal at the full queue"
+                assert len(blocked) == 1, f"expected one refusal, got {len(blocked)}; FUSE waiting: {waiting.read_text().strip()}"
                 refused = by_pipe.pop(blocked[0])
                 expect(refused, b"EBUSY\n")
                 until(lambda: int(waiting.read_text()) == 33, a)
@@ -229,7 +234,7 @@ def scenario(cli, provider_bin, scratch, width, same_mount):
                     process.kill()
                 process.wait(timeout=10)
             for path in mounts:
-                if os.path.ismount(path):
+                if sp.run(["findmnt", "-rn", "-M", path], stdout=sp.DEVNULL, timeout=5).returncode == 0:
                     sp.run(["umount", path], check=True, timeout=10)
 
 
