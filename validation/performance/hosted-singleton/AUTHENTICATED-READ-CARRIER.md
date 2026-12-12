@@ -1253,3 +1253,33 @@ passed exact read-only reopen. No runtime source changed.
 | Diagnostic worker | `dc876892f95d7f3c3ef0ff457e718729b9607c5f1a97fc9a0488e1717fa59825` |
 | Batch results | `4bb79d3eb79078dc8eb5e1d8190d91c16e030db8a9863a82d1754ca273bdb15e` |
 | Batch and span checksum manifest | `0a661ea49325acd84f9acfd9e356b08950bf8eb100a24bb9de71e49be3fd49e8` |
+
+## Held-open admission follow-up
+
+The all-read refusal did not recur. Across 32 disposable Linux imports,
+a single client held sixteen files open and issued the same first-unit
+reads with maintenance enabled. The owner published all 512 descriptors,
+and all 512 requests returned exact bytes through the worker. Five
+protected-file maintenance turns reached broad withdrawal with no
+published descriptors present. All 32 Pools reopened byte-for-byte.
+
+The truncate control checked that the new markers distinguish a
+withdrawn in-flight reply from a later request missing its binding.
+With renewal off, both old bindings stayed refused after truncating
+one file. With renewal on, only the changed file's old binding stayed
+refused. Both controls passed exact reopen. Neither control attributes
+the earlier spontaneous batch failure to truncate or maintenance.
+
+The diagnostics mark publication, broad withdrawal, failed pinning,
+and a parked or missing binding. No runtime source changed. If the
+failure recurs, capture those markers before changing the renewal rules.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `6dba0ffc87950365e20256b3d5888bb59ef5c0b2` |
+| Diagnostic instrumentation and control | `c5e2d53c0b6f906405e9ac44a098aebea252b679` |
+| Diagnostic CLI | `d8e66ec095b8c03ffc5591d57077cbe8582f55c415aaf018ab2764b5f48d7d91` |
+| Diagnostic worker | `6ae1693e66cd65adb3e59e38d73bb28b447e65183543791edff62050d3c14cca` |
+| Batch results | `58435a8ce59fd3c04fd57b5e44416a1d69d9313bb2a6043713aebd2e1bcef7cc` |
+| Batch and marker checksum manifest | `4f91c264390aa023d93976e493bf5799de8faa9ddb76c592845d7ead4461a02e` |
+| Mounted truncate controls | `0edf87bf9a259d6a7bbb6afd4856f2f05ffa26b1fcdcbb02dac30673bee898ea` |

@@ -11719,9 +11719,10 @@ measured about 26 µs for connection setup and 120 µs for worker
 transfer and sealing. Keep one-shot connections. Investigate the
 held-open batch that refused reads before worker admission.
 
-**Taken — shared execution redesign:** diagnose the held-open hosted read
-refusal before worker admission. Trace descriptor publication, withdrawal,
-and pin admission with normal maintenance enabled.
+**Private diagnostic — held-open read admission.** The [follow-up trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#held-open-admission-follow-up)
+completed all 512 reads with maintenance enabled. The truncate control
+identified withdrawn bindings. The original refusal did not recur, so
+its cause remains open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
