@@ -12476,6 +12476,11 @@ admitted two exact fits. Both one-byte-short cases declined before
 append and completed through ordinary sync. All four reopened exactly.
 A test-only hold set the boundary; this was not a nearly full member.
 
+**Taken — snajpagent, compare warm fresh-file `fsync` with OpenZFS.**
+On the same file-backed Linux carrier, match precreation, 4 KiB writes,
+full file sync, and export. Verify both reopens; keep clean-export timing
+separate from process-loss and power-loss claims. No runtime change.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
