@@ -2797,6 +2797,11 @@ impl SharedPoolDatasetOwner {
             return;
         }
         let owner = self.borrow();
+        // The installed inode may still describe a predecessor after an
+        // uncertain publication. Reopen, not a new handle, restores authority.
+        if owner.store.publication_requires_reopen() {
+            return;
+        }
         {
             let mut views = self.open_file_reads.lock().unwrap();
             let slots = &mut views[self.open_read_slots()];
