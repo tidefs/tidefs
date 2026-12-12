@@ -125,3 +125,65 @@ publication or buffer custody. No runtime or raw allocation change.
 | Private hold driver | `f1d115458ee03de20507422ae6a43ab71be4eacb06dc8c07a08896872de6486a` |
 | Private preload source | `5436a3cef91344377793ed2a727d5e18d97e66a0aa77016c03d869fdf0c725d4` |
 | Four-run summary | `c19ead208a09a459fce0ce70c061269fff4977a0d663b54c3270603a339e847b` |
+
+## Keep an unrelated open read eligible during the hold
+
+A private mounted comparison let an already-open, unrelated 256 KiB
+read finish while the same first dependency barrier was held. It did
+not detach the seal, release the Pool owner, or let a new read of the
+inode being moved use its old detached view.
+
+Use the single release-profile QA binary from `tidefs/tidefs@e21d77a06`
+on Linux `7.0.0-44-generic`. It reuses the earlier private root-mount
+opt-in to the attached detached-read path. Run both arms on fresh
+128 MiB loop members in separate mount namespaces. The control withdraws
+all views in the mounted dataset at rebake entry. The scoped arm
+withdraws the moved inode's view under the same owner borrow and keeps
+unrelated views. No new view is published during the hold. The barrier,
+append cursor, verification, installation and publication are the same
+in both arms.
+
+Open the unrelated guard and the moved file before triggering rebake.
+For each file, use a 256 KiB direct read of initialized data. Before the
+hold, verify the expected bytes and observe a detached read admission for
+both files. Hold the first dependency `fdatasync` before libc, using the
+exact loop device and staging frame as above. Submit the guard read,
+then the moved-file read. Check the returned guard bytes before allowing
+close or releasing the hold. A blocked reader must reach
+`__fuse_simple_request` from `preadv` and stay outstanding through a
+300 ms observation window. The fixture checks the detached admission log
+to distinguish completion from a fallback into the held owner.
+
+| View withdrawal | Ending | Runs | Guard read during hold | Moved-file read during hold | Fresh read-only mount |
+| --- | --- | ---: | --- | --- | --- |
+| Whole dataset | Release | 2 | Waited | Waited | Exact successor |
+| Whole dataset | Owner cut | 2 | Waited | Waited | Exact predecessor |
+| Moved inode only | Release | 2 | Exact reply | Waited | Exact successor |
+| Moved inode only | Owner cut | 2 | Exact reply | Waited | Exact predecessor |
+
+Every release let the waiting reads finish with exact bytes. Every cut
+killed the owner before the barrier syscall, failed the reads still in
+FUSE, and emitted no rebake reply. The fresh mount checked the sparse
+file, the unrelated guard, and the retained snapshot. An old fixture
+ticket could not change the reopened member. These process cuts do not
+simulate power loss.
+
+The result narrows the dispatch question: this FUSE session can return
+an eligible read without taking the held owner lock. It does not
+qualify 4 KiB reads, fresh opens, close, writes, or progress while the
+kernel queue itself is stalled. In an exploratory run the read digest
+arrived but the reader did not exit while the hold remained; do not
+count close as part of the read result. The detached admission used the
+existing exact handle and pinned member checks, not a bypass for a
+mutable or unclassified inode. Do not enable a release route from this
+fixture. A production candidate must prove the affected inode set and
+withdraw all affected views before issue; unknown effects or fencing
+still need the existing broader withdrawal. Test that boundary on the
+integrated carrier before claiming foreground isolation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pinned QA CLI | `e75ab9065f9d9a790247ea67e8d77f08d39cfd4fd6240b2a970efde5369ae42e` |
+| Private hold driver | `f44ab5dd39cd80fd74c1ffdb63655dbf5b0df145d48ec7e4b35e2b4413d5dc1e` |
+| Private preload source | `1fc3a47610e089d1ee4be94434ea7d50fdcd32fa6e1854e9becb9192d6e59770` |
+| Eight-run summary | `8a8846846d3e8c6ebb5aa35038be10dd5ec2834ca813c0957df8e31b6aa80864` |
