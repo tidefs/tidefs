@@ -1145,7 +1145,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             return Ok(None);
         }
         let shorter = size.min(record.size);
-        if shorter % grain == 0 || (size > record.size && size / grain == record.size / grain) {
+        if shorter % grain == 0 {
             return Ok(None);
         }
         self.capture_chunk_from_layout(inode, layout, shorter / grain, true)
