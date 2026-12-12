@@ -24529,6 +24529,11 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
+**Taken — Pool cache delivery:** bound repeated exact header I/O failures
+within one canonical auxiliary ublk read. Preserve per-frame body fallback,
+try the original pack again on a fresh request, and verify exact member
+reopen. No named-volume pack work or authoritative placement changes.
+
 Canonical ublk remembers a rejected auxiliary pack header only for the
 current request and only for that receipt. The
 [Linux trace](../validation/auxiliary-pack-zvol/README.md#rejected-auxiliary-pack-headers)
