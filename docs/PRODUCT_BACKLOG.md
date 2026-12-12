@@ -33254,11 +33254,23 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, first dirty standalone mirrored ublk FLUSH.**
-Try funding the exact receipt-ceiling renewal before a bounded direct-mirror
-checkpoint, using the existing all-member reservation and publisher. Keep
-mounted and grouped publication unchanged. Check the first FLUSH after
-reopen and reservation failure on either member before counting a win.
+**Taken — session six, recover a split receipt ceiling on an ordinary raw mirror.**
+On default Linux installs, an injected `EIO` on the first member's
+reservation sync fenced the active standalone ublk owner and selected no
+successor on either member. A fresh attach then refused the pool because
+its two ceiling markers differed. This affects the unchanged
+`tidefs/tidefs@891f2193e` and the bounded refill trial; a second-member
+injection in the same fixture reopened exact prior bytes. Recover only a
+provable interrupted extension on a complete mirror. Keep unknown marker
+conflicts and incomplete custody fail-closed. Verify the prior data after
+a guest cut and exercise a cut during recovery.
+
+The unpublished [bounded first-FLUSH trial](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen)
+(`session6/mirror-cold-ceiling-trial`, `tidefs/tidefs@138b0ca73`) reopened
+both named volumes exactly after a healthy flush. The fixture counted ten
+sync calls on each selected member in the control and two in the trial.
+These are syscall counts, not a latency or sustained performance result.
+Keep the trial out of `master` until the recovery failure is addressed.
 
 **Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
 `tidefs/tidefs@57affab61` funds the receipt-generation reservation and
