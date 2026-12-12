@@ -719,14 +719,22 @@ impl HolderArgs {
     pub(in crate::commands) fn prepare_reader(
         self,
         source: &str,
-    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope)> {
+        standby: Option<&str>,
+    ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope, Option<Scope>)> {
         let deployment = validate(&self.identity.deployment)?;
         let (id, source) = deployment.reader_pair(
             &self.identity.holder,
             &self.identity.private_key,
             source,
         )?;
-        Ok((deployment.owner(id, self.state_dir)?, self.socket, source))
+        let standby = standby.map(|name| -> io::Result<_> {
+            let other = deployment.enrollment(name, Access::Read)?.holder.scope;
+            if other == id.scope || other == source {
+                return Err(bad("standby must be a distinct enrolled read-only holder"));
+            }
+            Ok(other)
+        }).transpose()?;
+        Ok((deployment.owner(id, self.state_dir)?, self.socket, source, standby))
     }
 }
 

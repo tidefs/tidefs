@@ -114,6 +114,16 @@ struct ReaderRoute {
     source_gid: std::net::Ipv6Addr,
     local_gid: std::net::Ipv6Addr,
     cache_frames: Option<usize>,
+    standby: Option<StandbyRoute>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandbyRoute {
+    source: String,
+    source_address: std::net::SocketAddr,
+    source_name: String,
+    source_gid: std::net::Ipv6Addr,
 }
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
@@ -134,9 +144,23 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     check_address(config.source_address)?;
     rustls::pki_types::ServerName::try_from(config.source_name.as_str())
         .map_err(io::Error::other)?;
-    let (owner, socket, source) = args.holder.prepare_reader(&config.source)?;
+    let (owner, socket, source, standby_scope) = args.holder.prepare_reader(
+        &config.source, config.standby.as_ref().map(|route| route.source.as_str()),
+    )?;
     let gids = paired_gids(config.local_gid, config.source_gid)?;
     let identity = owner.rdma_identity()?;
+    let standby = config.standby.as_ref().zip(standby_scope).map(|(route, scope)| -> io::Result<_> {
+        check_address(route.source_address)?;
+        rustls::pki_types::ServerName::try_from(route.source_name.as_str())
+            .map_err(io::Error::other)?;
+        Ok(PeerSource {
+            scope,
+            addr: route.source_address,
+            name: &route.source_name,
+            gids: paired_gids(config.local_gid, route.source_gid)?,
+            local_identity: &identity,
+        })
+    }).transpose()?;
     // Reject a known-incompatible host before binding a socket or ordering a
     // reader grant. The serving loop still checks its actual control fd.
     tidefs_block_volume_adapter_daemon::ublk_control_open::check_attached_export_host()
@@ -161,7 +185,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         // drop on an error also discards resident frames before unlocking.
         let reservation;
         let cache = cache;
-        let mut sink = client.canonical_frame_sink(
+        let mut sink = client.canonical_frame_sink_with_standby(
             first,
             &holder,
             offer,
@@ -173,6 +197,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 gids,
                 local_identity: &identity,
             },
+            standby,
         )?;
         let admission = rt.block_on(sink.check_source()).and_then(|_| {
             if stop.load(Ordering::Acquire) {
