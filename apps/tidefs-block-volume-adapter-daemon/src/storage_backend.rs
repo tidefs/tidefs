@@ -909,6 +909,19 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         use tidefs_pool_runtime::LocalExportBlockRead;
         let volume = self.volume();
+        // The live export already owns these admitted bytes. Do not enter
+        // media admission unless the request needs its committed image.
+        if self.clustered_authority.is_none() {
+            if let Some(payload) = volume
+                .read_pending_export_blocks(start_block, block_count)
+                .map_err(map_pool_runtime_error)?
+            {
+                return Ok(BackendReadResult {
+                    completion_class: BlockVolumeCompletionClass::Completed,
+                    payload: Some(payload),
+                });
+            }
+        }
         let payload = match &self.owner {
             PoolVolumeOwner::Standalone(runtime) => 'local: {
                 let mut guard = lock_standalone_media(runtime)?;
@@ -999,15 +1012,6 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 }
             }
             PoolVolumeOwner::Mounted(owner) => 'mounted: {
-                if let Some(payload) = volume
-                    .read_pending_export_blocks(start_block, block_count)
-                    .map_err(map_pool_runtime_error)?
-                {
-                    return Ok(BackendReadResult {
-                        completion_class: BlockVolumeCompletionClass::Completed,
-                        payload: Some(payload),
-                    });
-                }
                 let mut guard = owner.borrow();
                 if let Ok(Some(map)) = volume.prepare_level_zero_volume_map(
                     guard.pool_runtime(), start_block, block_count,
