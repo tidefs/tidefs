@@ -484,7 +484,11 @@ framework is a deliverable.
   claims and [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
   If admission differs for equivalent evidence, fix the shared decision,
   not the transport. Keep missing or contradictory evidence fail-closed.
-- **Give both engines the same cost for a durable edit.** Start in
+- **Give both engines the same cost for a durable edit.**
+  **Taken — session six, design and model only:** specify how replacement
+  of a pending claim preserves other datasets' ability to publish and
+  recover on each member. No claim on grant, turnover or carrier code.
+  Start in
   [buffered admission](../crates/tidefs-local-filesystem/src/write_buffer_space.rs),
   [pending payload](../crates/tidefs-pool-runtime/src/pending_payload.rs) and
   [Pool preflight](../crates/tidefs-local-object-store/src/pool/mod.rs).
