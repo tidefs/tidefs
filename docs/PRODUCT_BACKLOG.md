@@ -14996,9 +14996,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, trace the remaining I/O in fresh auxiliary-pack reads.**
-Use the existing ublk payback workload. Separate caller-thread authority
-and body reads from pack-builder I/O; no cache or pack runtime change.
+**Fresh auxiliary packs reduce read calls, not authority checks.**
+The [ublk syscall trace](../validation/auxiliary-pack-zvol/README.md#attribute-the-io-a-fresh-pack-leaves-on-the-read-path)
+cut late 128 KiB reads from 38.5 to 13.5 positioned calls per request,
+but raised bytes read from 166 to 178 KiB. Packed reads still checked
+roots and bindings. The builder also read, wrote, synced, and verified
+its copy. No runtime or placement policy changed.
 
 **Fresh auxiliary packs did not earn automatic admission for this trace.**
 In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),

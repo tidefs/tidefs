@@ -114,6 +114,62 @@ cost imposed on a competing reader or repair operation. They compare two
 routes on the same TideFS build, not a durable tier move or a matched
 OpenZFS or Ceph run.
 
+#### Attribute the I/O a fresh pack leaves on the read path
+
+The fresh-pack trace cut serving-thread positioned reads from about 38.5
+to 13.5 per 128 KiB request. It did not remove the root and metadata
+reads, and the total bytes returned by member and pack reads rose from
+166 to 178 KiB per request. This is a separate syscall trace, not a
+latency result or a count of physical media reads.
+
+To reproduce, use the same pinned CLI and isolated Linux setup as the
+[untraced trial](#measure-fresh-pack-payback-from-attachment):
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/payback-io.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+Two pairs with opposite arm order completed 8,192 exact requests at the
+same 1.5 ms offered spacing. The runner did not deliberately warm either
+arm or wait for packs. In both packed arms, the first serving-thread
+read from a pack occurred on request 54; requests 1–53 read no pack.
+The carrier reported zero pack fallbacks in both runs. A read served
+from the member before the pack is ready is not a recorded fallback.
+
+| Mean per request, last 1,024 requests of each arm | Member only | Pack |
+| --- | ---: | ---: |
+| Member root reads | 2 | 2 |
+| Member arena reads | 36.50 | 3 |
+| Pack reads starting at offset zero | 0 | 3 |
+| Other pack reads | 0 | 5.49–5.53 |
+| Total read bytes (KiB) | 166.00–166.02 | 178.00–178.02 |
+
+A read starting at zero can include both the pack header and first body
+frame. Across each complete packed attachment, the builder thread read
+131 member frames, wrote and reread 560 KiB of pack data and headers,
+and synced nine anonymous pack files. The trace also recorded normal
+member writes and syncs outside request intervals; these were not
+counted as read-path I/O. It does not account for directory syncs,
+physical writes, or work on unclassified descriptors.
+
+The existing binding-fault fixture confirmed that the three later
+member arena calls include one combined binding read. Damage to either
+binding sector fenced the attachment before pack I/O; after restoration,
+a fresh attachment read exact bytes. This supports preserving the root
+and binding checks, not treating a pack hit as authority. Focus any
+follow-up on removing repeated work while still checking the current
+root and exact referenced bytes. Do not spend copy or placement credit
+based on the lower syscall count alone.
+
+Linux `7.0.0-44-generic`, `strace` 6.8, CLI from `tidefs/tidefs@9dced56f8`
+with the same digest as the untraced trial. The trace summary SHA-256 is
+`1df714131c1a7d8e896203273be5ad061351d1e4382d7501149729d5246c41e4`;
+the separate binding-fault control is
+`3f06609de35c004139c680b7cfe805eedb99854c815b0ede98e0b5f523c2adaf`.
+Timing and CPU payback remain unqualified by these traced runs.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
