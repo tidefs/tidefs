@@ -6446,30 +6446,41 @@ The separate install/extraction record `m3-native-xfstests-package.7ko8x9`
 finished `0:0`, manifest SHA-256
 `b61e48f6974ed25676b4fd039f7df84d144422e393c1f30a785aa03380059a72`.
 
-**M3 ordinary native `mkdir`: bounded implementation and development test.**
-On a named singleton Pool, native `mkdir` accepts a UTF-8 component in an
-inline directory with no pending writes. The shared Pool publisher commits
-one new child, its allocation, and the changed parent. The mount acknowledges
-only after verifying the selected root again. If publication fails after it
-starts, the live mount rejects cached and uncached namespace access. Writable
-cold recovery verifies the exact staged graph before changing the selectors.
+**M3 ordinary native `mkdir`: installed package evidence.**
+The offline package at `tidefs/tidefs@00d0efc390c39641fc663cb65f65d748912e27ff`
+installed and passed all 91 cases in the named native VFS and block fixture
+on the pinned Linux 7.0 kernel. Implementation `tidefs/tidefs@7d17862ddbc02f51e3c2cf13ea3c89cde82328ba`
+has the same changed source and test files after rebase. Evidence:
+`tidefs-dev-b851`, `m3-native-mkdir-package.fbf4wT`, verified manifest
+SHA-256 `e5154331b748f85ddf2538e298619bcf1eb62640e3030c1e382179ac9645c5a7`.
 
-The 10-case development run passed acknowledged native/FUSE reopen, a real
-lower write fault, read-only predecessor selection, rejection of a damaged
-staged table without media changes, and recovery from both the real fault
-image and a separately constructed one-normal prefix. The test checks the
-same child inode and unchanged sibling data. Evidence: authorized guest
-`tidefs-dev-b851`, `m3-native-mkdir-fixture.NLgh3K`, checks SHA-256
-`e8e8d07735cdfa9f3dc4758064514632dbb23c9043a605845ed8aaec87a482a5`.
-The development module used Ubuntu Linux 7.0.0-44; this is not pinned-package
-or physical power-loss acceptance. The model `NativeMkdir.v` checks the
-atomic transition and acknowledgement boundary, not the implementation.
+On the named singleton Pool, `mkdir` accepts a UTF-8 component in an inline
+parent with no pending writes. The shared publisher commits the child,
+allocation and changed parent together, then verifies the selected root
+before acknowledging. An injected write failure fenced the live namespace.
+Cold read-only access saw the predecessor; writable recovery repaired the
+exact witness both with neither normal advanced and with one normal
+advanced on a separately prepared copy. Corruption in the staged parent
+was refused without changing the member. Native VFS and FUSE reopened the
+same child inode and unchanged sibling data after recovery. `NativeMkdir.v`
+models this transition and acknowledgement boundary, not the implementation.
+Indexed parent mutation, byte names, ACLs, reservations and snapshots remain
+outside this first native create path. The VM cut is not physical power loss.
 
-In the diagnostic upstream `generic/001` run, `mkdir` succeeded and `fill`
-then failed creating `small` with `Permission denied`. The real named mount
-still needs regular-file create/write and later row operations; no timing
-result is credited. Indexed parent mutation, byte names, ACLs, reservations
-and snapshots are not supported by this bounded native create path.
+With the diagnostic named-mount adapter, the pinned upstream `generic/001`
+now succeeds at its first `mkdir`. The unchanged row then fails at
+`openat(AT_FDCWD, "small", O_WRONLY|O_CREAT|O_TRUNC, 0666)` with `EACCES`.
+The row did not pass; no time ratio is credited. Evidence:
+`m3-native-mkdir-exact-row.0IntAu`, checks manifest SHA-256
+`22b21c2cc10b3c039a0cb73027a57ccee899c7bb7e28cc143f347ba428eba41f`.
+
+**Taken — session b851, M3 ordinary native regular-file create.**
+Fix the demonstrated `O_CREAT` failure on the named native inline mount.
+Model an empty regular inode and its authenticated parent edge and allocation
+using the existing publisher; check live I/O admission, cold handoff to
+FUSE, and interrupted publication. Keep the upstream row unchanged to
+expose the next blocker. This does not claim general buffered writes,
+truncation of an existing file, the whole row, or timing parity.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
