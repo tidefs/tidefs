@@ -565,17 +565,24 @@ framework is a deliverable.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
-3. **Choose targets without a global scan.**
-   **Taken — session six, design and model only:** specify exact target
-   search under nested failure domains, including when a search cannot
-   justify refusal. No claim on batching, allocation or carrier code.
-   After policy binding, compare
-   small-roster and indexed [planner](../crates/tidefs-placement-planner/src/lib.rs)
-   paths against an exhaustive legal-assignment oracle on small topologies.
-   Grow unrelated nodes and vary free runs, aliases, rack loss and stale
-   capacity. Count candidates, updates and remote calls per allocation.
-   Verify actual targets on both carriers. No illegal relaxation, false
-   space exhaustion from a probe limit or remapping of committed reads.
+3. **Choose targets without a global scan.** After policy binding and
+   per-member admission, implement [target search](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#find-targets-without-scanning-the-fleet)
+   in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
+   the per-request ring and domain-reuse pass for these decisions. Keep
+   reads of committed objects and replay independent of current ranking.
+   - Compare the flat and indexed counts and emitted targets with enumeration
+     on four disks in two groups. Vary disk limits from 0 to 3, group caps
+     from 0 to 2, root cap and requested width from 0 to 4, part size from
+     1 to 4. Treat width zero only as a recursive base case. Check all legal
+     subsets, ties and preferences outside both ends of a feasible split.
+   - Add same-disk aliases, restricted parity, a shared feed across racks,
+     stale grants and interrupted search. Reject illegal assignments, not
+     valid writes missed by a limited search. Check exact target identities
+     and placement after loss on both file and volume paths.
+   - Scale unrelated nodes, request sizes and topology churn. Count refresh
+     work, bytes of index, candidate visits, remote calls, skew, sync p95 and
+     refill. Compare with the ring at equal protection. Show a switch pays
+     through recovery and doesn't move existing data.
 4. **Fence the selecting owner across sites.** After topology and placement
    checks, extend the [delegation models](../proofs/cluster-delegation/README.md)
    with physical grants and the [publication boundary](design/adaptive-storage.md#scale-the-authority-as-well-as-the-data-path).

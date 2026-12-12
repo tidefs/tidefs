@@ -146,7 +146,7 @@ possible failed node set on a normal write.
    device identity. Local requests for node or site protection must fail,
    not start a cluster service.
 2. **Choose.** Use one [planner](../crates/tidefs-placement-planner/src/lib.rs)
-   over the resolved layout and eligible inventory. Filter hard constraints
+   over the resolved layout and eligible inventory. Apply [hard limits](#find-targets-without-scanning-the-fleet)
    before ranking and recheck the complete assignment. A ring's second pass
    can return `separation_maintained = false`; that is not permission to
    reuse a required domain. Include exact shard roles. Verify device identity
@@ -184,6 +184,125 @@ missing, damaged and unchecked targets. Repair must prove the replacement
 meets the policy and preserves every retained view before changing locators.
 Read-only inspection never repairs. Quorum without placement, or surviving
 bytes without current serving authority, cannot authorize a writer.
+
+## Find targets without scanning the fleet
+
+The [planner](../crates/tidefs-placement-planner/src/lib.rs) currently builds
+and sorts a ring of up to 4,096 positions per eligible device in `build_ring`.
+The [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) also has a
+short path for a fresh single target. Keep the cheap case. For the general
+case, separate **can this assignment work?** from **which legal assignment
+do we prefer?** The following is the target algorithm for new placements,
+not a different reader or a claim about current cluster support.
+
+### Exact case: nested limits and interchangeable targets
+
+Work on one verified allocation view. Collapse aliases before counting.
+After funding common costs, suppose each disk can take one part of any size
+up to its quoted limit. The limit includes framing, alignment and the actual
+usable run; it is not total free space. All parts have the same requirements
+and no two choices compete for a further shared resource. Ignore ineligible
+disks. If fit has gaps, use exact per-request eligibility, not a maximum.
+
+Build a hierarchy of disjoint children, such as site, rack, node and disk.
+Set an upper bound on the number of parts per domain. For distinct sites,
+cap each site at one. For `4+2` with six distinct indices recoverable from
+any four and a requirement to survive any one site loss, cap each site at
+two. No extra copies count toward this calculation. A policy covering other
+losses needs [the full loss check](design/foreground-storage-redesign.md#check-erasure-placement-against-the-losses-the-policy-names).
+
+For a requested size `s`, a disk contributes one slot if it fits, zero
+otherwise. A domain contributes `min(cap, sum(child slots))`. Group many
+siblings in a balanced binary tree using the maximum supported request
+width as the cap on artificial branches. Clamp larger real caps to that
+width too. Keep all real domain boundaries. Never consult a narrower index
+to reject a wider request.
+A request for `w` targets fits exactly when the root contributes at least `w`
+slots. For each branch receiving `n` parts with child counts `L` and `R`:
+
+```text
+low  = max(0, n - R)          # left must take at least this many
+high = min(n, L)
+left = clamp(preferred_left, low, high)
+right = n - left
+```
+
+Skip zero requests. Repeat down to the actual member identities. Assign
+the distinct shard indices in canonical order and verify the resulting
+receipt plan. For example, sites A, B and C with disk limits `[9,9]`, `[6]`
+and `[4]` can place three site-separated copies of size 4. At size 5 three
+disks still fit, but only two sites do. More attempts on the ring cannot help.
+
+### Avoid a scan for every size
+
+A singleton needs just the normal eligibility check. For a small roster use
+a flat array in topology order and compute counts bottom up. For a large
+active class, cache a short descending array of limits at each branch.
+Merge the two child arrays, keeping only the largest `cap` entries, **including
+ties**. The number of entries at least `s` is exactly the slot count. In the
+example, the top array is `[9,6,4]`, not `[9,9,6]`. One changed disk affects
+only its ancestor path. A change to a shared receipt cost or membership can
+invalidate a whole class; don't reuse an old negative answer.
+
+With maximum indexed width `W` and tree height `h`, a changed leaf costs
+`O(W h)` to refresh. A request visits at most `O(w h)` nodes, with a binary
+search of at most `W` entries per child. A short linear search may be cheaper.
+Budget up to `W` entries per internal node per active class. Share an index
+only across equivalent caps, eligibility and cost functions. Don't build
+one per dataset, size or object. Use [measured payback](design/adaptive-storage.md#control-the-total-cost-not-one-counter)
+including refresh work, misses, memory and writes per topology revision.
+Validate the built index against the same immutable view before replacing
+the scan. Eviction removes no reservation. A very wide request still pays
+for every selected target.
+
+For a first preference, split proportionally to committed usable weights,
+rounding the fraction by a deterministic hash of placement key, branch and
+placement epoch. Use checked integer products and explicit tie rules. With
+zero total weight use the slot proportions. Clamp every split. Do not mix
+live queue samples independently at each replica. Fix canonical tree shape,
+weights and seed for a decision, or replicate the exact verified assignment.
+Test skew after clamping, repair concentration, and the cost of changing
+weights. This rule makes no claim of optimal balance or minimal movement.
+
+[TargetSearch.v](../proofs/local-root/TargetSearch.v) checks the count,
+constructive split for any preference, distinct targets on a unique roster,
+and equivalence to the truncated arrays given a sorted, multiplicity-preserving
+merge. Its recursive picker is a specification. The indexed implementation
+must skip empty branches and use cached child counts to get the stated work
+bound. The proof does not check physical aliases, the merge implementation,
+role symmetry, pricing, real failure independence or reservation races.
+
+### When a count cannot decide
+
+- **Different roles.** If parity can go only on A but data fits A or B,
+  assigning data to A first can strand parity. For independent role-to-disk
+  eligibility with nested caps, use an integral flow: source to one vertex
+  per part with unit capacity, eligible edges to disks, then unit disk
+  edges up the capped hierarchy to the sink. Require flow equal to the full width. Residual
+  paths can move data to B. A short flow on a truncated candidate graph
+  is not proof of impossibility.
+- **Crossing constraints.** A power feed crossing racks, a correlated loss
+  set, or several objects competing for the last append run invalidates the
+  simple recurrence. Use counts as upper bounds only when they relax the
+  constraints. Try the most restricted remaining part first. Record the
+  remaining candidates, tentative debits and undo point per depth. Prune
+  only on a proved violation. Validate complete assignments, including
+  required unions of losses, metadata and the physical plan. Bound each
+  slice by memory, candidates and time. Worst-case search can be exponential.
+  Refuse unsupported policy complexity at policy admission, not after
+  accepting a write.
+- **Partial or stale evidence.** Resume from a bounded cursor on the same
+  revision or restart on a new one. An incomplete search or stale remote
+  advertisement is neither an allocation nor `ENOSPC`. A remote summary
+  may show capacity already delegated to this owner. Otherwise obtain exact
+  grants, revalidate the entire plan and bind it to publication. Release
+  provisional holds on proven abort. Resolve uncertainty before reusing them.
+  Never require another unbounded search to finish an accepted write.
+
+Distinguish a physically full member from an impossible protection rule by
+checking structural eligibility separately. Do not infer permanent failure
+from missing topology, a transiently fenced device, or exhausted planning
+credit. An exact rejection applies only to that view and request shape.
 
 ## Change policy without rewriting history
 
