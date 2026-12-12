@@ -153,7 +153,7 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
-        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut', 'admin-close', 'dsync'):
+        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling'):
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
@@ -1349,7 +1349,7 @@ def main():
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync'),
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync', 'mirror-ceiling'),
                        help='check standalone sibling recovery, close error, sparse write admission, grouped FLUSH cut, admin custody at close, or synchronous writes')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
@@ -2155,6 +2155,22 @@ def main():
                             'M2:ublk-startup-recovered-after-start'))
         boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=markers)
         return
+    if opts.ordinary_ublk_siblings == 'mirror-ceiling':
+        disk, peer = (dst / f'ceiling-{name}.raw' for name in ('left', 'right'))
+        for path in (disk, peer):
+            with path.open('xb') as image:
+                image.truncate(128 << 20)
+        boot(opts, 'volume-fence-siblings-ceiling-fault', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-member-sync-held',),
+             cut_when=('M2:ublk-dsync-write-eio',))
+        boot(opts, 'volume-fence-siblings-ceiling-repair-cut', disk, members=(peer,),
+             cut_when=('M2:mirror-ceiling-repair-sync-held',))
+        boot(opts, 'volume-fence-siblings-ceiling-reopen', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-cold-prior-exact', 'M2:mirror-ceiling-new-write-acked'))
+        boot(opts, 'volume-fence-siblings-ceiling-check-next', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-cold-successor-exact',))
+        return
+
     if opts.ordinary_ublk_siblings == 'dsync':
         for arm, result, opposite in (('fault', 'eio', 'acked'), ('healthy', 'acked', 'eio')):
             disk = dst / f'dsync-{arm}.raw'

@@ -1176,6 +1176,72 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
+siblings-ceiling-*)
+    arm=${phase#siblings-ceiling-}
+    scrub_peer=/dev/vdb
+    [ -b "$scrub_peer" ]
+    if [ "$arm" = fault ]; then
+        tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda "$scrub_peer"
+        tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda "$scrub_peer"
+        attach
+        m2-consumer volume-sibling-write /dev/ublkb0 G
+        kill -TERM "$owner"; wait "$owner"
+    fi
+    case "$arm" in
+        fault|repair-cut)
+            export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+            export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
+            export TIDEFS_TEST_STALL_FAIL_SYNC=1
+            $bb mkfifo /stall-release
+            export LD_PRELOAD=/stall.so
+            if [ "$arm" = fault ]; then
+                attach
+                : > /stall-arm
+                m2-consumer volume-dsync /dev/ublkb0 fault >/dsync-result & writer=$!
+            else
+                : > /stall-arm
+                tidefsctl block attach "$volume" --devices /dev/vda "$scrub_peer" --queue-depth 8 >/owner.log 2>&1 & owner=$!
+                unset LD_PRELOAD
+            fi
+            tries=0
+            until [ -f /stall-ready ]; do
+                if ! kill -0 "$owner"; then wait "$owner"; fi
+                tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+            done
+            if [ "$arm" = repair-cut ]; then
+                [ ! -e /dev/ublkb0 ]
+                echo M2:mirror-ceiling-repair-sync-held
+            else
+                [ ! -s /dsync-result ]
+                echo M2:mirror-ceiling-member-sync-held
+                echo e > /stall-release
+                tries=0
+                until [ -s /dsync-result ]; do
+                    kill -0 "$writer"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+                done
+                kill -0 "$writer"; kill -0 "$owner"
+                $bb cat /dsync-result
+            fi
+            while :; do $bb sleep 60; done
+            ;;
+        reopen|check-next)
+            attach
+            if [ "$arm" = reopen ]; then
+                m2-consumer volume-dsync-check /dev/ublkb0 fault
+                echo M2:mirror-ceiling-cold-prior-exact
+                m2-consumer volume-sibling-write /dev/ublkb0 N
+                echo M2:mirror-ceiling-new-write-acked
+            else
+                m2-consumer volume-sibling-check /dev/ublkb0 N
+                echo M2:mirror-ceiling-cold-successor-exact
+            fi
+            tidefsctl pool export "$pool"
+            wait "$owner"
+            [ ! -e /dev/ublkb0 ]
+            exit 0
+            ;;
+    esac
+    ;;
 siblings-dsync-healthy|siblings-dsync-fault)
     arm=${phase#siblings-dsync-}
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
