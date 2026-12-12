@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import argparse
 import hashlib
 import mmap
 import os
@@ -7,10 +8,17 @@ from pathlib import Path
 import secrets
 import struct
 import subprocess as sp
-import sys
 import time
 
-cli, scratch = map(Path, sys.argv[1:])
+parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
+parser.add_argument('cli', type=Path)
+parser.add_argument('scratch', type=Path)
+parser.add_argument('--cut', choices=['cut-first', 'cut-second'])
+parser.add_argument('--shim', type=Path)
+args = parser.parse_args()
+if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
+    parser.error('--cut requires an absolute --shim path to the selector interposer')
+cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
 root.mkdir()
 point = root / 'mount'
@@ -32,13 +40,17 @@ def ctl(*args):
 def mounted():
     return any(s.split()[4] == str(point) for s in Path('/proc/self/mountinfo').read_text().splitlines())
 
-def mount(phase, *options):
+def mount(phase, *options, inject=False):
     global owner
     assert not mounted() and owner is None
     log = root / (phase + '.log')
+    owner_env = dict(env)
+    if inject:
+        owner_env.update(LD_PRELOAD=str(args.shim), TIDEFS_SELECTOR_QA_MEMBER=str(member),
+                         TIDEFS_SELECTOR_QA_ARM=str(root / 'arm'), TIDEFS_SELECTOR_QA_MODE=args.cut)
     with log.open('xb') as out:
         owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
-                          '-o', 'noatime', *options, '--devices', member], env=env,
+                          '-o', 'noatime', *options, '--devices', member], env=owner_env,
                          stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
     end = time.monotonic() + 15
     while owner.poll() is None and time.monotonic() < end:
@@ -99,18 +111,44 @@ try:
     assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
     export()
     # After remount the surviving typed snapshot must still own the slot.
-    mount('retained-reopen')
+    mount('retained-reopen', inject=bool(args.cut))
     assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
     assert (point / 'other').read_bytes() == B
-    ctl('snapshot', 'destroy', name + '@hold')
+    preserved = args.cut == 'cut-first'
+    if args.cut:
+        (root / 'arm').touch(exist_ok=False)
+        removal = sp.run([cli, 'snapshot', 'destroy', name + '@hold'], env=env,
+                         stdin=sp.DEVNULL, capture_output=True, timeout=15)
+        assert removal.returncode != 0, 'interrupted destroy returned success'
+        code = owner.wait(timeout=12)
+        assert code == (192 if preserved else 193), (code, removal.stderr)
+        owner = None
+        (root / 'arm').unlink()
+        if mounted():
+            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+        assert not mounted()
+        print('cut', args.cut, code, flush=True)
+        mount('after-cut', '--read-only')
+        assert (point / 'file').read_bytes() == b'' and (point / 'other').read_bytes() == B
+        listing = ctl('snapshot', 'list', name).splitlines()
+        assert any(line.startswith(b"snapshot 'hold' (") for line in listing) == preserved, listing
+        if preserved:
+            assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+        export()
+        mount('writable-after-cut')
+    else:
+        ctl('snapshot', 'destroy', name + '@hold')
     write('file', C)
     [(now, birth)] = locations(C)
-    assert now == first and birth > first_birth, (now, birth, first, first_birth)
+    expected = first + (2 * 132 * 1024 if preserved else 0)
+    assert now == expected and birth > first_birth, (now, birth, expected, first_birth)
+    if preserved:
+        assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
     print('reused', now, birth, 'retained sibling', held[0], flush=True)
     export()
     mount('released-reopen')
     assert (point / 'file').read_bytes() == C and (point / 'other').read_bytes() == B
-    assert locations(A) == []
+    assert locations(A) == (result if preserved else [])
     export()
     print('ordinary FUSE fsync, snapshot, exact slot turnover, and clean reopen verified', flush=True)
 finally:

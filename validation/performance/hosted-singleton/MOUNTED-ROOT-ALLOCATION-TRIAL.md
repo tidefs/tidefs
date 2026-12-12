@@ -20,6 +20,36 @@ a new write reused 129622016 at birth 4114. Both files returned exact bytes
 after the final clean remount. The filesystem-engine test also checked
 that each `sync_inode` advanced the canonical Pool generation once.
 
-This is not a format or performance qualification. The run did not cut the
-mounted owner at the selector, hold an independent reader across release,
-exercise a full scrub, or test host-wide foreground capacity.
+## Process cuts during mounted snapshot deletion
+
+To run the recovery cases, build the existing selector fault interposer from
+this checkout and pass its absolute path to the runner:
+
+```sh
+cc -O2 -shared -fPIC validation/selector-activation/fault.c -o /absolute/qa/cuts.so -ldl
+python3 validation/performance/hosted-singleton/mounted-detached-file-allocation.py \
+  /absolute/qa/tidefsctl /absolute/qa/scratch --cut cut-first --shim /absolute/qa/cuts.so
+```
+
+Repeat with `--cut cut-second`. Run both in the isolated environment above.
+The interposer stops the foreground owner immediately before the specified
+selector write for this member. The interrupted destroy never reports success.
+Read-only FUSE import checks which view survived. A fresh writable import then
+writes and syncs a file, and the runner checks the actual member offset and birth.
+
+| Cut | Owner exit | Recovered snapshot | Offset and birth of next write |
+| --- | ---: | --- | --- |
+| Before first selector copy | 192 | Present; extracted bytes match | 129892352 at 8209; original 129622016 at 7 remains intact |
+| Before second selector copy | 193 | Absent | Original offset 129622016 at new birth 8211 |
+
+Both recovered the unrelated sibling unchanged. Each run checked both current
+files after another clean remount. These are Linux process cuts on file-backed
+media, not power-loss tests. Independent reader lifetime, full scrub, host-wide
+capacity and matched performance remain unverified.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Tested implementation | `dcb04ebc9f5ed289d72190c48ff10637d3a84844` |
+| Linux CLI | `1ca31608a23f6421d0c4194b849a0b0cbda8b73d9bd70a7881a680130890362c` |
+| Selector interposer | `4550e765abc202a2c51ecbf0f1762a465939498de0629397d04b6ab7c754009f` |
+| Cut runner | `975ca1d0c15f2b52289ebef41677e4ef596c282c533cf570019485844f3b5123` |
