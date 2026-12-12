@@ -17390,10 +17390,28 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
-**Taken — Pool cache delivery:** validate the experimental peer RAM cap
-when a committed managed reader acquisition reply is lost. Check the exact
-grant, a contender on another node and reuse after committed return. No
-change to source control, the voter protocol, or production admission.
+**Measured, not shipped — recovery of a charged reader grant after a lost reply.**
+On Linux ublk with software RDMA, a separate observer saw the committed
+read grant while the acquisition reply was withheld. The reader had not
+exposed its device or fetched any peer frames. Retrying recovered the
+same holder, incarnation, and serial. A fresh majority confirmed the same
+grant after an election.
+
+With one 128 KiB cluster slot, a reader on another node had a free host
+slot but fetched from its source on repeat reads. After the first reader
+drained and returned, a third reader used the cluster slot and served a
+warm hit without peer traffic. The second reader stayed uncached. Without
+the cap, both original readers served warm hits. All reads were exact,
+and a fresh majority confirmed an empty grant set after the returns.
+
+The fixture is `tidefs/tidefs@bf9779f5b`
+(`experiment/capped-peer-ram-acquire-reply`). No runtime change landed.
+These tests do not qualify latency, throughput, or other cache tiers.
+
+| Linux `7.0.0-44-generic` log | SHA-256 |
+| --- | --- |
+| One slot | `d4849e9c452bcc23a6dd707669b0caf8c2143bcddfb5a13eefa6631c86264ba6` |
+| Uncapped | `459cdc08d8d962a0f43e9ad7bcd214c5d51752591314deaddcf79fecee64455d` |
 
 The ordered peer RAM experiment kept its one 128 KiB allowance charged
 after losing the admitted reader in two Linux ublk/RXE runs. The reader
