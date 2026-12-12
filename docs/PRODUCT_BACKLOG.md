@@ -445,12 +445,24 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session six, same-boot FUSE owner loss to standalone named ublk.**
-After a killed FUSE owner and a dead fresh-only mounted disk, recover the
-exact synced volume through `block attach --devices` without an intervening
-FUSE import or manually removing runtime records. Preserve live-owner and
-provider exclusion and the standalone disk's exact-incarnation takeover.
-Check the stale descriptor, the new disk, and cold FUSE/ublk readback.
+**Fixed — same-boot FUSE owner loss to standalone named ublk.** The installed
+`tidefs/tidefs@3b1f85932` refused `block attach --devices` on a cached FUSE
+owner record even after the owner died and its disk rejected direct I/O.
+`tidefs/tidefs@e27f45d79` uses Pool import custody instead: a dead ordinary
+claim is replaceable only when its record is not pinned by a provider. A
+stale standalone carrier still requires exact recorded recovery.
+
+On Linux `7.0.0-44-generic` in KVM, the Nix install from
+`tidefs/tidefs@e91642914` served the synced volume on a new disk incarnation
+without removing runtime records or remounting FUSE. The held old descriptor
+still rejected direct I/O. Clean export left `EXPORTED` labels and no import
+claim; another boot checked the synced FUSE file and volume byte-for-byte.
+`--mixed-loss-to-ublk`, `--ordinary-ublk-startup recover`, `--owner-handoff ublk`,
+and `--mixed-loss` passed. The import crate passed 135 tests, including refusal
+with a live owner or a pinned dead claim. Rocq checked `PoolUblkRecovery.v`;
+it models custody, not Linux disk behavior or physical power loss.
+Installed CLI SHA-256:
+`7c241ca9d967f503a126fd7b8ba4feee3e7b66eaa8b27fb0bd02a16e65ada809`.
 
 **Taken — session 926a, cut mounted mirror refill at its first inventory selector.**
 Use the existing two fixed 16 MiB raw members, FUSE/ublk writer, and named
