@@ -47,7 +47,11 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 use blake3;
 mod pool_root_wire;
-use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM};
+#[cfg(feature = "root-bound-allocation-trial")]
+mod root_allocation;
+#[cfg(feature = "root-bound-allocation-trial")]
+pub use root_allocation::AllocationTrialEdit;
+use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_ALLOCATION, POOL_ROOT_VERSION_RECLAIM};
 mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
@@ -556,6 +560,7 @@ struct CanonicalPoolRoot {
     pool_properties: PropertySet,
     dataset_roots: BTreeMap<DatasetId, DatasetRootRef>,
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
+    allocation_page: Option<[u8; 32]>,
     file_reservations: FileReservations,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
     pack_directory: Option<PathBuf>,
@@ -715,6 +720,7 @@ impl PoolRuntime {
                     dataset_roots: BTreeMap::new(),
                     file_reservations: FileReservations::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
+                    allocation_page: None,
                     volume_reclaim_cursors: Vec::new(),
                     pack_directory: None,
                     replicated_volume: None,
@@ -723,6 +729,10 @@ impl PoolRuntime {
             };
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if let Some(digest) = root.allocation_page {
+            root_allocation::Page::load(&pool, digest)?.verify_bodies(&pool)?;
+        }
         replicated_volume::verify_head(&pool, &root)?;
         #[cfg(target_os = "linux")]
         let pool = {
@@ -6570,6 +6580,10 @@ fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Resu
             .saturating_add(1),
     );
     keys.push(canonical_pool_root_key());
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if let Some(digest) = root.allocation_page {
+        keys.push(root_allocation::page_key(&digest));
+    }
     keys.extend(root.filesystem_reclaim_indexes.iter().map(|(&id, digest)| {
         filesystem_reclaim_index_key(id, digest)
     }));
@@ -6958,7 +6972,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
-    let version = if root.filesystem_reclaim_indexes.is_empty() {
+    let version = if root.allocation_page.is_some() {
+        POOL_ROOT_VERSION_ALLOCATION
+    } else if root.filesystem_reclaim_indexes.is_empty() {
         POOL_ROOT_VERSION
     } else {
         POOL_ROOT_VERSION_RECLAIM
@@ -6971,7 +6987,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
     bytes.push(if root.pack_directory.is_some() { 2 } else { u8::from(root.replicated_volume.is_some()) });
-    if version == POOL_ROOT_VERSION_RECLAIM {
+    if version >= POOL_ROOT_VERSION_RECLAIM {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
     }
     bytes.extend_from_slice(&catalog);
@@ -7001,6 +7017,9 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     }
     for (id, digest) in &root.filesystem_reclaim_indexes {
         bytes.extend_from_slice(id.as_bytes());
+        bytes.extend_from_slice(digest);
+    }
+    if let Some(digest) = &root.allocation_page {
         bytes.extend_from_slice(digest);
     }
     if let Some(directory) = &root.pack_directory {
@@ -7124,6 +7143,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     }
     let root = CanonicalPoolRoot {
         generation: wire.generation,
+        allocation_page: wire.allocation_page,
         catalog: Arc::new(catalog),
         pool_properties,
         dataset_roots,
@@ -8912,6 +8932,7 @@ mod tests {
             dataset_roots: BTreeMap::new(),
             file_reservations: FileReservations::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
+            allocation_page: None,
             volume_reclaim_cursors: Vec::new(),
             pack_directory: None,
             replicated_volume: None,

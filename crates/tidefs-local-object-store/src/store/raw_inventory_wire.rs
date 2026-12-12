@@ -8,6 +8,8 @@ use core::ops::Range;
 
 pub(crate) const HEADER: usize = 17;
 pub(crate) const OMISSION_ENTRY: usize = 64;
+#[cfg(feature = "root-bound-allocation-trial")]
+pub(crate) const GROUP_ADDRESS_FLAG: u8 = 0x80;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
@@ -95,11 +97,29 @@ pub(crate) struct Inventory<'a> {
 
 impl<'a> Inventory<'a> {
     pub(crate) fn decode(payload: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_inner(payload)
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn decode_with_group(payload: &'a [u8]) -> Result<(Self, Option<Range<u64>>), &'static str> {
+        if payload.get(16).is_some_and(|width| width & GROUP_ADDRESS_FLAG != 0) {
+            let group = payload.get(HEADER..HEADER + 16).ok_or("short raw allocation group")?;
+            return Ok((Self::decode_parts(&payload[..HEADER], &payload[HEADER + 16..], payload[16] & !GROUP_ADDRESS_FLAG)?,
+                Some(number(&group[..8])..number(&group[8..]))));
+        }
+        Ok((Self::decode(payload)?, None))
+    }
+
+    fn decode_inner(payload: &'a [u8]) -> Result<Self, &'static str> {
         let (header, entries) = payload
             .split_at_checked(HEADER)
             .ok_or("truncated raw checkpoint header")?;
+        Self::decode_parts(header, entries, header[16])
+    }
+
+    fn decode_parts(header: &[u8], entries: &'a [u8], width: u8) -> Result<Self, &'static str> {
         let next = number(&header[..8]);
-        let address_bytes = usize::from(header[16]);
+        let address_bytes = usize::from(width);
         if !(1..=8).contains(&address_bytes) {
             return Err("invalid raw checkpoint address width");
         }

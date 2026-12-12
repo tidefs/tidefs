@@ -92,6 +92,36 @@ pub(super) fn encode(
     Ok(Some(bytes))
 }
 
+pub(super) type AllocationGroup = Option<std::ops::Range<u64>>;
+
+pub(super) fn encode_with_group(
+    layout: Layout,
+    index: &StoreIndex,
+    history: &StoreHistory,
+    retired: &BTreeSet<u64>,
+    next_sequence: u64,
+    omissions: &RawMirrorOmissions,
+    group: &AllocationGroup,
+) -> Result<Option<Vec<u8>>> {
+    let mut encoded = encode(layout, index, history, retired, next_sequence, omissions)?;
+    if let Some(range) = group {
+        #[cfg(not(feature = "root-bound-allocation-trial"))]
+        {
+            let _ = range;
+            return Err(invalid("raw allocation group requires the trial decoder"));
+        }
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if let Some(bytes) = &mut encoded {
+            if bytes.len() > raw_span::MAX_CHECKPOINT_BYTES - 16 {
+                return Ok(None);
+            }
+            bytes[16] |= super::raw_inventory_wire::GROUP_ADDRESS_FLAG;
+            bytes.splice(HEADER..HEADER, range.start.to_le_bytes().into_iter().chain(range.end.to_le_bytes()));
+        }
+    }
+    Ok(encoded.take())
+}
+
 pub(super) fn decode(
     checkpoint: raw_span::Checkpoint,
 ) -> Result<(
@@ -100,8 +130,19 @@ pub(super) fn decode(
     BTreeSet<u64>,
     u64,
     RawMirrorOmissions,
+    AllocationGroup,
 )> {
-    let inventory = Inventory::decode(&checkpoint.payload).map_err(invalid)?;
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let (inventory, group) = Inventory::decode_with_group(&checkpoint.payload).map_err(invalid)?;
+    #[cfg(not(feature = "root-bound-allocation-trial"))]
+    let (inventory, group): (_, AllocationGroup) = (Inventory::decode(&checkpoint.payload).map_err(invalid)?, None);
+    if group.as_ref().is_some_and(|g| {
+        g.start < raw_span::DATA_START || g.start >= g.end || g.end > checkpoint.device_end
+            || g.start % raw_span::ALIGN != 0 || g.end % raw_span::ALIGN != 0
+            || [&checkpoint.metadata, &checkpoint.window].into_iter().any(|r| r.start < g.end && g.start < r.end)
+    }) {
+        return Err(invalid("invalid raw allocation group geometry"));
+    }
     let mut omitted = RawMirrorOmissions::new();
     for entry in inventory.omissions.chunks_exact(OMISSION_ENTRY) {
         let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
@@ -130,7 +171,7 @@ pub(super) fn decode(
         crate::record_wire::record_overhead_for_format(crate::RECORD_FORMAT_VERSION),
     ) {
         let row = row.map_err(invalid)?;
-        if !sequences.insert(row.sequence) {
+        if !sequences.insert(row.sequence) || group.as_ref().is_some_and(|r| r.start < row.end && row.start < r.end) {
             return Err(invalid("invalid raw checkpoint record"));
         }
         ranges.push((row.start, row.end));
@@ -165,7 +206,7 @@ pub(super) fn decode(
     }) {
         return Err(invalid("raw checkpoint omission still has a physical slot"));
     }
-    Ok((index, history, retired, inventory.next, omitted))
+    Ok((index, history, retired, inventory.next, omitted, group))
 }
 
 fn invalid(reason: &'static str) -> StoreError {

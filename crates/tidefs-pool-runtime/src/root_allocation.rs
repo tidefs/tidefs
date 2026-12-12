@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Disposable one-page implementation of Pool-owned body selection.
+use super::*;
+
+const MAGIC: &[u8; 8] = b"TFSBMAP1";
+const SLOTS: u32 = 32;
+const ROW: usize = 97;
+const HEADER: usize = 8 + 16 + 16 + 8 + 8 + 4 + 2 + 2;
+
+fn invalid() -> PoolRuntimeError {
+    PoolRuntimeError::CorruptRoot("invalid selected detached allocation page")
+}
+
+pub(super) fn page_key(digest: &[u8; 32]) -> ObjectKey {
+    ObjectKey::from_name([b"tidefs:detached-allocation-page:v1\0".as_slice(), digest].concat())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Body {
+    slot: u8,
+    birth: u64,
+    len: u64,
+    sum: u64,
+    key: ObjectKey,
+    digest: [u8; 32],
+}
+
+impl Body {
+    fn read(self, pool: &Pool) -> Result<Vec<u8>> {
+        Ok(pool.trial_read_body(self.slot, self.birth, self.key, self.len, self.sum, &self.digest)?)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Page {
+    pool: [u8; 16],
+    member: [u8; 16],
+    range: std::ops::Range<u64>,
+    live: BTreeMap<u64, Body>,
+    retained: BTreeMap<u64, Body>,
+}
+
+impl Page {
+    fn empty(pool: &Pool) -> Result<Self> {
+        let (member, range) = pool.trial_body_group()?.ok_or_else(invalid)?;
+        Ok(Self { pool: pool.pool_guid(), member, range, live: BTreeMap::new(), retained: BTreeMap::new() })
+    }
+
+    fn occupied(&self) -> Result<(u32, BTreeMap<u8, Body>)> {
+        let mut slots = BTreeMap::new();
+        let mut births = BTreeMap::new();
+        let mut used = 0;
+        for &body in self.live.values().chain(self.retained.values()) {
+            if u32::from(body.slot) >= SLOTS || !(1..=4096).contains(&body.len) || body.birth == 0
+                || slots.insert(body.slot, body).is_some_and(|prior| prior != body)
+                || births.insert(body.birth, body.slot).is_some_and(|prior| prior != body.slot)
+            {
+                return Err(invalid());
+            }
+            used |= 1_u32 << body.slot;
+        }
+        Ok((used, slots))
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let (used, _) = self.occupied()?;
+        let mut bytes = Vec::with_capacity(HEADER + ROW * (self.live.len() + self.retained.len()));
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&self.pool);
+        bytes.extend_from_slice(&self.member);
+        bytes.extend_from_slice(&self.range.start.to_le_bytes());
+        bytes.extend_from_slice(&self.range.end.to_le_bytes());
+        bytes.extend_from_slice(&used.to_le_bytes());
+        for map in [&self.live, &self.retained] {
+            bytes.extend_from_slice(&(map.len() as u16).to_le_bytes());
+        }
+        for (&logical, body) in self.live.iter().chain(self.retained.iter()) {
+            for field in [logical, body.birth, body.len, body.sum] {
+                bytes.extend_from_slice(&field.to_le_bytes());
+            }
+            bytes.push(body.slot);
+            bytes.extend_from_slice(body.key.as_bytes());
+            bytes.extend_from_slice(&body.digest);
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn load(pool: &Pool, digest: [u8; 32]) -> Result<Self> {
+        let key = page_key(&digest);
+        let (bytes, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, key)?.ok_or_else(invalid)?;
+        if receipt.payload_digest != digest || blake3::hash(&bytes).as_bytes() != &digest {
+            return Err(invalid());
+        }
+        Self::decode(pool, &bytes)
+    }
+
+    fn decode(pool: &Pool, bytes: &[u8]) -> Result<Self> {
+        if bytes.len() < HEADER || &bytes[..8] != MAGIC { return Err(invalid()); }
+        let mut at = MAGIC.len();
+        let saved_pool = take_array(bytes, &mut at)?;
+        let member = take_array(bytes, &mut at)?;
+        let range = take_u64(bytes, &mut at)?..take_u64(bytes, &mut at)?;
+        let used = take_u32(bytes, &mut at)?;
+        let counts = [take_u16(bytes, &mut at)?, take_u16(bytes, &mut at)?];
+        let mut page = Self::empty(pool)?;
+        if page.pool != saved_pool || page.member != member || page.range != range
+            || counts.iter().any(|&count| u32::from(count) > SLOTS)
+            || bytes.len() != HEADER + ROW * (usize::from(counts[0]) + usize::from(counts[1]))
+        {
+            return Err(invalid());
+        }
+        for (map, count) in [&mut page.live, &mut page.retained].into_iter().zip(counts) {
+            for _ in 0..count {
+                let logical = take_u64(bytes, &mut at)?;
+                let birth = take_u64(bytes, &mut at)?;
+                let len = take_u64(bytes, &mut at)?;
+                let sum = take_u64(bytes, &mut at)?;
+                let [slot] = take_array(bytes, &mut at)?;
+                let key = ObjectKey::from_bytes32(take_array(bytes, &mut at)?);
+                let digest = take_array(bytes, &mut at)?;
+                if map.last_key_value().is_some_and(|(&prior, _)| prior >= logical) {
+                    return Err(invalid());
+                }
+                map.insert(logical, Body { slot, birth, len, sum, key, digest });
+            }
+        }
+        if used != page.occupied()?.0 { return Err(invalid()); }
+        Ok(page)
+    }
+
+    pub(super) fn verify_bodies(&self, pool: &Pool) -> Result<()> {
+        for body in self.occupied()?.1.into_values() {
+            body.read(pool)?;
+        }
+        Ok(())
+    }
+}
+
+/// The private carrier edits one logical block or retains/releases one view.
+/// No public CLI consumer exists for this format trial.
+#[derive(Clone, Copy, Debug)]
+pub enum AllocationTrialEdit<'a> {
+    Write { block: u64, bytes: &'a [u8] },
+    Trim { block: u64 },
+    Retain,
+    Release,
+}
+
+impl PoolRuntime {
+    /// Publish mapping and allocation together through the real Pool selector.
+    /// This synchronous trial holds the owner; it delegates no member custody.
+    pub fn edit_allocation_trial(&mut self, edit: AllocationTrialEdit<'_>) -> Result<()> {
+        self.ensure_writable_owner("edit detached allocation group")?;
+        if self.pool.is_read_only() || self.external_mutation_deadline.is_some()
+            || self.pending_metadata.is_some() || self.root.pack_directory.is_some()
+            || self.root.replicated_volume.is_some() || self.root.generation == 0
+            || self.pending_payload.total() != 0 {
+            return Err(invalid());
+        }
+        if let AllocationTrialEdit::Write { bytes, .. } = edit {
+            if !(1..=4096).contains(&bytes.len()) { return Err(PoolRuntimeError::Bounds); }
+        }
+        let generation = next_generation(self.root.generation)?;
+        self.pool.verify_live_canonical_receipt_selectors()?;
+        let mut page = if let Some(digest) = self.root.allocation_page {
+            Page::load(&self.pool, digest)?
+        } else {
+            if !matches!(edit, AllocationTrialEdit::Write { .. }) { return Err(invalid()); }
+            self.pool.trial_reserve_body_group()?;
+            Page::empty(&self.pool)?
+        };
+        match edit {
+            AllocationTrialEdit::Write { block, bytes } => {
+                let occupied = page.occupied()?.0;
+                let slot = (!occupied).trailing_zeros();
+                if slot >= SLOTS { return Err(StoreError::NoSpace.into()); }
+                let digest = *blake3::hash(bytes).as_bytes();
+                let mut identity = blake3::Hasher::new_derive_key("TideFS detached trial body v1");
+                identity.update(&page.pool);
+                identity.update(&block.to_le_bytes());
+                identity.update(&digest);
+                let key = ObjectKey::from_bytes32(*identity.finalize().as_bytes());
+                let (birth, sum) = self.pool.trial_write_body(slot as u8, key, bytes)?;
+                page.live.insert(block, Body { slot: slot as u8, birth, len: bytes.len() as u64, sum, key, digest });
+            }
+            AllocationTrialEdit::Trim { block } => { page.live.remove(&block); }
+            AllocationTrialEdit::Retain => {
+                if !page.retained.is_empty() || page.live.is_empty() { return Err(invalid()); }
+                page.retained.clone_from(&page.live);
+            }
+            AllocationTrialEdit::Release => { page.retained.clear(); }
+        }
+        let bytes = page.encode()?;
+        let digest = *blake3::hash(&bytes).as_bytes();
+        let mut next = self.root.clone();
+        next.generation = generation;
+        next.allocation_page = Some(digest);
+        self.validate_root_publication(&next)?;
+        let credit = self.held_administrative_payload_bytes()?;
+        self.publish_root_with_required_dependencies(next, &[(page_key(&digest), &bytes)], Some(credit))
+    }
+
+    /// Read using only the mapping selected by this Pool runtime.
+    pub fn read_allocation_trial(&self, block: u64, retained: bool) -> Result<Option<Vec<u8>>> {
+        let Some(digest) = self.root.allocation_page else { return Ok(None); };
+        let page = Page::load(&self.pool, digest)?;
+        let map = if retained { page.retained } else { page.live };
+        map.get(&block).map(|body| body.read(&self.pool)).transpose()
+    }
+}

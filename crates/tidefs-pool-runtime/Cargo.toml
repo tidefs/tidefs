@@ -15,6 +15,7 @@ description = "Canonical TideFS Pool-backed catalog, dataset-root, and local vol
 [features]
 # Used by the filesystem regression at the post-write canonical-root sync.
 root-sync-fault = ["tidefs-local-object-store/root-sync-fault"]
+root-bound-allocation-trial = ["tidefs-local-object-store/root-bound-allocation-trial"]
 
 [dependencies]
 blake3 = "=1.5.5"

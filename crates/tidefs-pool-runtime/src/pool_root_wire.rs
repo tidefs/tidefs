@@ -16,6 +16,7 @@ pub(crate) fn scope_filesystem_key(id: [u8; 16], key: [u8; 32]) -> [u8; 32] {
 pub(crate) const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 pub(crate) const POOL_ROOT_VERSION: u16 = 2;
 pub(crate) const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
+pub(crate) const POOL_ROOT_VERSION_ALLOCATION: u16 = 4;
 pub(crate) const BINDING_BYTES: usize = 16 + 32 * 3;
 const ROW_BYTES: usize = 16 + 1 + 8 + 32 + 32 + 8;
 
@@ -32,6 +33,7 @@ pub(crate) struct Root<'a> {
     pub(crate) reclaim_indexes: &'a [u8],
     #[allow(dead_code)] // Only userspace currently admits an external pack directory.
     pub(crate) pack_directory: Option<&'a [u8]>,
+    pub(crate) allocation_page: Option<[u8; 32]>,
 }
 
 fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
@@ -69,7 +71,9 @@ impl<'a> Root<'a> {
         }
         let mut rest = &payload[8..];
         let version = u16::from_le_bytes(read(&mut rest)?);
-        if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM) {
+        if !matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM)
+            && !(packs && cfg!(feature = "root-bound-allocation-trial") && version == POOL_ROOT_VERSION_ALLOCATION)
+        {
             return Err("unsupported Pool-root version");
         }
         let generation = u64::from_le_bytes(read(&mut rest)?);
@@ -82,7 +86,7 @@ impl<'a> Root<'a> {
         if flags > 2 || (flags == 2 && !packs) {
             return Err("unsupported Pool-root authority");
         }
-        let indexes = if version == POOL_ROOT_VERSION_RECLAIM {
+        let indexes = if version >= POOL_ROOT_VERSION_RECLAIM {
             u32::from_le_bytes(read(&mut rest)?) as usize
         } else {
             0
@@ -101,6 +105,12 @@ impl<'a> Root<'a> {
             },
             member_frontiers: take_rows(&mut rest, members, 24)?,
             reclaim_indexes: take_rows(&mut rest, indexes, 48)?,
+            allocation_page: if version == POOL_ROOT_VERSION_ALLOCATION {
+                if flags != 0 { return Err("allocation page cannot use another placement authority"); }
+                Some(read(&mut rest)?)
+            } else {
+                None
+            },
             pack_directory: if flags == 2 {
                 if rest.is_empty() || rest.len() > 4096 {
                     return Err("invalid Pool pack directory length");
@@ -143,7 +153,7 @@ impl<'a> Root<'a> {
         index: usize,
         kind: u8,
     ) -> Option<(usize, usize)> {
-        if self.replica.is_some()
+        if self.replica.is_some() || self.allocation_page.is_some()
             || self.member_frontiers.len() != 24
             || !matches!(kind, 1 | 2)
             || self.dataset(index)?.kind != kind

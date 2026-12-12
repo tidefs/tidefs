@@ -127,6 +127,7 @@ pub(crate) struct RawCheckpointPlan {
     index: StoreIndex,
     retained_retirements: BTreeSet<u64>,
     mirror_omissions: RawMirrorOmissions,
+    group: raw_inventory::AllocationGroup,
     completed: Vec<ReclaimObjectKey>,
     omitted_keys: Vec<ObjectKey>,
     omitted: usize,
@@ -257,7 +258,7 @@ type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
 // Exact encoded receipt digest, keyed by logical immutable object. A witness
 // owns no physical range and does not authorize ordinary reads or repair.
 pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
-type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions);
+type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions, raw_inventory::AllocationGroup);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
 pub(crate) use raw_receipt_wire::BlockStoreIdentity;
@@ -294,6 +295,8 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
     BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
 
 mod raw_framing_window;
+#[cfg(feature = "root-bound-allocation-trial")]
+mod raw_allocation_group;
 mod raw_inventory;
 mod raw_inventory_wire;
 mod raw_member_wire;
@@ -1043,6 +1046,7 @@ pub struct LocalObjectStore {
     // Exact PUT births authorized by committed raw Pool retirement, not by ordinary DELETE.
     retired_raw_births: BTreeSet<u64>,
     raw_mirror_omissions: RawMirrorOmissions,
+    raw_allocation_group: raw_inventory::AllocationGroup,
     receipt_bound_physical_lifetimes: BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>,
     pub(crate) next_sequence: u64,
     replay: ReplayReport,
@@ -1837,12 +1841,16 @@ impl LocalObjectStore {
         pool_bound: bool,
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
-        let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
+        let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions, group) = checkpoint
             .map(raw_inventory::decode)
             .transpose()?
             .unwrap_or_default();
         let canonical_receipt_key = crate::pool::canonical_root_receipt_key();
         let mut next_sequence = next_sequence.max(1);
+        if group.as_ref().is_some_and(|g| sealed.iter().chain(std::iter::once(&(active.start..active.end)))
+            .any(|range| range.start < g.end && g.start < range.end)) {
+            return Err(StoreError::InvalidOptions { reason: "raw replay intersects the detached allocation group" });
+        }
         let sealed_count = sealed.len();
         let mut cursor = active.start;
         let mut window = (pool_bound && matches!(framing_read, RawPositionedIo::Recovery))
@@ -1969,7 +1977,7 @@ impl LocalObjectStore {
                 });
             }
         }
-        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions))
+        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, group))
     }
 
     fn raw_receipt_birth(
@@ -3149,7 +3157,7 @@ impl LocalObjectStore {
             raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
-        let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
+        let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions, raw_allocation_group) =
             Self::scan_block_device_for_index(
                 &file,
                 &device_path,
@@ -3205,6 +3213,7 @@ impl LocalObjectStore {
             history,
             retired_raw_births,
             raw_mirror_omissions,
+            raw_allocation_group,
             receipt_bound_physical_lifetimes,
             next_sequence,
             replay: ReplayReport::default(),
@@ -3573,6 +3582,7 @@ impl LocalObjectStore {
             history,
             retired_raw_births: BTreeSet::new(),
             raw_mirror_omissions: BTreeMap::new(),
+            raw_allocation_group: None,
             receipt_bound_physical_lifetimes,
             current_io_class: IoClass::AsyncData,
             next_sequence,
@@ -10392,7 +10402,7 @@ impl LocalObjectStore {
             .ok_or(StoreError::InvalidOptions { reason: "mirror omissions require a settled raw inventory" })?;
         let (_, _, checkpoint) = active.verify_checkpoint_predecessor(
             &self.current_file, &self.root, self.capacity_bytes())?;
-        let (_, _, _, _, actual) = raw_inventory::decode(checkpoint.ok_or(
+        let (_, _, _, _, actual, _) = raw_inventory::decode(checkpoint.ok_or(
             StoreError::InvalidOptions { reason: "mirror omission inventory is absent" })?)?;
         if actual != self.raw_mirror_omissions {
             return Err(StoreError::InvalidOptions { reason: "selected raw mirror omissions changed" });
@@ -10523,7 +10533,8 @@ impl LocalObjectStore {
         let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {
             return Ok(None);
         };
-        let payload_len = payload_len as u64;
+        let group = self.raw_allocation_group.clone();
+        let payload_len = payload_len as u64 + if group.is_some() { 16 } else { 0 };
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
@@ -10552,7 +10563,7 @@ impl LocalObjectStore {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
-            }).collect();
+            }).chain(group.iter().cloned().map(|range| (range, false))).collect();
             let pressure_floor = if let Some(width) = required {
                 Some(width)
             } else if retired_live_pair && self.pool_member_append_capacity()
@@ -10620,20 +10631,21 @@ impl LocalObjectStore {
         }
         // Relocation changes addresses, not the set of fixed-width rows.
         // Only the inventory that will be installed needs encoding or a digest.
-        let payload = raw_inventory::encode(
+        let payload = raw_inventory::encode_with_group(
             inventory_layout,
             &projected_index,
             &projected,
             &retained_retirements,
             self.next_sequence,
             &mirror_omissions,
+            &group,
         )?.filter(|bytes| bytes.len() as u64 == payload_len)
             .ok_or(StoreError::InvalidOptions {
                 reason: "final raw checkpoint differs from its planned inventory length",
             })?;
         let transition = active.checkpoint_transition(descriptor, window, payload)?;
         Ok(Some(RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
+            transition, projected, index: projected_index, retained_retirements, mirror_omissions, group,
             completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         }))
@@ -10672,7 +10684,7 @@ impl LocalObjectStore {
             return Ok((0, 0));
         }
         let RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
+            transition, projected, index: projected_index, retained_retirements, mirror_omissions, group,
             completed, omitted_keys, omitted, copies, online, ..
         } = plan;
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
@@ -10742,6 +10754,7 @@ impl LocalObjectStore {
         self.history = projected;
         self.retired_raw_births = retained_retirements;
         self.raw_mirror_omissions = mirror_omissions;
+        self.raw_allocation_group = group;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
     }
@@ -10788,7 +10801,7 @@ impl LocalObjectStore {
         if online {
             self.verify_live_checkpoint_receipt_selector()?;
         }
-        let (mut index, history, retired, sequence, end, omissions) = Self::scan_block_device_for_index(
+        let (mut index, history, retired, sequence, end, omissions, group) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
             sealed,
@@ -10809,6 +10822,7 @@ impl LocalObjectStore {
             || history != self.history
             || retired != self.retired_raw_births
             || omissions != self.raw_mirror_omissions
+            || group != self.raw_allocation_group
             || sequence != self.next_sequence
         {
             return Err(self.raw_checkpoint_prefix_changed(online));
@@ -10995,6 +11009,7 @@ impl LocalObjectStore {
                     })?;
                 Ok(record.record_offset..end)
             })
+            .chain(self.raw_allocation_group.iter().cloned().map(Ok))
             .collect()
     }
 
@@ -12617,7 +12632,7 @@ impl LocalObjectStore {
             self.raw_checkpoint_locations(&projected).unwrap()).unwrap();
         let transition = active.checkpoint_transition(descriptor, window, payload).unwrap();
         let plan = RawCheckpointPlan {
-            transition, projected, index, retained_retirements, mirror_omissions,
+            transition, projected, index, retained_retirements, mirror_omissions, group: None,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
             copies: vec![(from, to)], online: true, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),

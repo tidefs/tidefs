@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Disposable raw geometry trial. The raw selector reserves the arena; it
+//! never selects a body. The canonical Pool root supplies that authority.
+use super::*;
+use std::ops::Range;
+
+pub(crate) const GROUP_BYTES: u64 = 256 * 1024;
+pub(crate) const SLOT_BYTES: u64 = 8 * 1024;
+
+fn invalid() -> StoreError {
+    StoreError::InvalidOptions { reason: "invalid detached allocation group or frame" }
+}
+
+impl LocalObjectStore {
+    pub(crate) fn trial_body_group(&self) -> Option<([u8; 16], Range<u64>)> {
+        Some((self.raw_span?.identity().device_guid, self.raw_allocation_group.clone()?))
+    }
+
+    pub(crate) fn trial_reserve_body_group(&mut self) -> Result<()> {
+        self.ensure_writable("reserve detached allocation group")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        if self.trial_body_group().is_some() {
+            return Ok(());
+        }
+        if !self.raw_checkpoint_authority_settled() || !self.supports_raw_retirement() {
+            return Err(invalid());
+        }
+        let active = self.raw_span.ok_or_else(invalid)?;
+        let capacity = self.capacity_bytes();
+        let mut held = self.raw_checkpoint_locations(&self.history)?;
+        let gaps = active.checkpoint_staging_gaps(self.current_offset, capacity, held.clone())?;
+        let gap = raw_span::largest_gap(&gaps).ok_or(StoreError::NoSpace)?;
+        let projected = self.history.clone();
+        let index = self.index.read().unwrap().clone();
+        let retired = self.retired_raw_births.clone();
+        let omissions = self.raw_mirror_omissions.clone();
+        let layout = raw_inventory::Layout::for_member(capacity);
+        let size = layout.encoded_len(&projected, &omissions).ok_or(StoreError::NoSpace)? as u64 + 16;
+        let metadata = raw_span::Active::checkpoint_metadata_bytes(size).ok_or(StoreError::NoSpace)?;
+        let descriptor = gap.end.checked_sub(metadata).ok_or(StoreError::NoSpace)?;
+        let start = descriptor.checked_sub(GROUP_BYTES).filter(|start| *start >= gap.start)
+            .ok_or(StoreError::NoSpace)?;
+        let group = Some(start..descriptor);
+        held.extend(group.iter().cloned());
+        let window = raw_span::Active::checkpoint_window(capacity, size, descriptor, held)
+            .filter(|window| window.end - window.start >= raw_span::TARGET)
+            .ok_or(StoreError::NoSpace)?;
+        let payload = raw_inventory::encode_with_group(layout, &index, &projected, &retired,
+            self.next_sequence, &omissions, &group)?.ok_or(StoreError::NoSpace)?;
+        let plan = RawCheckpointPlan {
+            transition: active.checkpoint_transition(descriptor, window, payload)?,
+            projected, index, retained_retirements: retired, mirror_omissions: omissions, group,
+            completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0, copies: Vec::new(),
+            online: true, epoch: active.epoch(), frontier: (self.current_offset, self.next_sequence),
+        };
+        if self.install_raw_checkpoint(plan, &mut Vec::new(), None)?.0 == 0 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn trial_body_location(&self, slot: u8, birth: u64, key: ObjectKey,
+                           len: u64, checksum: u64) -> Result<ObjectLocation> {
+        let (_, group) = self.trial_body_group().ok_or_else(invalid)?;
+        let start = group.start + u64::from(slot) * SLOT_BYTES;
+        if birth == 0 || len == 0 || len > 4096 || start + SLOT_BYTES > group.end {
+            return Err(invalid());
+        }
+        Ok(ObjectLocation { key, segment_id: 0, record_offset: start,
+            payload_offset: start + RECORD_HEADER_LEN_U64, sequence: birth,
+            payload_len: len, payload_checksum: IntegrityDigest64(checksum) })
+    }
+
+    pub(crate) fn trial_write_body(&mut self, slot: u8, birth: u64, key: ObjectKey,
+                                   bytes: &[u8]) -> Result<u64> {
+        self.ensure_writable("write detached allocation")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let sum = checksum64(bytes);
+        let at = self.trial_body_location(slot, birth, key, bytes.len() as u64, sum.get())?;
+        let record = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+            raw_receipt_parent: None, raw_receipt_prepared: false,
+            kind: RecordKind::Put, sequence: birth, key, payload_len: at.payload_len,
+            payload_checksum: sum, compression_algorithm: 0,
+        };
+        let installed = Self::write_inventory_only_put(&self.current_file, &self.root, at, record, bytes)?;
+        self.sync_raw_records(&self.root, true, "sync detached allocation")?;
+        installed.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)?;
+        Ok(sum.get())
+    }
+
+    pub(crate) fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey,
+                                  len: u64, sum: u64, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        let at = self.trial_body_location(slot, birth, key, len, sum)?;
+        let record = Self::read_indexed_frame_once(&self.current_file, &self.root,
+            at.record_offset + SLOT_BYTES, at)?;
+        if record.header.compression_algorithm != 0 || record.header.raw_window_epoch != 0
+            || record.header.raw_receipt_parent.is_some() || record.header.raw_receipt_prepared
+            || blake3::hash(&record.payload).as_bytes() != digest {
+            return Err(invalid());
+        }
+        Ok(record.payload)
+    }
+}
