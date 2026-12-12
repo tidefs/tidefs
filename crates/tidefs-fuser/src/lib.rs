@@ -408,6 +408,19 @@ pub trait Filesystem {
         None
     }
 
+    /// Report a pollable completion source for an outstanding host request.
+    /// Use one source for the bounded completions that belong to this session.
+    /// A filesystem must not defer on carriers that do not poll this source.
+    #[cfg(target_os = "linux")]
+    fn pending_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+
+    /// Drain ready completions without waiting for another result.
+    /// A filesystem must cancel or retire its outstanding replies on destroy.
+    #[cfg(target_os = "linux")]
+    fn complete_pending(&mut self) {}
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object

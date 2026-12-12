@@ -291,7 +291,21 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let mut prefer_kernel = true;
         loop {
+            #[cfg(target_os = "linux")]
+            if self.dispatch.destroy_result.is_none() {
+                if let Some(completion) = self.dispatch.filesystem.pending_completion() {
+                    if !self.ch.wait_for_kernel(completion, prefer_kernel)? {
+                        prefer_kernel = true;
+                        let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        self.dispatch.filesystem.complete_pending();
+                        continue;
+                    }
+                    prefer_kernel = false;
+                }
+            }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {

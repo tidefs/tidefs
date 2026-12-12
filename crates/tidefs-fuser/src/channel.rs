@@ -35,6 +35,35 @@ impl Channel {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_for_kernel(
+        &self,
+        completion: std::os::fd::BorrowedFd<'_>,
+        prefer_kernel: bool,
+    ) -> io::Result<bool> {
+        let mut fds = [
+            libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: completion.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        loop {
+            // SAFETY: poll writes only within this array. The channel and the
+            // borrowed completion descriptor both outlive the call.
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            if rc > 0 {
+                // Let receive report the kernel's actual teardown errno
+                // before completing any operation on a dead connection.
+                let closed = fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
+                return Ok(closed || fds[1].revents == 0 || (fds[0].revents != 0 && prefer_kernel));
+            }
+            if rc < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     /// Returns a sender object for this channel. The sender object can be
     /// used to send to the channel. Multiple sender objects can be used
     /// and they can safely be sent to other threads.
