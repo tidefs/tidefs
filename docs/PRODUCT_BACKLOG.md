@@ -35802,10 +35802,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
-**Taken — pack the standalone mirror follower before owner admission (snajpagent).**
-Reserve the one ready slot before packing on the follower. If the leader
-reaches the owner first, it must not wait with that lock held. Check member
-sync overlap, one joint publication, exact reopen and selector refusal.
+**The standalone mirror follower packs before owner admission.** On Linux,
+follower packing overlapped the held member sync; the baseline waited.
+Two later FLUSHes still completed while the follower was paused. The
+original pair shared one publication, and all five volumes reopened
+byte-for-byte. The live owner still authenticates maps and selects roots.
 
 **One standalone ready pair stays in flight through selection.** On Linux,
 two later mirror FLUSHes completed while the first pair's packing stayed

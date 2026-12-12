@@ -461,6 +461,11 @@ FLUSHes arrive. Both must finish before the first pair resumes. Use
 `--pair-in-flight paired` on the baseline, which publishes the two later
 requests together. Both runs must reopen all five volumes exactly.
 
+Add `--early-follower overlap` to the `--pair-in-flight serial` run to
+require follower packing before the first member sync is released. Use
+`--early-follower wait` on the baseline. Both later FLUSHes must still
+finish while the follower remains paused.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
