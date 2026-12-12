@@ -51,6 +51,46 @@ qualify a topology, or claim Ceph parity.
 | Trace-to-frame join log | `796b5ba48275d41945b238a0f36a5757ca26be88253441c7db3d80bd268cc9d4` |
 | OpenZFS | Userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
 
+## Vary the explicit sync interval
+
+Larger sync intervals reduced total time on both filesystems, but did not
+close the throughput gap. Four alternating pairs per interval used the
+same Linux guest and OpenZFS settings as above. Each run wrote a fresh
+16 MiB stream in 128 KiB buffered writes and called `fsync` every 1, 4, or
+16 MiB on both filesystems. Setup synced the empty destination, the guard,
+and the directory. All 24 arms exported and reopened both files exactly.
+No tracing or fault injection ran during this comparison.
+
+| Sync interval | Time through final `fsync`, TideFS / OpenZFS (ms) | Throughput, TideFS / OpenZFS (MiB/s) | Buffered write p95, TideFS / OpenZFS (ms) | Total time inside `fsync`, TideFS / OpenZFS (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB | 418 / 127 | 38.3 / 126.2 | 0.821 / 0.219 | 335 / 110 |
+| 4 MiB | 306 / 86 | 52.3 / 186.7 | 0.938 / 0.242 | 209 / 77 |
+| 16 MiB | 264 / 71 | 60.6 / 223.9 | 0.869 / 0.201 | 180 / 9 |
+
+Each value is a median across runs; throughput uses the time through the
+final `fsync`. Individual times through that boundary, in run order:
+
+| Sync interval | TideFS (ms) | OpenZFS (ms) |
+| --- | --- | --- |
+| 1 MiB | 432.7, 417.1, 418.0, 412.0 | 128.1, 130.9, 124.7, 125.5 |
+| 4 MiB | 278.6, 279.1, 333.2, 337.6 | 81.7, 76.5, 90.1, 89.7 |
+| 16 MiB | 265.4, 258.1, 263.7, 264.0 | 73.0, 71.5, 64.3, 71.4 |
+
+TideFS took 3.29–3.69 times as long through the final sync. The 4 MiB
+row was noisy, but no interval came close to the throughput or write
+latency target. Time spent inside `fsync` includes preparation and
+verification, not just device barriers; time outside it can include
+writeback. Use the existing direct path as the control for further
+attribution. Do not earn a shorter reply by changing the requested
+sync interval or counting unfinished drain as a saving.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| TideFS release build | `tidefs/tidefs@e135e9d0d` |
+| CLI | `12057778f80c00dcd479c93f0d8ac2545627884318d440b6e0a7929dd2784ce0` |
+| Fixture | `634700ce4c1cf45ff05650c989805ed67064f5652dc59a647b67620f9486ecbe` |
+| Run log | `7e4ef874108f8f856f40759f68327ab2be9674965252e90d0a805209e92406b7` |
+
 ## Where the owner spends time
 
 Three separate runs instrumented the same 16 MiB workload without syscall

@@ -12025,11 +12025,12 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
-**Taken — snajpagent, locate the direct ingest cost as sync cadence changes.**
-On fresh files, compare the ordinary singleton FUSE append with matched
-OpenZFS at several explicit `fsync` intervals. Keep the final bytes and
-sync boundaries equal in each pair. This is measurement only, not the
-parallel mounted overwrite or root-folding work.
+**Larger direct-ingest sync intervals did not close the OpenZFS gap.**
+In [four matched pairs per interval](../validation/performance/hosted-singleton/DIRECT-INGEST.md#vary-the-explicit-sync-interval),
+ordinary FUSE took 3.29–3.69 times as long through the final `fsync`
+when both filesystems synced the same 16 MiB stream every 1, 4, or 16 MiB.
+All 24 runs reopened exactly. Keep the direct path and attribute the
+remaining wait without weakening sync or verification. No runtime change.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
