@@ -3991,6 +3991,9 @@ impl FuseVfsAdapter {
         } else {
             1
         };
+        if width == 2 && std::env::var_os("TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS").is_some_and(|value| value == "1") {
+            owner.enable_request_scoped_host_reads();
+        }
         self.hosted_read = Some(HostedRead { owner, directory, fence, pending: Default::default(), width });
         self
     }

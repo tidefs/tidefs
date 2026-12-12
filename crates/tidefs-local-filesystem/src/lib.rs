@@ -2465,6 +2465,26 @@ struct OpenReadView {
     reclaim_join: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 
+// A request-owned view uses the same withdrawal table as open-owned views.
+// A late drop may remove only the view it installed, never a reused slot.
+#[cfg(target_os = "linux")]
+struct RequestReadView {
+    views: Arc<Mutex<OpenReadViews>>,
+    read: Arc<OpenFileRead>,
+    slot: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for RequestReadView {
+    fn drop(&mut self) {
+        let mut views = self.views.lock().unwrap();
+        let slot = &mut views[self.slot];
+        if slot.as_ref().is_some_and(|view| Arc::ptr_eq(&view.read, &self.read)) {
+            *slot = None;
+        }
+    }
+}
+
 /// Clean direct I/O admitted through one exact engine handle and raw pin.
 #[cfg(target_os = "linux")]
 pub struct PendingOpenFileRead {
@@ -2473,6 +2493,7 @@ pub struct PendingOpenFileRead {
     binding: (u64, u64),
     dataset: [u8; 16],
     reclaim_join: Option<Arc<std::os::unix::net::UnixStream>>,
+    _registration: Option<RequestReadView>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2913,6 +2934,8 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
+    #[cfg(target_os = "linux")]
+    request_scoped_host_reads: Arc<AtomicBool>,
     file_preparation: [Arc<PreparationCredits>; 2],
     #[cfg(target_os = "linux")]
     fsync_manifest_reads: Arc<PreparationCredits>,
@@ -2953,6 +2976,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
+            #[cfg(target_os = "linux")]
+            request_scoped_host_reads: Arc::default(),
             file_preparation: [Arc::new(PreparationCredits::new(1)), Arc::new(PreparationCredits::new(2))],
             #[cfg(target_os = "linux")]
             fsync_manifest_reads: Arc::new(PreparationCredits::new(1)),
@@ -3009,10 +3034,33 @@ impl SharedPoolDatasetOwner {
         else { ATTACHED_READ_VIEWS..OPEN_READ_VIEWS }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn enable_request_scoped_host_reads(&self) {
+        if !self.attached && self.dataset == ROOT_DATASET_ID && content::pilot_content_units_enabled() {
+            self.request_scoped_host_reads.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn request_scoped_host_reads(&self) -> bool {
+        !self.attached && self.request_scoped_host_reads.load(Ordering::Relaxed)
+    }
+
+    fn clean_open_read_record(owner: &PoolDatasetOwner, inode: InodeId) -> Result<Option<InodeRecord>> {
+        let Some(record) = Self::member_read_record(owner, inode)? else { return Ok(None); };
+        Ok((record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
+            && !owner.has_buffered_file_state(inode)
+            && !owner.inode_has_pending_sync_work(inode)).then_some(record))
+    }
+
     // Remember distinct inodes, never a byte range, chunk location or
     // payload. Reserve primary views independently of attached views.
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
         if !self.supports_open_read() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.request_scoped_host_reads() {
             return;
         }
         let owner = self.borrow();
@@ -3034,15 +3082,9 @@ impl SharedPoolDatasetOwner {
                 return;
             }
         }
-        let Ok(Some(record)) = Self::member_read_record(&owner, inode) else { return; };
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
-        if record.size < MemberReadPlan::MIN_DETACHED_BYTES as u64
-            || owner.has_buffered_file_state(inode)
-            || owner.inode_has_pending_sync_work(inode)
-        {
-            return;
-        }
+        let Ok(Some(record)) = Self::clean_open_read_record(&owner, inode) else { return; };
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
@@ -3068,7 +3110,7 @@ impl SharedPoolDatasetOwner {
                     if view.bindings.iter().all(Option::is_none) {
                         *slot = None;
                     }
-                    break;
+                    // Two admitted requests may share this handle.
                 }
             }
         }
@@ -3114,11 +3156,48 @@ impl SharedPoolDatasetOwner {
     ) -> std::result::Result<Option<PendingOpenFileRead>, tidefs_types_vfs_core::Errno> {
         if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
         let map = |error| vfs_engine_impl::map_errno(&error);
-        let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len).map_err(map)? else {
-            return Ok(None);
+        let binding = (handle, generation);
+        let (view, plan, registration) = if self.request_scoped_host_reads() {
+            if offset != 0 { return Ok(None); }
+            let Some((registration, reader)) = self.register_request_read(inode, binding)? else { return Ok(None); };
+            let view = Arc::clone(&registration.read);
+            let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
+            // Do not hold the Pool owner while reading the manifest/receipt.
+            let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, inode, &view.record, offset, len)
+                .map_err(map)? else { return Ok(None); };
+            (view, plan, Some(registration))
+        } else {
+            let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len).map_err(map)? else {
+                return Ok(None);
+            };
+            (view, plan, None)
         };
         let Some(pending) = plan.post_single_chunk(directory, fence).map_err(map)? else { return Ok(None); };
-        Ok(Some(PendingOpenFileRead { view, pending, binding: (handle, generation), dataset: self.dataset, reclaim_join: None }))
+        Ok(Some(PendingOpenFileRead {
+            view, pending, binding, dataset: self.dataset, reclaim_join: None, _registration: registration,
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register_request_read(&self, inode: InodeId, binding: (u64, u64))
+        -> std::result::Result<Option<(RequestReadView, tidefs_local_object_store::pool::DetachedMemberRead)>,
+                               tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        let map = |error| vfs_engine_impl::map_errno(&error);
+        let owner = self.try_borrow_checked().map_err(|error| if error == Errno::EBUSY { Errno::EAGAIN } else { error })?;
+        let Some(record) = Self::clean_open_read_record(&owner, inode).map_err(map)? else { return Ok(None); };
+        let Some(source) = owner.store.pool().detached_member_source().map_err(|error| map(error.into()))? else { return Ok(None); };
+        let source = Arc::new(source);
+        let mut views = self.open_file_reads.lock().unwrap();
+        let slot = self.open_read_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
+        let Some(reader) = source.pin() else { return Err(Errno::EAGAIN); };
+        let read = Arc::new(OpenFileRead { record });
+        views[slot] = Some(OpenReadView {
+            dataset: self.dataset, bindings: [Some(binding), None], read: Arc::clone(&read),
+            source: Some(source), reclaim_join: None,
+        });
+        Ok(Some((RequestReadView { views: Arc::clone(&self.open_file_reads), read, slot }, reader)))
     }
 
     /// Recheck the exact view and handle. A protected reclaim turn parks
@@ -3803,6 +3882,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
+            #[cfg(target_os = "linux")]
+            request_scoped_host_reads: Arc::clone(&self.request_scoped_host_reads),
             file_preparation: self.file_preparation.clone(),
             #[cfg(target_os = "linux")]
             fsync_manifest_reads: Arc::clone(&self.fsync_manifest_reads),
