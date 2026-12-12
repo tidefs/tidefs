@@ -13052,10 +13052,13 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, model interruption of a `4+2` decision witness.**
-Check pending, exact and torn witness observations against omission and
-acknowledgment cuts. Keep the existing raw selectors, allocator and
-import behavior unchanged.
+**Interrupted `4+2` decision witnesses require a guard on every member.**
+The [decision model](design/ec-interrupted-decision.md) separates exact
+selection from acknowledgment. Within one verified attempt, a partial
+view without the decision refuses pending or torn evidence; it cannot
+use it to serve the predecessor. The existing prepare and selection
+barriers are candidates, but they do not yet prove the current tip across
+successive attempts. Import, the selector format, and allocation are unchanged.
 
 **A missing member can hide the first raw `4+2` canonical choice.**
 Two [Linux loop runs](../validation/performance/hosted-singleton/EC-HIDDEN-CHOICE.md)

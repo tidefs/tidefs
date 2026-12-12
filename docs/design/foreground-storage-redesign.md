@@ -3717,8 +3717,11 @@ showed why: the same four survivors held the exact prepare at two cuts
 that recovered different roots with the complete roster. If any two
 members can be omitted, three distinct copies are the lower bound for
 availability of a completed decision witness, not a protocol for
-interrupted publication. Keep the refusal until a surviving proof can
-establish the exact decision.
+interrupted publication. The [interruption model](ec-interrupted-decision.md)
+requires a durable guard before any decision can exist. A partial roster
+cannot read pending or torn evidence as proof of the predecessor. Keep
+refusing until surviving evidence establishes the current attempt and its
+exact decision, including across successive publications.
 
 Start with a bounded direct check of the named cases and no extra work on
 healthy reads. For larger layouts, compile loss masks at the policy or
