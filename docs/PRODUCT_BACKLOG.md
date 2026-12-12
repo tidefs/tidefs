@@ -30486,12 +30486,24 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, reuse the bounded direct mirror worker.** Keep
-strict prepare and selector barriers unchanged. Try replacing per-phase
-thread creation with one reusable extra worker per eligible Pool, under
-its existing worker permit, and compare the ordinary named ublk path.
-Keep the existing runtime unless both cost and matched timing justify the
-worker lifetime.
+**Not shipped — reusable direct mirror worker.** The trial kept both
+barriers and reused a worker for the right member. On Linux
+`7.0.0-44-generic` in KVM, both TideFS development builds issued 320 backing
+flushes and wrote 8,600 sectors per member across 160 direct 4 KiB synced
+writes on two 1 GiB virtio-blk members. All nine arms reopened the exact
+64 MiB image. TideFS also recovered the independent FUSE file.
+
+| Arm | Writes/s / p95 ms, three rounds | Median writes/s / p95 ms |
+| --- | --- | --- |
+| Control `tidefs/tidefs@fc71fa118` | 74.473 / 16.004; 64.553 / 17.173; 83.274 / 15.072 | 74.473 / 16.004 |
+| Trial `tidefs/tidefs@b3eccf8b4` | 66.349 / 16.913; 29.372 / 108.682; 100.264 / 11.197 | 66.349 / 16.913 |
+| OpenZFS 2.4.1 zvol | 299.213 / 3.988; 18.249 / 214.835; 321.196 / 3.773 | 299.213 / 3.988 |
+
+Round two was noisy across the comparison. The trial lost two of three
+pairs on both metrics, with no reliable benefit. It has no additional
+crash or allocation qualification. Keep the existing worker on `master`;
+the trial is preserved at `session6/mirror-worker-reuse`. Matched log
+SHA-256: `ea14d54aeb6530841f67bd7ce74b9da338c697d848d66d06dffa75c63f9b7f86`.
 
 **Keep the prepared mirror root reader unchanged.** An exact-byte trial
 removed one accounted root read per member (15 to 14 across the ordinary
