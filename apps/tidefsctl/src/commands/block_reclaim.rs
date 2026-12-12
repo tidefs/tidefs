@@ -300,8 +300,8 @@ impl Drop for Server {
         }
     }
 }
-const STATES: [&str; 7] = [
-    "disabled", "idle", "pending", "running", "complete", "blocked", "failed",
+const STATES: [&str; 8] = [
+    "disabled", "idle", "pending", "running", "complete", "blocked", "failed", "fenced",
 ];
 
 fn payload(b: &mut [u8; REPLY], s: NodeReclaimStatus) {
@@ -313,6 +313,7 @@ fn payload(b: &mut [u8; REPLY], s: NodeReclaimStatus) {
         State::Complete => 4,
         State::Blocked => 5,
         State::Failed => 6,
+        State::Fenced => 7,
     };
     b[10] = u8::from(s.paused);
     for (out, n) in
@@ -426,7 +427,7 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     {
         return Err(bad("invalid reclaim receipt"));
     }
-    let state = STATES.get(b[9] as usize).ok_or(bad("unknown job state"))?;
+    let state = *STATES.get(b[9] as usize).ok_or(bad("unknown job state"))?;
     let paused = b[10] != 0;
     let pid = u32::from_le_bytes(b[12..16].try_into().unwrap());
     let instance = hex(&b[16..32]);
@@ -442,6 +443,9 @@ pub(super) fn client(args: Args) -> io::Result<()> {
         );
     } else {
         println!("Live reclaim on {pool}/{volume} (member {member})\nOwner PID: {pid}\nAttachment instance: {instance}\nJob: {state}, paused: {paused}\nDispatches: {dispatches}, slots examined: {slots}\nAvailable reuse slots: {available} at generation {generation}");
+    }
+    if !args.json && state == "fenced" {
+        println!("Generation is the last confirmed head, not a recovery result.");
     }
     Ok(())
 }

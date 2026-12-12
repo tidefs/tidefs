@@ -64,3 +64,22 @@ Theorem replace_only_attested guard entry :
 Proof. destruct guard, entry; simpl; try discriminate; auto. Qed.
 Theorem dead_owner_allows_replacement : choose true ExactWitness = Replace.
 Proof. reflexivity. Qed.
+
+(* PID, instance and owner lock have already admitted the request. A fenced
+   owner can only report its last confirmed generation, with no reuse grant.
+   A successful observation does not revalidate the uncertain publication. *)
+Inductive access := ReadFenced | Continue | Reject.
+Definition fenced_access fenced changes :=
+  if fenced : bool then if changes : bool then Reject else ReadFenced else Continue.
+
+Theorem fenced_mutation_refused : fenced_access true true = Reject.
+Proof. reflexivity. Qed.
+
+Theorem fenced_observation_only : fenced_access true false = ReadFenced.
+Proof. reflexivity. Qed.
+
+Lemma refuse_fenced_exact fenced edit :
+  (fenced_access fenced edit = Reject <-> andb fenced edit = true).
+Proof. destruct fenced, edit; simpl; split; congruence. Qed.
+
+Redirect "job_fence" Eval vm_compute in "fenced && action != NodeJobAction::Status".

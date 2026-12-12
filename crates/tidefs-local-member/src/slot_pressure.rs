@@ -155,6 +155,8 @@ pub enum NodeReclaimState {
     Complete,
     Blocked,
     Failed,
+    /// Generation is the last confirmed head, not a cold recovery result.
+    Fenced,
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Progress {
@@ -177,7 +179,7 @@ pub struct NodeJobControl {
     pid: u32,
 }
 impl NodeJobControl {
-    fn with_writer<R>(
+    fn with_owner<R>(
         &self,
         f: impl FnOnce(&mut AttachedVolume) -> Result<R, Error>,
     ) -> Result<R, Error> {
@@ -189,13 +191,16 @@ impl NodeJobControl {
             TryLockError::WouldBlock => Error::MemberBusy,
             TryLockError::Poisoned(_) => Error::WriterFenced,
         })?;
-        v.owner.member.require_writer()?;
+        v.owner.member.require_owner()?;
         f(&mut v)
     }
     /// A snapshot is one foreground transaction, never a scanner command. A
     /// space refusal only wakes the job; no snapshot request is queued.
     pub fn capture(&self, snapshot: [u8; 16], expected: NonZeroU64) -> Result<RootStamp, Error> {
-        self.with_writer(|v| v.owner.capture_attached(v.id, snapshot, expected))
+        self.with_owner(|v| {
+            v.owner.member.require_writer()?;
+            v.owner.capture_attached(v.id, snapshot, expected)
+        })
     }
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
         self.apply_with_frames(action, 1)
@@ -205,7 +210,7 @@ impl NodeJobControl {
         action: NodeJobAction,
         target: u8,
     ) -> Result<NodeReclaimStatus, Error> {
-        self.with_writer(|v| {
+        self.with_owner(|v| {
             let p = &mut v.owner;
             if target == 0
                 || usize::from(target) > crate::pack_header::BANK_FRAMES
@@ -216,6 +221,21 @@ impl NodeJobControl {
                     ) || p.format() != crate::MemberFormat::PackBank))
             {
                 return Err(Error::InvalidPackTarget);
+            }
+            let fenced = p.member.fenced;
+            if include!("job_fence.in") {
+                return Err(Error::WriterFenced);
+            }
+            if fenced {
+                let progress = p.pressure.as_ref().map(|link| link.progress).unwrap_or_default();
+                return Ok(NodeReclaimStatus {
+                    state: NodeReclaimState::Fenced,
+                    paused: progress.paused,
+                    dispatches: progress.dispatches,
+                    slots_examined: progress.slots_examined,
+                    available: 0,
+                    generation: p.member.head.ok_or(Error::NoPublishedRoot)?.0.generation.get(),
+                });
             }
             let cut = if matches!(
                 action,
