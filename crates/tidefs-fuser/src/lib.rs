@@ -411,9 +411,11 @@ pub trait Filesystem {
         Ok(())
     }
 
-    /// Clean up filesystem.
-    /// Called on filesystem exit.
-    fn destroy(&mut self) {}
+    /// Clean up the filesystem on exit. A failed cleanup is reported by the
+    /// session even when the kernel has already unmounted the filesystem.
+    fn destroy(&mut self) -> Result<(), c_int> {
+        Ok(())
+    }
 
     /// Look up a directory entry by name and get its attributes.
     fn lookup(&mut self, _req: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {

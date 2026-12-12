@@ -113,8 +113,8 @@ pub struct Session<FS: Filesystem> {
     pub(crate) syncfs_requested: bool,
     /// Completion boundary for a background session's successful FUSE INIT.
     pub(crate) readiness: Arc<SessionReadiness>,
-    /// True if the filesystem was destroyed (destroy operation done)
-    pub(crate) destroyed: bool,
+    /// Result of the single filesystem teardown, including a kernel DESTROY.
+    pub(crate) destroy_result: Option<Result<(), i32>>,
     /// Whether the WritebackCache mount option was set
     #[cfg(feature = "abi-7-23")]
     pub(crate) wants_writeback_cache: bool,
@@ -176,7 +176,7 @@ impl<FS: Filesystem> Session<FS> {
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
             syncfs_requested: false,
             readiness: Arc::new(SessionReadiness::default()),
-            destroyed: false,
+            destroy_result: None,
         })
     }
 
@@ -190,6 +190,34 @@ impl<FS: Filesystem> Session<FS> {
     /// having multiple buffers (which take up much memory), but the filesystem methods
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
+        let run = self.run_loop();
+        self.destroy_once();
+        let destroy = self.destroy_result.expect("FUSE teardown completed");
+        let destroy = destroy.map_err(|errno| {
+            io::Error::other(format!(
+                "FUSE filesystem teardown: {}",
+                io::Error::from_raw_os_error(errno)
+            ))
+        });
+        match (run, destroy) {
+            (Err(run), Err(destroy)) => {
+                Err(io::Error::other(format!("{run}; additionally {destroy}")))
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+
+    pub(crate) fn destroy_once(&mut self) {
+        if self.destroy_result.is_none() {
+            // If the callback unwinds, Drop must neither retry it nor mark
+            // it successful. The background guard reports the panic.
+            self.destroy_result = Some(Err(libc::EIO));
+            self.destroy_result = Some(self.filesystem.destroy());
+        }
+    }
+
+    fn run_loop(&mut self) -> io::Result<()> {
         let demand = self.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.
@@ -294,9 +322,15 @@ impl<FS: 'static + Filesystem + Send> Session<FS> {
 
 impl<FS: Filesystem> Drop for Session<FS> {
     fn drop(&mut self) {
-        if !self.destroyed {
-            self.filesystem.destroy();
-            self.destroyed = true;
+        if self.destroy_result.is_none() {
+            self.destroy_once();
+            if let Some(Err(errno)) = self.destroy_result {
+                warn!(
+                    "FUSE filesystem teardown at {}: {}",
+                    self.mountpoint().display(),
+                    io::Error::from_raw_os_error(errno)
+                );
+            }
         }
         info!("Unmounted {}", self.mountpoint().display());
     }

@@ -7835,7 +7835,7 @@ impl FuseVfsAdapter {
     ///
     /// Called from `destroy()` during FUSE teardown so that in-flight
     /// dirty data is pushed to stable storage before the daemon exits.
-    pub fn shutdown(&mut self) -> Result<(), String> {
+    fn shutdown(&mut self) -> Result<(), Errno> {
         let ctx = RequestCtx {
             uid: 0,
             gid: 0,
@@ -7849,11 +7849,7 @@ impl FuseVfsAdapter {
                 // syncfs not implemented by the engine; this is benign
                 Ok(())
             }
-            Err(e) => {
-                let msg = format!("syncfs during shutdown: {e:?}");
-                eprintln!("FuseVfsAdapter::shutdown: {msg}");
-                Err(msg)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -9744,7 +9740,7 @@ impl Filesystem for FuseVfsAdapter {
         Ok(())
     }
 
-    fn destroy(&mut self) {
+    fn destroy(&mut self) -> Result<(), i32> {
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -9759,9 +9755,7 @@ impl Filesystem for FuseVfsAdapter {
         self.drain_all_forget_refs();
 
         // Step 3: drain writeback + sync + commit-group barrier
-        if let Err(e) = self.shutdown() {
-            eprintln!("FuseVfsAdapter::destroy: shutdown error: {e}");
-        }
+        self.shutdown().map_err(|error| i32::from(error.raw()))
     }
 
     fn forget(&mut self, _req: &Request<'_>, ino: u64, nlookup: u64) {
@@ -36630,8 +36624,8 @@ mod tests {
             fn batch_forget(&mut self, req: &Request<'_>, nodes: &[fuser::fuse_forget_one]) {
                 self.0.batch_forget(req, nodes);
             }
-            fn destroy(&mut self) {
-                self.0.destroy();
+            fn destroy(&mut self) -> Result<(), i32> {
+                self.0.destroy()
             }
         }
 
