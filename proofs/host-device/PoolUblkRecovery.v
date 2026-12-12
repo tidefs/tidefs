@@ -92,58 +92,70 @@ Print Assumptions other_boot_refused.
 Print Assumptions serving_requires_record.
 Print Assumptions refusal_preserves_retry_record.
 
-(* An explicit standalone attachment may create a new disk after the boot
-   boundary only through normal Pool import, not by using a missing owner
-   endpoint or an ACTIVE label as authority. A successful exclusive fresh
-   import includes an atomic test that the import record did not exist.
-   A disk record without its import record is unresolved same-boot state. *)
-Inductive ImportRecord := Unclaimed | LiveOwner | StaleOwner.
-Inductive AttachDecision := Route | Create | Recover | Refuse.
-Definition choose_active_attach (reachable disk_record : bool)
-    (custody : ImportRecord) : AttachDecision :=
-  match custody with
-  | StaleOwner => if disk_record then Recover else Refuse
-  | _ =>
-      if reachable then Route else
-        match custody with
-        | Unclaimed => if disk_record then Refuse else Create
-        | _ => Refuse
-        end
-  end.
-
-Theorem new_disk_requires_unclaimed_import disk_record reachable custody :
-  choose_active_attach reachable disk_record custody = Create ->
-  custody = Unclaimed /\ reachable = false /\ disk_record = false.
-Proof. destruct reachable, disk_record, custody; simpl; intuition discriminate. Qed.
-
-Theorem cold_pool_uses_new_disk : choose_active_attach false false Unclaimed = Create.
-Proof. reflexivity. Qed.
-
-Theorem unresolved_active_disk_never_creates reachable custody :
-  choose_active_attach reachable true custody <> Create.
-Proof. destruct reachable, custody; discriminate. Qed.
-
-Theorem same_boot_stale_owner_keeps_recovery reachable :
-  choose_active_attach reachable true StaleOwner = Recover.
-Proof. reflexivity. Qed.
-
-Print Assumptions new_disk_requires_unclaimed_import.
-Print Assumptions cold_pool_uses_new_disk.
-Print Assumptions unresolved_active_disk_never_creates.
-Print Assumptions same_boot_stale_owner_keeps_recovery.
-
 (* The boot-local Pool authority marks a carrier claim before Linux can
-   publish its disk. The carrier owns the disk identity; the Pool lock owns
-   whether a claim can be replaced. All decisions below are made under the
-   import-directory lock, and replacing a claim is atomic. *)
+   publish its recoverable disk. An ordinary predecessor is reapable only
+   when its process incarnation is dead. Replacing either kind of record
+   also needs the old record's exclusive lock to fence independent provider
+   I/O. Both checks and replacement are under the import-directory lock. *)
 Inductive PoolCustody := Free | Live | Reapable | CarrierRecovery (owner : nat).
 Inductive PoolClaim := OrdinaryImport | NewCarrier | RecoverCarrier (owner : nat).
 Definition claim_permitted (request : PoolClaim) (state : PoolCustody) : bool :=
   match request, state with
-  | OrdinaryImport, (Free | Reapable) | NewCarrier, Free => true
+  | (OrdinaryImport | NewCarrier), (Free | Reapable) => true
   | RecoverCarrier expected, CarrierRecovery current => expected =? current
   | _, _ => false
   end.
+
+Definition claim_admitted request state predecessor_exclusive :=
+  claim_permitted request state &&
+    match state with Free => true | _ => predecessor_exclusive end.
+
+(* This decision selects a path, not custody. For fresh creation the
+   unresolved flag means a published or invalid standalone record; for
+   takeover the separate flag means exact standalone recovery evidence.
+   Neither an ACTIVE label nor an unreachable cached endpoint is authority. *)
+Inductive AttachDecision := Route | Create | Recover | Refuse.
+Definition choose_active_attach (reachable unresolved exact : bool)
+    (custody : PoolCustody) : AttachDecision :=
+  if reachable then Route else
+    match custody with
+    | CarrierRecovery _ => if exact then Recover else Refuse
+    | Free | Reapable => if unresolved then Refuse else Create
+    | Live => Refuse
+    end.
+
+Theorem new_disk_requires_normal_import reachable unresolved exact custody :
+  choose_active_attach reachable unresolved exact custody = Create ->
+  claim_permitted NewCarrier custody = true /\ reachable = false /\ unresolved = false.
+Proof. destruct reachable, unresolved, exact, custody; simpl; intuition discriminate. Qed.
+
+Theorem cold_pool_uses_new_disk : choose_active_attach false false false Free = Create.
+Proof. reflexivity. Qed.
+
+Theorem dead_ordinary_owner_allows_new_disk :
+  choose_active_attach false false false Reapable = Create /\
+  claim_admitted NewCarrier Reapable true = true.
+Proof. auto. Qed.
+
+Theorem pinned_predecessor_cannot_be_replaced request custody :
+  custody <> Free -> claim_admitted request custody false = false.
+Proof. destruct custody; unfold claim_admitted; intros; try contradiction; now rewrite andb_false_r. Qed.
+
+Theorem unresolved_active_disk_never_creates reachable exact custody :
+  choose_active_attach reachable true exact custody <> Create.
+Proof. destruct reachable, exact, custody; discriminate. Qed.
+
+Theorem same_boot_stale_carrier_keeps_exact_recovery owner unresolved :
+  choose_active_attach false unresolved true (CarrierRecovery owner) = Recover /\
+  choose_active_attach false unresolved false (CarrierRecovery owner) = Refuse.
+Proof. auto. Qed.
+
+Print Assumptions new_disk_requires_normal_import.
+Print Assumptions cold_pool_uses_new_disk.
+Print Assumptions dead_ordinary_owner_allows_new_disk.
+Print Assumptions pinned_predecessor_cannot_be_replaced.
+Print Assumptions unresolved_active_disk_never_creates.
+Print Assumptions same_boot_stale_carrier_keeps_exact_recovery.
 
 Theorem carrier_claim_requires_observed_dead_owner request owner :
   claim_permitted request (CarrierRecovery owner) = true ->

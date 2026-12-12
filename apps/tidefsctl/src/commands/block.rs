@@ -786,13 +786,11 @@ fn handle_attach(
             // Keep the stale Pool claim until it is atomically replaced.
             (Some(predecessor), disk)
         } else {
-            super::live_owner::route_or_refuse_active_for_uuid_with_args(
-                "block",
-                "attach",
-                &target.pool,
-                config.pool_uuid,
-                false, // An ACTIVE label alone does not establish a live owner.
-                live_args,
+            // The owner could have become reachable since the first scan.
+            // Its cached endpoint cannot arbitrate a new import; the Pool
+            // claim below excludes a live owner or a retained I/O provider.
+            super::live_owner::route_reachable_owner_for_uuid_with_args(
+                "block", "attach", &target.pool, config.pool_uuid, live_args,
             );
             if active_label {
                 // A published disk without a carrier claim has unresolved

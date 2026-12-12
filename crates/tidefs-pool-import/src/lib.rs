@@ -777,9 +777,10 @@ pub fn pool_import_owned_for_block_service(
 }
 
 /// Claim the exact Pool for a carrier that can outlive its userspace owner.
-/// With no predecessor, require an unclaimed Pool. To recover, the caller
-/// must hold carrier admission and resolve its exact recovery record; only
-/// the same dead carrier owner's claim can then be replaced. The caller
+/// A fresh carrier can claim a free Pool or replace a dead ordinary owner
+/// once no provider pins its import record. To recover a dead carrier, the
+/// caller must hold carrier admission and resolve its exact recovery record;
+/// only the same dead carrier owner's claim can then be replaced. The caller
 /// must activate labels after admitting the recovered Pool and volume,
 /// before it serves the carrier.
 pub fn pool_import_owned_for_carrier(
@@ -963,7 +964,7 @@ fn acquire_import_lock(
     match (&claim, previous.as_ref()) {
         (ImportClaim::Ordinary | ImportClaim::NewCarrier, None)
         | (
-            ImportClaim::Ordinary,
+            ImportClaim::Ordinary | ImportClaim::NewCarrier,
             Some(ImportRecord {
                 stale: true,
                 carrier: false,
