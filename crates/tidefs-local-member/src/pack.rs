@@ -351,19 +351,28 @@ impl PackDirectory {
         let mut store = Self::from_locked(dir);
         store.quota = identity;
         store.quota_ceilings = ceilings;
-        store.check_directory_quota()?;
         store.quota_owner = marker;
+        store.check_quota_limits()?;
         Ok(store)
     }
 
     #[cfg(target_os = "linux")]
     fn check_directory_quota(&self) -> Result<(), Error> {
-        if let Some(expected) = &self.quota_owner {
+        // Quota-configured workers must also preserve the observed absence
+        // of a marker. A new marker takes effect only at a fresh admission.
+        if self.quota.is_some() {
             let current = quota_owner(&self.dir)?;
-            if !current.is_some_and(|marker| marker.bytes() == expected.bytes()) {
+            if current.as_ref().map(QuotaOwnerMarker::bytes)
+                != self.quota_owner.as_ref().map(QuotaOwnerMarker::bytes)
+            {
                 return Err(quota_owner_mismatch());
             }
         }
+        self.check_quota_limits()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_quota_limits(&self) -> Result<(), Error> {
         if let Some(expected) = self.quota {
             expected.check(&self.dir, true)?;
         }

@@ -85,3 +85,17 @@ Proof. apply refused_attach_cannot_stage_or_mirror. Qed.
 
 Print Assumptions required_quota_owner_matches.
 Print Assumptions omitting_requirement_does_not_bypass_a_different_owner.
+
+(* An unmarked admission pins absence just as a marked admission pins
+   the exact bytes. Unreadable state never acts as absence. *)
+Definition same_quota_owner admitted observed :=
+  match admitted, observed with
+  | Absent, Absent | Matching, Matching => true
+  | _, _ => false
+  end.
+
+Theorem unmarked_admission_refuses_a_new_owner observed :
+  same_quota_owner Absent observed = true -> observed = Absent.
+Proof. destruct observed; simpl; congruence. Qed.
+
+Print Assumptions unmarked_admission_refuses_a_new_owner.
