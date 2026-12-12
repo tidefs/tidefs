@@ -912,15 +912,29 @@ expected file and unchanged guard, including the already-selected file
 that had not been acknowledged. Linux `7.0.0-44-generic` log SHA-256:
 `ac199de19360445bf8366c5ec607b27dde342255b01bfb09132ed832eb9e482d`.
 
-This verifies the process-loss boundary on the tested carrier, not a
-power cut or a speedup. Test exact-fit and one-short admission, short
-append, failed barrier, and damaged readback. Cut before and during
-selection and check the predecessor or exact successor on cold reopen.
-Compare total time through export and unrelated same-mount latency with
-matched sync boundaries. Shorter local I/O on cheap hardware would
-justify only this bounded case; supercomputer streams need independent,
-budgeted placement work, not a wider serial owner hold. No default
-runtime change or rebake enablement follows from this trial.
+Six alternating-order pairs compared the same binary with the private
+path on and off on the same carrier. Each run wrote and fully synced
+24 precreated empty 4 KiB files, one at a time, while a second descriptor
+read an unrelated file through `O_DIRECT`. The candidate used shared
+prepare for all 144 syncs. After export and read-only import, all 288
+files and all 12 guards matched.
+
+| Metric | Ordinary | Shared prepare | Median paired reduction | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| File `fsync` median | 8.52 ms | 6.81 ms | 20.1% | 6/6 |
+| Workload through export | 346.02 ms | 298.23 ms | 13.6% | 5/6 |
+| Unrelated 4 KiB read p95 | 7.62 ms | 6.00 ms | 23.9% | 6/6 |
+
+The table gives medians of the six run summaries; each read tail had 25
+samples. Linux log SHA-256:
+`5b2a28a6f5c8df9d9e81e75b5b91c3673b2fc01a2ac3c379947328a630f2be92`.
+This is a reason to keep testing the warm, bounded case, not to widen the
+serial owner hold. It does not show a win over OpenZFS or Ceph, or predict
+cheap-device or supercomputer performance. Before enabling the path,
+test exact-fit and one-short admission, short append, failed barrier,
+and damaged readback. Cut before and during selection and verify the
+predecessor or exact successor on reopen. Process loss is not a power
+cut. Keep default runtime and rebake unchanged.
 
 #### Make large scratch retention optional
 

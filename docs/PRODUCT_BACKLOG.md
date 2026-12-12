@@ -12394,10 +12394,11 @@ A sparse write and cold import fell back. An injected post-selection
 error returned `EIO` and refused retry. All four cases recovered exact
 bytes after owner loss. No power-loss, speedup, or shipped-runtime claim.
 
-**Taken — snajpagent, measure mounted fresh-file shared prepare payback.**
-Compare identical hosted singleton full file `fsync` workloads with the
-private path enabled and disabled. Count actual admissions, time through
-export, and check an unrelated read and exact reopen. No runtime change.
+**Private FUSE trial — shared prepare reduces warm fresh-file `fsync` time.**
+In [six matched pairs](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits),
+median paired `fsync` time fell 20.1% and time through export fell 13.6%.
+All 144 candidate syncs used shared prepare; all 288 files matched on
+reopen. The fault gate, OpenZFS comparison, and default runtime are unchanged.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
