@@ -53,32 +53,59 @@ Theorem chosen_relocation_improves_credit old new copied floor ratio :
   floor <= new /\ old < new /\ ratio * copied < new - old.
 Proof. unfold justified; lia. Qed.
 
-(* With exact retirement on the initial exhausted layout, a direct
+(* With exact retirement on an exhausted layout, a direct
    transition below the existing minimum useful Data window is not a
    reason to suppress a bounded pressure copy. The stop and reserve do
    not move. This is placement policy, not admission of a request. *)
 Definition data_credit reserve stop window := window - (reserve + stop).
-Definition pressure_repack initial retired old direct new copied reserve stop minimum copy_max :=
-  initial = true /\ retired = true /\ old <= reserve + stop /\
+Definition pressure_repack retired old direct new copied reserve stop minimum copy_max :=
+  retired = true /\ old <= reserve + stop /\
   0 < minimum /\ data_credit reserve stop direct < minimum /\
   minimum <= data_credit reserve stop new /\ copied <= copy_max.
 
-Theorem pressure_repack_restores_credit initial retired old direct new copied reserve stop minimum copy_max :
-  pressure_repack initial retired old direct new copied reserve stop minimum copy_max ->
+Theorem pressure_repack_restores_credit retired old direct new copied reserve stop minimum copy_max :
+  pressure_repack retired old direct new copied reserve stop minimum copy_max ->
   data_credit reserve stop old = 0 /\ reserve + stop + minimum <= new /\
   direct < new /\ old < new /\ copied <= copy_max.
 Proof. unfold pressure_repack, data_credit. lia. Qed.
 
-Theorem pressure_repack_refuses_useful_direct initial retired old direct new copied reserve stop minimum copy_max :
+Theorem pressure_repack_refuses_useful_direct retired old direct new copied reserve stop minimum copy_max :
   minimum <= data_credit reserve stop direct ->
-  ~ pressure_repack initial retired old direct new copied reserve stop minimum copy_max.
+  ~ pressure_repack retired old direct new copied reserve stop minimum copy_max.
 Proof. unfold pressure_repack. lia. Qed.
 
-Theorem pressure_repack_is_initial_and_requires_retirement initial retired old direct new copied reserve stop minimum copy_max :
-  pressure_repack initial retired old direct new copied reserve stop minimum copy_max ->
-  initial = true /\ retired = true.
+Theorem pressure_repack_requires_retirement retired old direct new copied reserve stop minimum copy_max :
+  pressure_repack retired old direct new copied reserve stop minimum copy_max ->
+  retired = true.
 Proof. unfold pressure_repack. tauto. Qed.
 
 Print Assumptions pressure_repack_restores_credit.
 Print Assumptions pressure_repack_refuses_useful_direct.
-Print Assumptions pressure_repack_is_initial_and_requires_retirement.
+Print Assumptions pressure_repack_requires_retirement.
+
+(* Each copied frame can instead have its own staging interval. Moving a
+   bridge needs the exact same lifetime rule, regardless of how its copies
+   are packed. The model assumes Rust's measured interval facts and the
+   selected predecessor's protection set; it does not verify the I/O. *)
+Definition scattered_stage held target stages destinations :=
+  Forall (avoids held) stages /\
+  Forall (fun dst => disjoint target dst /\
+    exists stage, In stage stages /\ within dst stage) destinations.
+
+Theorem scattered_stage_preserves_predecessor_and_successor held target stages destinations dst x :
+  scattered_stage held target stages destinations -> In dst destinations -> covers dst x ->
+  disjoint target dst /\ ~ exists old, In old held /\ covers old x.
+Proof.
+  intros [Stages Dests] I Hit. apply Forall_forall with (x:=dst) in Dests; [|exact I].
+  destruct Dests as [D [s [InStage W]]]. split; [exact D|].
+  apply Forall_forall with (x:=s) in Stages; [|exact InStage].
+  eapply reserve_preserves_predecessor; [exact Stages|].
+  unfold within in W. unfold covers in *. lia.
+Qed.
+
+Theorem activation_scatter_keeps_exact_floor_and_strict_growth old new direct floor :
+  direct < floor -> floor <= new -> old < new ->
+  direct < new /\ floor <= new /\ old < new.
+Proof. lia. Qed.
+Print Assumptions scattered_stage_preserves_predecessor_and_successor.
+Print Assumptions activation_scatter_keeps_exact_floor_and_strict_growth.

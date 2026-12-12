@@ -10402,6 +10402,7 @@ impl LocalObjectStore {
             ));
         }
         let mut omitted_keys = Vec::new();
+        let mut retired_live_pair = false;
         for &(key, receipt) in unreachable {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
@@ -10432,7 +10433,7 @@ impl LocalObjectStore {
                 continue;
             }
             for k in [key, receipt] {
-                projected.remove(&k);
+                retired_live_pair |= projected.remove(&k).is_some();
                 projected_index.remove(&k);
             }
             omitted_keys.push(key);
@@ -10526,15 +10527,17 @@ impl LocalObjectStore {
             }).collect();
             let pressure_floor = if let Some(width) = required {
                 Some(width)
-            } else if !omitted_keys.is_empty() && self.initial_raw_append_exhausted() {
+            } else if retired_live_pair && self.pool_member_append_capacity()
+                .is_some_and(|(capacity, left)| data_append_credit(capacity, left) == 0)
+            {
                 let capacity = limit.saturating_sub(Self::block_device_data_start());
                 let credit = |width: u64| {
                     data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
                 };
                 let overhead = limit - credit(limit);
-                // A few bytes above reserve cannot carry ordinary file
-                // writes. Apply the same useful floor to the direct plan
-                // as to the one-time activation copy.
+                // Reopen an exhausted data window, including after a prior
+                // checkpoint. Only exact physical retirement can justify
+                // this copy, not an already absent queue acknowledgement.
                 (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
                     .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
             } else {
@@ -17183,6 +17186,115 @@ mod block_device_open_tests {
         for key in retained {
             assert_eq!(cold.get(key).unwrap().unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn raw_checkpoint_reopens_exhausted_inventory_with_scattered_copies() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut member = image;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_SCATTERED_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(64 << 20);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let cold = || LocalObjectStore::open_block_device_read_only_existing(&member, options.clone(), id.pool_guid, id.device_guid).unwrap();
+        let writer = open();
+        let step = 384 * 1024;
+        let at = |tile: u64| raw_span::DATA_START + raw_span::ALIGN + tile * step;
+        let descriptor = at(10);
+        let mut index = StoreIndex::default();
+        let mut history = StoreHistory::default();
+        let mut fixture = |name: &'static [u8], start: u64, end: u64, fill: u8| {
+            let key = ObjectKey::from_name(name);
+            let payload = vec![fill; (end - start - RECORD_OVERHEAD_BYTES) as usize];
+            let loc = ObjectLocation { key, segment_id: 0, record_offset: start,
+                payload_offset: start + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: writer.next_sequence + index.len() as u64, payload_checksum: checksum64(&payload) };
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: None, raw_receipt_prepared: false, kind: RecordKind::Put,
+                sequence: loc.sequence, key, payload_len: loc.payload_len, payload_checksum: loc.payload_checksum,
+                compression_algorithm: 0 };
+            LocalObjectStore::write_inventory_only_put(&writer.current_file, &member, loc, header, &payload).unwrap();
+            index.insert(key, loc);
+            history.insert(key, vec![loc]);
+            loc
+        };
+        // Construct a cold-readable inventory with two bridges and one
+        // separately releasable pair. The two out-of-window copy lanes
+        // cannot hold both complete bridge frames in one contiguous pack.
+        let old_body = fixture(b"old body", at(0), at(2), 0x11);
+        let left = fixture(b"left bridge", at(2), at(3), 0x22);
+        let old_receipt = fixture(b"old receipt", at(3), at(6), 0x33);
+        let right = fixture(b"right bridge", at(6), at(7), 0x44);
+        let fixed = fixture(b"fixed window fence", descriptor + 2 * raw_span::ALIGN, at(12), 0x55);
+        fixture(b"lane separator A", at(14), at(15), 0x66);
+        fixture(b"lane separator B", at(16), at(17), 0x77);
+        fixture(b"end of member", at(18), writer.capacity_bytes(), 0x88);
+        let next = writer.next_sequence + index.len() as u64;
+        let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
+        let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
+        assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, at(12)..at(13), inventory).unwrap();
+        transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        writer.current_file.sync_data().unwrap();
+        transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        drop(writer);
+
+        let mut owner = open();
+        let tail = ObjectKey::from_name(b"retained current replay prefix");
+        owner.put(tail, b"prior durable write").unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        let predecessor = owner.raw_span.unwrap();
+        assert_ne!(predecessor.epoch(), 0);
+        assert!(!predecessor.has_empty_checkpoint(owner.current_offset));
+        let (capacity, left_before) = owner.pool_member_append_capacity().unwrap();
+        assert_eq!(data_append_credit(capacity, left_before), 0);
+        let retiring = [(old_body.key, old_receipt.key)];
+        let declined = owner.plan_raw_checkpoint(&[fixed, right], true, &[], &retiring, None, false).unwrap().unwrap();
+        assert!(!declined.copies.iter().any(|(source, _)| *source == right));
+        assert!(data_append_credit(capacity, (declined.transition.next.end - declined.transition.next.start)
+            .saturating_sub(RECORD_HEADER_LEN_U64)) < raw_span::ACTIVATION_DATA_FLOOR);
+        let selected = owner.plan_raw_checkpoint(&[fixed], true, &[], &retiring, None, false).unwrap().unwrap();
+        let moved: BTreeMap<_, _> = selected.copies.iter().copied().collect();
+        assert_eq!(moved.keys().copied().collect::<BTreeSet<_>>(), [left, right].into());
+        let staging = predecessor.checkpoint_staging_gaps(owner.current_offset, owner.capacity_bytes(), owner.raw_checkpoint_locations(&owner.history).unwrap()).unwrap();
+        let lane = |record: ObjectLocation| staging.iter().position(|span| span.contains(&record.record_offset)).unwrap();
+        assert_ne!(lane(moved[&left]), lane(moved[&right]));
+        let before = cold();
+        assert_eq!(before.location_of(old_body.key), Some(old_body));
+        assert_eq!(before.location_of(old_receipt.key), Some(old_receipt));
+        assert_eq!(before.location_of(left.key), Some(left));
+        assert_eq!(before.location_of(right.key), Some(right));
+        drop(before);
+        let mut released = Vec::new();
+        assert!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap().0 > 0);
+        assert_eq!(released, [old_body.key]);
+        let (_, remaining) = owner.pool_member_append_capacity().unwrap();
+        assert!(data_append_credit(capacity, remaining) >= raw_span::ACTIVATION_DATA_FLOOR);
+        let replacement = ObjectKey::from_name(b"admitted in the newly selected window");
+        let bytes = vec![0x99; raw_span::ACTIVATION_DATA_FLOOR as usize / 2];
+        owner.put(replacement, &bytes).unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+        let after = cold();
+        assert!(after.raw_span.unwrap().epoch() > predecessor.epoch());
+        assert!(after.version_locations_of(old_body.key).is_empty());
+        assert!(after.version_locations_of(old_receipt.key).is_empty());
+        assert_eq!(after.location_of(fixed.key), Some(fixed));
+        for (src, fill) in [(left, 0x22), (right, 0x44)] {
+            assert_eq!(after.location_of(src.key), Some(moved[&src]));
+            assert_eq!(after.get(src.key).unwrap().unwrap(), vec![fill; src.payload_len as usize]);
+        }
+        assert_eq!(after.get(tail).unwrap().as_deref(), Some(b"prior durable write".as_slice()));
+        assert_eq!(after.get(replacement).unwrap().unwrap(), bytes);
+        eprintln!("RAW-SCATTERED-RETIREMENT-LOOP-PASS");
     }
 
     #[test]

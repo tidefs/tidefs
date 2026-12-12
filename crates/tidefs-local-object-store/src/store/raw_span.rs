@@ -545,7 +545,7 @@ pub(super) fn plan_relocation(
     // immediate gain is smaller than the copy cost. In this case the window
     // must strictly grow, and an entire surviving movable set costs at most
     // TARGET. Do not waive that cost for a substantially retained member.
-    if !for_grant && !empty && movable <= TARGET && direct >= previous {
+    if pressure_floor.is_none() && !empty && movable <= TARGET && direct >= previous {
         // Publish the retirement first. A later pass may repack survivors
         // without spending today's staging on records about to be retired.
         return None;
@@ -627,16 +627,20 @@ pub(super) fn plan_relocation(
             return Some(plan);
         }
     }
-    if let Some(floor) = pressure_floor.filter(|_| for_grant) {
-        // A grant needs real progress, even if a same-size checkpoint fits.
-        return scattered_grant_window(&staging, &retained, metadata, limit, floor.max(previous.checked_add(1)?)).or(best);
+    if let Some(floor) = pressure_floor {
+        if best.as_ref().is_none_or(|plan| plan.window.end - plan.window.start < floor) {
+            // Reuse the same bounded whole-record placement when a useful
+            // window needs copies in separate predecessor-free intervals.
+            return scattered_checkpoint_window(&staging, &retained, metadata, limit,
+                floor.max(previous.checked_add(1)?)).or(best);
+        }
     }
     best
 }
 
 /// The descriptor needs a contiguous interval; each copied record needs only
 /// its own predecessor-free interval outside the proposed successor window.
-fn scattered_grant_window(
+fn scattered_checkpoint_window(
     staging: &[Range<u64>], rows: &[(Range<u64>, bool)], metadata: u64, limit: u64, width: u64,
 ) -> Option<RelocationPlan> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -976,13 +980,14 @@ mod checkpoint_activation_tests {
     fn grant_relocation_keeps_a_whole_descriptor_and_two_disjoint_record_copies() {
         let at = |i| DATA_START + i * ALIGN;
         let staging = [at(12)..at(14), at(15)..at(16), at(17)..at(18)];
-        let choose = |movable| {
+        let choose = |movable, floor, grant| {
             let records = vec![(at(2)..at(3), movable), (at(6)..at(7), true),
                 (at(10)..at(12), false), (at(14)..at(15), false), (at(16)..at(17), false)];
             plan_relocation(at(18), &staging, records, 2 * ALIGN, 2 * ALIGN, 2 * ALIGN,
-                false, Some(10 * ALIGN), true)
+                false, floor, grant)
         };
-        let plan = choose(true).unwrap();
+        let floor = Some(10 * ALIGN);
+        let plan = choose(true, floor, true).unwrap();
         assert_eq!(plan.window, at(0)..at(10));
         assert_eq!(plan.descriptor, at(12));
         let CopyPlacement::Scattered(placed) = plan.copies else { panic!("two separate gaps required") };
@@ -990,7 +995,14 @@ mod checkpoint_activation_tests {
         let mut destinations: Vec<_> = placed.into_values().collect();
         destinations.sort_unstable();
         assert_eq!(destinations, [at(15), at(17)]);
-        assert!(choose(false).is_none_or(|p| p.window.end - p.window.start < 10 * ALIGN));
+        let pressure = choose(true, floor, false).unwrap();
+        assert_eq!(pressure.window, plan.window);
+        assert_eq!(pressure.descriptor, plan.descriptor);
+        assert!(matches!(pressure.copies, CopyPlacement::Scattered(_)));
+        assert!(choose(true, None, false).is_none());
+        for grant in [false, true] {
+            assert!(choose(false, floor, grant).is_none_or(|p| p.window.end - p.window.start < 10 * ALIGN));
+        }
     }
 
     #[test]
