@@ -648,6 +648,12 @@ def scenario(cli, work, mode):
                     first.mkdir()
                     ok('filesystem', 'create', dataset, '--no-mount')
                     ok('filesystem', 'mount', dataset, first)
+                def filesystem_paths():
+                    result = ctl('filesystem', 'list', '--pool', pool, '--json')
+                    assert result.returncode == 0, result
+                    return {row['name']: row['mountpoint'] for row in json.loads(result.stdout)['items']}
+
+                assert filesystem_paths()[dataset] == str(first)
                 seed = bytes(range(256)) * 64
                 with (first / 'file').open('xb', buffering=0) as f:
                     assert f.write(seed) == len(seed)
@@ -672,6 +678,10 @@ def scenario(cli, work, mode):
                         return status['pid'] == owner.pid and status['mountpoint'] is None
 
                     wait_until(has_no_root, [owner])
+                listed = filesystem_paths()
+                assert listed[dataset] is None, ('detached dataset listed as mounted', listed)
+                if child_remount:
+                    assert listed[pool] == str(mnt), listed
                 # A different mount at the old location is never retired by remount.
                 sp.run(['mount', '-t', 'tmpfs', 'none', first], check=True, timeout=10)
                 try:
@@ -679,11 +689,13 @@ def scenario(cli, work, mode):
                     result = ctl('filesystem', 'mount', dataset, alternate)
                     assert result.returncode == 1 and 'already' in result.stderr, result
                     assert (first / 'guard').read_bytes() == seed and not os.path.ismount(alternate)
+                    assert filesystem_paths()[dataset] is None
                 finally:
                     sp.run(['umount', first], check=True, timeout=10)
                 ok('filesystem', 'mount', dataset, alternate)
                 try:
                     assert os.path.ismount(alternate) and (alternate / 'file').read_bytes() == seed
+                    assert filesystem_paths()[dataset] == str(alternate)
                     status = ctl('pool', 'status', pool, '--json')
                     assert status.returncode == 0, status
                     state = json.loads(status.stdout)
