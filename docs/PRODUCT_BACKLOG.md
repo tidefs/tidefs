@@ -451,12 +451,12 @@ This does not qualify clustered resize or physical power loss.
 
 ## Delivery order
 
-**Taken — session six, shared storage design and contributor tasks.**
-Specify dataset-owned placement across filesystems and volumes, the shared
-code below the carriers, and how algorithms and representations change
-from constrained local storage to large hosts and multiple sites. Scope:
-the architecture, placement contract, design notes, associated models,
-and this handoff. No claim on existing implementation or carrier runs.
+**Taken — session six, adaptive storage design and contributor tasks.**
+Specify how algorithms and representations change from constrained local
+storage to large hosts and multiple sites. Design and models only. See
+[shared code](ARCHITECTURE.md#shared-code-and-dataset-policy) and the
+[placement contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md) for the
+dataset policy work. No claim on existing implementation or carrier runs.
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
 2. **Use and recover a local block volume.** Create and attach a named volume, make and mount ext4, exercise durable I/O, then detach and reopen with exact contents. Prove bounded-space reuse under an unchanged open attachment, exact durable recovery after cuts, continued access to snapshots, and no authority return while Linux still has an opener. Compare throughput, p95 and applicable timed xfstests with OpenZFS on the same host and equivalent durability. An untimed pass or one unusually noisy run does not qualify.

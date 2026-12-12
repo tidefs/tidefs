@@ -1,166 +1,229 @@
-# Pool-Wide Redundancy and Placement Contract
+# Dataset policy and Pool-wide placement
 
-> TFR-019 authority classification: Current spec (scoped). See `docs/DOCUMENTATION_AUTHORITY_REGISTER.md`.
+**Design target for the [four modes](ARCHITECTURE.md#four-mode-product-architecture).**
+A dataset is a filesystem or volume in the existing catalog. Its placement
+policy travels with its stable identity. A node offers devices. The Pool
+allocates across the eligible devices. Neither a device group, a node, a
+mount, nor a block driver chooses how many copies a dataset gets.
 
-Maturity: **implemented** with pool-level property tests.
+For example, on the same three disks, a build tree can request one copy
+and a volume two. A second filesystem can request two too. Any eligible
+pair can hold a mirrored allocation. Attaching the volume through a live
+FUSE owner, a standalone owner, or a different block transport changes
+neither its policy nor its receipts. Adding a fourth disk changes future
+choices, not the meaning of any committed byte. This example is an
+acceptance test to build, **not an available configuration**.
 
-This document is the source of truth for how TideFS pools place objects across
-devices, replacing the earlier fixed device-group model. Every object or logical
-stripe allocation selects its physical targets from all eligible pool devices
-according to the configured redundancy policy, failure-domain rules, health,
-capacity, and epoch.
+## Where the implementation differs
 
-## 1. Motivation
+Source baseline: `tidefs/tidefs@1b0d1475a`. Follow the decision across the
+callers. Moving just the CLI option would leave conflicting authorities.
 
-Before this contract, a pool administrator would preconfigure a device as
-`DeviceKind::Mirror` or `DeviceKind::ParityRaidN`, and that fixed topology
-dictated where data landed. This stranded capacity: adding a device required
-reconfiguring an explicit group, and the pool could not freely spread work
-across all hardware.
+| Decision | Existing code | Required change |
+| --- | --- | --- |
+| Choose protection | [Pool create](../apps/tidefsctl/src/commands/pool.rs) and [cluster](../apps/tidefsctl/src/commands/cluster.rs) parse similar layouts. The [catalog](../crates/tidefs-dataset-catalog/src/lib.rs) has per-dataset `SyncGuarantee` and properties. | Share layout parsing and validation. Resolve protection in the catalog. A sync requirement cannot stand in for physical layout or vice versa. |
+| Price and place | [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) reads `PoolProperties.redundancy_policy` in `plan_pool_wide_placement_with_credit`, `receipt_from_decision` and preflight checks. [Buffered file admission](../crates/tidefs-local-filesystem/src/write_buffer_space.rs) prices growth from Pool width. | Pass the same resolved requirement through quote, reserve, install and verification. Keep framing, device eligibility and physical credit in Pool. |
+| Publish | [Filesystem](../crates/tidefs-local-filesystem/src/lib.rs) checks raw mirror shape. [Volume flush and restore](../crates/tidefs-pool-runtime/src/lib.rs) test Pool geometry to choose a batch. | Both submit dependencies to one publisher. Separate **physical feasibility of a batch** from **protection of each dependency**. Losing a fast path cannot change either promise. |
+| Verify and recover | [Volume scrub](../crates/tidefs-pool-runtime/src/volume_scrub.rs) captures one Pool layout. The [receipt](LOCAL_DISTRIBUTED_RECEIPT_AUTHORITY.md) records the actual object policy and targets. | Scrub each object against the selected reference, policy at birth and actual receipt. Do not claim every copy was checked after a logical read. |
+| Distribute | A [replicated volume binding](../crates/tidefs-pool-runtime/src/replicated_volume.rs) describes a fixed Raft domain per Pool. | Bind consensus and physical evidence to the same mutation. A committed voter operation is not a count of independent durable data copies. |
 
-The pool-wide model (GitHub issue [#17]) makes the pool the unit of placement
-authority:
+Preserve the Pool tests for placement spread (`pool_wide_placement_`),
+width, old receipts after device addition, corrupt replay refusal, generation
+ordering and evacuation. Extend them with two policies on one roster, then
+exercise the same cases through the installed carriers. Those tests describe
+the physical layer. They do not establish dataset policy support.
 
-- There is one set of byte-addressable pool devices.
-- Each allocation consults the pool redundancy policy.
-- Placement is deterministic and receipt-backed.
-- Device add/remove changes the eligible set for new allocations without
-  breaking reads of old data.
+## Bind the promise before admitting work
 
-## 2. Redundancy Policy
+Use the existing [property registry](../crates/tidefs-dataset-properties/src/lib.rs),
+`DatasetCatalog`, and [durability layout](../crates/tidefs-durability-layout/src/lib.rs).
+Store one validated placement value, not separately inheritable numbers
+that can combine into an unintended layout. Distinguish:
 
-The pool exposes a single `PoolRedundancyPolicy`, specified in
-`crates/tidefs-local-object-store/src/pool/mod.rs`:
+- **Required:** full copies or erasure geometry, eligible storage classes
+  and locations, distinct device identities, separation level, and the
+  failures the dataset must survive. Mirror copies are complete replicas.
+  A k+m layout needs k distinct valid indices to decode. A required site
+  boundary cannot be satisfied by two nodes in one site.
+- **Acknowledgement:** retain the dataset sync requirement and the exact
+  operation's durability floor. Initially require the complete promised
+  placement at the durable boundary. Refuse unsupported combinations.
+  Buffered acceptance, durable recovery, and ability to continue writing
+  after a loss are three different results.
+- **Preferences:** read locality, balance, media cost, latency and bandwidth
+  can rank legal choices only. Workers, cache space, queue depth, and a
+  planner's current performance are not durability properties.
 
-```rust
-pub enum PoolRedundancyPolicy {
-    Replicated { copies: u8 },
-    Erasure { data_shards: u8, parity_shards: u8 },
-}
+At creation, take an explicit value or **copy** the nearest configured
+ancestor's effective value. For the root, use the create request or the
+explicitly reported default of one copy. Persist the resolved value and its
+origin with the dataset, not just an instruction to walk today's parent
+paths. Use the same rule for offline and live creation. Changing a parent,
+renaming, remounting or moving a writer never silently changes existing
+children. A malformed or unresolved policy is an error, not a default.
+The ordinary property resolver may discard inherited entries on serialization;
+use a materialized value for this field. Pool creation can seed the root;
+remove the independent Pool data-policy override at cutover.
+
+`PoolRuntime` binds the selected catalog entry, Pool identity, `DatasetId`,
+policy revision, predecessor, topology epoch and writer incarnation at
+admission. Resolve once per immutable view. Pass references to that view
+through grouped operations, not strings or an extra lookup per block. A
+revision changes on a policy edit, not on normal writes. Keep it distinct
+from a root generation, receipt generation, placement epoch and writer term.
+Check the exact inputs again at publication. Reprice stale work before
+accepting it. Drain or fence already accepted work under its original
+obligations. Never reinterpret it under a cheaper revision.
+
+## Protect what makes the data reachable
+
+Give each selected view a set of allowed failures, including no loss. For
+any dependency `x`, apply this rule:
+
+```text
+required(x) = union of the failure cases of every retained view that needs x
+for each case in required(x): x must still be recoverable in that case
 ```
 
-- **Replicated**: stores `copies` full replicas on distinct eligible devices.
-- **Erasure**: stores one erasure-coded stripe with `data_shards + parity_shards`
-  physical shard targets across distinct eligible devices.
+Union the **cases**, not the failed devices within unrelated cases. Surviving
+either of two individual failures need not mean surviving both at once.
+Check the complete data path: authenticated bootstrap and selection records,
+catalog path, typed root, map, receipts, data, and any log or replay state
+needed to recover an acknowledged operation. Check required residency and
+access constraints as well. If a shared dependency cannot satisfy both
+views, split it where safe or refuse the combination. Don't use the maximum
+copy count as a proxy for these checks.
 
-The redundancy policy is part of `PoolProperties` and is persisted in the pool
-label so that every open/re-import restores the same policy.
+Pool labels must identify the Pool, topology and how to find and verify
+the selected root **before** reading a dataset policy. Protect this bootstrap
+and the common root for every dependent view, including retained snapshots.
+An empty Pool still needs a readable bootstrap. Publish stronger coverage
+before or with the first reference that needs it. Never acknowledge a
+protected write behind a weaker locator, selector, reservation record or
+intent log. Keep the bootstrap independent of the root filesystem's data
+policy. Charge common metadata once, with its own progress reserve.
 
-## 3. Placement Planner
+A missing private dependency of a weaker sibling must not force a rollback
+of the Pool. Authenticate the common state first, then isolate the unavailable
+view and retain its space and pins. Allow independent reads only with proof
+of separation. If the allocator, selector, shared replay, or writer fence is
+uncertain, block mutation across that scope. If even read independence
+cannot be established, refuse the affected import. Until recovery can make
+this distinction, **refuse mixed-policy creation** rather than promise
+isolation it cannot deliver.
 
-Placement uses a deterministic keyed hash-ring planner
-(`HashRingPlacementPlanner` in `crates/tidefs-placement-planner`) that:
+[DatasetProtection.v](../proofs/local-root/DatasetProtection.v) uses the
+[existing loss and distinct-index model](../proofs/local-root/EcFailureEnvelope.v).
+`exact_shared_obligations` proves that checking common dependencies against
+the union and private dependencies against their own cases is equivalent to
+checking each view end to end. `combine_groups` permits grouping those checks
+by subtree. The examples distinguish two disks at one site from two sites,
+and keep a snapshot's obligation after the live view changes. These proofs
+assume complete dependency lists, accurate topology, valid fragments and
+correct failure masks. They do not prove actual discovery, full-width writes,
+consensus, atomic selection, media persistence or the Rust implementation.
 
-1. Collects all eligible (healthy, online, matching I/O class) pool devices.
-2. Computes a BLAKE3-derived score per device for each shard/replica slot,
-   keyed by object identity and placement key.
-3. Selects the required number of distinct devices respecting failure-domain
-   anti-affinity constraints.
-4. Produces a `PlacementDecision` that includes the list of device targets
-   and a `PlacementReplayReceipt` for tamper-proof replay verification.
+Implement that rule incrementally. Keep authenticated counts by obligation
+class in the selected subtree. Update counts on first and last references
+in the same transaction as the reference change. A common page inherits
+its dependents' obligations. Reuse an unchanged summary only under its exact
+identity and validated topology. Bound admitted policy classes and case
+expansion by available metadata and verification credit. For ordinary
+single-level separation count distinct domains directly. For a stripe
+surviving any one site, check the worst loss of indices in any site. For
+combined failures require exact coverage or a proved conservative reduction.
+A truncated enumeration proves nothing. Never walk every dataset or every
+possible failed node set on a normal write.
 
-The planner is deterministic: same (object_id, policy, device set, epoch)
-always produces the same targets. It uses virtual-node hash-ring mapping
-(16 vnodes per GiB of capacity), weighted by device health and available
-capacity.
+## Turn intent into a durable placement
 
-## 4. Placement Receipts
+1. **Inventory.** Nodes provide stable device identities and incarnations,
+   geometry, verified persistence capabilities, health, usable extents,
+   allocation limits and current service load. Membership supplies the
+   admitted device-to-node, rack and site mapping and fencing epoch. Collapse
+   aliases. Unknown topology cannot establish separation. The [local
+   admission rule](../proofs/local-root/LocalPoolFailureDomain.v) knows only
+   device identity. Local requests for node or site protection must fail,
+   not start a cluster service.
+2. **Choose.** Use one [planner](../crates/tidefs-placement-planner/src/lib.rs)
+   over the resolved layout and eligible inventory. Filter hard constraints
+   before ranking and recheck the complete assignment. A ring's second pass
+   can return `separation_maintained = false`; that is not permission to
+   reuse a required domain. Include exact shard roles. Verify device identity
+   after resolving a route. Never multiply a cluster replica count by a
+   node's default mirror width. Nested coding requires an explicit layout
+   and its own end-to-end failure check.
+3. **Fund.** Quote each target's actual aligned payload, framing, receipts,
+   changed map and catalog paths, selection, replay and release work. Hold
+   the per-device ranges and generation credit as one admissible set before
+   accepting bytes. For a two-copy write on disks with 9 and 1 free units,
+   at most 1 unit fits before overhead, not 5. Price a reservation against
+   the same placement rules as its eventual spend. Distinguish quota,
+   exhausted space, missing protection, stale authority and uncertain I/O
+   in status, even when a carrier maps two failures to the same errno.
+4. **Install.** Bind each immutable reference to its protection revision
+   and exact object identity. The receipt binds logical digest, geometry,
+   target identities and roles, physical births and placement epoch. Carry
+   the binding once in an authenticated parent or batch where possible.
+   Revalidate the receipt against that binding, not the current default.
+   A receipt locates bytes. A reservation, prepared receipt or copy completion
+   cannot select them. Preserve the [ordered publisher](design/pool-writeback-and-reuse.md)
+   and the [writeback and log rules](design/transaction-writeback.md).
+5. **Reply and recover.** Require the operation's full dependency cut and
+   durable selection or an admitted replay path with equal protection.
+   Clustered work also needs the committed decision and current writer fence.
+   A failed or lost reply can follow selection: fence uncertainty, reconcile
+   by operation identity, and do not assume the predecessor won. On reopen
+   follow the selected references and verify the actual placement. Never
+   replan old reads, scan for substitute bytes for a required receipt, or
+   hide a broken selected root by returning an older generation.
 
-Each write through the pool-wide path persists a `PlacementReceipt`
-(`crates/tidefs-local-object-store/src/pool/mod.rs`) containing:
+Keep physical lookup and authorization distinct. A reader may choose a
+nearby verified replica or decode sufficient valid shards. Scrub must report
+missing, damaged and unchecked targets. Repair must prove the replacement
+meets the policy and preserves every retained view before changing locators.
+Read-only inspection never repairs. Quorum without placement, or surviving
+bytes without current serving authority, cannot authorize a writer.
 
-- The object key.
-- The epoch in which the allocation was made.
-- The redundancy policy and failure domain level.
-- The ordered list of physical `PlacementReceiptTarget` entries, each keyed by
-  persistent device GUID.
-- The BLAKE3 digest of the logical payload.
-- A sealed planner replay receipt for offline verification.
+## Change policy without rewriting history
 
-Receipts are the durable locator authority. A read consults the receipt to
-find the device targets rather than recomputing placement against a possibly
-changed topology.
+Start with creation only. Refuse edits to populated datasets until the
+following transition works through both engines. Report requested, active,
+and observed protection separately through `tidefsctl` and runtime state.
+Show the blocking constraint, affected views and remaining migration work.
 
-## 5. Read Path (Receipt Authority)
+- **Prepare:** persist the target revision and cursor against the active
+  root. Keep the old promise. During convergence, new writes must satisfy
+  both policies, or quiesce writes before beginning. Refuse if staging,
+  recovery and retirement cannot be funded together.
+- **Move:** copy and verify bounded regions. Check exact source generation
+  and policy at install. If an overlapping write won, discard the stale
+  proposal after terminal I/O and reconsider just that region. A staged copy
+  is unreachable until selected. A partially converted graph must retain
+  the active guarantee after every crash. An incompatible move needs separate
+  private staging, not a period of weaker protection.
+- **Activate:** select the new policy and the completely covered live root
+  together. After a cut, resume the selected transition or observe its
+  completion. Never infer completion from an empty worker queue. Cancellation
+  before activation keeps the old promise. Reversing an activated change is
+  another protected transition.
+- **Retire:** snapshots keep the original binding. A clone can share only
+  qualifying immutable references. A stronger clone or restore must copy
+  insufficiently protected objects before publication or refuse. Keep prior
+  receipts, pins and physical ranges through readers, replay, snapshots,
+  clones and outstanding workers. Deduplication must preserve every owner's
+  constraints or use separate objects. Recompute the common obligation only
+  when the last dependent reference leaves.
 
-The `Pool::get` method follows a strict authority chain:
+A topology change is not a policy edit. Check the projected loss envelope
+for planned evacuation, rebuild, and rebalancing before removing the old
+target. On actual loss, report diminished protection, preserve the original
+requirement, and block new writes that cannot meet it. Rebuilding does not
+make partial protection the new default.
 
-1. Attempt to load the persisted placement receipt for the key.
-2. If a valid receipt exists and its replay authority matches (the sealed
-   planner receipt matches the stored locator), route the read to the
-   device GUIDs listed in the receipt.
-3. For replicated placement: try each target in order until a payload whose
-   digest matches the receipt's `payload_digest` is found.
-4. For erasure placement: collect sufficient data shards from receipt
-   targets and decode.
-5. If no receipt exists (pre-receipt data), fall back to a sequential scan
-   of eligible devices.
-
-This guarantees that reads honour the placement decision recorded at write
-time, even after the pool topology has changed (devices added/removed, epoch
-bumped).
-
-## 6. Epoch and Device Lifecycle
-
-Each pool tracks a monotonic `placement_epoch`. The epoch increments when:
-
-- A device is added (`add_device`).
-- A device is removed (`remove_device` / `safe_remove_device`).
-- A device is replaced (`replace_device`).
-
-Old receipts carry the epoch of their original allocation. The read path
-resolves receipt targets by device GUID, so receipts remain readable across
-epochs as long as the target device is still present. New allocations use
-the current epoch and the current full eligible device set.
-
-This decouples durability (old receipts stay valid) from new placement
-(new allocations use the expanded/reduced device set).
-
-## 7. Guarantees and Tests
-
-The following properties are verified by pool-level tests in
-`crates/tidefs-local-object-store/src/pool/mod.rs`:
-
-| Property | Test |
-|---|---|
-| All eligible devices receive allocations over many writes | `pool_wide_placement_uses_all_eligible_devices_over_many_allocations` |
-| Erasure placement uses all eligible devices | `pool_wide_placement_erasure_uses_all_eligible_devices` |
-| No fixed device subset owns all stripes | `pool_wide_placement_no_fixed_device_subset_owns_all_stripes` |
-| Redundancy policy determines target width | `redundancy_policy_determines_placement_target_width` |
-| Old receipts readable after device add | `placement_epoch_add_device_leaves_old_receipt_readable_and_new_allocations_expand` |
-| Receipt-backed reads survive topology change | `corrupt_replay_receipt_blocks_topology_fallback_read` |
-| Receipt generation monotonic across rewrites | `receipt_generation_prefers_newer_same_epoch_rewrite` |
-| Safe device removal evacuates receipt-backed objects | `safe_remove_device_evacuates_objects` |
-
-The placement planner crate (`tidefs-placement-planner`) independently verifies:
-
-- Keyed placement uses all eligible devices over many allocations.
-- Target width follows the redundancy policy (Mirror/N, Erasure k+m).
-- Deterministic seeds produce deterministic placements.
-- Different seeds produce different placements.
-
-## 8. Cross-Cutting Contracts
-
-- **Distributed rebuild/backfill**: `PlacementReceipt::shared_receipt_ref()`
-  projects a local receipt into a `PlacementReceiptRef` for distributed
-  rebuild planning (`tidefs-rebuild-planner`).
-- **Transport**: `PutWithReceipt` protocol carries placement receipts
-  across nodes for distributed receipt transfer
-  (`tidefs-flow-commit-coordinator`).
-- **Reclaim**: Obsolete receipts are enqueued as dead-object entries with
-  replacement receipt evidence for asynchronous space reclamation.
-- **Pool import/export**: Device GUIDs survive export/re-import cycles,
-  making receipt targets durable across pool lifecycle events.
-- **Failure domains**: Placement respects the failure domain hierarchy
-  (Device/Node/Rack/Datacenter) specified in the pool label, ensuring
-  anti-affinity at the configured separation level.
-
-## 9. What Was Replaced
-
-Before this contract, the pool accepted per-device topology shapes
-(`DeviceKind::Mirror`, `DeviceKind::ParityRaid1/2/3`) that decided data
-placement at device-configuration time. Those variants still exist for
-physical device-level mirroring/parity within a single `Device`, but the
-pool no longer uses them as placement policy. The pool redundancy policy
-(`PoolRedundancyPolicy`) is the single source of truth for object/stripe
-placement decisions.
+Implement the cutover under the [unreleased authority rule](UNRELEASED_AUTHORITY_POLICY.md#core-rule).
+Change writers, readers, recovery, native and guest consumers, tests and
+fixtures together. Remove replaced Pool data-policy decisions. Retain the
+separate bootstrap and physical roster checks. Do not add a format version,
+a second reader, or a new storage mode. Take work from the
+[product backlog](PRODUCT_BACKLOG.md#delivery-order).
