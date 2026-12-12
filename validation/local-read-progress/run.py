@@ -52,8 +52,9 @@ BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 40
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
 SHRINK_OWNER_LOSS = "shrink-cold-owner-loss"
 SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LOSS)
+SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
-          **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
+          **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH, SHRINK_COLD_SEAL), 2 * CHUNK + 4096)}
 GROW_TAIL = ("grow-tail", "grow-tail-cold")
 GROW_WITHIN_TAIL = ("grow-within-tail", "grow-within-tail-large", "grow-within-tail-warm")
 GROW_COLD_BATCH = ("grow-cold-batch", "grow-cold-prefix")
@@ -61,6 +62,7 @@ GROW_ALIGNED_ROWS = ("grow-aligned-cold", "grow-aligned-large")
 GROW_COLD_SEAL = "grow-cold-seal"
 GROW_COLD_TAIL_SEAL = "grow-cold-tail-seal"
 GROW_COUNTED_MANIFEST = (GROW_COLD_SEAL, GROW_COLD_TAIL_SEAL)
+COUNTED_MANIFEST = (*GROW_COUNTED_MANIFEST, SHRINK_COLD_SEAL)
 GROW_SECOND_MANIFEST = ("grow-second-manifest", "grow-second-manifest-cold")
 GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GROW_TAIL, *GROW_SECOND_MANIFEST),
                        len(PAYLOAD) + CHUNK + 8192),
@@ -238,7 +240,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
     if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail",
-                               *GROW_COUNTED_MANIFEST):
+                               *COUNTED_MANIFEST):
         # Seven materialized rows before resize.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
@@ -335,7 +337,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
-        if overwrite_admission in SHRINK_COLD_BATCH:
+        if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL):
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
             tail_start = offset + 2 * CHUNK
@@ -407,7 +409,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in (*GROW_SECOND_MANIFEST, *GROW_COUNTED_MANIFEST):
+        elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -920,8 +922,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
-        if (args.old_manifest_reads is not None) != (args.overwrite_admission in GROW_COUNTED_MANIFEST):
-            parser.error("--old-manifest-reads is required only for grow-cold-seal and grow-cold-tail-seal")
+        if (args.old_manifest_reads is not None) != (args.overwrite_admission in COUNTED_MANIFEST):
+            parser.error("--old-manifest-reads is required only for " + ", ".join(COUNTED_MANIFEST))
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission == SHRINK_OWNER_LOSS and not args.require_overlap:
