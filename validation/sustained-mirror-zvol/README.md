@@ -74,6 +74,30 @@ modules. These are smoke tests, not sustained timing or physical cuts.
 | Built-in ublk and shadowed-path refusal log | `c9b86dfcdd2b46e73cbc8d8e8e556cc3c0477d41c407e3e00d36f0d0c8806811` |
 | External ublk module control log | `f84a127e23906a0362c0c912020ccc59eefbc7a742a5ace841ebb675be64df5e` |
 
+### OpenZFS build on the exact packaged kernel
+
+The same-kernel smoke above used a reference-enabled kernel, not the
+image in the offline package. On December 12, 2026, OpenZFS 2.4.5 did
+not configure against the actual Linux `7.3.8` build from
+`tidefs/tidefs@39d5cac6db7c0ef6c3041ece6755fde346646ba3`. Its probe confirmed
+`CONFIG_MODULES=y` with the same unwrapped Clang used by the package's
+native modules, then rejected the absence of `CONFIG_ZLIB_DEFLATE`.
+No benchmark trial ran on that image. A run with a stock or reference-enabled
+kernel can diagnose throughput and latency, but it does not supply a
+measurement on the exact packaged kernel. Keep those results separate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline package kernel image | `5843baea027dd51e94cf0c0bdafb1eb7dcc0d1d31ea6c48898dff48ab54b3bcc` |
+| OpenZFS 2.4.5 source archive | `d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec` |
+| OpenZFS configure log | `2eac9f09a00ec9e5c6b6b056d2f765f1d4c0e15720aa9136826cafbc413c44c3` |
+
+A separate Ubuntu `6.8.0-147-generic` smoke recovered all 16,384 pages
+with OpenZFS 2.2.2, but the installed TideFS CLI correctly refused to
+attach ublk on a kernel older than Linux 7.0. No sustained timing ran.
+Do not disable the TideFS preflight to make the comparator run.
+TideFS refusal console SHA-256: `b3a292001da39458c32cc8aba279eb81c1f67a3428057183409e6b2effce8f05`.
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
