@@ -55,9 +55,11 @@ online checkpoint is due. All three files are checked after reopen.
 Run `child --nonzero-offset --read-first --overwrite-admission
 overwrite-admission --require-overlap` to hold the 32 KiB attached
 overwrite at its admission manifest. The root writer must sync before
-the attached write replies. For the baseline use `--expect-wait`; on the
-candidate, `--overwrite-admission overwrite-small --expect-wait` checks the
-guarded 2 KiB case. Both files are checked after reopen.
+the attached write replies. For the baseline use `--expect-wait`. Use
+`overwrite-small` for the clean 2 KiB single-chunk overwrite, with
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`overwrite-tiny` and `overwrite-small-crossing` use `--expect-wait`
+for the 1 KiB and cross-chunk controls. Both files are checked after reopen.
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 

@@ -5453,10 +5453,12 @@ control waited. All three reopened exactly. Only the manifest fetch moved
 outside the Pool owner; append placement still uses live EOF, with the
 exact base and manifest grain checked before admission.
 
-**Taken — detach clean 2–4 KiB single-chunk FUSE overwrite admission (snajpagent):**
-use the checked predecessor manifest outside the Pool owner; keep dirty
-range, credit and writer admission live. Test held manifests and exact
-reopen; smaller, buffered and append shapes keep their current path.
+**Small clean FUSE overwrites within one chunk verify the manifest outside
+the Pool lock.** On primary and attached mounts, an unrelated writer synced
+during the held 2 KiB overwrite manifest read; both baselines waited.
+Reopen verified exact bytes. Writes under 2 KiB, buffered and crossing
+overwrites in this size class, and small appends remain guarded. Dirty
+ranges, capacity and publication still use live state under the owner.
 
 **Bounded primary FUSE overwrite admission manifest:** on Linux, an
 attached writer synced before a held 32 KiB positional overwrite on the
