@@ -1503,8 +1503,8 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated test bundles from `d63a3f7a` and `7254d247` and ran three recovery histories on each. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched `generic/001` row](#installed-combined-recovery-and-refill-repeat) took 7.02× as long as ext4 RAID1 (limit 1.25×), and the [mirrored archive slice](#mirrored-archive-after-selected-filesystem-accounting) missed OpenZFS. |
 | Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Shared-owner cuts](#local-block-volume-and-shared-transaction-owner) verified synced FUSE and ublk data. | [Matched ublk and zvol tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. Repeat recovery and sustained I/O on the accepted build. |
-| Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
-| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter's unconfirmed attachment from committed busy and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) repeatedly returned `EIO` on `debaa3c4`. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
+| Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
+| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) repeatedly returned `EIO` on `debaa3c4`. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
 The local FUSE row also needs the [second-manifest receipt overlap
 check](#default-package-second-manifest-receipt) on an accepted default
@@ -2242,6 +2242,34 @@ These runs use isolated Linux guests, not physical power cuts or RNICs.
 They do not cover the later same-attempt reader retry or establish sustained
 performance. The installed CLI SHA-256 is `8d4dcaf753c1185844544617e4274f424d7c4b0801bf2357779d00468179b169`.
 Qualification log SHA-256: `ea27839cc7a64c535c10b2b243ab3150d77f1f66b8575f7812d53f9d2a7966e2`.
+
+### Clustered recovery with an offline-verified CLI
+
+On December 12, 2026, the installed CLI from
+`tidefs/tidefs@7254d2479204fe43524be61258365136d7fa2777` matched the executable
+from the [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result).
+Separate KVM cases used that CLI with Linux `7.0.0-44-generic` and its ublk
+module, not the native kernel and modules shipped in the test bundle.
+
+- **Clustered FUSE:** A lone voter refused reads, writes, file sync and
+  directory sync. After all three voters restarted, the retained file
+  handle and a fresh open returned the exact overwrite. Each original
+  member verified the one committed edit, and a replacement holder read
+  the data after the grant returned.
+- **Clustered ublk:** The writer flushed 1,024 distinct 4 KiB blocks and
+  returned its grant before all three voter guests were cut. The first
+  restarted voter refused attachment without publishing a device or socket.
+  After all three reopened on their original media, a fresh reader fetched
+  all 1,024 blocks over software RXE and returned its grant.
+
+This does not cover the separate [first cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary),
+physical power loss, physical RNICs, or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Combined run | `2a78a980deb02513277ea6e4841e929f0dc4631185e9b046ba4ff04fd9f94bb9` |
+| FUSE minority and recovery log | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
+| ublk full restart and RXE log | `f0503f74a51a1b45243fa82f650753b134531591d42c023930d0868b6e2cdfb7` |
 
 <a id="installed-selector-reader-and-capacity-cases"></a>
 
