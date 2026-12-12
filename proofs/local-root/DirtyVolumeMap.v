@@ -518,3 +518,13 @@ Proof. lia. Qed.
 Theorem six_level_edit_pair_prefix_budget shared :
   shared <= 5 -> (1 + (10 - shared) + 2 <= 9 <-> 4 <= shared).
 Proof. lia. Qed.
+
+(* The same open-turn test applies after a two-level read. A changed
+   intermediate branch cannot supply a leaf or certify an absent edge. *)
+Theorem standalone_two_level_edit_after_branch_relocation open_ pinned owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit open_ pinned owner root (flush_branch_current parent (Some false)) child
+    verified guarded reserve left old next =
+  if open_ && negb pinned then admit_private_and_fresh (owner && root) guarded reserve left old next
+  else (old, false).
+Proof. now destruct open_, pinned, owner, root, parent. Qed.
