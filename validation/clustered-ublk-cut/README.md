@@ -46,6 +46,17 @@ A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
 
+To check the fixed geometry of an enrolled volume, add `--geometry-local
+--blocks 2 --member-mib 192` without RXE or another scenario. The unbound
+control grows and shrinks, and the runner verifies each size after reopen.
+After a real writer syncs and returns its grant, the runner stops all three
+voters and attempts both resizes on the first offline member. Require the
+quorum-specific refusal and unchanged bytes outside the Pool import and
+export labels. All three original voters must reopen. A fresh Linux ublk
+writer then checks the original 64 MiB size, reads the exact old data,
+syncs another block, and returns its grant. This is a fixed-geometry
+refusal check, not an online or coordinated quorum resize.
+
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 192` to check interrupted provisioning on one disposable Linux voter. The
 runner kills the installed installer at the payload sync, then checks that

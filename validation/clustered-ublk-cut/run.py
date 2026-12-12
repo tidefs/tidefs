@@ -743,7 +743,7 @@ class Lab:
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or self.opts.reader_start_stop or self.opts.reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
-                                    self.opts.fragment_recall):
+                                    self.opts.fragment_recall or self.opts.geometry_local):
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -1477,6 +1477,59 @@ def same_dataset_peer_ram(lab, source):
           flush=True)
 
 
+def geometry_media(path):
+    whole, body = hashlib.sha256(), hashlib.sha256()
+    label = 256 << 10
+    size = path.stat().st_size
+    require(size == 192 << 20, 'wrong geometry test member capacity')
+    with path.open('rb') as f:
+        label_bytes = f.read(label)
+        require(len(label_bytes) == label, 'short import label read')
+        whole.update(label_bytes)
+        remain = size - 2*label
+        while remain:
+            block = f.read(min(remain, 1 << 20))
+            require(len(block) > 0, 'short media read')
+            remain -= len(block)
+            body.update(block)
+            whole.update(block)
+        label_bytes = f.read(label)
+        require(len(label_bytes) == label and f.tell() == size and not f.read(1), 'short or changed export label region')
+        whole.update(label_bytes)
+    print(f'HOST: media {path.name} whole={whole.hexdigest()} outside-labels={body.hexdigest()}', flush=True)
+    return body.digest()
+
+
+def geometry_check(lab, votes, leader):
+    opts = lab.opts
+    lab.spawn(4, 'write')
+    lab.wait('initial writer flush and grant return', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
+            and lab.has(4, 'CUT-HOLDER-DONE write'), 'no exact initial holder')
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+    member = opts.out / 'pool-1.raw'
+    prior = geometry_media(member)
+    lab.spawn(1, 'geometry-local')
+    lab.wait('offline resize commands', lambda: 1 not in lab.vm, 100, holders=(1,))
+    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-RESIZE ')]
+    require(len(found) == 2, 'missing offline resize witnesses')
+    after = geometry_media(member)
+    require(found == ['CUT-LOCAL-RESIZE 134217728 1 quorum', 'CUT-LOCAL-RESIZE 33554432 1 quorum'],
+            f'expected distinct quorum refusal for growth and shrink: {found}')
+    require(prior == after, 'resize refusal changed media outside the import/export labels')
+    for slot in votes:
+        lab.lines[slot] = []
+        lab.spawn(slot, 'reopen')
+    lab.wait('original quorum on unchanged member paths', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+    lab.spawn(7, 'after-idle-reader')
+    lab.wait('new Linux writer', lambda: 7 not in lab.vm, 120, holders=(7,))
+    check_successor(lab, 7, 'after-idle-reader', opts.blocks)
+    require(len(lab.boot_ids) == 9, f'missing distinct boots: {lab.boot_ids}')
+    print('PASS: offline local resize growth and shrink refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -1495,6 +1548,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.geometry_local:
+            geometry_check(lab, votes, leader)
+            return
         if opts.block_learner or opts.block_replace:
             block_learner(lab, votes, original_leader)
             return
@@ -2393,6 +2449,7 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--geometry-local', action='store_true', help='check offline local resize denial and original quorum recovery')
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
@@ -2684,7 +2741,11 @@ def main():
         require(offline_check == 'block_replace' and not opts.rebuild_promoted_member,
                 '--replacement-reader requires --block-replace with RXE and no member rebuild')
         opts.reader_cache_frames = 2
-    opts.guests = (1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    if opts.geometry_local:
+        require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
+                [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
+                'geometry requires an isolated two-block case and 192 MiB members')
+    opts.guests = (7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
@@ -2698,6 +2759,18 @@ def main():
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='staging-', dir=opts.out) as temp:
         tmp = Path(temp)
+        if opts.geometry_local:
+            control = tmp / 'unbound-control.raw'
+            with control.open('xb') as f:
+                f.truncate(192 << 20)
+            target = 'tidelocalgeometry/test'
+            quiet(opts.cli, 'pool', 'create', 'tidelocalgeometry', '--no-mount', '--file-devices', '--devices', control)
+            quiet(opts.cli, 'volume', 'create', target, '--size', str(64 << 20), '--devices', control)
+            for size in (128 << 20, 32 << 20):
+                out = json.loads(sp.check_output([opts.cli, 'volume', 'resize', target, '--size', str(size), '--devices', control, '--json']))
+                verified = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', control]))
+                require(out['ok'] is True and out['size'] == size and verified['volume_bytes'] == size, 'unbound resize control')
+                print(f'HOST: exact unbound resize to {size} bytes after reopening', flush=True)
         seed = tmp / 'seed.img'
         with seed.open('xb') as f:
             f.truncate(opts.member_mib << 20)

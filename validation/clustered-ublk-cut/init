@@ -111,6 +111,17 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
 fi
 case "$mode" in
+geometry-local)
+    [ "$slot" = 1 ] && [ -b /dev/vdb ] && [ ! -e /dev/vdc ] || fail 'unexpected geometry device roster'
+    for size in 134217728 33554432; do
+        rc=0
+        tidefsctl volume resize tidecutseed/test --size "$size" --devices /dev/vdb --json >/resize.log 2>&1 || rc=$?
+        cat /resize.log
+        reason=other
+        if grep -Fq 'replicated volume requires the voter quorum' /resize.log; then reason=quorum; fi
+        printf 'CUT-LOCAL-RESIZE %s %s %s\n' "$size" "$rc" "$reason"
+    done
+    poweroff -f;;
 create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
