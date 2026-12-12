@@ -1343,6 +1343,16 @@ fn exercise_stage_retry(fault: Option<&str>, remount: bool) {
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
 fn coalesced_pack_releases_capacity_on_the_original_device() {
+    coalesce_at_quota(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
+fn coalesce_retries_the_exact_renamed_destination() {
+    coalesce_at_quota(true);
+}
+
+fn coalesce_at_quota(fault: bool) {
     let quota_tool = std::env::var_os("TIDEFS_TEST_QUOTA_TOOL").unwrap();
     let quota_device = std::env::var_os("TIDEFS_TEST_QUOTA_DEVICE").unwrap();
     let (f, volume) = Fixture::with_slots(128, Some(3));
@@ -1356,8 +1366,19 @@ fn coalesced_pack_releases_capacity_on_the_original_device() {
         let mut fields = stdout.split_whitespace().map(|n| n.parse().unwrap());
         (fields.next().unwrap(), fields.next().unwrap())
     };
-    let (mut owner, dev, fd) = f.attach(
-        volume["generation"].as_u64().unwrap(), volume["root_digest"].as_str().unwrap(),
+    let names = [0, 1, 2].map(|i| f.tier.join(format!("tidefs-bank-{i}.tpack")));
+    let notice = f._dir.path().join("coalesce-sync-failed");
+    let (mut owner, dev, fd) = f.attach_with(
+        volume["generation"].as_u64().unwrap(),
+        volume["root_digest"].as_str().unwrap(),
+        |cmd| {
+            if fault {
+                cmd.env("LD_PRELOAD", pack_fault_library(f._dir.path()))
+                    .env("TIDEFS_TEST_AUX_PACK_DIR", f.tier.canonicalize().unwrap())
+                    .env("TIDEFS_TEST_AUX_PACK_FAULT", &notice)
+                    .env("TIDEFS_TEST_PACK_RENAMED", &names[2]);
+            }
+        },
     );
     let caps = fs::read_to_string(format!("/proc/{}/status", owner.0.id())).unwrap();
     let effective = u64::from_str_radix(
@@ -1374,7 +1395,6 @@ fn coalesced_pack_releases_capacity_on_the_original_device() {
         f.job("recycle-one", Some(token));
         f.wait(want)["generation"].as_u64().unwrap()
     };
-    let names = [0, 1, 2].map(|i| f.tier.join(format!("tidefs-bank-{i}.tpack")));
     write(4096, 0x11);
     f.snap(&"09".repeat(16), token, f.job("status", None)["generation"].as_u64().unwrap());
     write(0, 0x22);
@@ -1384,8 +1404,64 @@ fn coalesced_pack_releases_capacity_on_the_original_device() {
     let old = [File::open(&names[0]).unwrap(), File::open(&names[1]).unwrap()];
     let bytes = [fs::read(&names[0]).unwrap(), fs::read(&names[1]).unwrap()];
     assert!(!names[2].exists());
-    f.job_with_frames("coalesce", Some(token), Some(2));
-    assert_eq!(f.wait("complete")["generation"], before + 1);
+    let merge = || f.job_with_frames("coalesce", Some(token), Some(2));
+    let mut renamed = None;
+    if fault {
+        let member = fs::read(&f.member).unwrap();
+        merge();
+        assert_eq!(f.wait("failed")["generation"], before);
+        assert!(notice.exists());
+        let name = &names[2];
+        let parked = f.tier.join("parked-pack");
+        let held = File::open(name).unwrap();
+        assert!(tidefs_linux_fsverity::enforced(&held).unwrap());
+        fs::rename(name, &parked).unwrap();
+        // An empty substitute needs no charged data block, so this control
+        // is not sensitive to a quota ID left from the previous test.
+        let substitute = File::create_new(name).unwrap();
+        let foreign = substitute.metadata().unwrap().ino();
+        assert_ne!(foreign, held.metadata().unwrap().ino());
+        merge();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = f.job("status", None);
+            match status["state"].as_str() {
+                Some("failed" | "blocked") => {
+                    assert_eq!(status["generation"], before);
+                    break;
+                }
+                Some("pending" | "running") if Instant::now() < deadline =>
+                    thread::sleep(Duration::from_millis(5)),
+                _ => panic!("a substituted name must not authorize selection: {status}"),
+            }
+        }
+        let current = fs::metadata(name).unwrap();
+        assert_eq!(current.ino(), foreign);
+        assert_eq!(current.len(), 0);
+        assert_eq!(fs::read(&f.member).unwrap(), member);
+        assert_eq!(fs::metadata(&parked).unwrap().ino(), held.metadata().unwrap().ino());
+        fs::rename(&parked, name).unwrap();
+        assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 3);
+        renamed = Some(held);
+    }
+    merge();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = f.job("status", None);
+        match status["state"].as_str() {
+            Some("complete") => {
+                assert_eq!(status["generation"], before + 1);
+                break;
+            }
+            Some("pending" | "running") if Instant::now() < deadline =>
+                thread::sleep(Duration::from_millis(5)),
+            _ => panic!("exact coalesce destination was not selected: {status}"),
+        }
+    }
+    if let Some(held) = renamed {
+        assert_eq!(held.metadata().unwrap().ino(), fs::metadata(&names[2]).unwrap().ino());
+        eprintln!("failed coalesce retried at generation {before} with all three slots occupied");
+    }
     let group = fs::read(&names[2]).unwrap();
     assert_eq!(group.len(), 3 * 4096);
     assert_eq!(&group[4096..8192], &bytes[0][4096..]);

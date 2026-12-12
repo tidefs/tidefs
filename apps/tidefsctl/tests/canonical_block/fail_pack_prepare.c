@@ -54,7 +54,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     const char *dir = getenv("TIDEFS_TEST_AUX_PACK_DIR");
     if (dir && !getenv("TIDEFS_TEST_AUX_PACK_SYNC_FAULT") &&
         !getenv("TIDEFS_TEST_AUX_PACK_STAGE_ID_FAULT") &&
-        !getenv("TIDEFS_TEST_AUX_RETIRING_PACK") && count == 4096 && offset == 8192) {
+        !getenv("TIDEFS_TEST_PACK_RENAMED") && !getenv("TIDEFS_TEST_AUX_RETIRING_PACK") && count == 4096 && offset == 8192) {
         char path[4096];
         ssize_t n = fd_path(fd, path, sizeof(path));
         size_t len = strlen(dir);
@@ -69,13 +69,18 @@ int fsync(int fd)
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
     const char *dir = getenv("TIDEFS_TEST_AUX_PACK_DIR");
     const char *retiring = getenv("TIDEFS_TEST_AUX_RETIRING_PACK");
-    if (dir && (getenv("TIDEFS_TEST_AUX_PACK_SYNC_FAULT") || retiring)) {
+    const char *renamed = getenv("TIDEFS_TEST_PACK_RENAMED");
+    if (dir && (getenv("TIDEFS_TEST_AUX_PACK_SYNC_FAULT") || retiring || renamed)) {
         char path[4096];
         ssize_t n = fd_path(fd, path, sizeof(path));
         if (n > 0 && (size_t)n == strlen(dir) && !memcmp(path, dir, (size_t)n)) {
             const char *stage = getenv("TIDEFS_TEST_PACK_STAGE");
             struct stat staged;
-            if (!retiring && (!stage || lstat(stage, &staged) == 0) && fail_once()) return -1;
+            if (renamed) {
+                if (lstat(renamed, &staged) == 0 && S_ISREG(staged.st_mode) && fail_once()) return -1;
+            } else if (!retiring && (!stage || lstat(stage, &staged) == 0) && fail_once()) {
+                return -1;
+            }
             /* The fixture arms this symlink only after the pack serves reads.
                A dangling link distinguishes a retirement from a publish sync. */
             struct stat st;
