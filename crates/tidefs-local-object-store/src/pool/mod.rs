@@ -1585,7 +1585,14 @@ fn decode_inventory_receipt(receipt_key: ObjectKey, raw: &[u8]) -> Result<Placem
     Ok(receipt)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FULL_RECEIPT_INVENTORY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn discover_placement_receipt_inventory(devices: &[Device]) -> Result<PlacementReceiptInventory> {
+    #[cfg(test)]
+    FULL_RECEIPT_INVENTORY_SCANS.with(|count| count.set(count.get() + 1));
     let mut inventory = PlacementReceiptInventory::default();
     let mut receipts_by_generation = BTreeMap::new();
     for device in devices {
@@ -8860,15 +8867,42 @@ impl Pool {
     }
 
     fn reconcile_pending_deletions_on_open(&mut self) {
+        // Open already validated the full receipt inventory on these exact
+        // members. A direct singleton has only one current physical slot
+        // for a subject's receipt, so don't rescan unrelated receipts for
+        // every committed handoff. Other carriers can have competing copies.
+        let single_slot =
+            matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot());
         let pending = self.pending_deletions.values().cloned().collect::<Vec<_>>();
         for handoff in pending {
-            if let Err(error) = self.reconcile_one_pending_deletion(&handoff) {
+            let result = if single_slot && handoff.phase == PendingDeletionPhase::Committed {
+                self.reconcile_single_slot_deletion_on_open(&handoff)
+            } else {
+                self.reconcile_one_pending_deletion(&handoff)
+            };
+            if let Err(error) = result {
                 eprintln!(
                     "tidefs: pending deletion for {:?} remains replayable after reopen: {error}",
                     handoff.receipt.object_key
                 );
             }
         }
+    }
+
+    fn reconcile_single_slot_deletion_on_open(
+        &mut self,
+        pending: &PoolPendingDeletion,
+    ) -> Result<bool> {
+        let subject = pending.receipt.object_key;
+        let key = placement_receipt_object_key(subject);
+        let newer = self.devices[0]
+            .get(key)?
+            .map(|wire| decode_inventory_receipt(key, &wire))
+            .transpose()?
+            .filter(|receipt| {
+                receipt.object_key == subject && receipt.generation > pending.receipt.generation
+            });
+        self.reconcile_committed_pending_deletion_with_successor(pending, newer)
     }
 
     fn obsolete_physical_placements(
@@ -24610,6 +24644,58 @@ mod tests {
         let pool = open();
         assert_eq!(frontier(&pool), after);
         check_view(&pool);
+    }
+
+    #[test]
+    fn raw_singleton_open_recovers_deletion_from_its_sole_receipt_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let deleted = ObjectKey::from_name(b"committed deletion without a successor");
+        let replaced = ObjectKey::from_name(b"committed deletion with a successor");
+        let prepared = ObjectKey::from_name(b"uncommitted deletion");
+        let place = |pool: &mut Pool, key| {
+            pool.put_with_receipt(IoClass::Data, key, b"identical bytes").unwrap().1
+        };
+        let dead = place(&mut pool, deleted);
+        let old = place(&mut pool, replaced);
+        let pending = stage_pending_deletion_for_test(
+            &mut pool, IoClass::Data, &old, PendingDeletionPhase::Committed,
+        );
+        // Keep the durable handoff but skip the post-publication cleanup to
+        // reproduce a cut immediately after the successor was committed.
+        assert_eq!(pool.pending_deletions.remove(&pending.object_key()), Some(pending));
+        let successor = place(&mut pool, replaced);
+        assert!(successor.generation > old.generation);
+        let retained = place(&mut pool, prepared);
+        for (receipt, phase) in [
+            (&dead, PendingDeletionPhase::Committed),
+            (&retained, PendingDeletionPhase::Prepared),
+        ] {
+            stage_pending_deletion_for_test(&mut pool, IoClass::Data, receipt, phase);
+        }
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let scans = FULL_RECEIPT_INVENTORY_SCANS.get();
+        let pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(FULL_RECEIPT_INVENTORY_SCANS.get() - scans, 0);
+        assert!(pool.pending_deletions.is_empty());
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert!(pool.pending_deletions.is_empty());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.get_with_current_receipt(IoClass::Data, deleted).unwrap().is_none());
+        for (key, receipt) in [(replaced, successor), (prepared, retained)] {
+            assert_eq!(
+                pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+                Some((b"identical bytes".to_vec(), receipt)),
+            );
+        }
     }
 
     #[test]

@@ -168,6 +168,16 @@ Linux suite log SHA-256:
 `c02bce5d0d638663ac8a666125add92d06f8ca8e533dcc35488c4baecf877d32`.
 This changes Runtime volume reclaim, not the earlier Pool deletion queue.
 
+Pool open still validates the full receipt inventory. On a direct raw
+singleton it then reads only the subject's receipt slot to find a newer
+receipt for each committed deletion. The other cleanup checks and writes
+are unchanged. A Linux reopen completed two committed handoffs and one
+prepared handoff without rebuilding the inventory. It preserved an
+equal-payload successor and the still-live prepared subject. This bounds
+receipt lookup work per handoff, not total open time or append spending.
+The [slot model](../../proofs/local-root/SingleSlotReceiptCeiling.v) checks
+that the exact lookup finds the same successor as the validated inventory.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or
