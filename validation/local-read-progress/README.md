@@ -250,9 +250,11 @@ the primary append and check the attached writer's progress. The handle
 seeks to zero before the write; reopen checks that the bytes were appended.
 Use `--overwrite-admission append-unaligned` to check a 32 KiB append
 after a partial final chunk, with `--expect-wait` on the former aligned-only
-path and `--require-overlap` on the candidate. The
-`--overwrite-admission append-unaligned-small --expect-wait` control still
-uses the guarded path for a 2 KiB append.
+path and `--require-overlap` on the candidate. Use
+`--overwrite-admission append-unaligned-small` for a clean 2 KiB append
+that fits in the final chunk: `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `append-small-crossing` still uses
+`--expect-wait` because the append crosses a chunk boundary.
 
 Run `child --nonzero-offset --read-first --overwrite-admission append-buffered
 --require-overlap` to append 4 KiB without syncing, then hold a 32 KiB
