@@ -101,7 +101,7 @@ def sync_actor(path, _mode):
     print('synced', flush=True)
 
 
-def scenario(cli, probe, scratch, mode, append_probe):
+def scenario(cli, probe, scratch, mode, append_probe, request_views):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -147,8 +147,10 @@ def scenario(cli, probe, scratch, mode, append_probe):
                 config = dict(config, TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime))
             if unit and not readonly:
                 config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
-                if two:
+                if two or (host and request_views):
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = '2'
+                    if host and request_views:
+                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = '1'
                 if two or mode in ('unit-join', 'unit-truncate'):
                     config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 if joining:
@@ -452,9 +454,12 @@ if __name__ == '__main__':
                                              'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
                                              'unit-peer-deadline', 'unit-peer-interrupt'))
         parser.add_argument('--append-probe', type=Path)
+        parser.add_argument('--request-views', action='store_true')
         args = parser.parse_args()
+        if args.request_views and not args.mode.startswith('unit-'):
+            parser.error('request views require a first-unit fixture')
         if (args.mode == 'unit-peer-deadline') != bool(args.append_probe):
             parser.error('the peer deadline row requires its separate append probe')
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode,
-                 args.append_probe.resolve(strict=True) if args.append_probe else None)
+                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views)

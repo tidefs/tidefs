@@ -163,7 +163,7 @@ def run(args):
         owner = provider = None
         imported = False
         result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
-                  'phases': args.phases is not None,
+                  'phases': args.phases is not None, 'request_views': args.request_views,
                   'preopen': args.preopen, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
@@ -172,6 +172,8 @@ def run(args):
                 if hosted:
                     config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = str(args.read_slots)
+                    if args.request_views:
+                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = '1'
                     if use_units:
                         config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 process = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
@@ -292,7 +294,8 @@ def run(args):
             if expected == 'unit' and args.preopen:
                 # Preopening all files deliberately exceeds the private
                 # ordinary root's two distinct clean inode views.
-                assert result['worker_frames'] == 2, result
+                assert result['worker_frames'] == (ROWS if args.request_views else 2), result
+                assert result['first_read']['exact_reads'] == ROWS, result
             elif expected and args.clients == 1:
                 assert result['worker_frames'] == ROWS, result
             elif expected:
@@ -307,11 +310,14 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
+    parser.add_argument('--request-views', action='store_true')
     parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
     args = parser.parse_args()
+    if args.request_views and (args.mode != 'hosted-unit' or args.read_slots != 2):
+        parser.error('request views require hosted-unit and two completion slots')
     if args.trace and args.phases:
         parser.error('collect syscall traces and internal phase data in separate runs')
     if args.preopen and args.mode not in ('native', 'hosted-unit', 'zfs'):
