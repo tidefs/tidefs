@@ -12318,6 +12318,11 @@ An injected verification failure fenced the owner and preserved the
 prior root. The [trial](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
 did not exercise a mounted filesystem. No runtime or cap change on master.
 
+**Taken — snajpagent, reopen an authenticated fresh-file shared checkpoint.**
+Exercise the ordered Pool prototype with a real filesystem manifest and
+typed root on a disposable singleton. Keep mounted preflush, ready-close
+batching, and the native and overwrite publishers unchanged.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
