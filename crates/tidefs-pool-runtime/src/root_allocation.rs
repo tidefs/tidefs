@@ -208,3 +208,85 @@ impl PoolRuntime {
         map.get(&block).map(|body| body.read(&self.pool)).transpose()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::FileExt;
+
+    fn write(owner: &mut PoolRuntime, block: u64, bytes: &[u8]) {
+        owner.edit_allocation_trial(AllocationTrialEdit::Write { block, bytes }).unwrap();
+    }
+
+    fn selected(owner: &PoolRuntime) -> Page {
+        Page::load(&owner.pool, owner.root.allocation_page.unwrap()).unwrap()
+    }
+
+    fn cold(config: &PoolConfig, read_only: bool) -> Result<PoolRuntime> {
+        let open = if read_only { Pool::open_read_only_existing } else { Pool::open };
+        PoolRuntime::open(open(config.clone(), PoolProperties::default(), &StoreOptions::default())?)
+    }
+
+    #[test]
+    fn root_bound_allocation_reuses_committed_space_after_selected_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "guard", 17);
+        write(&mut owner, 10, b"retained original");
+        let old = selected(&owner).live[&10];
+        let config = owner.pool.config().clone();
+        owner.edit_allocation_trial(AllocationTrialEdit::Retain).unwrap();
+        owner.edit_allocation_trial(AllocationTrialEdit::Trim { block: 10 }).unwrap();
+        write(&mut owner, 20, b"later body");
+        let before = selected(&owner);
+        assert_eq!(before.retained[&10], old);
+        assert_ne!(before.live[&20].slot, old.slot);
+        drop(owner);
+        let mut owner = cold(&config, false).unwrap();
+        assert_eq!(owner.read_allocation_trial(10, true).unwrap().as_deref(), Some(b"retained original".as_slice()));
+        assert_eq!(owner.read_allocation_trial(10, false).unwrap(), None);
+        owner.edit_allocation_trial(AllocationTrialEdit::Release).unwrap();
+        for block in 30..34 {
+            write(&mut owner, block, b"exact replacement");
+            let new = selected(&owner).live[&block];
+            assert_eq!(new.slot, old.slot);
+            assert!(new.birth > old.birth);
+            assert!(old.read(&owner.pool).is_err());
+            if block != 33 {
+                owner.edit_allocation_trial(AllocationTrialEdit::Trim { block }).unwrap();
+            }
+        }
+        drop(owner);
+        let owner = cold(&config, true).unwrap();
+        assert_eq!(owner.read_allocation_trial(33, false).unwrap().as_deref(), Some(b"exact replacement".as_slice()));
+        assert_eq!(owner.read_allocation_trial(20, false).unwrap().as_deref(), Some(b"later body".as_slice()));
+        assert_eq!(owner.read_allocation_trial(10, true).unwrap(), None);
+        assert!(owner.open_volume("guard").is_ok());
+    }
+
+    #[test]
+    fn root_bound_allocation_refuses_damaged_selection_and_ignores_unselected_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "guard", 18);
+        write(&mut owner, 1, b"selected body");
+        let page = selected(&owner);
+        let body = page.live[&1];
+        let spare = (!page.occupied().unwrap().0).trailing_zeros() as u8;
+        let key = ObjectKey::from_content(b"staged outside selection");
+        owner.pool.trial_write_body(spare, key, b"staged outside selection").unwrap();
+        let config = owner.pool.config().clone();
+        drop(owner);
+        let owner = cold(&config, true).unwrap();
+        assert_eq!(selected(&owner).occupied().unwrap().1.len(), 1);
+        assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap(), None);
+        assert_eq!(owner.read_allocation_trial(1, false).unwrap().as_deref(), Some(b"selected body".as_slice()));
+        drop(owner);
+        let image = OpenOptions::new().read(true).write(true).open(dir.path().join("device.img")).unwrap();
+        image.write_all_at(b"!", page.range.start + u64::from(body.slot) * 8192 + 96).unwrap();
+        image.sync_data().unwrap();
+        assert!(cold(&config, true).is_err());
+        assert!(cold(&config, false).is_err());
+    }
+}
