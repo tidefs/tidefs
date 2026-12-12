@@ -151,12 +151,36 @@ drained the second file, the second close inspected live state instead
 of using its old seal. It made no additional append. Both files and
 the previously synced guard matched after reopen.
 
-The next test belongs at the FUSE dispatcher: preserve ordered close
-replies, including the case where an earlier close fences the owner.
 This trial did not send FUSE requests or cut power.
 
 Ordered close trial log SHA-256:
 `3d5ca28d6092cb31360a38c85fc858a808e2917af86d01c3205dcc13c5a7e66c`.
+
+#### Mounted ready-prefix trial
+
+An installed private build (`tidefs/tidefs@feef8a974`) served 16 queued
+Linux FUSE `FLUSH` requests on two disposable file-backed members. In
+three runs per mode, the same binary issued 32 member sync calls with
+grouping off and two with grouping on. All 16 closes succeeded in both
+modes. After explicit file and directory `fsync`, all names and bytes
+matched on two passes after killing the daemon and remounting. The
+fixture queued the requests before releasing the daemon; the dispatcher
+did not wait to fill the group. This measures a ready wave, not serial
+extraction or a result against another filesystem.
+
+A separate run injected one `EIO` into the second member's `fdatasync`
+after append. All 16 closes returned `EIO`; the fenced owner refused a
+new file, and the previously synced guard matched after remount. The
+trial did not test a fault in an individual close's subsequent commit,
+reply loss, or physical power loss. Keep the candidate private: it
+currently computes the whole prefix's engine results before running the
+adapter's per-close completion. The release path must finish each
+close's ordered adapter work before completing the next one.
+
+Fault/recovery log SHA-256:
+`3a293b45dc3eca39b164cbcaba5886b88321fd06c5f0fc7752c0ded30b2c385d`.
+Matched barrier-count log SHA-256:
+`d38509a4032a772285ae267401b60a082ade3888e7db35fdee851cb4e0715ec5`.
 
 ## Reserve a persistent intent log per dataset
 

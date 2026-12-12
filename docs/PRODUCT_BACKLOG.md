@@ -9244,8 +9244,11 @@ and checked model separate clean refusal, unresolved persistence, and
 per-file completion. A private Pool trial returned exact parent receipts
 in order and distinguished a clean decline from failed member writes,
 barriers, and readback. A private filesystem trial checked per-file
-completion with and without a checkpoint between closes. Next, verify
-the same ordering and errors in replies from the mounted FUSE path.
+completion with and without a checkpoint between closes. An opt-in
+mounted trial reduced a ready wave's member sync calls from 32 to two;
+a failed member sync returned `EIO` to all 16 closes and preserved the
+prior synced guard on remount. The release path still needs per-close
+adapter completion and a mounted test of a commit failure between replies.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a
