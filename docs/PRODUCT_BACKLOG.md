@@ -17318,6 +17318,11 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
+**Taken — Pool cache delivery:** validate the experimental peer RAM cap
+when a committed managed reader acquisition reply is lost. Check the exact
+grant, a contender on another node and reuse after committed return. No
+change to source control, the voter protocol, or production admission.
+
 The ordered peer RAM experiment kept its one 128 KiB allowance charged
 after losing the admitted reader in two Linux ublk/RXE runs. The reader
 VM was cut without returning its grant, and all three voters restarted
