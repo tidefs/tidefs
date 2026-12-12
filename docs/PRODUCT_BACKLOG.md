@@ -12185,6 +12185,11 @@ were 2.6% faster at the median through the final `fsync`, but the gain
 disappeared through export. All twelve runs reopened exactly. Keep the
 inline path and all persisted verification. No runtime change.
 
+**Taken — snajpagent, bound a shared prepare for one fresh-file sync.**
+Settle the design for a single-file FUSE explicit sync under the existing
+Pool checkpoint limit. Do not change mounted close batching, overwrite
+intent handling, the native publisher, or the runtime in this slice.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
