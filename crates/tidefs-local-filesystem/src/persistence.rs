@@ -3170,11 +3170,13 @@ mod prior_manifest_tests {
             } else if let Some((before_validation, writes)) = short_start {
                 let (result, left) = checked.expect("terminal short validation");
                 assert!(matches!(result, Err(FileSystemError::CorruptState {
-                    reason: "dependency unavailable within rebake grant",
+                    reason: "rebake read grant cannot cover signed rows",
                 })));
                 assert_eq!(validation_start.content.reads + 1, validation_cost.content.reads);
-                assert_eq!(left.content.reads, 0);
-                assert!(left.content.bytes >= validation_cost.content.bytes);
+                assert_eq!(left.content, validation_start.content);
+                // Only the typed root, superblock, and inline manifest were read.
+                assert_eq!(validation_start.metadata.reads - left.metadata.reads, 3);
+                assert_eq!(validation_start.control.reads - left.control.reads, 6);
                 assert_eq!(left.final_read, validation_start.final_read);
                 assert_eq!(frontier, before_validation);
                 assert_eq!(before.total_write_ops, writes);
