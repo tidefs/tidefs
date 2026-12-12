@@ -9973,8 +9973,10 @@ and retry synced on the same owner. This applies to one plain leaf on a
 funded singleton. A later mounted trial routed clean 128 KiB direct
 reads through a separate host read service. Two Pools shared its worker
 limit, and a read completed on the mount whose write worker was held.
-General routing, production backpressure, power-loss recovery and matched
-throughput remain open.
+The matched direct-read trial fell behind native TideFS and OpenZFS at
+both client counts. At two clients it still routed some reads natively.
+General routing, production backpressure, power-loss recovery and
+competitive throughput remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay

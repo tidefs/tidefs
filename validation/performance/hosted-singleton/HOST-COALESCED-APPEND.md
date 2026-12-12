@@ -134,6 +134,43 @@ read. `HostedReadCustody.v` models this separation between replying to the
 caller and retiring the worker's raw pin. These tests do not qualify
 power-loss recovery or provider restart without a Pool reopen.
 
+### Matched direct-read workload
+
+The shared read path did not beat native TideFS. Five untraced runs per
+mode and client count timed open, one aligned 128 KiB `O_DIRECT` read,
+byte comparison, and close for 16 files after a fresh writable import.
+Both TideFS modes used the same binary and a 512 MiB file-backed
+singleton. The OpenZFS control used 128 KiB records, BLAKE3 checksums,
+no atime, no compression or dedup, and standard sync. On each OpenZFS
+run, per-Pool kernel counters confirmed 16 direct reads and 2,097,152
+direct bytes. All runs verified the same 2 MiB again on read-only reopen.
+The benchmark did not flush the host page cache or claim cold device I/O.
+
+| Clients | Mode | Median MiB/s (min–max) | Median file p95 | Median `pread` p95 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Native TideFS | 122.75 (116.59–125.64) | 1.64 ms | 1.13 ms |
+| 1 | Hosted TideFS | 96.77 (93.84–99.89) | 1.98 ms | 1.52 ms |
+| 1 | OpenZFS | 316.18 (273.15–325.51) | 0.71 ms | 0.40 ms |
+| 2 | Native TideFS | 148.68 (146.90–151.34) | 2.33 ms | 1.89 ms |
+| 2 | Hosted TideFS | 138.11 (126.45–140.77) | 2.44 ms | 1.95 ms |
+| 2 | OpenZFS | 474.63 (469.51–477.66) | 0.90 ms | 0.43 ms |
+
+Separate traces confirmed 16 worker completions for one hosted client and
+6 for two clients on the same mount. Native controls recorded none. The
+adapter admits one hosted leaf at a time; requests that do not qualify
+can take the native path. The two-client timing measures that policy,
+not full hosted scaling. The one-client `pread` latency increased while
+open latency stayed close. This locates the difference within the read
+call, but does not measure each step's cost. Before adding worker depth,
+measure owner-side manifest and receipt work, the descriptor handoff,
+and copies into the reply. Keep the runtime off `master`.
+
+The VM ran Linux `7.0.0-44-generic`, with OpenZFS user tools
+`2.2.2-0ubuntu9.5` and kernel module `2.4.1-1ubuntu5.1`. One OpenZFS
+single-client window reported 14.3% steal; all other timed windows
+reported zero at the kernel counter's resolution. These short
+file-backed runs do not establish device throughput or write performance.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Runtime source | `280c239ffb9c1174517a79fabf1652b9e9586057` |
@@ -170,3 +207,6 @@ power-loss recovery or provider restart without a Pool reopen.
 | Linux worker, hosted read lifetime | `54add34e26b72ee16cf88282bae2ea49376940b1bfd3f1664073f5fc2a9fdafe` |
 | Mounted read lifetime log | `1a60d4a54ba5abfa69246ae510332ec633e18db97c6eacaa2458fa50c9049fcb` |
 | Rocq read custody model | `d2fb2ea4b21cdd017deb36601faa1d136a7db267` |
+| Aligned direct-read fixture | `189c4e2cf03da16f59b8797352f0b3393be40f12` |
+| Clean Linux read worker | `39c3edf86d40cb0e9623b3b32e709aca63c91bc05ebf5043a8df75b9837fb4f0` |
+| Matched direct-read log | `e4359885b466d7eff31c1bb63f489f9459fce6174cf2009da61450dd6632ddc4` |
