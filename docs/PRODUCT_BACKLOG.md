@@ -801,6 +801,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     649 ms on ublk and 626 ms on FUSE in one run. Repeat with matched
     OpenZFS guests and identical geometry. Compare each writer alone and
     together before attributing the gaps to shared publication or reuse.
+  - **Taken — session six:** extend `validation/sustained-mirror-zvol`
+    with the two-writer clean workload on matched mirrors, reusing the
+    `validation/power-cut` consumer. Standalone comparisons stay separate.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
