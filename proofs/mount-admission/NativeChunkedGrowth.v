@@ -39,6 +39,25 @@ Theorem no_partial_receipt_selection verified (old next : list Chunk) :
 Proof. destruct verified; simpl; auto. Qed.
 End Growth.
 
+(* One publication consumes at most one grain from a possibly larger
+   request. A short predecessor plus that prefix occupy at most two grains. *)
+Definition accepted (grain request : nat) := Nat.min grain request.
+
+Theorem one_grain_request_fits_two_staged_chunks grain tail request :
+  tail < grain -> tail + accepted grain request < 2 * grain.
+Proof. unfold accepted. pose proof (Nat.le_min_l grain request). lia. Qed.
+
+Theorem reported_prefix_leaves_exact_unconsumed_suffix grain (request : list nat) :
+  let n := accepted grain (length request) in
+  length (firstn n request) = n /\ request = firstn n request ++ skipn n request.
+Proof.
+  simpl. unfold accepted. split.
+  - rewrite firstn_length. apply Nat.min_l. apply Nat.le_min_r.
+  - symmetry. apply firstn_skipn.
+Qed.
+
+Print Assumptions one_grain_request_fits_two_staged_chunks.
+Print Assumptions reported_prefix_leaves_exact_unconsumed_suffix.
 Print Assumptions stable_receipts_retained.
 Print Assumptions chunk_boundary_preserves_bytes.
 Print Assumptions no_partial_receipt_selection.

@@ -429,7 +429,8 @@ def native_growth(seed):
         fault_disk.unlink()
     source.unlink()
 
-    # The unaligned append replaces a 128 KiB EOF grain and adds another.
+    # The writev accepts one grain from a larger vector, replacing the
+    # unaligned EOF grain and adding another.
     # Stay within one append window to test growth independently of rollover.
     source = work / 'grow-chunked.raw'
     clone(seed, source)

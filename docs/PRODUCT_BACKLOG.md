@@ -6710,12 +6710,22 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native buffered EOF write size.**
-The unchanged xfstests `generic/001` falls back from `FICLONE` to ordinary
-writes, then fails on 16,000-, 51,200-, and 102,400-byte EOF writes. Replace
-the 4 KiB request cap for dense buffered EOF growth with one bounded grain
-per transaction. Check write/writev, exact cold recovery, and `generic/001`.
-Scope excludes overwrites, clones, unlink, and directory indexing.
+**M3 native buffered EOF writes up to 128 KiB per transaction.** A
+larger `writev` returned 128 KiB, advanced the offset by exactly that much,
+and preserved the old prefix across a chunk boundary. Cold native/FUSE
+reads and recovery after a selector write fault verified the exact byte
+count and content. The installed Linux 7.3.8 fixture passed 130 cases
+(manifest `fb799af6dc9385476b5d6c9c12d2313c6d87ff922633df810932d6754cc4677c`).
+The Coq model checks that one accepted grain fits in at most two staged
+chunks and that the reported count separates the committed prefix from the
+unconsumed suffix. It does not prove executable conformance.
+The unchanged xfstests `generic/001` passed setup and its buffered copy
+writes no longer returned `EOPNOTSUPP`. It failed in 57.87 s at destination
+create (`sub/i00.0`); the parent had 1,011 inline directory bytes and the new
+entry would take it to 1,040, above the 1,024-byte format limit. `unlinkat`
+still returned `EPERM` in cleanup. This does not qualify general buffered
+writes, POSIX semantics, or performance. Xfstests evidence manifest:
+`37a9687f5cd1d095b2369d4f6e1890d57dad4b22f6ab63c7a5a5c716000784ab`.
 
 **M3 native filesystem append-window rollover.** The VFS writer now
 retries a graph publication in a fresh raw window without dropping records

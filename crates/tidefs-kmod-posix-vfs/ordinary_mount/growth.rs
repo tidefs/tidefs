@@ -24,8 +24,8 @@ use crate::{
 };
 use kernel::{error::code, prelude::*};
 
-const LIMIT: usize = 4096;
-const GRAIN: u64 = 131_072;
+const GRAIN: u64 = 131_072; // TIDEFS_ORDINARY_GROW_MAX in the Linux adapter
+const LIMIT: usize = GRAIN as usize;
 const FIXED_OBJECTS: usize = 6;
 const LAYOUT_HEADER: usize = 52;
 const CHUNK_ROW: usize = 40;

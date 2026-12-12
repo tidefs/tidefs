@@ -234,7 +234,8 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 }
 
 /* Overwrites use the bounded O_DSYNC log. EOF growth publishes a complete
- * successor before returning, even for an ordinary buffered descriptor. */
+ * successor before returning; a large request consumes at most one grain. */
+#define TIDEFS_ORDINARY_GROW_MAX (128 * 1024) /* growth.rs: GRAIN */
 static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -249,21 +250,22 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 
 	if (sb_rdonly(sb))
 		return -EROFS;
-	if (iocb->ki_pos < 0 || (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)) ||
-	    len > 4096)
+	if (iocb->ki_pos < 0 ||
+	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)))
 		return -EOPNOTSUPP;
 	if (!len)
 		return 0;
 	inode_lock(inode);
 	rc = generic_write_checks(iocb, from);
-	if (rc < 0)
+	if (rc <= 0)
 		goto unlock;
 	grow = iocb->ki_pos == i_size_read(inode);
-	if (rc != len || (!grow && !(iocb->ki_flags & IOCB_DSYNC))) {
+	if (!grow && (rc != len || len > 4096 || !(iocb->ki_flags & IOCB_DSYNC))) {
 		rc = -EOPNOTSUPP;
 		goto unlock;
 	}
-	bytes = kmalloc(len, GFP_KERNEL);
+	len = grow ? min_t(size_t, rc, TIDEFS_ORDINARY_GROW_MAX) : len;
+	bytes = kvmalloc(len, GFP_KERNEL);
 	if (!bytes) {
 		rc = -ENOMEM;
 		goto unlock;
@@ -294,7 +296,7 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	}
 	mutex_unlock(&view->io);
 free:
-	kfree(bytes);
+	kvfree(bytes);
 unlock:
 	inode_unlock(inode);
 	return rc;

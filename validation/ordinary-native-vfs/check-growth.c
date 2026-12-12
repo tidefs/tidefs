@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "growth:%d: %s: %s\n", \
@@ -59,6 +60,7 @@ static void check_large(int fd, off_t length)
 static void large(int dir, const char *phase, int arm)
 {
     const off_t prior = arm == 3 ? 471040 : before_cut;
+    const size_t added = arm == 3 ? append_len : grain;
     char data[4096];
     if (!strcmp(phase, "growseed")) {
         int fd = openat(dir, "subdir/grow", O_WRONLY | O_CREAT | O_EXCL, 0644);
@@ -78,15 +80,26 @@ static void large(int dir, const char *phase, int arm)
         CHECK(fd >= 0);
         check_large(fd, prior);
         CHECK(lseek(fd, 0, SEEK_END) == prior);
-        pattern(data, prior, sizeof(data));
+        ssize_t written;
+        if (arm == 2) {
+            // Cross two grains and leave an unconsumed suffix in the vector.
+            char big[grain + 32];
+            pattern(big, prior, sizeof(big));
+            struct iovec vec[] = {{big, 11007}, {big + 11007, sizeof(big) - 11007}};
+            written = writev(fd, vec, 2);
+        } else {
+            pattern(data, prior, added);
+            written = write(fd, data, added);
+        }
         if (!strcmp(phase, "growfault")) {
-            CHECK(write(fd, data, sizeof(data)) == -1 && errno == EIO);
+            CHECK(written == -1 && errno == EIO);
             CHECK(lseek(fd, 0, SEEK_CUR) == prior);
             CHECK(fsync(fd) == -1 && errno == EIO);
             CHECK(pread(fd, data, 1, 0) == -1 && errno == EIO);
         } else {
-            CHECK(write(fd, data, sizeof(data)) == (ssize_t)sizeof(data));
-            check_large(fd, prior + append_len);
+            CHECK(written == (ssize_t)added);
+            CHECK(lseek(fd, 0, SEEK_CUR) == prior + (off_t)added);
+            check_large(fd, prior + (off_t)added);
             CHECK(fsync(fd) == 0);
             if (arm == 3) {
                 // The new append cursor must also serve the next graph.
@@ -98,7 +111,7 @@ static void large(int dir, const char *phase, int arm)
     } else {
         int fd = openat(dir, "subdir/grow", O_RDONLY);
         CHECK(fd >= 0);
-        check_large(fd, !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + append_len);
+        check_large(fd, !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + (off_t)added);
         CHECK(close(fd) == 0);
     }
 }
