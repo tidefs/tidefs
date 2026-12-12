@@ -15257,7 +15257,25 @@ and recovered exact files, volume, and zero balances after the second
 cut. The rebuilt pair did not reach that cut. The remaining defect is
 usable reserved space after replacement, not loss of the acknowledged prefix.
 
-The same package passed the [blank and partial replacement cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild)
+The independent `tidefs/tidefs@ea1c26be` retest includes the
+[full-mirror release and reuse fix](#installed-indexed-vfs-and-local-volume-lifecycle).
+The healthy control again spent both reservations and recovered all bytes
+and zero balances after the second cut. The rebuilt pair reopened both
+4 MiB balances and all acknowledged data, but hit `ENOSPC` in the second
+reservation at offset 4,784,128, before that cut. The rebuilt refusal
+console SHA-256 is `a2d99b5d1c603ef55e7bf0f63bc319549be1ac2bd659e1bf79347183dd00d968`.
+
+A read-only check of the retained `e9c1ffe4` images authenticated the
+selected raw inventory. Both healthy inventories were 252,717 bytes;
+the survivor and replacement inventories were 793,756 and 707,216 bytes.
+The healthy images were taken after the second cut and cold export; the
+rebuilt images were taken after the failed write and shutdown. This shows
+more inventory to stage, but not which part of admission refused the write.
+The next diagnostic must record the claim and both members' available
+append and checkpoint staging at the same resume phase, before cleanup.
+The image check SHA-256 is `024ef9322faf152d7f94b9c671159ec823c7774967c878cc320b392e58acda1a`.
+
+The earlier `debaa3c4` package passed the [blank and partial replacement cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild)
 on 128 MiB members. A fresh recovery-only mount refused a different target
 without changing the media. Retrying the same target kept its identity;
 a fresh read-only mount recovered the live files and retained snapshot
