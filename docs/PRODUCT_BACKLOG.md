@@ -2616,6 +2616,13 @@ acknowledged FUSE and ublk bytes on reimport before a clean export. See the
 [installed shutdown gate](../validation/mounted-volume-preparation/README.md#fuse-connection-abort).
 This does not qualify older kernels' abort reporting or physical power loss.
 
+**Taken — session six, preserve the FUSE teardown sync error.**
+An injected final member sync error after normal kernel FUSE unmount on
+`0a7303ef7` reached the owner log, but not the `pool export` caller. The Pool
+correctly retained `ACTIVE` and reopened the acknowledged file. Carry the
+original error with the joined session result. Keep the existing Pool
+recovery fence and explicit administrative close checks.
+
 ### Installed queue cleanup, mounted reclaim, and sparse reads
 
 An independent default Nix install from `tidefs/tidefs@6619f149` passed all

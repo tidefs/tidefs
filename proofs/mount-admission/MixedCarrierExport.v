@@ -144,3 +144,27 @@ Theorem finished_and_detached_needs_only_join : must_check_unmount true false = 
 Proof. reflexivity. Qed.
 Print Assumptions finished_but_attached_requires_unmount.
 Print Assumptions finished_and_detached_needs_only_join.
+
+(* Both protocol destroy and transport termination use the same one-shot
+   filesystem teardown receipt. Re-observation must not replace its result. *)
+Definition destroy_once (prior : option bool) (new_result : bool) : option bool :=
+  match prior with None => Some new_result | Some _ => prior end.
+Definition fuse_close_clean (transport_ok : bool) (destroy_result : option bool) :=
+  match destroy_result with None => false | Some ok => transport_ok && ok end.
+
+Theorem duplicate_destroy_preserves_first_result first later :
+  destroy_once (destroy_once None first) later = Some first.
+Proof. reflexivity. Qed.
+
+Theorem normal_disconnect_cannot_erase_a_failed_fuse_destroy retry_ok pool_ok :
+  may_export_labels (fuse_close_clean true (destroy_once (Some false) retry_ok)) pool_ok = false.
+Proof. reflexivity. Qed.
+
+Theorem fuse_join_success_requires_transport_and_destroy transport_ok destroy_result :
+  fuse_close_clean transport_ok destroy_result = true ->
+  transport_ok = true /\ destroy_result = Some true.
+Proof. destruct transport_ok, destroy_result as [[]|]; simpl; intuition congruence. Qed.
+
+Print Assumptions duplicate_destroy_preserves_first_result.
+Print Assumptions normal_disconnect_cannot_erase_a_failed_fuse_destroy.
+Print Assumptions fuse_join_success_requires_transport_and_destroy.
