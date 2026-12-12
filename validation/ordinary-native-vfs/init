@@ -146,6 +146,33 @@ owned)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-owned-verified;;
+publishfault)
+    $bb yes Z | $bb head -c 4096 >/data
+    exec 9<"$f"
+    $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume" ordinary_write=1
+    exec 9<&-
+    if $bb dd if=/data of=/dev/tidefs bs=4096 count=1 oflag=direct conv=notrunc,fsync; then exit 13; fi
+    echo M3:ordinary-block-publication-fenced
+    while :; do $bb sleep 1; done;;
+prepareold)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"; then exit 14; fi
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    check_entries /native
+    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    exec 9<"$f"
+    $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume"
+    exec 9<&-
+    $bb dd if=/dev/tidefs of=/observed bs=4096 count=1 status=none
+    $bb dd if=/dev/zero of=/expected bs=4096 count=1 status=none
+    $bb cmp /observed /expected
+    $bb rmmod tidefs_block_kmod
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-prepareold-verified;;
 write|cut|fault|partial)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

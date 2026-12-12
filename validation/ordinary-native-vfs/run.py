@@ -11,7 +11,10 @@ import time
 import sys
 from pathlib import Path
 
-src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:])
+if len(sys.argv) not in (8, 9):
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block]')
+src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
+block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
 runtime = runpy.run_path(str(src / 'validation/power-cut/run.py'))['elf_runtime_paths']
 tree = work / 'init'
@@ -20,6 +23,8 @@ for directory in ('bin', 'dev', 'proc', 'sys', 'work', 'run', 'mnt', 'child', 'n
 for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'), (init, 'init')]:
     shutil.copyfile(source, tree / dest)
     (tree / dest).chmod(0o755)
+if block is not None:
+    shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
 for helper in ('check-root', 'check-sparse', 'check-write'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
@@ -46,6 +51,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
+              'publishfault': 'M3:ordinary-block-publication-fenced',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'fault': 'M3:ordinary-native-write-fenced',
@@ -240,6 +246,55 @@ def selected_payload_damage(disk):
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
 
 
+def prepared_pool_root(disk):
+    arm = work / 'prepared-pool-root.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    offsets = (282624, 286720, 290816)
+    with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        old = media[offsets[0]:offsets[0] + 80]
+        assert all(media[o:o + 80] == old for o in offsets)
+        generation, birth = struct.unpack_from('<QQ', old)
+        assert generation and birth
+    config = evidence / 'pool-root-prepare.conf'
+    # Block writes first burn placement generations, then seal the staged
+    # root and witness. Pass writes in those two stages; fail normal writes.
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    out = boot(arm, 'inline', 'publishfault', fault=f'blkdebug:{config}:{arm}')
+    assert 'I/O error, dev vda' in out
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == old for o in offsets[:2])
+        witness = media[offsets[2]:offsets[2] + 80]
+        new_generation, new_birth = struct.unpack_from('<QQ', witness)
+        assert new_generation == generation + 1 and new_birth > birth
+        receipts = {}
+        at = 294912
+        root_key = None
+        previous = None
+        while media[at:at + 8] == b'VLOSREC1':
+            end = at + 96 + u64(media, at + 24) + 16 + 112
+            sequence = u64(media, at + 16)
+            if sequence in (birth, new_birth):
+                assert media[at + 96:at + 104] == b'TFSPRC3\0'
+                key = media[at + 104:at + 136]
+                assert root_key in (None, key)
+                root_key = key
+                receipts[sequence] = previous
+            previous, at = at, end
+        assert set(receipts) == {birth, new_birth}
+        p, q = receipts[birth], receipts[new_birth]
+        for at in (p, q):
+            assert media[at + 56:at + 88] == root_key
+            assert media[at + 96:at + 104] == b'TFSPOOL1'
+        assert p < q and media[p + 96:p + 128] != media[q + 96:q + 128]
+    (evidence / 'pool-root-prepare.txt').write_text(
+        f'old-generation={generation} old-birth={birth} old-root={p} '
+        f'witness-generation={new_generation} new-birth={new_birth} staged-root={q}\n')
+    boot(arm, 'inline', 'prepareold')
+    arm.unlink()
+
+
 for shape in ('inline', 'indexed', 'sparse'):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
@@ -248,6 +303,8 @@ for shape in ('inline', 'indexed', 'sparse'):
     boot(disk, shape, 'native')
     if shape == 'inline':
         boot(disk, shape, 'owned')
+        if block is not None:
+            prepared_pool_root(disk)
     with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
         original = hashlib.sha256(image).digest()
         for tag, payload in list(fixture_targets(image, shape)):
