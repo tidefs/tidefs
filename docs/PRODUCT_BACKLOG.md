@@ -13280,10 +13280,11 @@ even while the payload and receipt records remained present. An unrelated
 key with the same bytes stayed readable. Strict reads and checkpoint
 publication are unchanged.
 
-**Taken — snajpagent, distinguish a staging gap from an ingest reservation.**
-Check on raw replay that a checkpoint staging gap can still be eligible
-for ordinary append. Specify the stricter workspace test without changing
-range transitions or the detached publisher.
+**A checkpoint staging gap does not reserve ingest space.**
+On a 64 MiB Linux file-backed singleton, a normal append after reopen
+consumed a sector offered for checkpoint staging. A retry workspace must
+stay clear of the entire ordinary append window and remain excluded from
+future placement until retirement. No runtime or format change.
 
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority

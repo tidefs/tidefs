@@ -584,6 +584,27 @@ can still choose, including selector repair. A range that is free only
 in the current in-memory allocator is not eligible. Verify both the
 reservation and these exclusions before the durable head can advance.
 
+A checkpoint staging gap does not prove that exclusion. The current
+Store planner protects retained records, selected checkpoint metadata and
+the replay prefix through its stop header. It can offer bytes farther
+along the same active window because a checkpoint stages under the
+exclusive owner and can change the window at selection. An ordinary
+append recovered from that same predecessor can still reach those bytes.
+The Linux regression filled a sector from that gap through a normal
+append after reopen, then reopened again and verified both the predecessor
+guard and the new record.
+
+For ingest, check the proposed aligned range against the **whole**
+ordinary append window, not just its written prefix. Also exclude the
+selected descriptor, retained births (including history and unresolved
+handoffs), and any additional interval reachable through a surviving
+selector. An unsettled selector is a refusal on the first carrier.
+Keep the range out of subsequent checkpoint staging and successor append
+windows until exact retirement; a gap returned once does not persist that
+exclusion. Reuse the authority and range information from the retained
+owner's replay. Do not rescan media or copy the staged stream to obtain a
+second observation of the same geometry.
+
 If the exact predecessor is still selected, reopen the same assignment
 only after the previous writer's custody has ended. Reconstruct the
 complete framed image from the assignment and its protected inputs:

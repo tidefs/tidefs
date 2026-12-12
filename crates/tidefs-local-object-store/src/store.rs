@@ -17336,6 +17336,53 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_staging_gap_is_still_available_to_ordinary_append() {
+        let dir = tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let id = block_test_identity();
+        let options = block_options(raw_span::TARGET);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(
+            &member, options.clone(), id,
+        ).unwrap();
+        let guard = ObjectKey::from_name(b"workspace predecessor guard");
+        let mut store = open();
+        store.put(guard, b"predecessor").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+
+        let store = open();
+        let span = store.raw_span.unwrap();
+        let gaps = span.checkpoint_staging_gaps(
+            store.current_offset,
+            store.capacity_bytes(),
+            store.raw_checkpoint_locations(&store.history).unwrap(),
+        ).unwrap();
+        let gap = raw_span::largest_gap(&gaps).expect("staging gap beyond the stop header");
+        let workspace = gap.start..gap.start + raw_span::ALIGN;
+        assert!(workspace.end <= gap.end);
+        assert!(workspace.start >= store.current_offset + RECORD_HEADER_LEN_U64);
+        assert!(workspace.end <= span.end);
+        let (offset, birth) = (store.current_offset, store.next_sequence);
+        drop(store);
+
+        let mut store = open();
+        assert_eq!((store.current_offset, store.next_sequence), (offset, birth));
+        let append = ObjectKey::from_name(b"ordinary append crosses the workspace");
+        let bytes = vec![0x6a; (3 * raw_span::ALIGN) as usize];
+        store.put(append, &bytes).unwrap();
+        let loc = store.location_of(append).unwrap();
+        assert_eq!((loc.record_offset, loc.sequence), (offset, birth));
+        assert!(loc.record_offset < workspace.start && workspace.end <= store.current_offset);
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = open();
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"predecessor"[..]));
+        assert_eq!(cold.get(append).unwrap().as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[test]
     fn raw_checkpoint_stages_metadata_outside_the_widest_reusable_gap() {
         const MIB: usize = 1 << 20;
         let dir = tempdir().unwrap();

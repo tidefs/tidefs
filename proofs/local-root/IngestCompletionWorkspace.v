@@ -11,6 +11,32 @@ Record Assignment := {
 }.
 
 Definition inside a i := (start a <=? i) && (i <? start a + width a).
+
+(* A staging planner can choose bytes after the old stop header even
+   while they lie inside the full ordinary append window. *)
+Definition disjoint_append_window a low high :=
+  (start a + width a <=? low) || (high <=? start a).
+
+Theorem disjoint_append_window_cannot_spend_workspace a low high i :
+  disjoint_append_window a low high = true -> low <= i < high -> inside a i = false.
+Proof.
+  unfold disjoint_append_window, inside. intros Separate I.
+  apply orb_true_iff in Separate as [Before | After].
+  - apply Nat.leb_le in Before.
+    assert ((i <? start a + width a) = false) as Outside by (apply Nat.ltb_ge; lia).
+    now rewrite Outside, andb_false_r.
+  - apply Nat.leb_le in After.
+    assert ((start a <=? i) = false) as Outside by (apply Nat.leb_gt; lia).
+    now rewrite Outside.
+Qed.
+
+Example after_stop_can_still_be_in_the_append_window :
+  let a := {| start := 8; width := 2; Expected := fun _ => 0 |} in
+  7 <= start a /\ disjoint_append_window a 4 16 = false /\ inside a 8 = true.
+Proof. cbn. split; [lia | now split]. Qed.
+
+Print Assumptions disjoint_append_window_cannot_spend_workspace.
+
 Definition Media := nat -> nat.
 Definition write a (previous observed : Media) : Media :=
   fun i => if inside a i then observed i else previous i.
