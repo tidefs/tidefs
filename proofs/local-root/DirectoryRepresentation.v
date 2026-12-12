@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List.
+From Stdlib Require Import Arith Bool List Lia.
 Import ListNotations.
 
 (* Rows are decoded directory entries. References stand for full, scoped
@@ -81,6 +81,24 @@ Proof.
   - rewrite (IH Member Wrong). now destruct (read_leaf page_limit current).
 Qed.
 
+(* Promotion commits a new directory root and one scoped leaf together.
+   The ordinal contents of the old rows are unchanged by this transition. *)
+Theorem promote_and_recover_exact_rows inline_limit page_limit old added tail :
+  inline_limit < encoded_size ((old ++ [added]) ++ tail) ->
+  encoded_size ((old ++ [added]) ++ tail) <= page_limit ->
+  resolve (identity ((old ++ [added]) ++ tail)) = Some ((old ++ [added]) ++ tail) ->
+  recover inline_limit page_limit
+    (select_representation inline_limit ((old ++ [added]) ++ tail)
+       [identity ((old ++ [added]) ++ tail)]) = Some ((old ++ [added]) ++ tail).
+Proof.
+  intros Wide Fits Bound. rewrite large_view_cannot_choose_inline by exact Wide.
+  change (read_leaves page_limit (map identity [((old ++ [added]) ++ tail)]) = Some ((old ++ [added]) ++ tail)).
+  rewrite complete_partition_recovers_its_exact_order.
+  - simpl. now rewrite app_nil_r.
+  - constructor; [|constructor]. split; [exact Bound|].
+    split; [|exact Fits]. rewrite app_length, app_length. simpl. lia.
+Qed.
+
 (* Final selection, not completing a write, changes which view may recover.
    Staging must not overwrite any reference in the retained predecessor. *)
 Theorem unselected_pages_do_not_change_predecessor page_limit lookup before :
@@ -100,6 +118,7 @@ Print Assumptions large_view_cannot_choose_inline.
 Print Assumptions complete_partition_recovers_its_exact_order.
 Print Assumptions selected_view_refuses_a_missing_or_wrong_page.
 Print Assumptions unselected_pages_do_not_change_predecessor.
+Print Assumptions promote_and_recover_exact_rows.
 
 Section OrderedWindows.
 Context {Row : Type}.

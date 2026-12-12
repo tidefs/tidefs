@@ -6721,12 +6721,19 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native create in indexed directories.**
-The unchanged xfstests `generic/001` exceeds an inline directory's byte
-budget when creating `sub/i00.0`. Use the existing authenticated directory
-page format for native create and mkdir, preserving untouched pages and
-recovering the same namespace after a selector cut. Scope excludes rename,
-unlink, new media formats and FUSE writer changes.
+**M3 native create promotes inline directories to a single indexed leaf.**
+Create and mkdir can now add a name after 1,024 inline directory bytes.
+The Linux 7.3.8 installed-package fixture completed 150 QEMU cases. New
+cases checked promotion, replacement of one indexed leaf, live fencing,
+recovery with zero or one updated normal selector, refusal of a damaged
+staged leaf, and cold FUSE readback. The Coq representation and mkdir
+models checked successfully; they do not prove executable conformance.
+Package evidence: `c92817cf114bef9ce248f2ad3692e6f1fdc5c8f30e5d99515fe65ed86dd3b077`.
+Unchanged xfstests `generic/001` passed the former `sub/i00.0` failure and
+stopped at `sub/b.5`, where the single leaf filled. The row failed in
+166.52 s; cleanup still does not support unlink. Branch writes and leaf
+splits remain unsupported, and neither POSIX nor performance is qualified.
+Xfstests evidence: `68498c52b7a3a899690126f6503cbd3543c2173b9c7dbd75b0afecebe1b983f0`.
 
 **M3 native buffered EOF writes up to 128 KiB per transaction.** A
 larger `writev` returned 128 KiB, advanced the offset by exactly that much,

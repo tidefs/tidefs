@@ -32,6 +32,21 @@ static int later(struct timespec a, struct timespec b)
     return a.tv_sec > b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec > b.tv_nsec);
 }
 
+static void seeded_files(int fd, int count, int seed)
+{
+    char path[7 + 1 + 222 + 1];
+    memcpy(path, "subdir/", 7);
+    memset(path + 7, 'z', 222);
+    path[7 + 222] = 0;
+    for (int i = 0; i < count; ++i) {
+        path[7 + 221] = (char)('0' + i);
+        if (seed)
+            CHECK(create_child(fd, path, 1) == 0);
+        struct stat s = attr(fd, path);
+        CHECK(S_ISREG(s.st_mode) && s.st_size == 0 && s.st_nlink == 1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     struct stat s, old, sibling;
@@ -41,13 +56,21 @@ int main(int argc, char **argv)
     const char expected[] = "ordinary named filesystem\n";
     const char *child, *path;
 
-    CHECK(argc == 4);
+    CHECK(argc == 5);
+    int fill = atoi(argv[4]);
+    CHECK(fill == 0 || fill == 4 || fill == 5);
     regular = !strcmp(argv[3], "regular");
     CHECK(regular || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";
     path = regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
     CHECK(fd >= 0);
+    if (!strcmp(argv[1], "dirseed")) {
+        seeded_files(fd, fill, 1);
+        CHECK(attr(fd, "subdir").st_size == 1 + fill);
+        return 0;
+    }
+    seeded_files(fd, fill, 0);
     is_fault = !strcmp(argv[1], "dirfault");
     is_old = !strcmp(argv[1], "dirold");
     create = is_fault || !strcmp(argv[1], "dircreate");
@@ -91,6 +114,7 @@ int main(int argc, char **argv)
         CHECK(!later(s.st_mtim, sibling.st_mtim) && !later(sibling.st_mtim, s.st_mtim));
     }
     s = attr(fd, "subdir");
+    CHECK(s.st_size == 2 + fill);
     CHECK(s.st_nlink == (regular ? 2 : 3));
     s = attr(fd, path);
     CHECK(regular ? S_ISREG(s.st_mode) : S_ISDIR(s.st_mode));

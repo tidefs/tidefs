@@ -271,12 +271,14 @@ def selected_payload_damage(disk):
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
 
 
-def native_create(seed, kind):
+def native_create(seed, kind, fill=0):
     prefix = 'create' if kind == 'regular' else 'mkdir'
 
+    label_base = f'{prefix}-fill{fill}' if fill else prefix
+
     def run(path, phase, label, fault=None):
-        return boot(path, 'inline', phase, f'{prefix}-{label}', fault=fault,
-                    extra=f'tidefs_create_kind={kind}')
+        return boot(path, 'inline', phase, f'{label_base}-{label}', fault=fault,
+                    extra=f'tidefs_create_kind={kind} tidefs_create_fill={fill}')
 
     slots = (282624, 286720, 290816)
 
@@ -287,16 +289,21 @@ def native_create(seed, kind):
     def inode(log):
         return re.findall(r'^M3:ordinary-created-inode=(\d+)$', log, flags=re.MULTILINE)
 
+    if fill:
+        seeded = work / f'{label_base}-seed.raw'
+        sp.run(['cp', '--sparse=always', seed, seeded], check=True)
+        run(seeded, 'dirseed', 'seed')
+        seed = seeded
     original = selectors(seed)
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     first = (generation + 1) & 1
     for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
-        path = work / f'{prefix}-{label}.raw'
+        path = work / f'{label_base}-{label}.raw'
         sp.run(['cp', '--sparse=always', seed, path], check=True)
         fault = None
         if fail is not None:
-            conf = evidence / f'{prefix}-{label}.conf'
+            conf = evidence / f'{label_base}-{label}.conf'
             conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                             f'sector = "{slots[fail] // 512}"\n')
             fault = f'blkdebug:{conf}:{path}'
@@ -312,23 +319,24 @@ def native_create(seed, kind):
             assert stage[:2] == original[:2]
             run(path, 'dirold', 'read-old')
             assert selectors(path) == stage
-            damaged = work / f'{prefix}-damaged.raw'
+            damaged = work / f'{label_base}-damaged.raw'
             sp.run(['cp', '--sparse=always', path, damaged], check=True)
             with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
                 # Damage a name in the staged parent table, not a selector.
                 edge = media.rfind(f'{prefix}-new'.encode())
-                assert edge >= 40 and media[edge - 40:edge - 32] == b'VFSDIRS1'
+                delta, magic = (37, b'VFSDPAGE') if fill else (40, b'VFSDIRS1')
+                assert edge >= delta and media[edge - delta:edge - delta + 8] == magic
                 media[edge] ^= 0x80
                 media.flush()
                 os.fsync(f.fileno())
             rejected = run(damaged, 'dirinvalid', 'damaged')
-            assert f'payload checksum mismatch at {edge - 40}' in rejected
+            assert f'payload checksum mismatch at {edge - delta}' in rejected
             assert selectors(damaged) == stage
             damaged.unlink()
             # The normals share a writeback batch. A fault on its second
             # block need not persist the first. Construct just that verified
             # receipt-prefix image separately from the real fault above.
-            partial = work / f'{prefix}-one-normal.raw'
+            partial = work / f'{label_base}-one-normal.raw'
             sp.run(['cp', '--sparse=always', path, partial], check=True)
             with partial.open('r+b') as f:
                 f.seek(slots[first])
@@ -349,6 +357,9 @@ def native_create(seed, kind):
         assert inode(run(path, 'dirhandoff', f'handoff-{label}')) == expected * 2
         assert selectors(path) == [new] * 3
         path.unlink()
+
+    if fill:
+        seed.unlink()
 
 
 def native_growth(seed):
@@ -935,6 +946,8 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_metadata_sync(disk)
         native_create(disk, 'directory')
         native_create(disk, 'regular')
+        native_create(disk, 'regular', fill=4)
+        native_create(disk, 'directory', fill=5)
         native_growth(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):

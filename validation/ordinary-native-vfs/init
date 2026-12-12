@@ -56,6 +56,7 @@ check_entries() {
     fi
 }
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
+create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([045]\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
 seed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"
@@ -322,13 +323,21 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+dirseed)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-directory dirseed /native "$create_kind" "$create_fill"
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    echo "M3:ordinary-named-dirseed-verified";;
 dircreate|dirfault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     $bb dmesg -n 1
-    /bin/check-directory "$phase" /native "$create_kind"
+    /bin/check-directory "$phase" /native "$create_kind" "$create_fill"
     if [ "$phase" = dirfault ]; then
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 36; fi
@@ -350,7 +359,7 @@ dirold|dirrepair|dirhandoff|dirinvalid)
         $bb sha256sum -c /before
     else
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
-        /bin/check-directory "$phase" /native "$create_kind"
+        /bin/check-directory "$phase" /native "$create_kind" "$create_fill"
         if [ "$phase" = dirrepair ]; then
             echo M3:ordinary-dirrepair-cut
             while :; do $bb sleep 1; done
@@ -360,7 +369,7 @@ dirold|dirrepair|dirhandoff|dirinvalid)
     tidefsctl pool export "$p" --owner kernel
     if [ "$phase" = dirhandoff ]; then
         import
-        /bin/check-directory dirfuse /child "$create_kind"
+        /bin/check-directory dirfuse /child "$create_kind" "$create_fill"
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;
