@@ -15510,8 +15510,30 @@ acknowledged bytes and zero balances after the second cut. The rebuilt
 pair again recovered both balances and prefixes, then returned `ENOSPC`,
 this time in file 0 at offset 4,734,976. The read-only image comparison
 measures framing and selected metadata, not the live placement quote.
-Capture the rejected claim and per-member append and checkpoint staging
-operands at refusal before changing allocation or reservation policy.
+The rebuilt survivor kept the healthy append prefix byte for byte. Of
+its 1,460,637 extra framed bytes, 2,285 placement receipts accounted for
+1,300,165 bytes. This counts framed records before replay; it does not
+show how many receipts a safe checkpoint may omit.
+
+A private logging-only build of `tidefs/tidefs@ea1c26be` replayed both
+retained arms without modifying the inputs. The healthy pair spent both
+reservations and recovered exact bytes and zero balances after the second
+cut. The rebuilt pair failed at the same file and offset. The rejected
+write needed 29,666 bytes with 4,360,988 bytes protected for other claims.
+The survivor's checkpoint planner needed a 7,519,639-byte successor
+window, including reserve and framing. It found only 6,565,888 bytes,
+less than the current 7,444,398-byte window remainder, and selected
+nothing. The replacement's window could not pay the survivor's deficit.
+This identifies the refusal; it does not show which history can be
+safely dropped or whether another layout can fit. Check that the selected
+rebuild history leaves enough checkpoint room to spend both remaining
+grants, without discarding still-reachable receipt evidence or weakening
+the cut and retry rules. Then replay both matched arms through the second cut.
+
+The private diagnostic was not a shipped build. Replay log SHA-256:
+`46c235245f9de6e5370b99034a60095eff60c8960bf24d9c43838b4b728e2b0e`;
+framed append breakdown SHA-256:
+`22367b8b6e8918ffa9a01a461e61ea65528cb123640d483ab3f401020be3eaed`.
 
 | Matched test artifact | SHA-256 |
 | --- | --- |
