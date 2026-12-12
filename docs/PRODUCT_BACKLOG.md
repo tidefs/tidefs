@@ -12995,9 +12995,11 @@ show why first debt must wait for both label copies: either marked copy
 alone refused writable open, but a surviving legacy copy ran cleanup.
 No bit allocated; other writable carriers remain unqualified.
 
-**Taken — snajpagent, audit ingest compatibility through label rewrites.**
-Trace native and userspace admission, repair and export. No changes to
-native mount ownership or on-disk features.
+**An allowlist alone cannot preserve the ingest guard.**
+The [source audit and Linux probe](design/recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
+found that ordinary native admission checks the mask before receipt
+recovery, but the userspace Pool export and administrative label builder
+both dropped an admitted test bit. No runtime or format change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

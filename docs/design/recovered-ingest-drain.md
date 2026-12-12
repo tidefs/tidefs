@@ -204,6 +204,31 @@ lost. The fixture establishes refusal only for the ordinary userspace
 Pool opener. Audit native and other writable consumers before allocating
 a bit or writing a descriptor, and test fresh import at each guard cut.
 
+The ordinary native filesystem and block-volume entry points both call
+`Member::clean_identity` before reading the receipt selector. That path
+requires identical label prefixes and exactly `POOL_LABEL_V1` in the
+incompatibility mask. The source therefore rejects a split or a marked
+singleton before native recovery writes. This is a source audit, not a
+boot or mount result. Other native entry points are not covered.
+
+Do not ship an allowlist-only change. Userspace `Pool::export` and the
+administrative device-state publisher rebuild labels through
+`Pool::build_label_with_state`, which derives the incompatibility mask
+from runtime state. A private Linux probe added only a test bit to the
+allowlist: open kept both marked copies, but export and administrative
+publication each dropped the bit from both copies. The guard object
+remained exact on reopen. The separate CLI label export derives its
+successor from the selected label and keeps that mask; this does not
+protect the Pool rebuild path. Probe log SHA-256:
+`cf52e4ceb4ca80648904ba8f4d4da9da8fec81c27651bc94617aff3e151bf71c`.
+
+Keep the selected persistent guard in the Pool owner and emit it from
+the common label builder; do not make a repair or export rediscover the
+guard from whichever copy it is replacing. Keep derived state bits
+separate. Require readback on the held member and test a cut between
+copy writes. A successful export or repair must not leave a legacy
+fallback while any selected root can contain ingest debt.
+
 **Is this good enough?** Charge the guard once per enabled Pool, with no
 label work on the per-stream or per-write path. If an install or repair
 path cannot preserve the guard without adding publication work to each
