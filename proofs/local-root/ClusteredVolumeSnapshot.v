@@ -52,3 +52,33 @@ Qed.
 Print Assumptions enrolled_snapshot_refusal_is_exact.
 Print Assumptions unbound_capture_selects_fresh_root_and_entry.
 Print Assumptions staged_without_publication_keeps_selected_roots.
+
+(* Rollback can restore captured geometry but cannot move voter history.
+   The snapshot is already reachable and stays selected; one new source
+   root would be staged if authorized. Import labels are not modeled. *)
+Definition rollback_candidate (old : selected) (captured_capacity : nat) : selected :=
+  Pick captured_capacity (S (root old)) (history old) (S (frontier old)) (journal old).
+
+Definition rollback (old : state) (captured_capacity : nat) (ready : bool) : state :=
+  let next := rollback_candidate (source old) captured_capacity in
+  if valid_local_successor (source old) next && snapshot_selected old && ready then
+    SnapshotState next (snapshot_selected old)
+  else old.
+
+Theorem enrolled_rollback_preserves_exact_state old j cap ready :
+  journal (source old) = Some j -> rollback old cap ready = old.
+Proof.
+  intro J. unfold rollback, valid_local_successor, rollback_candidate; simpl.
+  assert (F : (root (source old) =? S (root (source old))) = false)
+    by (apply Nat.eqb_neq; lia).
+  now rewrite J, Nat.eqb_refl, F.
+Qed.
+
+Theorem unbound_rollback_keeps_snapshot_and_restores_geometry old cap :
+  journal (source old) = None -> snapshot_selected old = true ->
+  capacity (source (rollback old cap true)) = cap /\
+  snapshot_selected (rollback old cap true) = true.
+Proof. intros J S. unfold rollback, valid_local_successor. now rewrite J, S. Qed.
+
+Print Assumptions enrolled_rollback_preserves_exact_state.
+Print Assumptions unbound_rollback_keeps_snapshot_and_restores_geometry.

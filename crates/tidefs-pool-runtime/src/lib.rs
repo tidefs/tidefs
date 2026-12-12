@@ -2439,6 +2439,11 @@ impl PoolRuntime {
             map_root: captured_root.map_root,
         };
         let bytes = encode_volume_root(&restored_root);
+        let reference = make_dataset_root_ref(
+            current.dataset_id, DatasetRootKind::Volume, generation, &bytes,
+        );
+        let next = self.next_dataset_root(reference)?;
+        self.validate_root_publication(&next)?;
         if self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none()
             && self.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
@@ -2446,23 +2451,10 @@ impl PoolRuntime {
         {
             // The snapshot already retains the entire map. Only this fixed-size
             // semantic root is required to publish the restore, not its payload.
-            let reference = make_dataset_root_ref(
-                current.dataset_id,
-                DatasetRootKind::Volume,
-                restored_root.generation,
-                &bytes,
-            );
-            let mut next = self.root.clone();
-            next.generation = next_generation(next.generation)?;
-            next.dataset_roots.insert(current.dataset_id, reference);
             self.publish_root_with_required_dependencies(next, &[(reference.object_key, &bytes)], None)?;
         } else {
-            self.publish_dataset_root(
-                current.dataset_id,
-                DatasetRootKind::Volume,
-                restored_root.generation,
-                &bytes,
-            )?;
+            self.stage_immutable_dependencies(&[(reference.object_key, &bytes)])?;
+            self.publish_root(next)?;
         }
 
         Ok(VolumeSnapshotRestoreResult {
