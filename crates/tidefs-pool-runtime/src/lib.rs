@@ -3919,7 +3919,7 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
     pub fn read(self) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
         let Self { write, ranges, read } = self;
         let verified = (|| {
-            let select = |bytes: &[u8], level, slots: [bool; 2]| {
+            let select = |bytes: &[u8], level, slots: [bool; 2], _| {
                 let node = volume_map_wire::Node::decode(bytes).ok()?;
                 if node.level != level { return None; }
                 let mut references = [None, None];
@@ -4425,14 +4425,15 @@ pub struct PreparedLocalVolumeFlush<'a> {
     map_predecessor: Option<PinnedFlushPredecessor>,
 }
 
-/// A committed map root and at most two children, pinned for reads only.
+/// A committed map root and at most four touched descendants, pinned for reads only.
 #[must_use]
 pub struct PinnedLocalFlushMap {
     owner: Arc<PendingPayload>,
     root: DatasetRootRef,
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
-    branches: [Option<u8>; 2],
+    level: u8,
+    paths: [Option<u64>; 2],
 }
 
 #[must_use]
@@ -4447,7 +4448,7 @@ struct PinnedFlushPredecessor {
     root: DatasetRootRef,
     key: ObjectKey,
     node: ObservedMemberNode,
-    children: [Option<ObservedMemberNode>; 2],
+    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
 }
 
 impl PinnedFlushPredecessor {
@@ -4463,25 +4464,25 @@ impl PinnedFlushPredecessor {
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
         let mut node = None;
-        let mut references = [None, None];
-        let (observation, observed_children) = self.read.read_children(|bytes| {
-            let root = decode_volume_map_at_level(bytes, u8::from(self.branches[0].is_some())).ok()?;
-            references = self.branches.map(|branch| branch.and_then(|digit| root.children.get(&digit).copied()));
-            node = Some(root);
-            Some(references.map(|reference| reference.map(|reference| (reference.object_key, reference.digest))))
-        })?;
         let mut children = Vec::new();
-        let mut observations = [None, None];
-        for ((reference, child), slot) in references.into_iter().zip(observed_children).zip(&mut observations) {
-            match (reference, child) {
-                (Some(reference), Some((observed, bytes))) => {
-                    children.push((reference, decode_volume_map_at_level(&bytes, 0).ok()?));
-                    *slot = Some(observed);
+        let (observation, observations, _) = self.read.read_two_paths(self.level,
+            |bytes, level, active, (object_key, digest)| {
+                let map = decode_volume_map_at_level(bytes, level).ok()?;
+                let digits: [Option<u8>; 2] = std::array::from_fn(|slot| {
+                    self.paths[slot].filter(|_| active[slot] && level != 0)
+                        .map(|index| volume_map_digit(index, level))
+                });
+                let selected = digits.map(|digit| digit.and_then(|digit| map.children.get(&digit).copied()));
+                if digits[0] != digits[1] && selected[0].is_some() && selected[0] == selected[1] {
+                    return None; // A captured node cannot be consumed by two distinct edits.
                 }
-                (None, None) => {}
-                _ => return None,
-            }
-        }
+                if level == self.level {
+                    node = Some(map);
+                } else {
+                    children.push((ImmutableObjectRef { object_key, digest }, map));
+                }
+                Some(selected.map(|entry| entry.map(|entry| (entry.object_key, entry.digest))))
+            })?;
         Some(ReadLocalFlushMap {
             predecessor: PinnedFlushPredecessor {
                 owner: self.owner, root: self.root, key: self.key, node: observation, children: observations,
@@ -5635,16 +5636,17 @@ impl PoolVolume {
         if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
             return Ok(None);
         }
-        let branches = match self.root.geometry.map_level() {
+        let level = self.root.geometry.map_level();
+        let paths = match level {
             0 => [None, None],
-            1 => {
+            1 | 2 => {
                 let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf >> 8);
                 let first = prefixes.next().expect("dirty range");
                 let second = prefixes.find(|&prefix| prefix != first);
                 if prefixes.any(|prefix| Some(prefix) != second) {
                     return Ok(None);
                 }
-                [Some(first as u8), second.map(|prefix| prefix as u8)]
+                [Some(first << 8), second.map(|prefix| prefix << 8)]
             }
             _ => return Ok(None),
         };
@@ -5654,7 +5656,7 @@ impl PoolVolume {
             .ok().flatten() else { return Ok(None); };
         Ok(Some(PinnedLocalFlushMap {
             owner: Arc::clone(&runtime.pending_payload), root: self.committed_reference,
-            key: map.object_key, read, branches,
+            key: map.object_key, read, level, paths,
         }))
     }
 
@@ -11005,11 +11007,17 @@ mod tests {
 
     #[test]
     fn prepared_committed_two_branches_reread_a_changed_second_child_before_publication() {
+        for level in [1, 2] {
+            check_flush_after_bottom_replacement(level);
+        }
+    }
+
+    fn check_flush_after_bottom_replacement(level: u8) {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
-        let other_branch = 256 * u64::from(BLOCKS);
+        let other_branch = (1_u64 << (8 * level)) * u64::from(BLOCKS);
         owner.create_volume(
             "vol", id, (other_branch + 2) * BLOCK as u64, Vec::new(),
             DatasetFlags::NONE, SyncGuarantee::Local,
@@ -11022,9 +11030,10 @@ mod tests {
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
         let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), 2);
-        let left = read.children[0].0.object_key;
-        let child = read.children[1].0.object_key;
+        assert_eq!(read.children.len(), 2 * usize::from(level));
+        let mut bottom = read.children.iter().filter(|(_, node)| node.level == 0);
+        let left = bottom.next().unwrap().0.object_key;
+        let child = bottom.next().unwrap().0.object_key;
         assert_ne!(left, child);
         let left_birth = owner.pool().raw_receipt_identity(DeviceIoClass::Data, left).unwrap();
         let parent = read.predecessor.key;

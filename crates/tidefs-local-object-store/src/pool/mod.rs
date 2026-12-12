@@ -2384,11 +2384,11 @@ impl PreparedMemberNodeWalk {
     pub fn read_two_paths(
         self,
         level: u8,
-        select: impl Fn(&[u8], u8, [bool; 2]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+        mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
     ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         if level > Self::MAX_PATH_LEVEL { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let mut selected = select(&bytes, level, [true; 2])?;
+        let mut selected = select(&bytes, level, [true; 2], (self.root.payload.key, self.digest))?;
         drop(bytes);
         let mut interior: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);
         let mut count = 0;
@@ -2404,7 +2404,7 @@ impl PreparedMemberNodeWalk {
                 let (node, bytes) = self.read_edge(key, digest)?;
                 interior[count] = Some(node);
                 count += 1;
-                let children = select(&bytes, level, [index == 0, shared || index == 1])?;
+                let children = select(&bytes, level, [index == 0, shared || index == 1], (key, digest))?;
                 if shared {
                     next = children;
                     break;
