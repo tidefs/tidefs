@@ -11980,6 +11980,50 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_checkpoint_fallback_carries_before_spending_the_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        let prev = FilesystemReclaimQueueUpdate {
+            dataset_id: ROOT_DATASET_ID, index: b"previous queue", pages: &[],
+        };
+        owner.publish_filesystem_reclaim_queue(prev).unwrap();
+        owner.pool_mut().set_low_watermark_bytes(0);
+        let payload = vec![0x5c; 1 << 20];
+        let dead: Vec<_> = (0u64..16).map(|id| {
+            let key = ObjectKey::from_name(&[b"fixture predecessor payload".as_slice(), &id.to_le_bytes()].concat());
+            owner.pool_mut().put(DeviceIoClass::Data, key, &payload).unwrap();
+            key
+        }).collect();
+        let guard = ObjectKey::from_name(b"filesystem fallback unrelated receipt");
+        owner.pool_mut().put(DeviceIoClass::Data, guard, b"unrelated").unwrap();
+        assert_eq!(owner.pool_mut().try_delete_unreachable_raw_batch(&dead, |_| true).unwrap().len(), dead.len());
+        use_up_raw_payload_credit(&mut owner);
+
+        let generation = owner.generation();
+        let key = ObjectKey::from_name(b"fallback required dependency");
+        let entries = [(key, vec![0xab; 32 * 1024])];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"next", unwritten_bytes: 0,
+        };
+        let next = FilesystemReclaimQueueUpdate { index: b"next queue", ..prev };
+        owner.publish_filesystem_checkpoint_fallback(&update, Some(next), &entries).unwrap();
+        assert_eq!(owner.generation(), generation + 1);
+        assert!(owner.pool().raw_data_append_credit().unwrap().unwrap() >= 32 * 1024,
+            "the fallback spent the reserve without carrying the selected objects");
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), update.bytes);
+        assert_eq!(owner.filesystem_reclaim_index(ROOT_DATASET_ID).unwrap().as_deref(), Some(next.index));
+        assert_eq!(owner.pool().get(DeviceIoClass::Data, key).unwrap().unwrap(), entries[0].1);
+        assert_eq!(owner.pool().get(DeviceIoClass::Data, guard).unwrap().as_deref(), Some(&b"unrelated"[..]));
+        assert!(owner.pool().get(DeviceIoClass::Data, dead[0]).unwrap().is_none());
+    }
+
+    #[test]
     fn filesystem_root_publication_can_finish_inside_payload_reserve() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
