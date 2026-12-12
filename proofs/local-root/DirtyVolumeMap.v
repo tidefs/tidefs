@@ -583,3 +583,8 @@ Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
 Theorem four_level_flush_map_budget shared :
   shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
 Proof. lia. Qed.
+
+(* Distinct bottom paths share at most three descendants at this depth. *)
+Theorem five_level_flush_map_budget shared :
+  1 + 4 <= 5 /\ (shared <= 3 -> 5 < 1 + (8 - shared)).
+Proof. lia. Qed.
