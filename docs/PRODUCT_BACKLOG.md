@@ -29890,12 +29890,24 @@ build. Console manifest SHA-256
 The native profile is snapshot-free. No format, checkpoint or ordinary
 named ublk policy changed, and this does not establish parity.
 
-**Taken — snajpagent, canonical replayable volume write source.** Verify
-the retained redo backups before acknowledging a fresh intent on the
-original ublk descriptor. Keep the existing flush/fold refusal and cold
-repair, and do not rescan the same selectors for one live volume edit.
-Cut after a damaged retained backup and recover the exact acknowledged
-prefix and snapshot. Ordinary named ublk and native writers are separate.
+**Canonical replayable ublk writes check both retained redo backups.**
+The old build `fa18befb7` acknowledged a second 4 KiB write and changed
+the member despite damage to the retained predecessor backup. The Pool
+now checks the held chain using the same fresh scan needed for the volume
+edit. Damage to the tip or predecessor backup returns `EIO` and fences
+the original attachment before staging. A healthy append stays in the
+intent window without advancing the checkpoint.
+
+On Linux `7.0.0-44-generic`, the integrated `a7682621f` release build
+passed 22 QEMU cuts and cold boots plus 17 volume tests. The append cases
+repaired the damaged backup from the exact arena bytes, exposed the
+acknowledged writes and holes, then synced another write and verified
+all 64 KiB of the live volume and its unchanged snapshot. The checked
+`HeldMirrors` rule uses the full retained chain in live edits and keeps
+the cold recovery scan separate. This does not change ordinary named
+ublk, native writers, or the on-disk format, and is not a parity result.
+Console manifest SHA-256:
+`7545a48cb8b9a62f5b6dfb4c7b064eb1a4ce58b0b84a5583751e961b09b39935`.
 
 **Replayable ublk final flush verifies both retained redo backups.**
 The Linux control (`d6f6bb90b496`) reported a successful final flush and
