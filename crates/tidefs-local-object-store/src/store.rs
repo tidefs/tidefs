@@ -149,6 +149,7 @@ enum RawReceiptLocationCheck {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static BLOCK_STORE_OPEN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(target_os = "linux")]
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3146,6 +3147,8 @@ impl LocalObjectStore {
         }
         let receipt_selection =
             raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
+        #[cfg(test)]
+        BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
             Self::scan_block_device_for_index(
                 &file,

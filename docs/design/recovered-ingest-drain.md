@@ -202,6 +202,17 @@ This does not move receipt-ceiling repair, roster upgrades, or canonical
 selector completion behind a recovered ingest hold. Protected startup
 must explicitly defer those writes or refuse before doing them.
 
+Writable open on an already admitted plain singleton now replays the
+Store once on the retained member handle. It validates the full receipt
+inventory against the durable generation ceiling before opening the
+mutation gate. The Linux regression counted one replay rather than two
+and observed byte-identical media after a conflicting generation caused
+refusal. Path-based open and split mirror repair still use separate
+preflight and activation passes. This removes a duplicate scan under
+the import claim; it does not change when cleanup runs or measure mount
+latency. Linux log SHA-256:
+`b924ace776898893dbf1c03e0ff881a1a964b2054ffe19d3cebe03811d7f96a5`.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or

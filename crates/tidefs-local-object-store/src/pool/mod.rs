@@ -5264,9 +5264,24 @@ impl Pool {
             && device_label_indices == [0, 1]
             && properties.redundancy_policy == PoolRedundancyPolicy::replicated(2)
             && config.devices.iter().all(|member| member.class == DeviceClass::Data);
-        // Preflight opens a non-mutating Store view over duplicate handles.
-        // Activation rescans the original handles, not the preflight index.
-        let preflight_ceiling = if mode.opens_writable_devices() {
+        // A plain singleton under the caller's import claim can validate on
+        // its original handle. Existing block Store replay does not write,
+        // and a singleton cannot repair a split receipt ceiling. Keep the
+        // separate preflight on other carriers, including path-based opens.
+        let held_plain_singleton = mode == PoolOpenMode::Writable
+            && admitted_volume
+            && !locked
+            && !label_is_encrypted
+            && selected_lifecycle.is_none()
+            && expected_device_count == 1
+            && device_guids == durable_device_guids
+            && device_label_indices == [0]
+            && properties.redundancy_policy == PoolRedundancyPolicy::replicated(1)
+            && options.replica_count() == 0
+            && matches!(config.devices.as_slice(), [member]
+                if member.class == DeviceClass::Data
+                    && member.encryption.is_none() && member.compression.is_none());
+        let preflight_ceiling = if mode.opens_writable_devices() && !held_plain_singleton {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
             let ceiling = OpenReceiptCeiling::observe(&preflight_devices, pg, allow_split)?;
@@ -26886,6 +26901,15 @@ mod tests {
         let config = single_regular_file_pool_config(dir.path());
         let properties = PoolProperties::default();
         let options = StoreOptions::default();
+        let open_admitted = || {
+            let member = &config.devices[0];
+            let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let selected_label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            Pool::open_admitted_volume(
+                config.clone(), properties.clone(), &options, AdmittedVolumeOpen::Writable,
+                [(member.path.clone(), AdmittedVolumeMember { file, selected_label })].into(),
+            )
+        };
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let (first_key, second_key) = (
             ObjectKey::from_name(b"streamed-ceiling-first"),
@@ -26901,7 +26925,16 @@ mod tests {
         pool.sync_all().unwrap();
         drop(pool);
 
-        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        let pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 2);
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        let mut pool = open_admitted().unwrap();
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 1);
+        assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(
             pool.get(IoClass::Data, first_key).unwrap().as_deref(),
             Some(&b"first"[..]),
@@ -26927,6 +26960,12 @@ mod tests {
             );
             assert_eq!(fs::read(&config.devices[0].path).unwrap(), before);
         }
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        assert_invalid_options_reason_contains(
+            open_admitted(), "physical placement receipts reuse one pool generation",
+        );
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 1);
+        assert_eq!(fs::read(&config.devices[0].path).unwrap(), before);
     }
 
     #[test]
