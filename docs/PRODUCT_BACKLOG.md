@@ -729,9 +729,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
   Check normal drain, busy refusal, failed barriers, loss after success,
   reopen, status, scrub and clean export. Repeat through native and guest
   handoff when those readers change. Never infer one carrier from another.
-  **Taken — session six, design only:** trace what the shared Pool owner
-  must retain across export retries and late worker completions. No claim
-  on the FUSE, ublk or runtime implementation or validation runs.
+  For [shared worker shutdown](ARCHITECTURE.md#finish-one-local-pool-export),
+  extend the [standalone admin drain](../validation/power-cut/README.md#keep-the-pool-claim-until-standalone-admin-io-stops)
+  and [mounted retry](../validation/power-cut/README.md#fuse-owned-pool-retain-a-detached-secondary-close-error-across-export-retries).
+  Hold a required close barrier after its caller disconnects. Check that
+  export waits. Inject `EIO` and require failed export with `ACTIVE` labels.
+  Repeat with a successful barrier and a fresh owner.
+  On success pause after endpoint retirement but before the label write.
+  A competing import must not acquire the Pool. Lose the export reply,
+  then verify the labels, fresh ownership, endpoint and synced bytes.
   For a shared-path speedup, extend the mixed consumer and matched zvol
   guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
   Check each writer's throughput and p95. Run the pre-readback guest cut

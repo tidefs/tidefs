@@ -73,10 +73,52 @@ The selected carrier path is:
 admission -> `run_mount` -> `PoolDatasetOwner` -> `FilesystemDatasetEngine` ->
 `VfsLocalFileSystem` -> `FuseVfsAdapter` -> mounted path.
 
-Clean shutdown drains and commits the VFS engine, unmounts and joins the FUSE
-session, exports the pool labels, and then removes the live-owner endpoint.
+On clean shutdown the mounted owner drains the carriers, joins the FUSE
+session and closes the mounted engine. It retires the live-owner endpoint
+**before** exporting the labels, while it still holds the Pool claim.
 Crash recovery reopens the same devices and selects the newest complete
 Pool-backed filesystem root before accepting mounted work.
+
+### Finish one local Pool export
+
+At `19d8fc6cb`, the [mounted daemon](../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
+and [standalone block owner](../apps/tidefsctl/src/commands/block.rs) both
+call `retire_endpoint` before attempting label export. Clients already
+waiting for export keep their connected sockets. The [live owner](../apps/tidefs-posix-filesystem-adapter-daemon/src/live_owner.rs)
+publishes one final result through `complete_export`. A missing socket does
+not tell a new client that the devices are free. Conversely, an endpoint
+cleanup error can fail the command even when the labels were exported.
+
+Keep the following decisions separate as the two paths take on shared workers:
+
+- **May shutdown start?** Normal mounted export must refuse a delegated
+  disk before unmounting anything. A later busy FUSE mount can leave an
+  earlier mount already detached. Retry only the work that remains. Keep
+  any close error from the detached mount. A signal can require both FUSE
+  and block drains even when one fails. Standalone ublk still needs its
+  own kernel stop decision.
+- **Has the owner finished using the devices?** Close admission under the
+  same protection as registering work. Account for queued, running and
+  cancelled work until its last possible device access and completion.
+  Transfer that responsibility with a job handed to another worker. Join
+  outside the Pool borrow. A timeout, client disconnect or empty submission
+  queue cannot release a claim. A stale completion cannot retire a reused
+  attachment, even if the dataset name and Linux disk number match.
+- **Can the owner write clean labels?** Require the actual close results,
+  including errors retained after detach. A refused start with confirmed
+  removal is different from a failed serving disk. Feed one terminal result
+  per carrier into the existing owner completion. Do not have each export
+  client consume the block drain's `first_error` separately.
+- **What can the command report?** Keep label, cleanup and carrier errors
+  distinct. After a lost reply, check the current claim and durable labels
+  through normal admission. Never remove a successor's endpoint or infer
+  a successful export from a disconnected client.
+
+Use the [existing carrier model](../proofs/mount-admission/MixedCarrierExport.v)
+for retry and close outcomes. It does not show that every asynchronous
+worker participates. Track outstanding jobs by owner and attachment lifetime,
+not by scanning inactive datasets. Test the last job finishing during a
+retry, including a failed completion after its original caller has left.
 
 ## Four-Mode Product Architecture
 
