@@ -296,6 +296,88 @@ Expose these debts and the oldest waiting barrier to the operator. Delayed
 reclaim, exhausted reserve, media failure, and uncertain commit are different
 states and must not become one generic I/O error or an indefinite wait.
 
+## Replace the raw allocator's full-inventory turnover
+
+This is the proposed first implementation for an ordinary direct raw
+singleton. It does not change the product contract or qualify any carrier.
+The current allocator derives one writable tail from a selected member
+inventory and a replayed prefix. A truncate can make every old file chunk
+unreachable from the Pool while leaving no writable range of the right
+shape. Each new inventory must coexist with its predecessor, and the same
+append tail pays for payloads, receipts, publication, and recovery. Moving
+that tail, splitting its body writes, or making inventories cheaper does
+not by itself make control space reusable.
+
+Use the existing canonical Pool publication to select **placement and its
+allocator update together**. Physical payload extents are not part of an
+ordinary control replay stream. One selected member allocation view names
+exact placements and owns the free-space facts; derive in-memory search
+indexes from it. Keep the existing Pool placement receipts and filesystem
+and volume logical mappings. Use bounded copy-on-write updates for changed
+allocation and placement paths; do not copy all current raw index rows or
+leave a growing side-branch chain to resolve each read. A normal large
+payload should fit one contiguous extent. Price any bounded scatter
+fallback by the actual fragments, control bytes and I/O requests rather
+than using it to paper over a poor initial layout. Reserve intent-log space
+out of this allocator, not as a spill area for ordinary payloads.
+
+Keep one selector authority. The ordinary receipt copies and witness must
+still choose the exact canonical receipt, with the current predecessor and
+roster checks. In a layout where its prepare no longer lies in a fixed raw
+scan, bind the exact checked receipt locator to that choice. Verify member
+and incarnation, bounds, birth and digest before following the root into
+the allocation view. A newer prepared descriptor, an orphan payload, or a
+scan of free space cannot elect a root. The raw span can still delimit
+replay and protect reservations but cannot independently select a new free
+map. Reuse shared codecs and selector rules in userspace and the native
+block reader; do not publish an encoding that the native reader silently
+opens without honoring its protection. No old-layout migration is needed
+for the first trial on disposable unreleased media.
+
+| Owner | Transition |
+| --- | --- |
+| Dataset engine | Give Runtime the exact changed logical ranges, immutable dependencies and retire candidates. A truncate or discard may add debt; it cannot free member bytes. |
+| Pool Runtime | Admit the exact operation and hold existing claims. Order the signed namespace or volume update with its placement and durable receipt. Return durable success through the existing barrier, and release work only at its actual terminal boundary. |
+| Pool / Store | Quote and reserve body extents separately from a bounded selecting update and its next workspace. Bind the quote to the Pool view, member identity, placement generation and exact control frontier. Verify the staged bytes, select under the existing receipt protocols, and make only eligible retirements allocator-visible. |
+| Carrier | Translate requests and report the existing result. No physical range or selector policy in FUSE or ublk. |
+
+**Keep space through the second turn.** Before accepting the first write,
+show that it and the following bounded publication have nonoverlapping
+physical placements while keeping the predecessor, any other admissible
+choice, already-admitted work, and the existing recovery reserve. Fund
+retirement control and its continuation separately from data. After
+selection, revalidate the next quote on the actual state. Charge held
+reads and possible provider writes until terminal custody ends; snapshots,
+clones or an admissible predecessor may keep a retired body longer. Never
+fund the second turn with an anticipated release. A structurally reusable
+layout should recycle the prior bounded control workspace after it becomes
+unreachable. If it only moves an ever-growing tail, the implementation has
+not solved the release blocker.
+
+**Failure and cutoff.** A stale/no-fit quote changes neither allocator nor
+selection. Durable but unselected staging still recovers the predecessor.
+Once activation is attempted, a failed or uncertain write fences further
+mutation until reopen resolves the selection. A selected missing or changed
+extent refuses import or the exact read; never fall back to a predecessor
+that might no longer be admissible. A reader pin or unresolved provider may
+delay reuse, not invalidate an acknowledged root. Keep the existing medium
+flush and exact readback checks. No independent journal commits allocation
+changes, and no budget depends on a provider or on physical power loss
+behaving like a process kill.
+
+**First slice and acceptance.** Start by bootstrapping a small selected
+allocation view through the ordinary Pool publisher on a Linux loop member.
+Make two consecutive exact body and control turnovers on the same live
+owner and reuse a previous control range only after its release is verified.
+Cut before and after each selection and release, corrupt one selected body,
+and hold a read across retirement. Check the selected file or volume, an
+unrelated guard, and a retained snapshot on cold reopen. Separately run the
+unchanged six-pass 256 MiB Strict and Writeback FUSE test and an ordinary
+named ublk refill/flush journey; compare the actual bytes and p95 on an
+equal-durability OpenZFS baseline. Until then keep the layout private. Node
+width, bounded update charge, and sparse or fragmented input costs must
+come from the implementation and measurement, not from earlier frame prices.
+
 ## Implementation order and gates
 
 - **First protect existing acknowledgements.** Refuse a full-tail operation on

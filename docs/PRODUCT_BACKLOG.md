@@ -23597,6 +23597,31 @@ from receipt absence. Paired capture and exact read logs:
 `linux-abf2376e2-synced-queue.tar.gz` and
 `linux-abf2376e2-receipt-cross.tar.gz` in the same handoff.
 
+**Taken — session three, repeatable raw body and control turnover.**
+Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
+for the raw singleton. Pool/Store owns the exact body/receipt release and
+replenishable selecting workspace; shared wire rules must also cover the
+native reader. Session five retains mounted admission, the inode/manifest
+owners retain logical closure, and the hosted provider owner retains I/O
+submission and custody. Start with two exact, recoverable turnovers on a
+real member before wiring the full mounted refill. Keep the recovery
+reserve and do not claim new writable capacity from a provisional quote.
+
+A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
+files, then Writeback stopped at 3,145,728 bytes and no complete file on
+copy two. The separate Strict one-operand capture reproduced the same
+first refusal and recovered member geometry without mutating the image.
+At that cut, 99,719 inline ordinary bytes were left and the largest of
+307,200 sector-aligned bytes outside the active run was only 94,208 bytes.
+Two 131,340-byte framed bodies fit if split across 2 and 23 ranges in a
+layout check; neither fits contiguously. The inline tail covers two earlier
+36,782/36,936-byte publication prices but not two at the earlier 51,103-byte
+price. These are comparison prices, not a quote for this mounted closure
+or evidence that any of these ranges can be delegated on a live owner.
+There was no runtime change or six-copy cold pass. Capture, quote and model:
+`linux-b969ec9a6-two-tier-pressure.tar.gz` in the December 11 raw-release
+handoff (`0898f6c991efa4abf9df2843b85bab38360bcf835ecc578d6c3eece2c9321e88`).
+
 **Session three — reuse retired PUT payloads without changing replay framing.**
 The selected control stream still needs each retired PUT's header and footer.
 Test whether its payload interval can carry a new receipt-bound body after
