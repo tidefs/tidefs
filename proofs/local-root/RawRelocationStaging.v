@@ -368,22 +368,48 @@ Print Assumptions failed_read_without_mismatch_does_not_fence.
 Print Assumptions read_failure_cannot_authorize_descriptor.
 Print Assumptions short_copy_cannot_select.
 
-(* A failed positioned transfer stops the live publisher. Recovery after
-   a selector attempt may see either selection; it is not a live ack. *)
+(* The exception is a known short transfer to the disjoint inventory
+   workspace. No prepare barrier or selecting write has started. The
+   serial seal has no such retry promise. No retry inherits readback or
+   changes the selected address. *)
 Section PublicationSubmission.
-  Inductive publication_cut := IncompleteStage | IncompleteMetadataReadback |
-                                UncertainSelector | BothSelectorsVerified.
+  Inductive publication_cut := ShortInventoryStage | IncompleteStage |
+    FailedPrepareBarrier | IncompleteMetadataReadback |
+    UncertainSelector | BothSelectorsVerified.
   Definition publishes_live cut :=
     match cut with BothSelectorsVerified => true | _ => false end.
-  Definition reopen_required cut := negb (publishes_live cut).
+  Definition reopen_required cut :=
+    match cut with ShortInventoryStage | BothSelectorsVerified => false | _ => true end.
+  Definition finish_prepare_attempt {A : Type} (previous marked : option A) cut :=
+    match cut with ShortInventoryStage => previous | _ => marked end.
 
   Theorem failed_publication_requires_reopen cut :
-    cut <> BothSelectorsVerified ->
+    cut <> BothSelectorsVerified -> cut <> ShortInventoryStage ->
     publishes_live cut = false /\ reopen_required cut = true.
   Proof. destruct cut; cbn; intuition. Qed.
+
+  Theorem short_inventory_leaves_predecessor_and_attempt held stage x
+      (previous marked : option (list nat)) :
+    avoids held stage -> covers stage x ->
+    (~ exists old, In old held /\ covers old x) /\
+    publishes_live ShortInventoryStage = false /\
+    reopen_required ShortInventoryStage = false /\
+    finish_prepare_attempt previous marked ShortInventoryStage = previous.
+  Proof.
+    intros Away Covered. split.
+    - exact (reserve_preserves_predecessor held stage x Away Covered).
+    - repeat split.
+  Qed.
+
+  Theorem failed_prepare_barrier_keeps_fence (previous marked : option nat) :
+    reopen_required FailedPrepareBarrier = true /\
+    finish_prepare_attempt previous marked FailedPrepareBarrier = marked.
+  Proof. repeat split. Qed.
 End PublicationSubmission.
 
 Print Assumptions failed_publication_requires_reopen.
+Print Assumptions short_inventory_leaves_predecessor_and_attempt.
+Print Assumptions failed_prepare_barrier_keeps_fence.
 
 Print Assumptions failed_prefix_barrier_cannot_verify_or_keep_writer.
 

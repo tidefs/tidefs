@@ -10666,6 +10666,7 @@ impl LocalObjectStore {
         };
         self.sync_with_raw_transition(
             &path, true, "sync raw member inventory", Some(transition), installed, publication_io,
+            attempt,
         )?;
         // The fallible work above leaves the live index alone. Install the
         // projection only after the two verified selector writes complete.
@@ -10992,6 +10993,7 @@ impl LocalObjectStore {
             .flatten();
         self.sync_with_raw_transition(
             path, data_only, operation, transition, Vec::new(), RawPositionedIo::Recovery,
+            None,
         )
     }
 
@@ -11003,11 +11005,28 @@ impl LocalObjectStore {
         transition: Option<raw_span::Transition>,
         installed: Vec<InventoryInstall>,
         positioned: RawPositionedIo,
+        attempt: Option<RawCheckpointAttempt>,
     ) -> Result<()> {
         if let Some(transition) = transition {
+            if let Err(error) = transition.stage(&self.current_file, path, positioned) {
+                // Only a known short transfer to the disjoint inventory
+                // workspace is retryable. Neither the prepare barrier nor
+                // a selector write has started. Replan the whole stage.
+                if transition.checkpoint_bytes() != 0
+                    && matches!(positioned, RawPositionedIo::SingleAttempt)
+                    && matches!(&error, StoreError::Io { source, .. }
+                        if source.kind() == io::ErrorKind::WriteZero)
+                {
+                    if let Some(attempt) = attempt {
+                        self.refund_raw_checkpoint_attempt(attempt);
+                    }
+                } else {
+                    self.fence_raw_checkpoint_predecessor();
+                }
+                return Err(error);
+            }
             self.raw_span_transition_uncertain = true;
             let result = (|| {
-                transition.stage(&self.current_file, path, positioned)?;
                 self.sync_raw_records(path, data_only, operation)?;
                 // The copies and metadata crossed the same barrier. Verify
                 // both before publishing either successor selector.
@@ -11024,9 +11043,7 @@ impl LocalObjectStore {
                     return Ok(());
                 }
                 Err(error) => {
-                    if let Some(gate) = &self.pool_raw_mutation_allowed {
-                        gate.fence_transition();
-                    }
+                    self.fence_raw_checkpoint_predecessor();
                     return Err(error);
                 }
             }
@@ -17328,6 +17345,7 @@ mod block_device_open_tests {
                     Some(plan.transition),
                     vec![witness],
                     RawPositionedIo::SingleAttempt,
+                    None,
                 )
                 .is_err());
             assert_eq!(store.raw_span.unwrap().epoch(), active.epoch());
@@ -17937,8 +17955,22 @@ mod block_device_open_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_checkpoint_retries_short_inventory_staging() {
+        let Some(operation) = std::env::var_os("TIDEFS_TEST_SHORT_INVENTORY_STAGE") else { return; };
+        let operation = match operation.to_str().unwrap() {
+            "inventory" => "write raw checkpoint",
+            "descriptor" => "write raw span descriptor",
+            _ => panic!("unknown short staging transfer"),
+        };
+        raw_checkpoint_untouched_window_case(UntouchedWindow::ShortInventory(operation));
+    }
+
     enum UntouchedWindow {
         Clean,
+        #[cfg(target_os = "linux")]
+        ShortInventory(&'static str),
         ChangedSelector,
         FirstFrame { current_epoch: bool },
     }
@@ -18021,6 +18053,37 @@ mod block_device_open_tests {
                 assert_eq!(cold.get(guard).unwrap().unwrap(), [i as u8; 321]);
             }
             return;
+        }
+        #[cfg(target_os = "linux")]
+        if let UntouchedWindow::ShortInventory(operation) = case {
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+            let frontier = (store.current_offset, store.next_sequence);
+            let selector = selected.selector_bytes();
+            let arm = std::env::var_os("TIDEFS_TEST_SHORT_INVENTORY_ARM").unwrap();
+            File::create(&arm).unwrap();
+            assert!(matches!(store.checkpoint_raw_online(), Err(StoreError::Io {
+                operation: actual, source, ..
+            }) if actual == operation && source.kind() == io::ErrorKind::WriteZero));
+            assert!(!Path::new(&arm).exists());
+            assert_eq!(store.raw_span.unwrap().selector_bytes(), selector);
+            assert_eq!((store.current_offset, store.next_sequence), frontier);
+            for offset in [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN] {
+                let mut observed = selector;
+                store.current_file.read_exact_at(&mut observed, offset).unwrap();
+                assert_eq!(observed, selector);
+            }
+            assert!(gate.allows_mutation(), "short staging must leave the existing writer open");
+            assert!(store.raw_online_checkpoint_due());
+            // Inspect the old authority before retry, with the original
+            // writer still holding its exact in-memory frontier.
+            let old = LocalObjectStore::open_block_device_read_only_existing(
+                &image, block_options(raw_span::TARGET), id.pool_guid, id.device_guid,
+            ).unwrap();
+            assert_eq!(old.raw_span.unwrap().selector_bytes(), selector);
+            for (i, &guard) in guard_keys.iter().enumerate() {
+                assert_eq!(old.get(guard).unwrap().unwrap(), [i as u8; 321]);
+            }
         }
         assert!(store.checkpoint_raw_online().unwrap() > 0);
         let after = store.raw_span.unwrap();

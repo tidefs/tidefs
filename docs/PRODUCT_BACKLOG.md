@@ -26819,6 +26819,19 @@ post-staging fences are unchanged. The
 staging before selection, not member I/O or Rust. Linux QA handoff SHA-256:
 `88d0107f506e4d418cfccc0e1ea0065227df1ed814650abd9ce6b16980e03d8b`.
 
+**A short inventory staging write does not fence the online owner.**
+On separate 64 MiB Linux loop members, the control fenced after a 64-byte
+write to either the inventory payload (473 bytes requested) or its
+descriptor (144). The fixed owner returns the short-write error, leaves
+both selectors and the frontier unchanged, and retries the full stage.
+Read-only open recovered the predecessor guards before retry; after retry,
+window reuse and reopen recovered the new data. All 43 focused checkpoint
+tests and the corresponding package check passed. The reserve, barriers,
+and post-staging fences are unchanged. `RawRelocationStaging.v` checks the
+disjoint-stage and attempt rules under its stated assumptions, not Rust or
+member I/O. Linux QA handoff SHA-256:
+`2667d3036e6f1d7c21bea520e5925d753c057fe829ee231feeb4c54b3322c9eb`.
+
 **A corrupt relocation source fences the raw writer.** On a 32 MiB Linux
 loop member, changing one retained PUT payload byte without changing its
 framing made the old writer return a checksum error but leave mutation

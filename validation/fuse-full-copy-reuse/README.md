@@ -103,3 +103,28 @@ The test verifies that the write changed staging, not the selectors or
 selected location. The same owner must retry without appending another
 record or reopening. Relocation, range reuse, and cold reads must succeed.
 This tests partial staging, not loss of device power.
+
+## Partial inventory or descriptor staging write
+
+Use a fresh, disposable 64 MiB Linux loop member for each of the two test
+modes. Build the interceptor and use the release test executable from the
+preceding section:
+
+```sh
+cc -Wall -Wextra -Werror -fPIC -shared \
+  validation/fuse-full-copy-reuse/short-inventory-stage.c -ldl -o "$WORK/short-stage.so"
+TIDEFS_TEST_SHORT_INVENTORY_STAGE=inventory \
+TIDEFS_TEST_SHORT_INVENTORY_ARM="$WORK/arm" \
+TIDEFS_TEST_CHECKPOINT_PREDECESSOR_MEMBER="$LOOP" \
+LD_PRELOAD="$WORK/short-stage.so" \
+  "$TEST" store::block_device_open_tests::raw_checkpoint_retries_short_inventory_staging \
+    --exact --nocapture
+```
+
+Repeat with `TIDEFS_TEST_SHORT_INVENTORY_STAGE=descriptor` and a fresh member.
+Each mode must report exactly one short transfer. The injected `pwrite64`
+writes 64 bytes out of the selected request to unselected workspace. Both
+predecessor selectors and the append frontier must stay unchanged, and a
+read-only open must still recover the guards. The same writer must then retry,
+select the new window, and reuse it. This is a short-transfer test, not a
+power cut. It does not qualify the sustained mounted refill gate.
