@@ -179,7 +179,7 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     check_ranges(ranges)?;
     let member_kind = member.metadata()?.file_type();
     if !(member_kind.is_file() || member_kind.is_block_device())
-        || fcntl_getfl(&member)?.access_mode() != OFlags::RDONLY
+        || fcntl_getfl(&member)?.intersects(OFlags::WRONLY | OFlags::RDWR | OFlags::PATH)
         || output.metadata()?.len() != 0 || !fcntl_get_seals(&output)?.is_empty()
     {
         return Err(invalid("unexpected host manifest descriptor rights"));

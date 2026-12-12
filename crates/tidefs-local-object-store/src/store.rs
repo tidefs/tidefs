@@ -971,6 +971,61 @@ impl RawReadLease {
         LocalObjectStore::indexed_frame_read_bound(location, self.data_end)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_frames(
+        &self, directory: &Path, fence: &File, pair: [&LeasedRawRecord; 2],
+    ) -> Result<crate::host_manifest_read::PendingManifestFrames> {
+        use std::os::fd::AsRawFd;
+        assert!(self.held);
+        let invalid = || StoreError::InvalidOptions { reason: "host manifest exceeds the leased frame range" };
+        let [first, second] = pair.map(|record| {
+            let loc = record.location;
+            let len = LocalObjectStore::checked_record_total_len_u64(loc.payload_len);
+            let end = loc.record_offset.checked_add(len).ok_or_else(invalid)?;
+            if end > self.data_end { return Err(invalid()); }
+            Ok((loc.record_offset, len as usize))
+        });
+        // Reopen the already pinned description read-only, not its pathname.
+        let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
+            .map_err(|error| io_error("open leased member read-only", &self.path, error))?;
+        crate::host_manifest_read::post(directory, &member, fence, [first?, second?])
+            .map_err(|error| io_error("post leased manifest frames", directory, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_frame_len(&self, record: &LeasedRawRecord) -> usize {
+        LocalObjectStore::checked_record_total_len_u64(record.location.payload_len) as usize
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_host_frame<'a>(&self, record: &LeasedRawRecord, frame: &'a [u8]) -> Result<&'a [u8]> {
+        assert!(self.held);
+        let location = record.location;
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: location.segment_id, offset: location.record_offset,
+            reason: "host frame differs from the leased production record",
+        };
+        LocalObjectStore::validate_indexed_payload_offset(location)?;
+        if frame.len() != self.host_frame_len(record) || frame.len() < RECORD_HEADER_LEN {
+            return Err(invalid());
+        }
+        let (header, bytes) = frame.split_at(RECORD_HEADER_LEN);
+        let header_bytes = header.try_into().map_err(|_| invalid())?;
+        let header = decode_header(header_bytes, location.segment_id, location.record_offset)?;
+        validate_location_header(location, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
+            return Err(invalid());
+        }
+        let range = checked_record_range(header, location.segment_id, location.record_offset)?;
+        if range.end_offset > self.data_end { return Err(invalid()); }
+        let (payload, mut trailer) = bytes.split_at(location.payload_len as usize);
+        verify_stored_record_tail(&mut trailer, &self.path, location.segment_id,
+            header, header_bytes, range, payload, Some(location))?;
+        if !trailer.is_empty() { return Err(invalid()); }
+        self.verify_pinned_checksum(record, payload)?;
+        Ok(payload)
+    }
+
     pub(crate) fn read_plain_frame_once(&self, location: ObjectLocation) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let record = LocalObjectStore::read_indexed_frame_once(&self.current_file, &self.path, self.data_end, location)?;
@@ -991,17 +1046,22 @@ impl RawReadLease {
         if compression != 0 {
             return Ok(None);
         }
+        self.verify_pinned_checksum(record, &payload)?;
+        Ok(Some(payload))
+    }
+
+    fn verify_pinned_checksum(&self, record: &LeasedRawRecord, payload: &[u8]) -> Result<()> {
         if let Some(expected) = &record.checksum {
             let domain = DomainTag::ReadVerify.derive_key();
-            if !expected.verify(&payload, &domain) {
+            if !expected.verify(payload, &domain) {
                 return Err(StoreError::ObjectChecksumMismatch {
                     key: record.location.key,
                     expected: *expected,
-                    actual: ObjectDigest::compute(&payload, &domain),
+                    actual: ObjectDigest::compute(payload, &domain),
                 });
             }
         }
-        Ok(Some(payload))
+        Ok(())
     }
 }
 

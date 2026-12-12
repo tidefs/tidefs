@@ -2377,6 +2377,30 @@ pub struct PreparedMemberMetadata {
 }
 
 impl PreparedMemberMetadata {
+    /// Lend the bounded receipt and manifest reads without yielding local allocation custody.
+    #[cfg(target_os = "linux")]
+    pub fn post_hosted(&self, directory: &Path, import_fence: &std::fs::File)
+        -> Result<crate::host_manifest_read::PendingManifestFrames>
+    {
+        self.lease.host_frames(directory, import_fence, [&self.copy, &self.payload])
+    }
+
+    /// Check both frames against the leased raw locations and their receipt.
+    #[cfg(target_os = "linux")]
+    pub fn verify_hosted<'a>(&self, frames: &'a [u8]) -> Result<(&'a [u8], PlacementReceipt)> {
+        let receipt_len = self.lease.host_frame_len(&self.copy);
+        let (raw, bytes) = frames.split_at_checked(receipt_len).ok_or(StoreError::InvalidOptions {
+            reason: "host manifest is missing its receipt frame",
+        })?;
+        let raw = self.accounting.observe(self.lease.verify_host_frame(&self.copy, raw))?;
+        let receipt = self.checked_receipt(raw)?.ok_or(StoreError::InvalidOptions {
+            reason: "host manifest does not match the admitted receipt placement",
+        })?;
+        let bytes = self.accounting.observe(self.lease.verify_host_frame(&self.payload, bytes))?;
+        verify_detached_payload(bytes, &receipt)?;
+        Ok((bytes, receipt))
+    }
+
     pub fn read(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
         self.read_inner(false)
     }
@@ -2390,15 +2414,7 @@ impl PreparedMemberMetadata {
         let Some(raw) = self.accounting.observe(self.lease.read(&self.copy))? else {
             return Ok(None);
         };
-        let receipt = decode_strict_receipt(&raw, self.key)?;
-        let [target] = receipt.targets.as_slice() else { return Ok(None); };
-        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
-            || receipt.epoch != self.epoch
-            || target.device_guid != self.device_guid
-            || receipt.payload_len != self.payload.stored_len()
-        {
-            return Ok(None);
-        }
+        let Some(receipt) = self.checked_receipt(&raw)? else { return Ok(None); };
         let Some(bytes) = self.accounting.observe(self.lease.read(&self.payload))? else {
             return Ok(None);
         };
@@ -2412,6 +2428,15 @@ impl PreparedMemberMetadata {
             }
         }
         Ok(Some((bytes, receipt)))
+    }
+
+    fn checked_receipt(&self, raw: &[u8]) -> Result<Option<PlacementReceipt>> {
+        let receipt = decode_strict_receipt(raw, self.key)?;
+        let [target] = receipt.targets.as_slice() else { return Ok(None); };
+        Ok((receipt.policy == (PoolRedundancyPolicy::Replicated { copies: 1 })
+            && receipt.epoch == self.epoch
+            && target.device_guid == self.device_guid
+            && receipt.payload_len == self.payload.stored_len()).then_some(receipt))
     }
 }
 
