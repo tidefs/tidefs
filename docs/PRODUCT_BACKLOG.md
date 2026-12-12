@@ -6054,6 +6054,11 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — session six, reserve beyond EOF for FUSE ZERO_RANGE with KEEP_SIZE.**
+The installed FUSE path returns success without reserving the part past EOF,
+even when that part cannot fit. Charge the whole request without extending
+EOF, and verify funded ranges and clean refusal after reopen.
+
 **Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
 `tidefs/tidefs@bac65af25` admits the range and stages its content before
 changing EOF or the extent map. It no longer publishes a separate truncate.
