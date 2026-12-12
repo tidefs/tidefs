@@ -181,3 +181,28 @@ matched issue and completion, all successful consumer syncs, and cold
 readback. Neither supplies a proof that every overlapping request is
 causal. Missing, duplicate and lossy trace events were rejected on
 replay. Evidence manifest SHA-256: `bc495541880b1a1a0b63ec7c4e5c0acb43387c1231dc1b571750247e737def3e`.
+
+<a id="offline-verified-0c350861"></a>
+
+## Offline repeat after paired FLUSH and standalone read changes
+
+The default package from `tidefs/tidefs@0c350861881166f033a0f418e954f1e410fda4e2`
+was installed on an authenticated offline receiver. All six sustained arms
+on Linux `7.0.0-44-generic` acknowledged 12,288 direct 4 KiB writes with a
+separate sync per write. After the guest kill, fresh guests verified all
+16,384 pages per arm. The two TideFS members agreed on the inventory selector.
+
+| Median | TideFS ublk | OpenZFS zvol |
+| --- | ---: | ---: |
+| Writes/s | 187.640 | 389.694 |
+| Per-write p95 latency (ms) | 5.869 | 2.861 |
+
+**Performance failed.** TideFS reached 48.15% of OpenZFS throughput with
+2.05× p95 latency. Both carriers were inside the noise limit. This single
+queue cannot exercise FLUSH pairing across volumes. It measures the
+combined build, not the cost of any one change or physical power loss.
+
+Signed offline manifest SHA-256:
+`10fd31fd198c09089da89fb0ae47eb9472706f8ab898719be69a8bc841a5db18`.
+Six-arm log SHA-256:
+`6988112bfcbdbf9bca9adc3085ec5c4ae2fd80c13f8700bab95e7993483d2779`.
