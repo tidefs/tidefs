@@ -168,3 +168,26 @@ Proof. destruct transport_ok, destroy_result as [[]|]; simpl; intuition congruen
 Print Assumptions duplicate_destroy_preserves_first_result.
 Print Assumptions normal_disconnect_cannot_erase_a_failed_fuse_destroy.
 Print Assumptions fuse_join_success_requires_transport_and_destroy.
+
+(* An explicit remount can finish a detached root's close, but cannot take
+   over a still-mounted path or override the owner's exit-on-unmount policy. *)
+Definition may_finish_detached_root exit_on_unmount thread_finished path_mounted :=
+  negb exit_on_unmount && negb (must_check_unmount thread_finished path_mounted).
+
+Definition may_remount_detached_root prior_failed exit_on_unmount thread_finished path_mounted close_ok :=
+  negb prior_failed && may_finish_detached_root exit_on_unmount thread_finished path_mounted && close_ok.
+
+Theorem remount_requires_detach_and_clean_close prior exit finished mounted close :
+  may_remount_detached_root prior exit finished mounted close = true ->
+  prior = false /\ exit = false /\ finished = true /\ mounted = false /\ close = true.
+Proof.
+  unfold may_remount_detached_root, may_finish_detached_root, must_check_unmount.
+  destruct prior, exit, finished, mounted, close; cbn; intuition discriminate.
+Qed.
+
+Theorem clean_detached_root_can_remount :
+  may_remount_detached_root false false true false true = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions remount_requires_detach_and_clean_close.
+Print Assumptions clean_detached_root_can_remount.
