@@ -26,7 +26,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, units):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, units, unit_fault):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -82,7 +82,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'rename': 'warm'}.get(operation, 'payload')
+            point = points[index] / {'read': 'guard', 'read-loss': 'guard', 'read-fenced': 'guard', 'read-eio': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -143,7 +143,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 process.stdin.write(b'w')
                 process.stdin.flush()
                 expect(process, b'staged\n')
-            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
+            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read-eio' if unit_fault else 'read')
             peer_guard = request(1, 'read') if read_provider_bin else None
             begun = time.monotonic()
             start(a)
@@ -165,13 +165,31 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                             until(read_peer.is_file, peer_guard, timeout=.5)
                             expect(peer_guard, b'exact\n')
                         assert a.poll() is None and not select([guard.stdout], [], [], 0)[0]
-                        os.write(read_gate, b'g')
+                        if unit_fault:
+                            # The marker follows exact worker admission and precedes splice.
+                            frame = int(read_held.read_text())
+                            with members[0].open('r+b', buffering=0) as image:
+                                at = frame + 96 + 44 + 8192
+                                original = os.pread(image.fileno(), 1, at)
+                                assert original == GUARD[8192:8193]
+                                changed = bytes([original[0] ^ 1])
+                                assert os.pwrite(image.fileno(), changed, at) == 1
+                                try:
+                                    os.write(read_gate, b'g')
+                                    expect(guard, b'eio\n')
+                                finally:
+                                    assert os.pwrite(image.fileno(), original, at) == 1
+                        else:
+                            os.write(read_gate, b'g')
                         if read_width == 1:
                             expect(peer_guard, b'exact\n')
                         assert peer_guard.wait(timeout=3) == 0 and read_peer.is_file()
                         print(f'read width={read_width}: B {"waited for A" if read_width == 1 else "read before A release"}', flush=True)
-                    expect(guard, b'exact\n')
-                    if read_provider_bin:
+                    if unit_fault:
+                        print('first-unit read returned EIO after corruption; restored the byte', flush=True)
+                    else:
+                        expect(guard, b'exact\n')
+                    if read_provider_bin and not unit_fault:
                         print('exact hosted file worker served A guard before A write release', flush=True)
                     # The read replied, but FLUSH/RELEASE may park until A drains.
                     assert a.poll() is None
@@ -279,7 +297,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             if mutation:
                 expect(mutation, b'renamed\n')
                 assert mutation.wait(timeout=5) == 0
-            outcome = 'read before release' if read_progress else 'waited'
+            outcome = 'returned EIO' if unit_fault else 'read before release' if read_progress else 'waited'
             print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard {outcome}', flush=True)
             for i in range(2):
                 unmount(i, active[i])
@@ -359,6 +377,15 @@ def actor(operation, path):
             print('failed twice', flush=True)
         elif operation == 'sync':
             os.fsync(fd)
+        elif operation == 'read-eio':
+            with mmap.mmap(-1, len(GUARD)) as block:
+                try:
+                    os.preadv(fd, [block], 0)
+                except OSError as error:
+                    assert error.errno == errno.EIO
+                else:
+                    raise AssertionError('corrupt first unit returned success')
+            print('eio', flush=True)
         elif operation == 'rename':
             os.rename(path, path.with_name('renamed'))
             print('renamed', flush=True)
@@ -393,7 +420,11 @@ if __name__ == '__main__':
     parser.add_argument('--host-read-provider', type=Path)
     parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
     parser.add_argument('--units', action='store_true')
+    parser.add_argument('--unit-fault', action='store_true')
     args = parser.parse_args()
+    if args.unit_fault and not (args.units and args.read_width == 2 and args.width == 2
+                               and not (args.owner_loss or args.deadline or args.interrupt)):
+        parser.error('the corruption control requires --units, two workers per lane, and no other fault')
     if args.units and not args.host_read_provider:
         parser.error('the first-unit row requires its provider probe')
     if args.host_read_provider and not args.read_progress:
@@ -406,4 +437,4 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.units)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.units, args.unit_fault)
