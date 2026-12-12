@@ -38004,6 +38004,13 @@ per attempt). After a third cut between root copies, recovery repaired only
 the missing sector. All three journal/member pairs verified one edit. A
 separate member test left every byte unchanged when one frame was missing.
 
+**Taken — session 6952, bound interruption loss across different edits.**
+Keep a warm append refill within one window of the last selected frontier
+when an edit crosses the old seal. Check two cuts at different overwrites
+on the same raw voter and exact-fit replay. Scope: `tidefs-local-member`
+filesystem batch and window, local allocator proofs, cluster protocol and
+clustered filesystem validation. Establish the per-cut cost for admission.
+
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 An interrupted publication or damaged seal can still force a voter to
