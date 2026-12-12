@@ -513,47 +513,68 @@ impl InodeCache {
         }
     }
 
-    fn evict_one(&mut self) -> Option<u64> {
-        if self.total_resident() == 0 {
-            return None;
-        }
-        let t1_nonempty = self.resident.ends(ResidentLane::T1).len != 0;
-        let t2_empty = self.resident.ends(ResidentLane::T2).len == 0;
-        let primary = if t1_nonempty
-            && (self.total_resident_weight() >= self.adaptive_p.max(1) || t2_empty)
-        {
-            ResidentLane::T1
-        } else {
-            ResidentLane::T2
-        };
-        self.try_evict_from(primary).or_else(|| {
-            self.try_evict_from(match primary {
-                ResidentLane::T1 => ResidentLane::T2,
-                ResidentLane::T2 => ResidentLane::T1,
-            })
-        })
-    }
-
-    fn try_evict_from(&mut self, lane: ResidentLane) -> Option<u64> {
-        for _ in 0..self.resident.ends(lane).len {
-            let slot = self.resident.ends(lane).oldest?;
+    fn refill_victims(&mut self, incoming: u64, evict: bool) -> Option<u64> {
+        // Walk each lane oldest-first without moving any entries. The
+        // preferred lane can change as the planned resident weight falls.
+        let [t1, t2] = &self.resident.lanes;
+        let mut next = [t1.oldest, t2.oldest];
+        let mut remaining = [t1.len, t2.len];
+        let mut unvisited = remaining;
+        let before = self.resident_bytes;
+        let mut weight = 0;
+        loop {
+            let resident = before - weight;
+            if remaining[0] + remaining[1] < self.entry_capacity()
+                && resident <= self.weight_capacity() - incoming
+            {
+                return Some(weight);
+            }
+            let first = usize::from(
+                remaining[0] == 0 || (resident < self.adaptive_p.max(1) && remaining[1] != 0),
+            );
+            let mut take = |lane: usize| {
+                let lane_kind = [ResidentLane::T1, ResidentLane::T2][lane];
+                while unvisited[lane] != 0 {
+                    unvisited[lane] -= 1;
+                    let slot = next[lane].expect("unvisited ARC slot is linked");
+                    let entry = self.resident.entry(slot);
+                    let recency = entry.recency;
+                    let dirty = entry.dirty_state.is_dirty();
+                    let guarded = matches!(
+                        entry.reserve_guard,
+                        ReserveGuardClass::Hard | ReserveGuardClass::Pinned
+                    );
+                    next[lane] = recency.newer;
+                    if dirty {
+                        if !evict {
+                            self.admission_rejected_dirty_state =
+                                self.admission_rejected_dirty_state.saturating_add(1);
+                        } else {
+                            self.resident.move_to_newest(slot, recency, lane_kind);
+                        }
+                    } else if guarded {
+                        if !evict {
+                            self.admission_rejected_reserve =
+                                self.admission_rejected_reserve.saturating_add(1);
+                        } else {
+                            self.resident.move_to_newest(slot, recency, lane_kind);
+                        }
+                    } else {
+                        remaining[lane] -= 1;
+                        return Some(slot);
+                    }
+                }
+                None
+            };
+            let slot = take(first).or_else(|| take(1 - first))?;
+            weight += self.resident.entry(slot).weight;
+            if !evict {
+                continue;
+            }
             let entry = self.resident.entry(slot);
-            let recency = entry.recency;
-            if entry.dirty_state.is_dirty() {
-                self.admission_rejected_dirty_state =
-                    self.admission_rejected_dirty_state.saturating_add(1);
-                self.resident.move_to_newest(slot, recency, lane);
-                continue;
-            }
-            if matches!(
-                entry.reserve_guard,
-                ReserveGuardClass::Hard | ReserveGuardClass::Pinned
-            ) {
-                self.admission_rejected_reserve = self.admission_rejected_reserve.saturating_add(1);
-                self.resident.move_to_newest(slot, recency, lane);
-                continue;
-            }
-            let ArcEntry { inode, weight: len, .. } = self.resident.remove(slot);
+            let lane = entry.recency.lane;
+            let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
+            drop(cached);
             match lane {
                 ResidentLane::T1 => {
                     self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
@@ -566,12 +587,9 @@ impl InodeCache {
             }
             self.resident_bytes = self.resident_bytes.saturating_sub(len);
             self.evictions = self.evictions.saturating_add(1);
-            self.release_budget(len);
             self.enforce_ghost_cap();
             self.enforce_ghost_entry_cap();
-            return Some(len);
         }
-        None
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -637,22 +655,23 @@ impl InodeCache {
             return;
         }
 
-        while self.total_resident() >= self.entry_capacity() {
-            if self.evict_one().is_none() {
-                break;
-            }
-        }
-
-        while self.resident_bytes.saturating_add(entry_size) > self.policy.max_bytes {
-            if self.evict_one().is_none() {
-                self.admission_bypasses = self.admission_bypasses.saturating_add(1);
-                return;
-            }
-        }
-
-        if !self.admit_budget(entry_size) {
+        let Some(victim_bytes) = self.refill_victims(entry_size, false) else {
+            self.admission_bypasses = self.admission_bypasses.saturating_add(1);
+            return;
+        };
+        // Keep the victim credit charged to this dataset until the growth
+        // is funded. The governor may deny space used by another cache even
+        // when replacing the selected victims fits the local ARC.
+        let growth = entry_size.saturating_sub(victim_bytes);
+        if growth != 0 && !self.admit_budget(growth) {
             return;
         }
+        // The governor cannot modify either ARC lane under this borrow.
+        if victim_bytes != 0 {
+            let evicted = self.refill_victims(entry_size, true);
+            assert_eq!(evicted, Some(victim_bytes), "funded ARC victims changed");
+        }
+        self.release_budget(victim_bytes.saturating_sub(entry_size));
         self.resident_bytes = self.resident_bytes.saturating_add(entry_size);
         let limit = self.entry_capacity();
         self.resident
@@ -957,6 +976,64 @@ mod tests {
             weight
         );
         assert_eq!(governor.category_used(BudgetCategory::InodeState), weight);
+    }
+
+    #[test]
+    fn refused_refill_keeps_both_resident_lanes_and_their_charge() {
+        let governor = inode_governor();
+        let dataset = partition_key(1);
+        let sibling = partition_key(2);
+        let category = BudgetCategory::InodeState;
+        let cap = governor.partition_limit(dataset, category);
+        let mut cache = InodeCache::new(InodeCachePolicy {
+            max_entries: 2,
+            max_bytes: cap,
+        });
+        cache.set_governor(governor.clone(), dataset);
+        let (first, hot, fresh) = (InodeId::new(1), InodeId::new(2), InodeId::new(3));
+        cache.insert(first, cached(1));
+        cache.insert(hot, cached(2));
+        assert!(cache.get(hot).is_some());
+
+        let resident = cache.resident_bytes;
+        let shared_attr_weight = cap - resident;
+        governor
+            .admit_for_partition(dataset, category, shared_attr_weight)
+            .unwrap();
+        governor
+            .admit_for_partition(sibling, category, cap)
+            .unwrap();
+        let incoming = || {
+            let mut inode = cached(3);
+            inode
+                .inode
+                .xattrs
+                .insert(b"user.fill".to_vec(), vec![5; 64]);
+            inode
+        };
+        cache.insert(fresh, incoming());
+        assert_eq!(cache.admission_rejected_budget, 1);
+        assert_eq!(cache.total_resident(), 2);
+        for (lane, id) in [(ResidentLane::T1, first), (ResidentLane::T2, hot)] {
+            let oldest = cache.resident.ends(lane).oldest.unwrap();
+            assert_eq!(cache.resident.entry(oldest).inode, id);
+        }
+        assert!(cache.resident.find(fresh).is_none());
+        assert_eq!(cache.total_ghosts(), 0);
+        assert_eq!(governor.partition_used(dataset, category), cap);
+
+        governor.release_for_partition(dataset, category, shared_attr_weight);
+        let growth = approx_entry_size(&incoming()) - approx_entry_size(&cached(1));
+        cache.insert(fresh, incoming());
+        assert!(cache.resident.find(first).is_none());
+        assert!(cache.resident.find(hot).is_some());
+        assert!(cache.resident.find(fresh).is_some());
+        assert_eq!(cache.total_ghosts(), 1);
+        assert_eq!(
+            governor.partition_used(dataset, category),
+            resident + growth
+        );
+        assert_eq!(governor.partition_used(sibling, category), cap);
     }
 
     #[test]

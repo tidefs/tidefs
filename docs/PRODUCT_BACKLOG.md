@@ -15519,10 +15519,15 @@ produced the documented owner-local or bypass behavior. This is a fixed
 reservation for participating local FUSE Pools, not a node RSS limit, block
 or clustered admission, or a performance result.
 
-**Taken — Pool cache delivery, mounted inode ARC refill accounting.**
-Reserve the net growth of a clean replacement before dropping resident
-inodes. Check refusal under Linux FUSE pressure without altering inode
-identity, eviction order for funded fills, or the configured byte limits.
+The mounted inode ARC now reserves the net growth of a clean replacement
+before it evicts resident inodes. In the [three-dataset Linux FUSE test](../validation/mounted-ram-admission/README.md),
+the 60 KiB attribute read returned exact bytes on both builds with only
+101 bytes left in the shared 8 MiB inode allowance. The control dropped
+one 128-byte root inode entry; the fix kept all three dataset charges
+unchanged. Both builds reopened with exact bytes. This fixes refusal
+accounting without raising either limit. The older `--sibling-inodes`
+remount assertion also failed on the unchanged control; no new remount
+or comparative performance qualification is claimed.
 
 The mounted inode ARC maintains each eviction-history weight as entries
 change. Admission no longer sums both lists, and adding a history entry

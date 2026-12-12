@@ -781,10 +781,86 @@ def sibling_inode_budget(cli, scratch):
                           before_unmount=before_unmount, after_mount=after_mount, reopened=reopened)), flush=True)
 
 
+def inode_refill_budget(cli, scratch, expected):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-inode-refill-', dir=scratch)) / 'pool', b'i')
+    print('fixture:', pool.row, flush=True)
+    neighbor_names = ['full', 'quiet']
+    key = b'user.retained'
+    root_size, sibling_size, incoming_size = 2 << 10, 48 << 10, 60 << 10
+    roots = [pool.mnt / f'root-{i:04d}' for i in range(1025)]
+    siblings = [pool.mnt / name / f'neighbor-{i:03d}'
+                for name in neighbor_names for i in range(100)]
+
+    def value(seed, size):
+        return bytes((seed % 251 + 1,)) * size
+
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed', '--options', 'noatime')
+        sibling_ids = set()
+        for name in neighbor_names:
+            target, mountpoint = pool.name + '/' + name, pool.mnt / name
+            child = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+            sibling_ids.add(UUID(child['id']).hex)
+            assert child['mountpoint'] == str(mountpoint) and mounted(mountpoint), child
+        assert ROOT not in sibling_ids and len(sibling_ids) == 2, sibling_ids
+        for i, path in enumerate(roots):
+            path.touch(exist_ok=False)
+            size = incoming_size if i == 1024 else root_size
+            os.setxattr(path, key, value(i, size), flags=os.XATTR_CREATE)
+        for i, path in enumerate(siblings):
+            path.touch(exist_ok=False)
+            os.setxattr(path, key, value(i + 1025, sibling_size), flags=os.XATTR_CREATE)
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+
+        policy = configure('one')
+        pool.mount('pressure', '--coherency', 'nearline', '--options', 'noatime')
+        assert all(mounted(pool.mnt / name) for name in neighbor_names)
+        assert_locked(policy / 'slot-0', True)
+        for i, path in enumerate(roots[:-1]):
+            assert os.getxattr(path, key) == value(i, root_size), path
+        # Prune the short-lived daemon reply tables while preserving all
+        # 1,024 inode ARC residents. The siblings can then spend the remaining
+        # category allowance without changing the root ARC.
+        time.sleep(5.1)
+        assert os.getxattr(roots[0], key) == value(0, root_size)
+        os.stat(roots[0])
+        for i, path in enumerate(siblings):
+            assert os.getxattr(path, key) == value(i + 1025, sibling_size), path
+        before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+        assert set(before) == {ROOT, *sibling_ids}, before
+        assert sum(before.values()) > INODE_LIMIT - sibling_size, before
+
+        assert os.getxattr(roots[-1], key) == value(1024, incoming_size)
+        after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+        assert set(after) == set(before), (before, after)
+        assert all(after[id_] == before[id_] for id_ in sibling_ids), (before, after)
+        released = before[ROOT] - after[ROOT]
+        print(json.dumps(dict(limit=INODE_LIMIT, before=before, after=after, released=released)), flush=True)
+        # The control evicts a base inode; a refused protected refill must
+        # not change any dataset charge.
+        assert released == (128 if expected == 'control' else 0), (before, after)
+        pool.export()
+        assert_locked(policy / 'slot-0', False)
+        pool.mount('reopen', '--read-only')
+        assert os.getxattr(roots[0], key) == value(0, root_size)
+        assert os.getxattr(roots[-1], key) == value(1024, incoming_size)
+        assert os.getxattr(siblings[-1], key) == value(len(siblings) - 1 + 1025, sibling_size)
+        pool.export()
+    print(f'{expected}: exact FUSE xattrs at the inode allowance and after reopen', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
-         strict_negative=False, rollback_observations=None):
+         strict_negative=False, rollback_observations=None, inode_refill=None):
     require_private_runtime()
+    if inode_refill:
+        inode_refill_budget(cli, scratch, inode_refill)
+        return
     if rollback_observations:
         rollback_observation_limit(cli, scratch, rollback_observations)
         return
@@ -986,10 +1062,12 @@ if __name__ == '__main__':
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
+    mode.add_argument('--inode-refill', choices=('protected', 'control'),
+                      help='check inode replacement when FUSE replies share the allowance')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
-         args.rollback_observations)
+         args.rollback_observations, args.inode_refill)

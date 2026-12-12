@@ -232,6 +232,26 @@ Qed.
 Print Assumptions refused_refill_keeps_weight.
 Print Assumptions refill_reservation_bounds_residency.
 
+(* The inode ARC and derived replies spend the same dataset allowance.
+   A planned victim stays charged while the vacancy is offered to neither
+   another cache nor an unfunded replacement. *)
+Theorem inode_refill_refusal_preserves_charge cap other before victims incoming :
+  cap - (other + before) < incoming - victims ->
+  other + refill_weight (cap - (other + before)) before victims incoming = other + before.
+Proof. intro H. now rewrite refused_refill_keeps_weight. Qed.
+
+Theorem inode_refill_cannot_spend_another_caches_charge cap other before victims incoming :
+  other + before <= cap -> victims <= before ->
+  other + refill_weight (cap - (other + before)) before victims incoming <= cap.
+Proof.
+  intros C V.
+  pose proof (refill_reservation_bounds_residency (cap - (other + before)) before victims incoming V).
+  lia.
+Qed.
+
+Print Assumptions inode_refill_refusal_preserves_charge.
+Print Assumptions inode_refill_cannot_spend_another_caches_charge.
+
 (* A disabled negative reply cache supplies no hit and may not acquire
    inode credit. The backing lookup still supplies the result. *)
 Definition negative_lookup_cache ttl hit missing :=

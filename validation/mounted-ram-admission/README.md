@@ -167,6 +167,14 @@ the sibling's charge without changing the root's post-mount charge.
 The host slot stayed reserved until Pool export. These are retained
 cache weights, not process RSS or a latency measurement.
 
+Use `--inode-refill protected` to check a refused inode ARC replacement
+on three mounted datasets. Fill the root ARC to 1,024 entries, then read
+the siblings' extended attributes until little of the 8 MiB inode
+allowance remains. A larger root attribute must read back exactly without
+changing any dataset's retained charge. The test also checks read-only
+reopen. For the pre-fix build, use `--inode-refill control`: the same
+request reads back exactly but drops one 128-byte root inode entry.
+
 ## Verify release of drained whole-file cache tables
 
 On an isolated Linux guest with `/dev/fuse` and mount permission, run:
