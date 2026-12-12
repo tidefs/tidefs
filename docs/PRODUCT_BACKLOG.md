@@ -793,6 +793,11 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
+**Taken — snajpagent, finish a grouped bank move when every slot is occupied.**
+Check an already-sealed group that contains a lower-ranked live local row
+while the preferred candidate has no destination. Preserve exact inode
+custody and test physical reuse with the original Linux ublk attachment.
+
 **Bank recycling prefers a source not pinned by a volume snapshot.** In
 an exhausted Linux ublk bank, the old job moved the highest local frame
 (byte 1,146,880), which an exact snapshot still referenced. `recycle-one`
