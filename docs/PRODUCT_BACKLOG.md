@@ -510,6 +510,13 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
+**Taken — session 926a, repair one lost pack-bank root copy at full-tail takeover.**
+Extend the local pinned ublk recovery only when one descriptor is missing,
+both retained graphs verify, and the repaired copy is read back before the
+allocator spends a prefix slot. Check the sole newest root and the
+predecessor independently, including failure to confirm the repair. No
+ordinary write, replayable, raw Pool, or S3 scope.
+
 **Local ublk pack-bank takeover after a full unsealed tail.** An interrupted
 write can leave all remaining append frames occupied without publishing a
 root. A writable attach pinned to the exact root can now reuse an unmarked
