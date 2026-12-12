@@ -252,3 +252,22 @@ Proof. unfold body_slot_available. rewrite Nat.eqb_refl. apply andb_false_r. Qed
 
 Print Assumptions admitted_body_queue_stays_bounded.
 Print Assumptions active_inode_cannot_wait_again.
+
+(* Moving the existing coalesced transfer changes the performer, not the
+   owner checks after it. A failed transfer cannot authorize a local retry. *)
+Inductive batch_transfer := NotSent | Transferred | Ambiguous.
+Definition may_retry_locally r :=
+  match r with NotSent => true | _ => false end.
+Definition batch_accepted r tail member_barrier readback :=
+  match r with Transferred => tail && member_barrier && readback | _ => false end.
+
+Theorem positioned_transfer_does_not_authorize_publication r tail barrier readback :
+  batch_accepted r tail barrier readback = true ->
+  r = Transferred /\ tail = true /\ barrier = true /\ readback = true.
+Proof. destruct r, tail, barrier, readback; simpl; tauto || discriminate. Qed.
+
+Theorem ambiguous_transfer_cannot_be_retried_locally : may_retry_locally Ambiguous = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions positioned_transfer_does_not_authorize_publication.
+Print Assumptions ambiguous_transfer_cannot_be_retried_locally.
