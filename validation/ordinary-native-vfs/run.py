@@ -29,6 +29,8 @@ if block is not None:
 for helper in ('check-root', 'check-sparse', 'check-write'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
+sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+        init.with_name('fold-cut.c'), '-ldl', '-o', tree / 'fold-cut.so'], check=True)
 for library in runtime(cli):
     target = tree / library.relative_to('/')
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -40,18 +42,19 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-def boot(disk, shape, phase, evidence_name=None, fault=None):
+def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
             '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0 '
-                       f'tidefs_phase={phase} tidefs_shape={shape}',
+                       f'tidefs_phase={phase} tidefs_shape={shape} {extra}',
             '-drive', f'if=none,id=member,format=raw,file={fault or disk},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
               'publishfault': 'M3:ordinary-block-publication-fenced',
+              'foldcut': 'M3:ordinary-fold-before-head-retire',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'fault': 'M3:ordinary-native-write-fenced',
@@ -321,6 +324,55 @@ def prepared_pool_root(disk):
     arm.unlink()
 
 
+def selected_before_retirement(disk):
+    arm = work / 'selected-before-retirement.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    slots = (282624, 286720, 290816)
+    label = 256 << 10
+    def read_state(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            selector = media[slots[0]:slots[0] + 80]
+            assert all(media[o:o + 80] == selector for o in slots)
+            head, root, stop, frames = None, None, 294912, {}
+            while media[stop:stop + 8] == b'VLOSREC1':
+                length = u64(media, stop + 24)
+                is_put = media[stop + 10:stop + 12] == b'\x01\0'
+                frames[u64(media, stop + 16)] = stop
+                if is_put and length == 8 and u64(media, stop + 96) == 32:
+                    head = stop
+                stop += 224 + length
+            birth = u64(selector, 8)
+            receipt = frames[birth]
+            assert media[receipt + 96:receipt + 104] == b'TFSPRC3\0'
+            root = frames[birth - 1]
+            assert media[root + 96:root + 104] == b'TFSPOOL1'
+            key = media[head + 56:head + 88]
+            labels = media[:label], media[-label:]
+            return selector, head, key, root, stop, labels
+    old, head, key, root, _, clean_labels = read_state(arm)
+    boot(arm, 'inline', 'foldcut', extra=f'tidefs_head_key={key.hex()}')
+    new, head_after, key_after, new_root, stop, labels = read_state(arm)
+    assert u64(new, 0) > u64(old, 0) and u64(new, 8) > u64(old, 8)
+    assert (head, key) == (head_after, key_after) and new_root > root
+    with arm.open('r+b', buffering=0) as f:
+        f.seek(stop)
+        assert f.read(96) == bytes(96)
+        # If the userspace owner left an active label, restore only the
+        # fixture's exported identity. Never change root/receipt/log bytes.
+        if labels != clean_labels:
+            f.seek(0)
+            assert f.write(clean_labels[0]) == label
+            f.seek(-label, os.SEEK_END)
+            assert f.write(clean_labels[1]) == label
+            os.fdatasync(f.fileno())
+    (evidence / 'fold-selected-before-retire.txt').write_text(
+        f'old-birth={u64(old, 8)} selected-birth={u64(new, 8)} '
+        f'old-root={root} selected-root={new_root} active-head={head} '
+        f'append-stop={stop} restored-export-labels={labels != clean_labels}\n')
+    boot(arm, 'inline', 'foldchecked')
+    arm.unlink()
+
+
 for shape in ('inline', 'indexed', 'sparse'):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
@@ -357,5 +409,6 @@ for shape in ('inline', 'indexed', 'sparse'):
             boot(changed, shape, 'pending', phase + '-pending')
             if phase == 'cut':
                 selected_payload_damage(changed)
+                selected_before_retirement(changed)
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')

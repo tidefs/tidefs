@@ -275,6 +275,31 @@ first)
     /bin/check-write first /child/subdir/ordinary
     export_pool
     echo M3:ordinary-named-first-verified;;
+foldcut)
+    # Block the exact write that removes the intent head, not an earlier
+    # arbitrary media sync. The host kills the VM on the helper's marker.
+    export TIDEFS_TEST_CUT_HEAD=$($bb sed -n 's/.* tidefs_head_key=\([0-9a-f]*\).*/\1/p' /proc/cmdline)
+    LD_PRELOAD=/fold-cut.so tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 17; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child
+    $bb cat /owner.log
+    exit 18;;
+foldchecked)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write check /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-foldchecked-verified;;
+
 folded)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
