@@ -307,8 +307,8 @@ are not atomic with allocation or link.
 
 | Artifact on Linux `7.0.0-44-generic` | SHA-256 |
 | --- | --- |
-| CLI | `39e1398582e47535b1f1c276951e81b12d3fcd07e7fae15f41b81e58e67794de` |
-| Inode admission and drift log | `3708fcddb9a646c79cb20723e8ee31aa0d1e8b8a8c973cc6dd6929bf1dfdd8b6` |
+| Rebased CLI, `tidefs/tidefs@db627f9ff` | `68a07b983db69dbdf597320c45f29ee82e81150ab7958833fce7f1f7215c9273` |
+| Inode admission and drift log, rebased CLI | `b357399db7861e9ec8babbc6f2f88686cc4d715ce3c0e0f1a8451de09966b736` |
 | Attach-only control log | `d44f76342ad220dfd78165bdc25f7a2db88818fdd8c296f46858e9ce29e52bab` |
 
 ## Bind a pack directory to one volume
