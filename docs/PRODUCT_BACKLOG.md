@@ -27820,6 +27820,20 @@ both profiles again left two files short, at the same total byte count.
 All isolated owner-loss checks passed. Neither trial reached copy three.
 Do not treat the largest remaining gap as a reservation for the next turn.
 
+**Not shipped — hold or switch one full recovery range.** After a matched
+256,770,048-byte first fill on both 256 MiB loop mounts, a fixed recovery
+range allowed one full replacement in copy two, then left only 135,168
+bytes outside the range. The next 96,596-byte control payload and its
+actual copy-on-write pages had no complete placement there. Packing its
+frames did not close the gap: the Strict trial had 131,072 bytes outside
+its range, with a largest piece of 98,304; Writeback stopped sooner.
+Allowing the exact retirement to propose a successor range, while staging
+only in predecessor-free sectors, did not find a switch on either profile.
+All isolated first-write owner-loss checks passed, but no full-copy run
+reached copy three. A projected retirement is not usable workspace for
+staging its selecting update. Quote real control work, not just space left
+after the current body or an assumed next root/receipt pair.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
