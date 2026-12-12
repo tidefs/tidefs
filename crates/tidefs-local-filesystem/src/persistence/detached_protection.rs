@@ -127,13 +127,15 @@ mod tests {
                 StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
             ).unwrap();
             fs.stop_background_scheduler();
+            fs.enable_idle_reclaim();
             fs
         };
         let write = |fs: &mut LocalFileSystem, path: &str, data: &[u8]| {
             fs.write_file(path, 0, data).unwrap();
             let generation = fs.pool_runtime().generation();
-            fs.fsync_file(path).unwrap();
-            assert_eq!(fs.pool_runtime().generation(), generation + 1);
+            let inode = fs.stat(path).unwrap().inode_id;
+            fs.sync_inode(inode).unwrap();
+            assert_eq!(fs.pool_runtime().generation(), generation + 1, "sync of {path}");
         };
         let bodies = |fs: &LocalFileSystem| fs.pool_runtime().pool().trial_file_bodies().collect::<Vec<_>>();
         let data = vec![0x21; 128 * 1024];
