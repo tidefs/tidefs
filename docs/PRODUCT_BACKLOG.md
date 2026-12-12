@@ -12116,6 +12116,11 @@ found lower throughput at one and two clients and higher p95 at all
 three tested client counts. Keep inline verification and leave the
 second verifier hop off master.
 
+**Taken — shared execution redesign:** refresh the ordinary buffered
+sequential FUSE baseline. Separate clean OpenZFS timing from member
+read traces. Locate work that can be removed under the exact selected
+view before moving more of it to shared workers.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
