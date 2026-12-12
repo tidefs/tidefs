@@ -89,6 +89,10 @@ impl AuthenticatedContentAllocationCache {
         );
     }
 
+    pub(crate) fn forget_live_inode(&mut self, inode_id: InodeId) {
+        self.live_inodes.remove(&inode_id);
+    }
+
     pub(crate) fn retain_live_inodes(&mut self, live_inodes: &std::collections::BTreeSet<InodeId>) {
         self.live_inodes
             .retain(|inode_id, _| live_inodes.contains(inode_id));

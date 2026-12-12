@@ -18753,6 +18753,9 @@ impl PoolDatasetOwner {
     }
 
     fn forget_removed_inode_state(&mut self, inode_id: InodeId) {
+        self.filesystem
+            .authenticated_content_allocation_cache
+            .forget_live_inode(inode_id);
         self.filesystem.buffered_space.remove(&inode_id);
         self.snapshot_write_buffers_for_rollback();
         let freed = self
