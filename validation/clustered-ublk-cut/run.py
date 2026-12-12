@@ -370,6 +370,8 @@ class Lab:
         self.reader_acquire_flows = {slot: [] for slot in (1, 2, 3)}
         self.reader_acquire_requests = set()
         self.dropped_reader_acquire = Counter()
+        self.acquire_cut_armed = False
+        self.acquire_cut_payloads = set()
         self.issue_cut = None
         self.issue_flows = set()
         self.dropped_issues = Counter()
@@ -426,7 +428,7 @@ class Lab:
                                     'read-source-return', 'read-start-stop', 'read-reply-cut', 'read-fragment-recall',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-cluster-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner')
+                'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner', 'observe-cluster-ram')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -471,6 +473,8 @@ class Lab:
             return False
         if payload or flags & 5:
             self.dropped_reader_acquire[slot] += 1
+            if payload:
+                self.acquire_cut_payloads.add((slot, dst))
             return True
         return False
 
@@ -687,7 +691,8 @@ class Lab:
                              self.opts.fragment_leader_cut) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
-                        if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
+                        if (tcp and (self.opts.reader_acquire_cut or self.acquire_cut_armed) and
+                                self.cut_reader_acquire_reply(slot, dest, tcp)):
                             continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     ((self.opts.return_cut or self.cut_all_returns or self.cut_return_requests) and
@@ -1256,6 +1261,21 @@ def cluster_ram_contention(lab):
         lab.wait(f'reader {dst} {mode}', lambda: lab.has(dst, f'CUT-CLUSTER-READY {mode}'), 90)
         require(lab.has(dst, 'CUT-CLUSTER-HOST-FREE'), f'reader {dst} started without free host RAM')
 
+    def observe(label):
+        marker = f'CUT-CACHE-GRANTS {label} '
+        send(5, f'VIEW-{label}')
+        lab.wait(f'fresh quorum grant view {label}', lambda: lab.has(5, marker), 30)
+        rows = [json.loads(line[len(marker):]) for line in lab.lines[5] if line.startswith(marker)]
+        require(len(rows) == 1 and rows[0]['status'] == 'confirmed' and rows[0]['source'] == 'quorum',
+                f'no unique confirmed grant view {label}: {rows}')
+        return rows[0]
+
+    def exact_grant(view, identity):
+        grants = [g for g in view['grants'] if g['holder'] == identity]
+        require(len(grants) == 1 and grants[0]['mode'] == 'read' and not grants[0]['recall_requested'] and
+                0 < grants[0]['serial'] <= view['applied_index'], f'invalid exact grant: {grants}')
+        return grants[0]
+
     def probe(src, dst, label, hit):
         rx, tcp = lab.roce.copy(), lab.traffic.copy()
         marker = f'CUT-CLUSTER-EXACT READ-{label}'
@@ -1314,7 +1334,39 @@ def cluster_ram_contention(lab):
         print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after drained voter replacement', flush=True)
         return
 
-    start(SOURCE_SLOT, owner, True)
+    lost_offer = None
+    if lab.opts.cluster_ram_acquire_cut:
+        lab.wait('primary source ready before acquisition cut',
+                 lambda: lab.has(SOURCE_SLOT, 'cluster frame source: grant '), 90)
+        lab.spawn(5, 'observe-cluster-ram')
+        lab.wait('independent grant observer ready', lambda: lab.has(5, 'CUT-CACHE-OBSERVER'), 60)
+        baseline = observe('BEFORE')
+        require({g['holder'] for g in baseline['grants']} == {READERS[0], READERS[2]},
+                'unexpected holder before the acquisition')
+        lab.acquire_cut_armed = True
+        rx = lab.roce.copy()
+        lab.spawn(owner, 'read-cluster-ram', SOURCE_SLOT)
+        lab.wait('a voter attempted to send the withheld acquisition reply', lambda: bool(lab.acquire_cut_payloads), 60)
+        lost = observe('WITHHELD')
+        lost_offer = exact_grant(lost, READERS[1])
+        require(lost['applied_index'] > baseline['applied_index'] and
+                sorted(lost['grants'], key=lambda g: g['holder']) == sorted(
+                    [*baseline['grants'], lost_offer], key=lambda g: g['holder']), 'withheld acquisition did not commit once')
+        require(not lab.has(owner, 'CUT-CLUSTER-READY') and lab.roce == rx,
+                'device or frame traffic reached the reader before grant confirmation')
+        lab.wait('same reader retries acquisition and becomes ready',
+                 lambda: lab.has(owner, 'CUT-CLUSTER-READY retained'), 75)
+        require(lab.has(owner, 'CUT-CLUSTER-HOST-FREE') and
+                set(lab.dropped_reader_acquire) == set(votes) and
+                any(len(flows) > 2 for flows in lab.reader_acquire_flows.values()),
+                'acquisition did not retry after an interrupted pass')
+        lab.acquire_cut_armed = False
+        recovered = observe('RECOVERED')
+        require(recovered['grants'] == lost['grants'], 'retry changed the committed offer or holders')
+        print(f"HOST: retry recovered {lost_offer['holder']} incarnation {lost_offer['incarnation']} "
+              f"serial {lost_offer['serial']}; dropped acquisition replies: {dict(lab.dropped_reader_acquire)}", flush=True)
+    else:
+        start(SOURCE_SLOT, owner, True)
     probe(SOURCE_SLOT, owner, 'COLD', False)
     if lab.opts.cluster_ram_owner_loss:
         probe(SOURCE_SLOT, owner, 'WARM', True)
@@ -1360,7 +1412,13 @@ def cluster_ram_contention(lab):
     lab.wait('new leader while both readers remain live', lambda: heard(SOURCE_SLOT) or heard(SECOND_SOURCE), 90)
     probe(SOURCE_SLOT, owner, 'ELECTED', True)
     probe(SECOND_SOURCE, contender, 'ELECTED', not capped)
+    if lost_offer:
+        require(exact_grant(observe('ELECTED'), READERS[1]) == lost_offer,
+                'election changed the unreturned offer')
     finish(owner)
+    if lost_offer:
+        require(all(g['holder'] != READERS[1] for g in observe('RETURNED')['grants']),
+                'the original offer remains after committed return')
     probe(SECOND_SOURCE, contender, 'AFTER-RETURN', not capped)
     lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-election')
     start(SUCCESSOR_SOURCE, successor, True)
@@ -1371,6 +1429,12 @@ def cluster_ram_contention(lab):
     finish(contender)
     for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
         stop_source(src, i < 2)
+    if lost_offer:
+        require(observe('DRAINED')['grants'] == [], 'unexpected remaining grant after the last source returned')
+        send(5, 'STOP-OBSERVER')
+        lab.wait('independent observer stopped', lambda: 5 not in lab.vm, 30, holders=(5,))
+        require(lab.has(5, 'CUT-CACHE-OBSERVER-DONE'), 'no clean observer stop')
+        print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after lost acquisition reply', flush=True)
     print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM, three independent readers, election and exact returns', flush=True)
 
 
@@ -2399,6 +2463,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--cluster-ram-acquire-cut', action='store_true',
+                        help='withhold the first acquisition replies and compare the exact committed reader grant')
     parser.add_argument('--cluster-ram-owner-loss', action='store_true',
                         help='lose the admitted reader before replaying all voter journals')
     parser.add_argument('--cluster-ram-contention', action='store_true',
@@ -2566,9 +2632,11 @@ def main():
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
     require(not opts.cluster_ram_owner_loss or opts.cluster_ram_contention,
             '--cluster-ram-owner-loss requires --cluster-ram-contention')
+    require(not opts.cluster_ram_acquire_cut or (opts.cluster_ram_contention and not opts.cluster_ram_owner_loss),
+            '--cluster-ram-acquire-cut requires --cluster-ram-contention without owner loss')
     if opts.cluster_ram_contention:
         conflicts = {name for name, value in vars(opts).items()
-                     if type(value) is bool and value and name not in ('cluster_ram_contention', 'cluster_ram_owner_loss')}
+                     if type(value) is bool and value and name not in ('cluster_ram_contention', 'cluster_ram_owner_loss', 'cluster_ram_acquire_cut')}
         require(opts.rxe_root and opts.blocks == 3 and not conflicts and
                 opts.peer_cache_slots != 0 and opts.reader_host_ram == "none" and opts.reader_cache_frames is None,
                 "--cluster-ram-contention requires RXE and --blocks 3, optionally with --peer-cache-slots 1")

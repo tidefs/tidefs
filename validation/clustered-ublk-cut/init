@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-cluster-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|observe-cluster-ram|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-cluster-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -341,6 +341,20 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    if [ "$mode" = observe-cluster-ram ]; then
+        echo 'CUT-CACHE-OBSERVER'
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                VIEW-BEFORE|VIEW-WITHHELD|VIEW-RECOVERED|VIEW-ELECTED|VIEW-RETURNED|VIEW-DRAINED)
+                    grant_view "CUT-CACHE-GRANTS ${action#VIEW-}";;
+                STOP-OBSERVER)
+                    echo 'CUT-CACHE-OBSERVER-DONE'
+                    poweroff -f;;
+                *) fail 'invalid cache grant observation';;
+            esac
+        done
+        fail 'ended cache grant observation without stop'
+    fi
     if [ "$mode" = read-host-refusal ]; then
         [ -c /dev/ublk-control ] || fail 'valid control device required before masking'
         mkdir -p /run/tidefs/cache-ram
