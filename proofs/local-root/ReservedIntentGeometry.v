@@ -134,3 +134,29 @@ Proof. simpl. lia. Qed.
 
 Print Assumptions unselected_rename_keeps_prior_root_and_cut.
 Print Assumptions selected_rename_is_not_replayed_twice.
+
+(* The selected root and the authenticated head are independent inputs to
+   replay. Restoring an older, otherwise valid head cannot lower coverage. *)
+Definition classify_rename_replay (covered head : nat) : option bool :=
+  if head <? covered then None
+  else if head =? covered then Some false
+  else if head =? S covered then Some true
+  else None.
+
+Theorem rolled_back_rename_head_refused covered head :
+  head < covered -> classify_rename_replay covered head = None.
+Proof. intros H. apply Nat.ltb_lt in H. unfold classify_rename_replay. now rewrite H. Qed.
+
+Theorem same_head_retries_only_before_selection old_root new_root old_cut selected :
+  classify_rename_replay (snd (rename_selection old_root new_root old_cut selected)) (S old_cut)
+    = Some (negb selected).
+Proof.
+  destruct selected; cbn [rename_selection snd negb]; unfold classify_rename_replay.
+  - now rewrite Nat.ltb_irrefl, Nat.eqb_refl.
+  - assert (L : (S old_cut <? old_cut) = false) by (apply Nat.ltb_ge; lia).
+    assert (E : (S old_cut =? old_cut) = false) by (apply Nat.eqb_neq; lia).
+    now rewrite L, E, Nat.eqb_refl.
+Qed.
+
+Print Assumptions rolled_back_rename_head_refused.
+Print Assumptions same_head_retries_only_before_selection.
