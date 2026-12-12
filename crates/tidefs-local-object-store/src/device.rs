@@ -4861,6 +4861,32 @@ impl Device {
         }
     }
 
+    /// The same placement eligibility as `status`, without its diagnostic allocations.
+    pub(crate) fn accepts_data_placement(&self) -> bool {
+        let eligible = |state| !matches!(state, DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed);
+        match self {
+            Self::Single(device) => eligible(device.status.state),
+            Self::LogDevice(device) => eligible(device.status.state),
+            Self::Compressed(device) => device.inner.accepts_data_placement(),
+            Self::Encrypted(device) => device.inner.accepts_data_placement(),
+            Self::Mirror(device) => {
+                let legs = device.leg_states.borrow();
+                let now = Instant::now();
+                device.members.iter().zip(legs.iter()).any(|(member, leg)| {
+                    member.status.state == DeviceState::Online
+                        && (leg.error_timestamps.iter().rev()
+                            .take_while(|&&at| now.saturating_duration_since(at) <= leg.window_duration)
+                            .take(device.error_threshold.try_into().unwrap_or(usize::MAX)).count() as u64)
+                            < device.error_threshold
+                })
+            }
+            #[cfg(any(feature = "distributed-repair", test))]
+            Self::ParityRaid1(device) | Self::ParityRaid2(device) | Self::ParityRaid3(device) => {
+                device.children.iter().any(|member| member.status.state == DeviceState::Online)
+            }
+        }
+    }
+
     /// The live payload bytes reported by `stats`, without a diagnostic snapshot.
     pub(crate) fn live_bytes(&self) -> u64 {
         match self {

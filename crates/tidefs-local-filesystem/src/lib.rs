@@ -368,7 +368,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -2202,6 +2202,7 @@ pub struct PoolDatasetOwner {
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
     retired_inode_activity: InodeArcActivity,
     buffered_read_manifest: RefCell<content::BufferedReadManifest>,
+    dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
@@ -2436,6 +2437,46 @@ fn read_prepared_inode_reservation(pool: &Pool, keyspace: FilesystemObjectKeyspa
     Ok(end)
 }
 
+impl FilesystemDatasetEngine {
+    fn project_statfs(&self, pool_total: u64, pool_available: u64) -> FileSystemStatfs {
+        let capacity = &self.dataset_capacity;
+        let mut accounting = self.state.space_accounting.clone();
+        accounting.update_pool_counters(PoolPhysicalCountersV1::mounted_authority_from_capacity(
+            capacity.total_bytes(), accounting.counters().total_consumed_bytes(),
+            StatfsResult::DEFAULT_BLOCK_SIZE,
+        ));
+        let statfs = accounting.statfs();
+        let grain = statfs.block_size;
+        let held = capacity.transient_held_bytes();
+        let reserve = capacity.root_reserve_bytes();
+        let logical_free = statfs.blocks_free.saturating_mul(grain).saturating_sub(held);
+        let logical_available = statfs.blocks_avail.saturating_mul(grain)
+            .saturating_sub(held).saturating_sub(reserve);
+        let policy = self.allocator_policy;
+        let total_limit = capacity.total_bytes().min(policy.content_capacity_bytes).min(pool_total);
+        let total_limit = self.quota_hierarchy.as_ref().map_or(total_limit, |hierarchy| {
+            hierarchy.effective_capacity(self.mounted_dataset_id, total_limit,
+                |id| self.quota_parent_map.get(id).copied())
+        });
+        let blocks = statfs.blocks.min(total_limit / grain);
+        let bfree = (logical_free.min(pool_available) / grain).min(blocks);
+        let available = self.state.quota_table.quota_limited_available(
+            &[ROOT_INODE_ID], logical_available.min(pool_available),
+        );
+        let bavail = (available / grain).min(bfree);
+        FileSystemStatfs {
+            blocks, bfree, bavail,
+            files: policy.inode_capacity,
+            ffree: policy.inode_capacity.saturating_sub(self.state.inodes.len() as u64),
+            bsize: grain as u32,
+            namelen: MAX_NAME_BYTES as u32,
+            frsize: grain as u32,
+            fsid_hi: 0,
+            fsid_lo: self.pool_uuid as u32,
+        }
+    }
+}
+
 impl Deref for PoolDatasetOwner {
     type Target = FilesystemDatasetEngine;
 
@@ -2471,10 +2512,47 @@ const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
 type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 
+// This view is not admission authority. Readers never enter the writer's
+// critical section, and cannot see accounting from a partially applied turn.
+#[derive(Debug)]
+struct PublishedDatasetSpace {
+    catalog: Arc<DatasetCatalog>,
+    space: Vec<(DatasetId, (u64, u64))>,
+}
+
+struct PoolOwnerTurn<'a> {
+    owner: MutexGuard<'a, PoolDatasetOwner>,
+    published: &'a RwLock<PublishedDatasetSpace>,
+    changed: bool,
+}
+
+impl Deref for PoolOwnerTurn<'_> {
+    type Target = PoolDatasetOwner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+impl DerefMut for PoolOwnerTurn<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed = true;
+        &mut self.owner
+    }
+}
+
+impl Drop for PoolOwnerTurn<'_> {
+    fn drop(&mut self) {
+        if self.changed && !std::thread::panicking() {
+            self.owner.publish_dataset_space(self.published);
+        }
+    }
+}
+
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
 pub struct SharedPoolOwnerGuard<'a> {
-    owner: MutexGuard<'a, PoolDatasetOwner>,
+    owner: PoolOwnerTurn<'a>,
     open_reads: &'a Mutex<OpenReadViews>,
 }
 
@@ -2500,7 +2578,7 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> std::result::Result<tidefs_types_vfs_core::StatFs, tidefs_types_vfs_core::Errno> {
         // The accounting refresh changes neither the selected namespace nor
         // raw-record lifetimes. Do not use the revoking DerefMut path here.
-        fuse_statfs::engine_statfs(&mut self.owner).map_err(|error| error.to_errno())
+        fuse_statfs::engine_statfs(&mut self.owner.owner).map_err(|error| error.to_errno())
     }
 
     /// Idle protection planning changes only scratch state. Withdraw the open
@@ -2702,8 +2780,7 @@ impl Drop for PreparationPermit<'_> {
 #[derive(Clone)]
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
-    committed_catalog: tidefs_pool_runtime::CommittedDatasetCatalog,
-    last_dataset_space: Arc<Mutex<BTreeMap<DatasetId, (u64, u64)>>>,
+    published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -2739,13 +2816,16 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
-        let id = DatasetId::from_bytes(dataset);
-        let last_dataset_space = owner.attached_dataset_capacity(id).ok()
-            .map_or_else(BTreeMap::new, |space| BTreeMap::from([(id, space)]));
+        let catalog = owner.store.committed_dataset_catalog().snapshot()
+            .expect("new Pool catalog");
+        let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
+            catalog,
+            space: Vec::new(),
+        }));
+        owner.publish_dataset_space(&published_dataset_space);
         Self {
             worker_budget: owner.worker_budget.clone(),
-            last_dataset_space: Arc::new(Mutex::new(last_dataset_space)),
-            committed_catalog: owner.store.committed_dataset_catalog(),
+            published_dataset_space,
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
@@ -2766,13 +2846,13 @@ impl SharedPoolDatasetOwner {
         (self.read_cache_budget.clone(), self.dataset.into())
     }
 
-    fn lock_selected(&self) -> MutexGuard<'_, PoolDatasetOwner> {
+    fn lock_selected(&self) -> PoolOwnerTurn<'_> {
         let mut owner = self
             .owner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
-        owner
+        PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false }
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -2915,7 +2995,7 @@ impl SharedPoolDatasetOwner {
 
     fn scoped_file_change_locked<T>(
         &self,
-        owner: MutexGuard<'_, PoolDatasetOwner>,
+        owner: PoolOwnerTurn<'_>,
         inode: Option<InodeId>,
         synchronized_file: bool,
         preserve_view: bool,
@@ -3180,7 +3260,7 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         length: u64,
         require_in_bounds: bool,
-    ) -> (MutexGuard<'_, PoolDatasetOwner>, Option<RetainedPatchManifest>, Option<BoundaryRows>) {
+    ) -> (PoolOwnerTurn<'_>, Option<RetainedPatchManifest>, Option<BoundaryRows>) {
         let owner = self.lock_selected();
         let read = (|| {
             if !self.supports_open_read() || length == 0
@@ -3518,6 +3598,7 @@ impl SharedPoolDatasetOwner {
             std::sync::TryLockError::Poisoned(_) => Errno::EIO,
         })?;
         owner.select_attached_filesystem(self.dataset);
+        let owner = PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false };
         Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
     }
 
@@ -3551,9 +3632,6 @@ impl SharedPoolDatasetOwner {
         if let Some(engine) = owner.parked_filesystems.remove(&secondary.dataset) {
             owner.retired_inode_activity.include(&engine.inode_cache.borrow());
         }
-        if let Ok(mut last) = self.last_dataset_space.lock() {
-            last.remove(&DatasetId::from_bytes(secondary.dataset));
-        }
         result
     }
 
@@ -3561,18 +3639,9 @@ impl SharedPoolDatasetOwner {
     pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
         let mut owner = self.borrow_mut();
         let dataset = owner.attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
-        let id = DatasetId::from_bytes(dataset);
-        let space = owner.owner.attached_dataset_capacity(id);
-        if let Ok(mut last) = self.last_dataset_space.lock() {
-            last.remove(&id);
-            if let Ok(space) = space {
-                last.insert(id, space);
-            }
-        }
         Ok(Self {
             owner: Arc::clone(&self.owner),
-            committed_catalog: self.committed_catalog.clone(),
-            last_dataset_space: Arc::clone(&self.last_dataset_space),
+            published_dataset_space: Arc::clone(&self.published_dataset_space),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
@@ -6490,6 +6559,7 @@ impl PoolDatasetOwner {
             parked_filesystems: BTreeMap::new(),
             retired_inode_activity: InodeArcActivity::default(),
             buffered_read_manifest: RefCell::default(),
+            dataset_space_scratch: Vec::new(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -9967,6 +10037,35 @@ impl PoolDatasetOwner {
         }
     }
 
+    fn publish_dataset_space(&mut self, published: &RwLock<PublishedDatasetSpace>) {
+        let Some(catalog) = self.store.committed_dataset_catalog().snapshot() else { return };
+        let physical = self.store.unreserved_space(self.dirty_file_reservations());
+        let mut next = std::mem::take(&mut self.dataset_space_scratch);
+        next.clear();
+        if let (false, Ok((total, available))) = (self.store.publication_requires_reopen(), physical) {
+            for engine in std::iter::once(self.filesystem.as_ref())
+                .chain(self.parked_filesystems.values().map(Box::as_ref))
+            {
+                if engine.mutation_requires_reopen || engine.intent_log.requires_reopen() {
+                    continue;
+                }
+                let id = DatasetId::from_bytes(engine.mounted_dataset_id);
+                let usage = engine.state.space_accounting.projected_counters_after_pending()
+                    .total_consumed_bytes();
+                let statfs = engine.project_statfs(total, available);
+                next.push((id, (usage, statfs.bavail.saturating_mul(u64::from(statfs.frsize)))));
+            }
+        }
+        next.sort_unstable_by_key(|row| row.0);
+        if let Ok(mut view) = published.write() {
+            std::mem::swap(&mut view.space, &mut next);
+            let old = std::mem::replace(&mut view.catalog, catalog);
+            drop(view);
+            drop(old);
+        }
+        self.dataset_space_scratch = next;
+    }
+
     /// Capacity for one mounted dataset, with availability constrained by Pool
     /// space and dataset quota rather than attributing all Pool usage to it.
     fn attached_dataset_capacity(&mut self, dataset: DatasetId) -> Result<(u64, u64)> {
@@ -10011,65 +10110,7 @@ impl PoolDatasetOwner {
                 dataset_capacity,
             );
 
-        // The inode table owns the inode count. The allocator audit walks
-        // current and retained file payloads, but none of its byte totals
-        // feed these Pool, dataset and quota counters.
-        let policy = self.filesystem.allocator_policy;
-        let free_inodes = policy
-            .inode_capacity
-            .saturating_sub(self.filesystem.state.inodes.len() as u64);
-        let ancestors = self.quota_ancestor_chain_for_parts(&[]);
-        let authority_free_bytes = self
-            .filesystem
-            .dataset_capacity
-            .free_bytes()
-            .min(physical.available_bytes);
-        let authority_available_bytes = self
-            .filesystem
-            .dataset_capacity
-            .available_bytes()
-            .min(physical.available_bytes);
-        let quota_limited_available_bytes = self
-            .state
-            .quota_table
-            .quota_limited_available(&ancestors, authority_available_bytes);
-        // Derive dataset block counters once, then clamp them to Pool physical
-        // availability below. This replaces the former stale physical mirror.
-        let cs = self.filesystem.dataset_capacity.derive_statfs(
-            policy.inode_capacity,
-            free_inodes,
-            MAX_NAME_BYTES as u32,
-        );
-        let grain_bytes = u64::from(cs.block_size);
-        let total_bytes_limit = self
-            .dataset_capacity
-            .total_bytes()
-            .min(policy.content_capacity_bytes)
-            .min(physical.total_bytes);
-        let free_blocks_limit = if grain_bytes == 0 {
-            0
-        } else {
-            authority_free_bytes / grain_bytes
-        };
-        let avail_blocks_limit = if grain_bytes == 0 {
-            0
-        } else {
-            quota_limited_available_bytes / grain_bytes
-        };
-        let (blocks, bfree, bavail) =
-            self.clamp_statfs_blocks(cs, total_bytes_limit, free_blocks_limit, avail_blocks_limit);
-        Ok(FileSystemStatfs {
-            blocks,
-            bfree,
-            bavail,
-            files: cs.total_inodes,
-            ffree: cs.free_inodes,
-            bsize: cs.block_size,
-            namelen: cs.name_max,
-            frsize: cs.block_size,
-            fsid_hi: 0,
-            fsid_lo: self.filesystem.pool_uuid as u32,
-        })
+        Ok(self.filesystem.project_statfs(physical.total_bytes, physical.available_bytes))
     }
 
     /// The FUSE-wide barrier may reach a clean, administratively degraded

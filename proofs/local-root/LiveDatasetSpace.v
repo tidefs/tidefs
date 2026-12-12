@@ -1,38 +1,30 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Arith.PeanoNat.
 
-(* Samples are scoped to one owner and keyed by stable dataset identity.
-   The pair comes from one completed authoritative observation. A busy read
-   does not advance it, and an unmounted row does not expose a past sample. *)
-Record Space := sample { used : nat; available : nat }.
-Inductive Observation := Measured (space : Space) | Busy | Unavailable.
-Inductive Report := Current (space : Space) | LastObserved (space : Space) | Unknown.
+(* One view is published after a completed owner turn. Data being edited by
+   an in-flight turn is private; only the publisher can change the view. *)
+Record Space := pair { used : nat; available : nat }.
+Definition View := nat -> option Space.
+Definition publish (completed : bool) (old next : View) :=
+  if completed then next else old.
+Definition read (mounted : bool) (view : View) (dataset : nat) :=
+  if mounted then view dataset else None.
 
-Definition report (mounted : bool) (observation : Observation) (previous : option Space) :=
-  if mounted then
-    match observation with
-    | Measured space => Current space
-    | Busy => match previous with Some space => LastObserved space | None => Unknown end
-    | Unavailable => Unknown
-    end
-  else Unknown.
-
-Theorem no_stale_value_is_current mounted observation previous space :
-  report mounted observation previous = Current space ->
-  mounted = true /\ observation = Measured space.
-Proof. destruct mounted, observation, previous; simpl; intros H; inversion H; auto. Qed.
-
-Theorem busy_returns_the_last_pair space :
-  report true Busy (Some space) = LastObserved space.
+Theorem writer_in_flight_cannot_change_report mounted old private_view dataset :
+  read mounted (publish false old private_view) dataset = read mounted old dataset.
 Proof. reflexivity. Qed.
 
-Theorem busy_without_history_is_unknown : report true Busy None = Unknown.
+Theorem first_read_sees_complete_pair view dataset space :
+  view dataset = Some space -> read true view dataset = Some space.
+Proof. exact (fun H => H). Qed.
+
+Theorem completed_turn_replaces_view old next dataset :
+  read true (publish true old next) dataset = next dataset.
 Proof. reflexivity. Qed.
 
-Theorem detached_is_unknown observation previous :
-  report false observation previous = Unknown.
+Theorem detached_is_unknown view dataset : read false view dataset = None.
 Proof. reflexivity. Qed.
 
-Theorem unavailable_is_not_a_stale_sample mounted previous :
-  report mounted Unavailable previous = Unknown.
-Proof. now destruct mounted. Qed.
+Theorem a_read_does_not_substitute_another_dataset view dataset space :
+  read true view dataset = Some space -> view dataset = Some space.
+Proof. exact (fun H => H). Qed.

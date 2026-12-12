@@ -1132,10 +1132,24 @@ impl PoolRuntime {
         &self,
         dirty: impl Iterator<Item = (DatasetId, u64)>,
     ) -> Result<PoolPhysicalCapacity> {
+        self.capacity_after_claims(self.unreserved_claims(dirty)?)
+    }
+
+    /// Total and unreserved bytes for mounted reporting; avoids diagnostic stats.
+    pub fn unreserved_space(
+        &self,
+        dirty: impl Iterator<Item = (DatasetId, u64)>,
+    ) -> Result<(u64, u64)> {
+        let claimed = self.unreserved_claims(dirty)?;
+        let (total, used) = self.pool.space_geometry();
+        Ok((total, self.available_after_claims(total, used, claimed)?))
+    }
+
+    fn unreserved_claims(&self, dirty: impl Iterator<Item = (DatasetId, u64)>) -> Result<u64> {
         let promised = dirty.fold(self.root.file_reservations.total, |sum, (id, live)| {
             sum.saturating_add(live.saturating_sub(self.filesystem_reserved_bytes(id)))
         });
-        self.capacity_after_claims(self.pending_payload.total().saturating_add(self.file_append_floor(promised)?))
+        Ok(self.pending_payload.total().saturating_add(self.file_append_floor(promised)?))
     }
 
     // A publisher may spend its own reservation. External observers and new
@@ -1154,16 +1168,16 @@ impl PoolRuntime {
         Ok(PoolPhysicalCapacity {
             total_bytes: stats.total_capacity_bytes,
             used_bytes: stats.used_bytes,
-            available_bytes: stats
-                .available_bytes
-                .min(
-                    self.pool
-                        .raw_data_append_credit()?
-                        .unwrap_or(stats.available_bytes),
-                )
-                .saturating_sub(claimed),
+            available_bytes: self.available_after_claims(stats.total_capacity_bytes, stats.used_bytes, claimed)?,
             object_count: stats.object_count,
         })
+    }
+
+    fn available_after_claims(&self, total: u64, used: u64, claimed: u64) -> Result<u64> {
+        let available = total.checked_sub(used).ok_or(PoolRuntimeError::InvalidCapacityGeometry {
+            total_bytes: total, used_bytes: used, available_bytes: 0,
+        })?;
+        Ok(available.min(self.pool.raw_data_append_credit()?.unwrap_or(available)).saturating_sub(claimed))
     }
 
     /// Charge an immediate operation against capacity not already held by dirty datasets.

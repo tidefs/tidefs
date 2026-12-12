@@ -16833,13 +16833,7 @@ impl Pool {
     /// from the aggregate pool stats, and derives available bytes.
     #[must_use]
     pub fn pool_stats(&self) -> PoolCapacityStats {
-        let total_capacity_bytes: u64 = self
-            .class_map
-            .get(IoClass::Data)
-            .iter()
-            .filter_map(|idx| self.devices.get(*idx))
-            .map(|device| device.store().capacity_bytes())
-            .sum();
+        let total_capacity_bytes = self.data_capacity_bytes();
         let op_stats = self.stats();
         let used_bytes = op_stats.total_bytes;
         let available_bytes = total_capacity_bytes.saturating_sub(used_bytes);
@@ -16850,6 +16844,18 @@ impl Pool {
             available_bytes,
             object_count,
         }
+    }
+
+    fn data_capacity_bytes(&self) -> u64 {
+        self.class_map.get(IoClass::Data).iter()
+            .filter_map(|idx| self.devices.get(*idx))
+            .map(|device| device.store().capacity_bytes())
+            .sum()
+    }
+
+    /// Total data capacity and live payload bytes, without diagnostic snapshots.
+    pub fn space_geometry(&self) -> (u64, u64) {
+        (self.data_capacity_bytes(), self.devices.iter().map(Device::live_bytes).sum())
     }
 
     /// Upper bound on logical data bytes still placeable on append-only raw
@@ -16876,10 +16882,7 @@ impl Pool {
                 continue;
             }
             let device = &self.devices[idx];
-            let eligible = !matches!(
-                device.status().state,
-                DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed
-            );
+            let eligible = device.accepts_data_placement();
             let Some((capacity, remaining)) = device.store().pool_member_append_capacity() else {
                 if eligible {
                     return Ok(None);

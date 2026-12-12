@@ -5,18 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — read-only mounted dataset space listing (snajpagent).** Remove the
-Pool writer lock and query-triggered sampling from `ds ls`. Read the owner’s
-published accounting by stable dataset identity; verify continued inventory and
-space reporting during a held write without a prior listing.
-
-**Local dataset listing retains space values during writes.** When the Pool
-writer is busy, `ds ls` shows the last observed `USED` and `AVAILABLE` for
-visible mounted filesystems, prefixed with `~`. JSON marks that pair with
-`"space_sample": "last_observed"`; a fresh sample is `"current"`. Without a
-valid observation, the values remain unavailable. A held-member FUSE test
-checks both rows before release, a concurrent child read, and exact reopen.
-This changes the report, not allocation, quota, or offline accounting.
+**Mounted dataset listing does not take the Pool writer lock.** `ds ls`
+reads the catalog and space view published by the local owner. During a write,
+it reports the preceding completed turn, not partially applied accounting.
+No earlier listing is needed. The real FUSE barrier check verifies exact
+child usage and a concurrent read before release, and exact data after reopen.
+The report is not allocation authority.
 
 **Local mounted filesystem usage follows accepted changes.** `ds ls` and
 `fs get space.used` used to keep charging a removed file until the next

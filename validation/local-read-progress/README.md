@@ -402,13 +402,14 @@ retryable refusal, not cached or offline capacity. The fixture checks current
 capacity, topology, and FUSE counters after releasing the barrier. Use
 `same --status-during-barrier blocked` with the baseline to reproduce the wait.
 
-Run `child --nonzero-offset --catalog-during-barrier last-observed --require-overlap`
+Run `child --nonzero-offset --catalog-during-barrier published --require-overlap`
 to check `ds ls` on the root and child while the writer holds a member barrier.
-During the hold, text prefixes the last observed space values with `~` and JSON
-reports the same byte counts with `space_sample: "last_observed"`. After release,
-the listing must report a current sample. Both files must match after reopen.
-Use `ready` against the earlier build that omitted the values under contention,
-`busy` against the retryable-refusal build, or `blocked` against a build that waited.
+Do not prime the inventory: the first listing must show the exact usage of the
+child, including a write accepted before the barrier. Both text and JSON must
+return space and mountpoints during the hold; JSON marks the values with
+`"space_sample": "published"`. Both files must match after reopen. Use `ready`
+against the older build that omitted the values under contention, `busy` against
+the retryable-refusal build, or `blocked` against a build that waited.
 
 Run `child --nonzero-offset --punch writer --sibling-writer --require-overlap`
 to hold a real member barrier inside a sibling's hole punch. The independent

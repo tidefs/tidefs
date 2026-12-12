@@ -3477,8 +3477,7 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
-    /// List the committed catalog without acquiring the FUSE engine or waiting
-    /// for the Pool writer. If busy, report the last measured values as such.
+    /// List one published catalog/accounting view without taking the Pool writer lock.
     pub fn list_live_datasets(
         &self,
         request: &LivePoolAdminRequest,
@@ -3493,9 +3492,12 @@ impl SharedPoolDatasetOwner {
             Ok(value) => value,
             Err(err) => return live_admin_error(1, err),
         };
-        let Some(catalog) = self.committed_catalog.snapshot() else {
-            return live_admin_error(1, "live dataset catalog lock poisoned");
+        let Ok(view) = self.published_dataset_space.read() else {
+            return live_admin_error(1, "live dataset space view poisoned");
         };
+        let catalog = Arc::clone(&view.catalog);
+        let space = view.space.clone();
+        drop(view);
         let mountpoint = |id: &DatasetId| {
             mountpoints.get(id.as_bytes()).map(String::as_str).or_else(|| {
                 if id.as_bytes() == &self.dataset { initial_mountpoint } else { None }
@@ -3504,54 +3506,19 @@ impl SharedPoolDatasetOwner {
         let entries: Vec<_> = catalog.list_all().into_iter()
             .filter(|(_, _, kind, _, _, _)| type_filter.is_none_or(|filter| filter == *kind))
             .collect();
-        let mut capacity = BTreeMap::new();
-        let last_observed = match self.try_borrow_checked() {
-            Ok(mut fs) => {
-                // A catalog commit can win the race with the capacity sample.
-                // Never attach measurements from that newer view to these rows.
-                if self.committed_catalog.snapshot().is_some_and(|current| Arc::ptr_eq(&current, &catalog)) {
-                    for (_, id, kind, _, _, _) in &entries {
-                        if *kind == DatasetType::Filesystem && fs.filesystem_is_attached(*id) {
-                            // Read-only observation: do not invalidate open read views.
-                            if let Ok(stats) = fs.owner.attached_dataset_capacity(*id) {
-                                capacity.insert(*id, stats);
-                            }
-                        }
-                    }
-                    // Serialize sample replacement with the observation, not with rendering.
-                    if let Ok(mut last) = self.last_dataset_space.lock() {
-                        for (_, id, _, _, _, _) in &entries {
-                            if let Some(&stats) = capacity.get(id) {
-                                last.insert(*id, stats);
-                            } else {
-                                last.remove(id);
-                            }
-                        }
-                    }
-                }
-                false
+        let capacity = |id: &DatasetId, kind| {
+            if kind != DatasetType::Filesystem || mountpoint(id).is_none() {
+                return (None, None);
             }
-            Err(Errno::EBUSY) => {
-                if let Ok(last) = self.last_dataset_space.lock() {
-                    for (_, id, kind, _, _, _) in &entries {
-                        if *kind == DatasetType::Filesystem && mountpoint(id).is_some() {
-                            if let Some(&stats) = last.get(id) {
-                                capacity.insert(*id, stats);
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
+            space.binary_search_by_key(id, |row| row.0).ok()
+                .map_or((None, None), |index| (Some(space[index].1.0), Some(space[index].1.1)))
         };
         if wants_json {
             let values: Vec<_> = entries
                 .iter()
                 .map(|(path, id, dataset_type, _, _, _)| {
                     let mountpoint = mountpoint(id);
-                    let (row_used_bytes, row_available_bytes) = capacity
-                        .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+                    let (row_used_bytes, row_available_bytes) = capacity(id, *dataset_type);
                     json!({
                         "pool": pool,
                         "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
@@ -3559,7 +3526,7 @@ impl SharedPoolDatasetOwner {
                         "type": dataset_type.to_string(),
                         "used": row_used_bytes,
                         "available": row_available_bytes,
-                        "space_sample": row_used_bytes.map(|_| if last_observed { "last_observed" } else { "current" }),
+                        "space_sample": row_used_bytes.map(|_| "published"),
                         "mountpoint": mountpoint,
                         "id": id.to_string(),
                         "sync": catalog.sync_guarantee(path).ok().map(|value| value.to_string()),
@@ -3586,14 +3553,12 @@ impl SharedPoolDatasetOwner {
 
         let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
             let mountpoint = mountpoint(id);
-            let (used, available) = capacity
-                .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+            let (used, available) = capacity(id, *dataset_type);
             tidefs_vfs_engine::DatasetInventoryRow {
                 name: tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
                 kind: dataset_type.to_string(),
                 used,
                 available,
-                last_observed,
                 mountpoint,
             }
         });
@@ -8836,7 +8801,7 @@ mod tests {
     }
 
     #[test]
-    fn live_dataset_list_preserves_last_space_pair_without_waiting_for_the_writer() {
+    fn live_dataset_list_reads_published_space_without_entering_writer_turn() {
         let (engine, _td) = temp_fs();
         let engine = engine.with_live_mountpoint("/mnt/tank");
         let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
@@ -8850,16 +8815,13 @@ mod tests {
             let parsed: Value = serde_json::from_str(&body).unwrap();
             parsed["items"][0].clone()
         };
-        assert_eq!(row()["space_sample"], "current");
-        let before = row();
         let mut guard = engine.fs.borrow_mut();
         guard.create_file("/capacity-fixture", 0o644).unwrap();
         guard.write_file("/capacity-fixture", 0, &[1; 8192]).unwrap();
         let busy = row();
         assert_eq!(busy["name"], "tank");
-        assert_eq!(busy["space_sample"], "last_observed");
-        assert_eq!(busy["used"], before["used"]);
-        assert_eq!(busy["available"], before["available"]);
+        assert_eq!(busy["space_sample"], "published");
+        assert_eq!(busy["used"], 0);
         assert!(busy["available"].is_u64());
 
         let response = engine.fs.list_live_datasets(&request, None, &BTreeMap::new());
@@ -8872,13 +8834,20 @@ mod tests {
         assert!(parsed["items"][0]["space_sample"].is_null());
         drop(guard);
         let after = row();
-        assert_eq!(after["space_sample"], "current");
-        assert!(after["used"].as_u64().unwrap() > before["used"].as_u64().unwrap());
+        assert_eq!(after["space_sample"], "published");
+        assert!(after["used"].as_u64().unwrap() > 0);
+        assert!(after["available"].as_u64().unwrap() <= busy["available"].as_u64().unwrap());
+        engine.fs.borrow_mut().arm_mutation_reopen_fence();
+        let fenced = row();
+        assert_eq!(fenced["name"], "tank");
+        assert!(fenced["used"].is_null());
+        assert!(fenced["available"].is_null());
     }
 
     #[test]
     fn live_dataset_list_reports_capacity_only_for_mounted_dataset() {
         let (engine, _td) = temp_fs();
+        let engine = engine.with_live_mountpoint("/mnt/tank");
         let created = live_dataset_admin(
             &engine,
             "create",
@@ -8941,7 +8910,7 @@ mod tests {
             Value::Null,
             "unmounted filesystem row: {child}"
         );
-        assert_eq!(root["space_sample"], "current");
+        assert_eq!(root["space_sample"], "published");
         assert!(child["space_sample"].is_null());
         assert!(expected_used > 0);
 
