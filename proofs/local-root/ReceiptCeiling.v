@@ -134,3 +134,42 @@ Qed.
 Print Assumptions projected_receipt_ceiling_preserves_selection.
 Print Assumptions projected_receipt_ceiling_preserves_held_birth.
 Print Assumptions projected_receipt_ceiling_omits_only_unheld_predecessors.
+
+(* The cold shortcut buys no new authority: before it writes either marker,
+   both final bounds must fit, including the marker and protected Data credit.
+   After the barrier, the shared publisher still needs the ordinary fresh
+   plan and the settled ceiling. Protected bytes are not spendable by refill. *)
+Definition funded_refill free marker checkpoint protected :=
+  marker + checkpoint + protected <=? free.
+
+Lemma funded_refill_leaves_checkpoint_and_protected free marker checkpoint protected spent :
+  funded_refill free marker checkpoint protected = true -> spent <= marker ->
+  checkpoint + protected <= free - spent.
+Proof. unfold funded_refill. intros H S. apply Nat.leb_le in H. lia. Qed.
+
+Definition may_stage_after_mirror_refill old proposed synced left right
+    fresh_plan first inputs :=
+  fresh_plan && may_stage (reservation_result old proposed synced (cons left (cons right nil)))
+    first (S inputs).
+
+Theorem mirror_refill_requires_both_exact_copies old proposed synced left right plan first inputs :
+  may_stage_after_mirror_refill old proposed synced left right plan first inputs = true ->
+  plan = true /\ synced = true /\ left = Some proposed /\ right = Some proposed /\
+  first + inputs <= proposed.
+Proof.
+  unfold may_stage_after_mirror_refill. intro Stage.
+  apply andb_true_iff in Stage as [Plan Stage].
+  destruct (reservation_result old proposed synced (cons left (cons right nil))) eqn:R;
+    [|discriminate].
+  assert (ceiling = proposed) as ->.
+  { unfold reservation_result in R. destruct (_ && _); congruence. }
+  apply complete_reservation_verifies_every_copy in R as [Sync [_ Copies]].
+  rewrite Forall_forall in Copies.
+  pose proof (Copies left (or_introl eq_refl)) as L.
+  pose proof (Copies right (or_intror (or_introl eq_refl))) as Rt.
+  pose proof (allocated_batch_fits proposed first (S inputs) inputs Stage (Nat.lt_succ_diag_r inputs)).
+  destruct H as [_ Bound]. repeat split; try assumption; now symmetry.
+Qed.
+
+Print Assumptions funded_refill_leaves_checkpoint_and_protected.
+Print Assumptions mirror_refill_requires_both_exact_copies.
