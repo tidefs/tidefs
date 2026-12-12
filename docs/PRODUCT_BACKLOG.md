@@ -5924,20 +5924,35 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
-**Taken — session six, preserve EOF on refused extending FUSE ZERO_RANGE.**
-An installed 64 MiB singleton returned `ENOSPC` but enlarged a 4 KiB file
-when an extending range could not be funded. Separate admission from
-mutation, preserving prior bytes, EOF, and earlier accepted writes on a
-clean refusal. Exercise a crossing-EOF range and a sparse gap through FUSE,
-including a funded control and reopen. Keep unrelated placement and
-preallocation work with its existing owners.
+**Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
+`tidefs/tidefs@bac65af25` admits the range and stages its content before
+changing EOF or the extent map. It no longer publishes a separate truncate.
+The [Linux FUSE regression](../validation/fuse-zero-range-growth/README.md)
+uses a 64 MiB pool. The installed `tidefs/tidefs@9f7ee564a` control returned
+`ENOSPC` but reopened a 12 KiB file at 128 MiB plus 4 KiB. The exact default
+Nix install from `tidefs/tidefs@375fd80cf` preserved size, allocation, and
+bytes for both crossing-EOF and past-EOF refusals. Both funded requests
+reopened with exact zeroes, size, and block charges; the sparse gap and an
+earlier sibling write also survived. Linux: `7.0.0-44-generic`.
+
+The held-manifest gate still lets the sibling sync during growth past an
+aligned EOF and during aligned `KEEP_SIZE`. Crossing-EOF growth stays guarded
+and now reads the old manifest once in that gate. The checked
+`ZeroRangeGrowth` model covers refusal, failed staging, old-prefix retention,
+and a sparse gap. It does not model media effects or power loss.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `f8bd80f3f3acd8bd753bfe07224fe0f0b4d16be9dc1fab43d9806b83ef296bec` |
+| Refused and funded growth | `ce41d90d8eb28d67558680e3dab02ee8628d4789c46b90d9b789b526f770d8ee` |
+| Control | `561e1137742f2fde04f2f7fc97a91f526c865c1e1f8ad79f1cf3362fb2d738fb` |
 
 **FUSE ZERO_RANGE growth can verify the old manifest outside the Pool
 lock.** With seven cold chunks and a reservation starting past a clean,
 chunk-aligned EOF, an unrelated writer synced during the second manifest
 read. The baseline and the crossing-EOF control waited. Reopen verified the
 old bytes, zero-filled gap, new EOF and a block charge for just the requested
-range. Truncate and reservation still run under the lock in that order.
+range. Admission and the combined edit still run under the lock.
 
 **FUSE KEEP_SIZE reservations at or beyond a clean EOF can confirm the
 manifest outside the Pool lock, including after a short final chunk.** An
