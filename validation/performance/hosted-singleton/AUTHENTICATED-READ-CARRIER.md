@@ -844,10 +844,9 @@ lemmas checked registration identity in an abstract model.
 The prototype tries the live Pool lock to acquire a request view and
 raw pin. It releases that lock before selecting the manifest and
 receipt, but the FUSE dispatcher still performs those reads. Busy
-admission and raw pin refusal can both return `EAGAIN`. The run did
-not identify which condition caused the two-client refusals. Add
-branch-level refusal evidence and a worker-route count that does not
-stop the service on each system call. Keep the candidate off master.
+admission and raw pin refusal can both return `EAGAIN`. The [follow-up](#request-view-refusal-attribution) identifies owner
+lock contention in three reproduced failure rows. Keep the candidate
+off master.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -857,3 +856,46 @@ stop the service on each system call. Keep the candidate off master.
 | Untraced rows | `b8707418612de7cb2fa23f6f1127a7f03156e7e3af9a6cc53d36b59b341a2087` |
 | Trace failure and setup | `847049c54f57c3787a7f1d6664d42b012e2b1cb9be9ca6ccc376b287c0a2ba3c` |
 | Lifetime controls | `3b28b3c7114d6619c07e09c90034cbdbe18ff6b8ca6dcc196f24e28106048408` |
+
+## Request-view refusal attribution
+
+The Pool owner try-lock accounted for every `EAGAIN` in three fresh
+failure rows. The diagnostic build recorded which admission branch
+returned, which transfers sealed at the worker, and which read replies
+the owner accepted. The successful cases had one seal and one accepted
+reply per caller success. The failing requests did not reach the worker.
+
+| Diagnostic failure row | Clients | Syscall trace | Exact reads | Owner-busy refusals |
+| --- | ---: | --- | ---: | ---: |
+| First bracket | 1 | No | 0 | 16 |
+| Second bracket | 2 | No | 8 | 8 |
+| Second bracket | 2 | Yes | 2 | 14 |
+
+No refusal in these rows came from the raw pin, completion slot, view
+registration limit, or reply withdrawal. The probe did not identify
+which code held the Pool lock. Syscall tracing was not required to
+reproduce the failure.
+
+In the final diagnostic bracket, the open-owned control served two
+reads through the worker and fourteen through the native path. All
+12 request-owned batches, including eight without syscall tracing and
+four at depth two with tracing, produced sixteen sealed transfers and
+sixteen exact replies each. The fixture waited for export before
+collecting the owner markers and used separate owner and worker logs.
+All trials reopened byte-exact. The successes do not cancel the
+observed contention failures, and these are not throughput numbers.
+
+Do not turn the try-lock into a blocking wait in the FUSE dispatcher.
+The next candidate needs a read view that the publisher makes available
+without this contested lock. It must keep the original bounds and
+revalidate identity on completion. Qualify it with a held Pool owner as
+well as the sixteen-file read bracket.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic fixture revision | `34fc9c20913ae01f907a7281c882559a5dcc9181` |
+| Diagnostic CLI | `b349bd773f723b2ff8f851e8bc6619b6da38497c379fdcf80d07c1c294ca394e` |
+| Diagnostic worker | `3c2c08e628f488ce1515bd01ba345242ed1a9c6e7f13f9583c4496b913ddce0a` |
+| First diagnostic bracket | `edef2166097b6fcb37b923aa8f32d76dae50ef1b46d26bb0a03ddd764c1ca300` |
+| Second diagnostic bracket | `f8ad3e148cffe74c36771e75ab89c25b89fdecffa715d837971e62cdb01669d6` |
+| Final diagnostic bracket | `2bbb6e23c4b4de1ccbabc1a5d46cfc1cd60de809d8bef7879651dfd94e3669e2` |
