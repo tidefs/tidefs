@@ -6639,6 +6639,96 @@ mod tests {
         id
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the Store distributed-repair feature; optionally run on six disposable loop members"]
+    fn cold_erasure_composition_refuses_absent_targets_despite_readable_roots() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices: Vec<_> = if let Some(paths) = std::env::var_os("TIDEFS_TEST_COLD_EC_MEMBERS") {
+            let paths: Vec<_> = std::env::split_paths(&paths).collect();
+            assert_eq!(paths.len(), 6);
+            let mut ids = std::collections::BTreeSet::new();
+            for path in &paths {
+                let meta = path.metadata().unwrap();
+                assert!(meta.file_type().is_block_device() && ids.insert(meta.rdev()));
+            }
+            paths
+        } else {
+            (0..6).map(|i| {
+                let path = dir.path().join(format!("member-{i}.img"));
+                std::fs::File::create(&path).unwrap().set_len(64 << 20).unwrap();
+                path
+            }).collect()
+        };
+        let options = StoreOptions::default();
+        let policy = PoolRedundancyPolicy::erasure(4, 2);
+        let properties = PoolProperties { redundancy_policy: policy, ..PoolProperties::default() };
+        let mut writer = PoolRuntime::open_block_devices(dir.path(), &devices, "cold-ec", policy, &options).unwrap();
+        let id = create_volume(&mut writer, "vol", 42);
+        let mut volume = writer.open_volume("vol").unwrap();
+        let payload: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        volume.write_blocks(&writer, 0, &payload).unwrap();
+        volume.flush(&mut writer).unwrap();
+        drop(volume);
+        let snapshot = writer.create_volume_snapshot("vol@keep").unwrap();
+        writer.finish_local_carrier_sync().unwrap();
+        let selected = *writer.dataset_root(id).unwrap();
+        let canonical = Pool::canonical_root_key();
+        let keys = [canonical, selected.object_key];
+        let exact = keys.map(|key| writer.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap());
+        assert_eq!(blake3::hash(&exact[1].0).as_bytes(), &selected.digest);
+        for (_, receipt) in &exact {
+            assert_eq!(receipt.targets.len(), 6);
+            assert_eq!(receipt.policy, policy);
+        }
+        let generation = writer.generation();
+        let frontier = writer.pool().raw_member_next_records();
+        let config = writer.pool().config().clone();
+        drop(writer);
+
+        let reopen_full = || {
+            let owner = PoolRuntime::open_block_devices_read_only(dir.path(), &devices, "cold-ec", policy, &options).unwrap();
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.dataset_root(id), Some(&selected));
+            assert_eq!(owner.list_volume_snapshots().unwrap(), vec![snapshot.clone()]);
+            assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), payload);
+            assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        };
+        eprintln!("EC_COLD_INSPECTION begin");
+        reopen_full();
+        for (case, missing, readable) in [
+            ("one-member", &[2][..], true), ("one-rack", &[0, 1][..], true),
+            ("shared-feed", &[1, 3, 5][..], false),
+        ] {
+            let mut surviving = config.clone();
+            surviving.devices = config.devices.iter().enumerate()
+                .filter(|(index, _)| !missing.contains(index)).map(|(_, device)| device.clone()).collect();
+            eprintln!("EC_COLD_CASE begin case={case}");
+            let pool = Pool::open_read_only_existing(surviving, properties.clone(), &options).unwrap();
+            assert!(pool.is_read_only());
+            let absent_guids: Vec<_> = exact[0].1.targets.iter()
+                .filter(|target| missing.contains(&(target.device_index as usize)))
+                .map(|target| target.device_guid).collect();
+            assert_eq!(absent_guids.len(), missing.len());
+            let survivor_frontier: BTreeMap<_, _> = frontier.iter()
+                .filter(|(guid, _)| !absent_guids.contains(guid)).map(|(guid, next)| (*guid, *next)).collect();
+            assert_eq!(pool.raw_member_next_records(), survivor_frontier);
+            for (key, (body, receipt)) in keys.into_iter().zip(&exact) {
+                assert_eq!(pool.placement_receipt_for_key(DeviceIoClass::Data, key).unwrap().as_ref(), Some(receipt));
+                assert_eq!(pool.get_requiring_placement_receipt(DeviceIoClass::Data, key).unwrap().as_deref(),
+                    readable.then_some(body.as_slice()));
+            }
+            assert!(matches!(PoolRuntime::open(pool), Err(PoolRuntimeError::Store(StoreError::InvalidOptions {
+                reason: "strict read could not resolve every receipt target",
+            }))));
+            eprintln!("EC_COLD_CASE end case={case} survivors={} ordinary_exact={readable} composition=refused", 6 - missing.len());
+        }
+        reopen_full();
+        eprintln!("EC_COLD_INSPECTION end");
+    }
+
     #[test]
     fn failed_clean_flush_closes_buffered_volume_admission() {
         use std::io::{Read, Seek, SeekFrom, Write};
