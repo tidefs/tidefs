@@ -84,6 +84,7 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-large": len(PAYLOAD) + 8192,
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
+ALLOCATE = ("allocate-aligned", "allocate-short-tail")
 PUNCH_SINGLE_EDGE = "punch-single-edge"
 PUNCH_CONFLICT = "punch-conflicting-rewrite"
 PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
@@ -119,14 +120,14 @@ for which in ("A", "B"):
 
 
 def punch(fd, offset, length):
-    fallocate_keep_size(fd, 0x02, offset, length)
+    fallocate_range(fd, 0x03, offset, length)  # PUNCH_HOLE | KEEP_SIZE
 
 
-def fallocate_keep_size(fd, mode, offset, length):
+def fallocate_range(fd, mode, offset, length):
     libc = ctypes.CDLL(None, use_errno=True)
     fallocate = libc.fallocate64
     fallocate.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64)
-    if fallocate(fd, mode | 0x01, offset, length) != 0:
+    if fallocate(fd, mode, offset, length) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -227,8 +228,11 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("punched", flush=True)
             elif kind in ZERO_RANGE_ADMISSION:
                 start, length = ZERO_RANGE_ADMISSION[kind]
-                fallocate_keep_size(f.fileno(), 0x10, offset + start, length)
+                fallocate_range(f.fileno(), 0x11, offset + start, length)  # ZERO_RANGE | KEEP_SIZE
                 print("zeroed", flush=True)
+            elif kind in ALLOCATE:
+                fallocate_range(f.fileno(), 0, offset + CHUNK, CHUNK)
+                print("allocated", flush=True)
             elif kind == "rewrite-punch-chunk":
                 assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
             elif kind == "manifest-writer":
@@ -399,6 +403,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
+        if overwrite_admission in ALLOCATE:
+            readable = readable[:offset - (4096 if overwrite_admission == "allocate-short-tail" else 0)]
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
         if overwrite_admission in (PUNCH_SINGLE_EDGE, PUNCH_CONFLICT, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
@@ -477,7 +483,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             os.fsync(fd)
             os.close(fd)
-        if overwrite_admission in ZERO_RANGE_ADMISSION:
+        if overwrite_admission in (*ZERO_RANGE_ADMISSION, *ALLOCATE):
             original_blocks = second_path.stat().st_blocks
             assert original_blocks > 0
         ok("pool", "export", name)
@@ -778,6 +784,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert reader.stdout.read() == b"punched\nverified\n"
         elif overwrite_admission in ZERO_RANGE_ADMISSION:
             assert reader.stdout.read() == b"zeroed\nverified\n"
+        elif overwrite_admission in ALLOCATE:
+            assert reader.stdout.read() == b"allocated\nverified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
@@ -904,6 +912,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:cut]
                 if overwrite_admission in GROW:
                     expected_read = readable.ljust(offset + GROW[overwrite_admission], b"\0")
+                if overwrite_admission in ALLOCATE:
+                    expected_read = readable.ljust(offset + 2 * CHUNK, b"\0")
+                    assert second_path.stat().st_blocks == original_blocks + CHUNK // 512
                 if overwrite_admission in PUNCH_ADMISSION:
                     if overwrite_admission == PUNCH_SHORT_TAIL_BUFFERED:
                         patch_offset = offset - 4096
@@ -996,7 +1007,7 @@ if __name__ == "__main__":
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
         parser.add_argument("--overwrite-admission",
-                            choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION, *ZERO_RANGE_ADMISSION),
+                            choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION, *ZERO_RANGE_ADMISSION, *ALLOCATE),
                             help="hold a mutation at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
