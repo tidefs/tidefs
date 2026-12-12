@@ -55,7 +55,9 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
 GROW_TAIL = ("grow-tail", "grow-tail-cold")
-GROW = dict.fromkeys(("grow-clean", "grow-aligned", *GROW_TAIL), len(PAYLOAD) + CHUNK + 8192)
+GROW_COLD_BATCH = ("grow-cold-batch", "grow-cold-prefix")
+GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", *GROW_TAIL), len(PAYLOAD) + CHUNK + 8192),
+        **dict.fromkeys(GROW_COLD_BATCH, 5 * CHUNK + 8192)}
 RESIZE = {**SHRINK, **GROW}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
@@ -224,8 +226,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
-    if overwrite_admission in SHRINK_COLD_BATCH:
-        # Seven materialized rows, with a nonzero cut and one removed row.
+    if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH):
+        # Seven materialized rows, including the row that will change length.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
     clean_env.pop("LD_PRELOAD", None)
@@ -336,6 +338,12 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable += PREFIX[:4096]
         if overwrite_admission in GROW_TAIL:
             readable += SHRINK_TAIL_WITNESS + PREFIX[len(SHRINK_TAIL_WITNESS):4096]
+        if overwrite_admission in GROW_COLD_BATCH:
+            tail_start = 6 * CHUNK
+            readable = readable[:tail_start + 4096]
+            witness_start = CHUNK if overwrite_admission == "grow-cold-prefix" else tail_start
+            readable = (readable[:witness_start] + SHRINK_TAIL_WITNESS
+                        + readable[witness_start + len(SHRINK_TAIL_WITNESS):])
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
@@ -373,7 +381,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL):
+        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
