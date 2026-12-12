@@ -35347,6 +35347,11 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
+**Taken — populated mirror pair leader packing during a member sync (snajpagent).**
+Start the leader's bounded private packing before waiting for a busy
+complete raw mirror. Keep map authentication and one joint publication
+under the live owner; check the held sync, refusal and exact reopen.
+
 **The first FLUSH in a ready pair can encode while a member sync is held.**
 On Linux the candidate reached the encoder before the unrelated sync was
 released; the baseline waited. Neither request replied or published early.
