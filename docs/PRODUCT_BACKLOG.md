@@ -4568,6 +4568,15 @@ SIGKILL of QEMU, not removal of power. This change exposes no native mount
 or new owner; it does not qualify performance parity. Installed evidence
 SHA-256: `77aa17c74963e9b8d16839e41989c1e90ae62a0db1b557e268f5de502b3c01a2`.
 
+**Taken — session b851, M3 kernel reader shared with native VFS.** Move
+read-only member custody, exact Store index/receipt verification and typed
+catalog resolution out of the volume adapter into `kmod/src/ordinary/`.
+Keep write publication in `crates/tidefs-block-kmod/`. Recheck
+`NativeCheckpointRead.v` and `OrdinaryNativeReadonly.v` and exercise wrong
+kind/name, live-owner refusal, unchanged member and cold checkpoint on
+installed native block. Do not expose a filesystem or a control API from
+this refactor; a native mount still needs the keyed namespace verifier.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
