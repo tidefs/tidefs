@@ -18328,6 +18328,7 @@ impl<'a> PoolStoreMut<'a> {
         let Some((receipt, units)) = self.pool.seal_plain_unit_dependency(key, frame, PlainUnitLayout::ContentV6)? else {
             return Ok(None);
         };
+        debug_assert_eq!(units.layout.prefix_len(), 44);
         let digests: [blake3::Hash; 8] = units.units.try_into().expect("full unit group");
         Ok(Some((PrepublicationLeaf {
             generation: receipt.generation, checksum: units.location.payload_checksum,

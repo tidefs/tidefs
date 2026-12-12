@@ -1344,13 +1344,14 @@ const PILOT_FLAG_OFFSET: usize = 40;
 const PILOT_TRAILER_BYTES: usize = 16 + 32 + 8 * 32;
 
 fn split_pilot_manifest(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
-    if bytes.get(PILOT_FLAG_OFFSET..PILOT_FLAG_OFFSET + 4) != Some(&PILOT_MANIFEST_FLAG.to_le_bytes()) {
+    if !bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)
+        || bytes.get(PILOT_FLAG_OFFSET..PILOT_FLAG_OFFSET + 4)
+            != Some(&PILOT_MANIFEST_FLAG.to_le_bytes())
+    {
         return Ok((bytes, None));
     }
     let invalid = || FileSystemError::CorruptState { reason: "invalid experimental content mapping" };
-    if !bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)
-        || bytes.len() != 52 + MANIFEST_ENTRY_WIRE_BYTES as usize + PILOT_TRAILER_BYTES
-    {
+    if bytes.len() != 52 + MANIFEST_ENTRY_WIRE_BYTES as usize + PILOT_TRAILER_BYTES {
         return Err(invalid());
     }
     let (manifest, trailer) = bytes.split_at(bytes.len() - PILOT_TRAILER_BYTES);
