@@ -85,6 +85,8 @@ PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
 PUNCH_MIXED_EDGES = ("punch-one-aligned-edge", "punch-end-aligned")
 PUNCH_CLIPPED_EDGE = "punch-clipped-edge"
 PUNCH_SHORT_TAIL = "punch-clipped-short-tail"
+PUNCH_SHORT_TAIL_WHOLE = "punch-clipped-whole-short-tail"
+PUNCH_SHORT_TAIL_BUFFERED = "punch-clipped-buffered-short-tail"
 PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SINGLE_EDGE: (4096, 4096),
                    **dict.fromkeys(PUNCH_PAIR_EDGES, (4096, 2 * CHUNK)),
@@ -92,7 +94,9 @@ PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    "punch-end-aligned": (4096, 2 * CHUNK - 4096),
                    "punch-past-eof": (7 * CHUNK, 2 * CHUNK),
                    PUNCH_CLIPPED_EDGE: (6 * CHUNK + 4096, 3 * CHUNK),
-                   PUNCH_SHORT_TAIL: (6 * CHUNK + 4096, 3 * CHUNK)}
+                   PUNCH_SHORT_TAIL: (6 * CHUNK + 4096, 3 * CHUNK),
+                   PUNCH_SHORT_TAIL_WHOLE: (7 * CHUNK, CHUNK),
+                   PUNCH_SHORT_TAIL_BUFFERED: (7 * CHUNK, CHUNK)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -182,7 +186,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert sys.stdin.buffer.read(1) == b"g"
                 assert f.write(FIRST_APPEND) == len(FIRST_APPEND)
                 print("staged", flush=True)
-            elif kind in BUFFERED_OVERWRITE:
+            elif kind in (*BUFFERED_OVERWRITE, PUNCH_SHORT_TAIL_BUFFERED):
                 assert sys.stdin.buffer.read(1) == b"g"
                 assert os.pwrite(f.fileno(), FIRST_OVERWRITE, offset - 4096) == len(FIRST_OVERWRITE)
                 print("staged", flush=True)
@@ -367,12 +371,14 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
-        if overwrite_admission == PUNCH_SHORT_TAIL:
+        if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
-        if overwrite_admission in (PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE):
+        if overwrite_admission in (PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
+                                   PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
             witness_offset = offset + {"punch-pair-right": 2 * CHUNK,
                                        "punch-one-aligned-edge": CHUNK,
-                                       PUNCH_CLIPPED_EDGE: 6 * CHUNK}.get(overwrite_admission, 0)
+                                       PUNCH_CLIPPED_EDGE: 6 * CHUNK,
+                                       PUNCH_SHORT_TAIL: 6 * CHUNK}.get(overwrite_admission, 0)
             witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
             readable = readable[:witness_offset] + SHRINK_TAIL_WITNESS + readable[witness_end:]
         if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_ZERO_BATCH):
@@ -446,7 +452,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE,
-                                   *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE):
+                                   *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
@@ -548,7 +554,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
                 os.fsync(f.fileno())
             readable = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:]
-        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK):
+        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK, PUNCH_SHORT_TAIL_BUFFERED):
             reader.stdin.write(b"g")
             reader.stdin.flush()
             assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
@@ -855,6 +861,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in GROW:
                     expected_read = readable.ljust(offset + GROW[overwrite_admission], b"\0")
                 if overwrite_admission in PUNCH_ADMISSION:
+                    if overwrite_admission == PUNCH_SHORT_TAIL_BUFFERED:
+                        patch_offset = offset - 4096
+                        readable = readable[:patch_offset] + FIRST_OVERWRITE + readable[patch_offset + len(FIRST_OVERWRITE):]
                     delta, length = PUNCH_ADMISSION[overwrite_admission]
                     start = offset + delta
                     length = min(length, max(0, len(readable) - start))
@@ -866,7 +875,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     with second_path.open("rb") as f:
                         assert os.lseek(f.fileno(), offset - 1, os.SEEK_HOLE) == offset
                         assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + CHUNK
-                if overwrite_admission in ("punch-past-eof", PUNCH_CLIPPED_EDGE):
+                if overwrite_admission in ("punch-past-eof", PUNCH_CLIPPED_EDGE,
+                                           PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE):
                     with second_path.open("rb") as f:
                         boundary = offset + 7 * CHUNK
                         assert os.lseek(f.fileno(), boundary - 1, os.SEEK_HOLE) == boundary
