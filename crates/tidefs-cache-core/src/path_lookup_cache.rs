@@ -416,7 +416,7 @@ impl<V: Clone> PathLookupCache<V> {
         let mut table = None;
         if self.entries.capacity() < count || (full && self.entries.capacity() == count) {
             // A removal can leave a tombstone without making insertion room.
-            let Some(next) = plan_lookup_table(&self.entries, self.entries.len() + 1) else {
+            let Some(next) = plan_lookup_table(&self.entries, count) else {
                 return;
             };
             table = Some(next);
@@ -875,6 +875,27 @@ mod tests {
         cache.insert(1, b"new", 3, 1, String::new());
         assert!(cache.positive_backing_bytes() > before);
         assert_eq!(governor.partition_used(dataset, category), cache.positive_backing_bytes() + 24);
+    }
+
+    #[test]
+    fn full_lookup_table_replaces_at_exact_fit() {
+        let governor = Governor::mounted_read_cache();
+        let category = BudgetCategory::InodeState;
+        let dataset = [1; 16].into();
+        let mut cache = new_cache(3);
+        cache.set_inode_budget(governor.clone(), dataset);
+        for (i, name) in [b"one", b"two", b"tri"].into_iter().enumerate() {
+            cache.insert(1, name, i as u64, 1, String::new());
+        }
+        assert_eq!(cache.entries.capacity(), 3);
+        let limit = governor.partition_limit(dataset, category);
+        let held = limit - governor.partition_used(dataset, category);
+        governor.admit_for_partition(dataset, category, held).unwrap();
+        cache.insert(1, b"new", 3, 1, String::new());
+        assert!(!cache.contains(1, b"one"));
+        assert!(cache.contains(1, b"new"));
+        assert_eq!(cache.entries.capacity(), 3);
+        assert_eq!(governor.partition_used(dataset, category), limit);
     }
 
     // ── Positive cache tests (existing) ─────────────────────────────────
