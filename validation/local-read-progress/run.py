@@ -102,6 +102,7 @@ PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SHORT_TAIL: (6 * CHUNK + 4096, 3 * CHUNK),
                    PUNCH_SHORT_TAIL_WHOLE: (7 * CHUNK, CHUNK),
                    PUNCH_SHORT_TAIL_BUFFERED: (7 * CHUNK, CHUNK)}
+ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK), "zero-range-partial": (4096, CHUNK)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -113,10 +114,14 @@ for which in ("A", "B"):
 
 
 def punch(fd, offset, length):
+    fallocate_keep_size(fd, 0x02, offset, length)
+
+
+def fallocate_keep_size(fd, mode, offset, length):
     libc = ctypes.CDLL(None, use_errno=True)
     fallocate = libc.fallocate64
     fallocate.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64)
-    if fallocate(fd, 0x03, offset, length) != 0:  # KEEP_SIZE | PUNCH_HOLE
+    if fallocate(fd, mode | 0x01, offset, length) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -215,6 +220,10 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 start, length = PUNCH_ADMISSION[kind]
                 punch(f.fileno(), offset + start, length)
                 print("punched", flush=True)
+            elif kind in ZERO_RANGE_ADMISSION:
+                start, length = ZERO_RANGE_ADMISSION[kind]
+                fallocate_keep_size(f.fileno(), 0x10, offset + start, length)
+                print("zeroed", flush=True)
             elif kind == "rewrite-punch-chunk":
                 assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
             elif kind == "manifest-writer":
@@ -459,6 +468,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             os.fsync(fd)
             os.close(fd)
+        if overwrite_admission in ZERO_RANGE_ADMISSION:
+            original_blocks = second_path.stat().st_blocks
+            assert original_blocks > 0
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
         child_env = dict(env, LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
@@ -754,6 +766,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert reader.stdout.read() == b"truncated\nverified\n"
         elif overwrite_admission in PUNCH_ADMISSION:
             assert reader.stdout.read() == b"punched\nverified\n"
+        elif overwrite_admission in ZERO_RANGE_ADMISSION:
+            assert reader.stdout.read() == b"zeroed\nverified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
@@ -891,6 +905,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     if overwrite_admission == PUNCH_CONFLICT:
                         # Linux serializes the competing write after fallocate.
                         expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:]
+                if overwrite_admission in ZERO_RANGE_ADMISSION:
+                    delta, length = ZERO_RANGE_ADMISSION[overwrite_admission]
+                    start = offset + delta
+                    expected_read = readable[:start] + bytes(length) + readable[start + length:]
+                    assert second_path.stat().st_blocks == original_blocks
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
@@ -965,8 +984,9 @@ if __name__ == "__main__":
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
-        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION),
-                            help="hold a write, truncate, or hole punch at its manifest or retained tail read")
+        parser.add_argument("--overwrite-admission",
+                            choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION, *ZERO_RANGE_ADMISSION),
+                            help="hold a mutation at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
