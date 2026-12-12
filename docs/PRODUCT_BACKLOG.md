@@ -33623,6 +33623,12 @@ and performance were not qualified. Keep the candidate off `master` at
 `tidefs/tidefs@27068c1a9` (`experiment/clustered-fuse-packed-captures`).
 No wire-format or configured cache-limit change landed.
 
+**Taken — Pool cache delivery:** let clustered filesystem observations
+reuse the exact namespace and requested bytes checked against the logical
+root within the same request. No retained namespace across calls, no
+quorum or map format change. Verify exact mounted replies, refusal and
+recovery; measure the eliminated voter-side reads separately from latency.
+
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
 listing is released when the last handle using it closes. A focused test
