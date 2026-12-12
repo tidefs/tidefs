@@ -223,7 +223,7 @@ fn mounted_read_progresses_while_fsync_waits_for_completion() {
                 Ok(1) if decision == [1] => reply.ok(),
                 Ok(_) => reply.error(libc::EIO),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => self.reply = Some(reply),
-                Err(error) => panic!("completion read: {error}"),
+                Err(error) => panic!("completion read: {}", error),
             }
         }
 
