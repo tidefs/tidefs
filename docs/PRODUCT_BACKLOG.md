@@ -12580,16 +12580,20 @@ dedup targets, or a release path. Canonical commit I/O follows the validation
 grant. Trace summary SHA-256:
 `c010c23669ab92a49dddb9fd3fc4a17d48bd9730e4dc9785198eec3617a25e55`.
 
-**Taken — snajpagent, refuse short read grants after the authenticated rebake envelope.**
-Use the existing one-chunk signed loop fixture. No mounted or cold-import change.
+**Reject short signed rebake read grants before traversing dependencies.**
+In two Linux loop runs short by one content read, the validator issued
+only the nine member reads for the authenticated envelope and left the
+final root reserve intact. A funded control selected and reopened the
+successor. See the [validation evidence](design/foreground-storage-redesign.md#refuse-an-underfunded-signed-graph-before-reading-dependencies).
+Mounted rebake and the cold-import path are unchanged.
 
 **Complete rebake validation waves:** the design reuses the signed loader's
 checks with a bounded receipt reader and candidate bytes, without falling
 back to ordinary recovery reads. The root, manifest, metadata, and content
 waves share one shrinking grant; none can spend the final typed-root
 reserve. The first detached trial refuses dedup redirects. Rocq checks the
-cumulative budget and reserve; the carrier still needs an end-to-end
-implementation and request trace. The cold-import path is unchanged.
+cumulative budget and reserve. The inline fixture exercises the early
+count check, not a paged or multi-wave mounted supervisor.
 
 **Signed rebake paged manifest admission:** the current 32-row detached
 trial cannot reach the paging threshold. Keep it inline. In a separate

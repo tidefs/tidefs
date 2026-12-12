@@ -2534,6 +2534,34 @@ member I/O limits. Its read count scales with the whole graph, not the
 change. For large graphs, solve that cost with authenticated reuse
 instead of a larger owner turn or skipping inherited pages.
 
+#### Refuse an underfunded signed graph before reading dependencies
+
+The inline validator counts required metadata and content reads after
+authenticating the manifest. The superblock was already read. Every
+other signed row requires one body read and at least two receipt reads.
+If the remaining grant cannot cover those counts, stop before fetching
+any dependency. This is a lower bound, not a quote: the reader still
+charges the exact framed cost before issuing each pair. The final typed
+root reserve is separate from all three counters.
+
+In two Linux loop runs, the grant was short by one content read.
+The worker issued nine member reads totaling
+4,382 bytes for the root, superblock, and manifest, with no writes or
+barriers during validation. No content credit was spent. Reopen verified
+the predecessor and retained snapshot. A funded control selected and
+reopened the successor; its validation window also included a foreground
+append, so its I/O count is not a matched performance baseline. Ten
+focused signed-rebake tests passed; the injected barrier case was not run.
+This verifies the inline refusal and funded control, not paged traversal,
+mounted scheduling, or a release performance claim.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Loop test source | `tidefs/tidefs@cee442fb7` |
+| Optimized test binary | `32d0ac9df5bdd31a6ac6dc4b59fb3c55ba5ebc956fd0ad6c1ecf853aa070f23f` |
+| Linux test log | `22bbc092a25e837b161285f645d029a2ab331aaa828635610c78687d1aab9877` |
+| Member traces | `5f9f96f634fef61ce78486a5a7231baad720008de2032b2b68b31e04e57df581` |
+
 **Is this good enough?** For a cheap device, reuse exact read results for
 semantic decode rather than issue a second body read solely to recompute
 the same check. Use a short synchronous preparation when it fits the
