@@ -1180,6 +1180,9 @@ int main(int argc, char **argv)
     else if ((strcmp(argv[1], "volume-mirror-body-one") == 0 ||
               strcmp(argv[1], "volume-mirror-body-both") == 0) && argc == 5)
         volume_receipt_body_lost(argv[2], argv[3], argv[4], strcmp(argv[1], "volume-mirror-body-both") == 0, 0);
+    else if ((strcmp(argv[1], "volume-mirror-root-one") == 0 ||
+              strcmp(argv[1], "volume-mirror-root-both") == 0) && argc == 5)
+        volume_receipt_body_lost(argv[2], argv[3], argv[4], strcmp(argv[1], "volume-mirror-root-both") == 0, 1);
     else if ((strcmp(argv[1], "volume-receipt-clean-lost") == 0 ||
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,

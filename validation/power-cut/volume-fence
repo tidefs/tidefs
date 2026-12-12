@@ -267,7 +267,7 @@ witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lo
             [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
             scrub_peer=/dev/vdb
             case "$phase" in
-                witness-clean-mirror-lost-b|witness-clean-mirror-body-b) member=/dev/vdb; peer=/dev/vda;;
+                witness-clean-mirror-lost-b|witness-clean-mirror-*-b) member=/dev/vdb; peer=/dev/vda;;
                 *) peer=/dev/vdb;;
             esac
             ;;
@@ -283,6 +283,8 @@ witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lo
         witness-clean-mirror-healthy) operation=volume-receipt-clean-healthy;;
         witness-clean-mirror-body-both) operation=volume-mirror-body-both;;
         witness-clean-mirror-body-*) operation=volume-mirror-body-one;;
+        witness-clean-mirror-root-both) operation=volume-mirror-root-both;;
+        witness-clean-mirror-root-*) operation=volume-mirror-root-one;;
         *) operation="volume-receipt-${phase#witness-}";;
     esac
     if ! m2-consumer "$operation" /dev/ublkb0 "$member" ${peer:+"$peer"} >/receipt.log; then
@@ -301,7 +303,7 @@ witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lo
                 check_pool_access ReopenRequired
             fi
             ;;
-        witness-clean-mirror-body-*)
+        witness-clean-mirror-body-*|witness-clean-mirror-root-*)
             if $bb grep -Fxq 'M2:mirror-body-acked' /receipt.log; then
                 check_pool_access ReadWrite
             else
@@ -364,18 +366,23 @@ span-repair-refuse)
     echo M2:ublk-no-span-witness-refused
     exit 0
     ;;
-witness-mirror-body-cold)
+witness-mirror-body-cold|witness-mirror-root-cold)
     [ "$($bb cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
-    bad_offset=$($bb sed -n 's/.* tidefs_bad_receipt_offset=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
-    [ -n "$bad_offset" ]
+    if [ "$phase" = witness-mirror-body-cold ]; then
+        bad_offset=$($bb sed -n 's/.* tidefs_bad_receipt_offset=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+        [ -n "$bad_offset" ]
+        error="pool assembly failed: checksum mismatch at segment 0, offset $bad_offset:"
+    else
+        error='strict read could not read every replicated placement target'
+    fi
     for pass in 1 2; do
         if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda /dev/vdb --queue-depth 8 >/owner.log 2>&1; then
             exit 1
         fi
-        $bb grep -F "pool assembly failed: checksum mismatch at segment 0, offset $bad_offset:" /owner.log
+        $bb grep -F "$error" /owner.log
         [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
     done
-    echo M2:mirror-body-cold-refused
+    echo "M2:${phase#witness-}-refused"
     exit 0
     ;;
 witness-cold-after-witness-clean-*)
