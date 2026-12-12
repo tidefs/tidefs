@@ -1176,6 +1176,49 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
+siblings-dsync-healthy|siblings-dsync-fault)
+    arm=${phase#siblings-dsync-}
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda
+    attach
+    m2-consumer volume-sibling-write /dev/ublkb0 G
+    kill -TERM "$owner"; wait "$owner"
+
+    export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+    export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
+    export TIDEFS_TEST_STALL_FAIL_SYNC=1
+    $bb mkfifo /stall-release
+    export LD_PRELOAD=/stall.so
+    attach
+    [ "$($bb cat /sys/class/block/ublkb0/queue/write_cache)" = 'write back' ]
+    [ "$($bb cat /sys/class/block/ublkb0/queue/fua)" = 0 ]
+    : > /stall-arm
+    m2-consumer volume-dsync /dev/ublkb0 "$arm" >/dsync-result & writer=$!
+    tries=0
+    until [ -f /stall-ready ]; do
+        kill -0 "$writer"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+    done
+    [ ! -s /dsync-result ]
+    echo M2:ublk-dsync-member-sync-held
+    if [ "$arm" = fault ]; then byte=e; else byte=g; fi
+    echo "$byte" > /stall-release
+    tries=0
+    until [ -s /dsync-result ]; do
+        kill -0 "$writer"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
+    done
+    kill -0 "$owner"; kill -0 "$writer"
+    $bb cat /dsync-result
+    while :; do $bb sleep 60; done
+    ;;
+siblings-dsync-reopen-healthy|siblings-dsync-reopen-fault)
+    attach
+    m2-consumer volume-dsync-check /dev/ublkb0 "${phase#siblings-dsync-reopen-}"
+    tidefsctl pool export "$pool"
+    wait "$owner"
+    [ ! -e /dev/ublkb0 ]
+    echo M2:ublk-dsync-cold-exact
+    exit 0
+    ;;
 siblings-admin-close)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     tidefsctl volume create "$volume" --size 8388608 --devices /dev/vda

@@ -531,13 +531,32 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
-static void volume_receipt_check(const char *path, const char *value)
+// Keep the original descriptor open until the host cuts the whole guest.
+// This consumer must not issue its own flush or close to make the write durable.
+static void volume_dsync(const char *path, int fail)
 {
-    CHECK(strlen(value) == 1);
+    int fd = open(path, O_RDWR | O_DIRECT | O_DSYNC | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    _Alignas(FRAME) unsigned char page[FRAME];
+    memset(page, 'M', sizeof page);
+    ssize_t rc = pwrite(fd, page, sizeof page, 0);
+    if (fail) {
+        CHECK(rc == -1 && errno == EIO);
+        puts("M2:ublk-dsync-write-eio");
+    } else {
+        CHECK(rc == sizeof page);
+        puts("M2:ublk-dsync-write-acked");
+    }
+    CHECK(fflush(stdout) == 0);
+    for (;;) pause();
+}
+
+static void volume_check_sparse(const char *path, unsigned char data, unsigned char guard)
+{
     int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
     for (off_t block = 0; block < 8388608 / FRAME; block++)
-        map_page(fd, block * FRAME, block == 0 ? value[0] : block == 8 ? value[0] + 1 : 0, 0);
+        map_page(fd, block * FRAME, block == 0 ? data : block == 8 ? guard : 0, 0);
     CHECK(close(fd) == 0);
 }
 
@@ -1356,8 +1375,10 @@ int main(int argc, char **argv)
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,
                             strcmp(argv[1], "volume-receipt-clean-lost") == 0);
-    else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4)
-        volume_receipt_check(argv[2], argv[3]);
+    else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4) {
+        CHECK(strlen(argv[3]) == 1);
+        volume_check_sparse(argv[2], argv[3][0], argv[3][0] + 1);
+    }
     else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)
         volume_receipt_first_lost(argv[2]);
     else if (strcmp(argv[1], "volume-receipt-final-recovered") == 0 && argc == 3) {
@@ -1390,7 +1411,13 @@ int main(int argc, char **argv)
         CHECK(close(fd) == 0);
     } else if (strncmp(argv[1], "volume-scrub-", 13) == 0 && argc == 4)
         volume_scrub_test(argv[1], argv[2], argv[3]);
-    else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
+    else if (!strcmp(argv[1], "volume-dsync") && argc == 4) {
+        CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
+        volume_dsync(argv[2], !strcmp(argv[3], "fault"));
+    } else if (!strcmp(argv[1], "volume-dsync-check") && argc == 4) {
+        CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
+        volume_check_sparse(argv[2], !strcmp(argv[3], "fault") ? 'G' : 'M', 'H');
+    } else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
         int flags = fcntl(9, F_GETFL);

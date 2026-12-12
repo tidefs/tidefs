@@ -912,6 +912,24 @@ pages and the zero guards on a fresh boot. The Pool must export cleanly.
 This tests sparse write admission and sibling reservation isolation, not
 sustained space reuse or performance.
 
+<a id="standalone-ublk-dsync"></a>
+
+### Cut after a synchronous ublk write succeeds or returns `EIO`
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings dsync
+```
+
+Both arms hold a backing-member sync while an aligned `O_DIRECT | O_DSYNC`
+overwrite is pending. One releases the sync normally; the other injects
+`EIO` before submitting it. The host cuts the whole guest after the write
+returns, before the writer closes or calls `fsync`. A fresh attach verifies
+all 8 MiB: the new page after success or the prior page after this early
+failure, plus the same guard page and zeros in every unwritten page. This
+exercises the synchronous-write path, not native FUA. It does not require
+a late failed barrier to roll back a publication that already reached media.
+
 <a id="standalone-ublk-admin-close"></a>
 
 ### Keep the Pool claim until standalone admin I/O stops
