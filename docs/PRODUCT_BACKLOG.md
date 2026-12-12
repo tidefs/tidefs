@@ -15096,6 +15096,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, split dispatch and completion on the saved canonical span.**
+Use the pinned Linux ublk build and its unchanged control. Attribute the
+copy to the kernel slot and completion submission without per-frame probes.
+Do not change the carrier, backend, or authority checks.
+
 **The bounded member span shortened the backend, not verification.**
 A [separate Linux trace](../validation/auxiliary-pack-zvol/README.md#separate-backend-time-after-batching-member-reads)
 saved 35–71 µs inside the backend across three 128 KiB pairs without
