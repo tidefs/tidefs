@@ -22,6 +22,7 @@ BLOCK = 4096
 ALLOCATION = 64 << 10
 OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
+ABSENT_ROOT_CHILD = 256 << 20
 VOLUME_BYTES = 64 << 20
 
 
@@ -175,8 +176,8 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_positions(image, allocation):
-    # The fixture has one leaf of one span and a level-zero map of one child.
+def map_positions(image, allocation, two_level):
+    # The fixture has one populated span and one child per map node.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
     with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -189,15 +190,18 @@ def map_positions(image, allocation):
         key = media[allocation - 40:allocation - 8]
         # One span at block zero, with all 16 blocks of the allocation.
         leaf_at, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
-        at, _ = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
-        return at, leaf_at
+        at, key = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
+        root, _ = parent(b'TFSVMAP1\x01\0\x01\x01\0\0' + key) if two_level else (at, key)
+        return root, at, leaf_at
 
 
-def check_warmed_mapping(member, disk, at, leaf):
+def check_warmed_mapping(member, disk, at, leaf, two_level=False, interior=False):
     # Warm these paths on the same attachment before damaging one node.
     checks = ((OFFSET, payload('primary')[OFFSET:OFFSET + BLOCK]), (ABSENT_LEAF, bytes(BLOCK)))
     if leaf:
         checks += ((ALLOCATION, bytes(BLOCK)),)
+    if two_level:
+        checks += ((ABSENT_ROOT_CHILD, bytes(BLOCK)),)
     magic = b'TFSVSP01' if leaf else b'TFSVMAP1'
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT | os.O_CLOEXEC)
     try:
@@ -213,8 +217,8 @@ def check_warmed_mapping(member, disk, at, leaf):
                 assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
                 os.fsync(backing.fileno())
                 for offset, expected in checks:
-                    if leaf and offset == ABSENT_LEAF:
-                        # This request must not read the damaged leaf.
+                    if (leaf and offset >= ABSENT_LEAF) or (interior and offset == ABSENT_ROOT_CHILD):
+                        # The absent edge must not read a deeper damaged node.
                         assert os.preadv(fd, [page], offset) == BLOCK and page[:] == expected
                         continue
                     page[:] = sentinel
@@ -233,11 +237,13 @@ def check_warmed_mapping(member, disk, at, leaf):
         os.close(fd)
     if leaf:
         print('warm data and mapped hole refused damaged leaf; absent-leaf hole still exact; restored bytes exact', flush=True)
+    elif interior:
+        print('warm data and inner hole refused damaged interior map; root hole still exact; restored bytes exact', flush=True)
     else:
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, two_level):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -343,7 +349,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
         ok("pool", "create", pool, "--no-mount", "--devices", member)
         for volume in volumes:
-            ok("volume", "create", targets[volume], "--size", str(VOLUME_BYTES), "--devices", member)
+            size = ABSENT_ROOT_CHILD + ABSENT_LEAF if two_level and volume == "primary" else VOLUME_BYTES
+            ok("volume", "create", targets[volume], "--size", str(size), "--devices", member)
         devices = attach(env, "seed")
         for volume in volumes:
             direct_write(devices[volume], payload(volume))
@@ -369,13 +376,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation)
+            root_at, map_at, leaf_at = map_positions(image, allocation, two_level)
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            held_read = 'volume leaf' if hold_leaf else 'volume map'
+            held_read = 'volume leaf' if hold_leaf else 'interior map' if two_level else 'volume map'
         devices = attach(probed_env, "probe")
         first = start_actor("primary", devices["primary"], primary_blocks, offset)
         if exhaust_while_pinned:
@@ -476,7 +483,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
         if hold_map or hold_leaf:
-            check_warmed_mapping(member, devices['primary'], node, hold_leaf)
+            check_warmed_mapping(member, devices['primary'], node, hold_leaf, two_level,
+                                 interior=two_level and hold_map)
+            if two_level:
+                check_warmed_mapping(member, devices['primary'], root_at, False, two_level)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -534,6 +544,8 @@ if __name__ == "__main__":
                           help="read a sparse range in the existing leaf")
         hole.add_argument("--absent-leaf", action="store_true",
                             help="read a sparse range that requires the map but no leaf")
+        parser.add_argument("--two-level-map", action="store_true",
+                            help="use a two-level primary map and hold its interior node")
         parser.add_argument("--write-sibling", action="store_true",
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
@@ -546,6 +558,8 @@ if __name__ == "__main__":
         if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
                 or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
             parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
+        if args.two_level_map and not args.hold_volume_map:
+            parser.error('--two-level-map requires --hold-volume-map')
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
         if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
@@ -556,4 +570,4 @@ if __name__ == "__main__":
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
-            args.exhaust_while_pinned, args.resume_at)
+            args.exhaust_while_pinned, args.resume_at, args.two_level_map)
