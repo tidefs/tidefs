@@ -218,3 +218,24 @@ Qed.
 
 Print Assumptions funded_refill_leaves_checkpoint_and_protected.
 Print Assumptions mirror_refill_requires_both_exact_copies.
+
+(* The admitted nonwriting views share the same old receipt limit. An exact
+   selected root is evidence for reads, not permission to repair or allocate. *)
+Definition readonly_split_root split exact_selected_root old generation :=
+  split && exact_selected_root && (generation <=? old).
+
+Theorem readonly_split_root_stays_within_old_authority
+    old high reserve batch parent tail highest root first count :
+  readonly_split_root
+    (recoverable_ceiling_split old high reserve batch parent tail highest)
+    true old root = true ->
+  root <= old /\ highest <= old /\ may_stage (Pending old high) first count = false.
+Proof.
+  unfold readonly_split_root. intro Accepted.
+  apply andb_true_iff in Accepted as [Split Root].
+  rewrite andb_true_r in Split.
+  apply ceiling_split_never_licenses_receipts_above_old in Split as [_ [_ [_ Highest]]].
+  split; [now apply Nat.leb_le|now split].
+Qed.
+
+Print Assumptions readonly_split_root_stays_within_old_authority.
