@@ -227,7 +227,7 @@ pub enum PoolCommand {
         #[command(flatten)]
         lease: super::mount::ClusterImportArgs,
 
-        /// Request read-only import; this does not remount a live pool
+        /// Import read-only; refuses if the pool already has a writable owner
         #[arg(long = "read-only")]
         read_only: bool,
 

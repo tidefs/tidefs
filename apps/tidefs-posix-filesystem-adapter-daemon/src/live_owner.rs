@@ -3342,8 +3342,15 @@ fn already_owned(
     operation: &str,
     manifest: &LiveOwnerManifest,
 ) -> LivePoolAdminResponse {
-    if let Err(err) = validate_pool_import_request_args(&request.args) {
-        return live_admin_typed_error(err);
+    let read_only = match pool_import_request_read_only(&request.args) {
+        Ok(read_only) => read_only,
+        Err(err) => return live_admin_typed_error(err),
+    };
+    if read_only && !manifest.read_only {
+        return LivePoolAdminResponse::error(
+            1,
+            "pool is already imported with a writable owner; export it before importing read-only",
+        );
     }
 
     if let Ok(Some(path)) = request_arg_str(&request.args, "mountpoint") {
@@ -3837,17 +3844,17 @@ fn validate_request_arg_names(
     Ok(())
 }
 
-fn validate_pool_import_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
+fn pool_import_request_read_only(args: &LivePoolAdminArgs) -> Result<bool, LivePoolAdminError> {
     validate_request_arg_names(
         args,
         &["read_only", "lock_dir", "encryption_envelope", "devices", "mountpoint"],
     )?;
-    request_arg_bool(args, "read_only")?;
+    let read_only = request_arg_bool(args, "read_only")?.unwrap_or(false);
     request_arg_str(args, "lock_dir")?;
     request_arg_str(args, "encryption_envelope")?;
     request_arg_string_array(args, "devices")?;
     request_arg_str(args, "mountpoint")?;
-    Ok(())
+    Ok(read_only)
 }
 
 fn validate_pool_export_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
