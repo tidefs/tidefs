@@ -135,6 +135,16 @@ Section Write.
     punch_layout aligned image version birth checked loaded fresh = fresh.
   Proof. destruct aligned, image, version, birth, checked; cbn; auto. Qed.
 
+  (* The guarded operation uses the same predecessor for its data check
+     and whole-chunk rewrite, with current extent accounting. *)
+  Theorem zero_range_layout_matches_guarded
+      {Outcome : Type} (apply_zero : Layout -> nat -> Outcome) live_extents
+      whole image version birth checked loaded fresh :
+    (whole = true -> image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    apply_zero (punch_layout whole image version birth checked loaded fresh) live_extents =
+    apply_zero fresh live_extents.
+  Proof. intros Same. now rewrite (punch_layout_matches_guarded _ _ _ _ _ _ _ Same). Qed.
+
   Definition punch_edge single current_parent current_row verified loaded fresh :=
     seal_predecessor single current_parent current_row verified loaded fresh.
 
