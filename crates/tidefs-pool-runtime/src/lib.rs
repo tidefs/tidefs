@@ -3977,7 +3977,7 @@ struct VolumeLeafRange {
     count: usize,
 }
 
-fn edit_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
+fn map_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
     // At level k, leaf indices with the same prefix above the low k bytes
     // select the same node. Count holes too: admission must not need I/O.
     usize::from(level) + second.map_or(0, |second| {
@@ -4077,7 +4077,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let mut fresh = self.fresh_leaf_ranges();
             let Some(first) = fresh.next() else { return Ok(None); };
             let second = fresh.next();
-            if edit_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
+            if map_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
                 > PreparedMemberNodeWalk::MAX_PATH_INTERIOR
             {
                 return Ok(None);
@@ -5639,14 +5639,20 @@ impl PoolVolume {
         let level = self.root.geometry.map_level();
         let paths = match level {
             0 => [None, None],
-            1 | 2 => {
+            1..=3 => {
                 let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf >> 8);
                 let first = prefixes.next().expect("dirty range");
                 let second = prefixes.find(|&prefix| prefix != first);
                 if prefixes.any(|prefix| Some(prefix) != second) {
                     return Ok(None);
                 }
-                [Some(first << 8), second.map(|prefix| prefix << 8)]
+                let first = first << 8;
+                let second = second.map(|prefix| prefix << 8);
+                // Include absent ancestors in the bound; admission may not do I/O.
+                if map_interior_bound(level, first, second) > 4 {
+                    return Ok(None);
+                }
+                [Some(first), second]
             }
             _ => return Ok(None),
         };
@@ -8179,7 +8185,7 @@ mod tests {
             volume.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
             volume.flush(&mut pool).unwrap();
             let boundary = 1_u64 << (split * 8);
-            assert_eq!(edit_interior_bound(level, boundary - 1, Some(boundary)), 7);
+            assert_eq!(map_interior_bound(level, boundary - 1, Some(boundary)), 7);
             let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1,
                 ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]));
             assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
@@ -11007,19 +11013,20 @@ mod tests {
 
     #[test]
     fn prepared_committed_two_branches_reread_a_changed_second_child_before_publication() {
-        for level in [1, 2] {
-            check_flush_after_bottom_replacement(level);
+        for (level, split) in [(1, 1), (2, 2), (3, 1)] {
+            check_flush_after_bottom_replacement(level, split);
         }
     }
 
-    fn check_flush_after_bottom_replacement(level: u8) {
+    fn check_flush_after_bottom_replacement(level: u8, split: u8) {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
-        let other_branch = (1_u64 << (8 * level)) * u64::from(BLOCKS);
+        let other_branch = (1_u64 << (8 * split)) * u64::from(BLOCKS);
+        let capacity = ((1_u64 << (8 * level)) * u64::from(BLOCKS) + 2) * BLOCK as u64;
         owner.create_volume(
-            "vol", id, (other_branch + 2) * BLOCK as u64, Vec::new(),
+            "vol", id, capacity, Vec::new(),
             DatasetFlags::NONE, SyncGuarantee::Local,
         ).unwrap();
         let mut volume = owner.open_volume("vol").unwrap();
@@ -11030,7 +11037,7 @@ mod tests {
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
         let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), 2 * usize::from(level));
+        assert_eq!(read.children.len(), usize::from(level + split));
         let mut bottom = read.children.iter().filter(|(_, node)| node.level == 0);
         let left = bottom.next().unwrap().0.object_key;
         let child = bottom.next().unwrap().0.object_key;
