@@ -18124,6 +18124,11 @@ solo wins from being added when actions share demand or a bottleneck.
 Keep incumbents fixed in the two comparison arms and reject evidence when
 a recorded context changes. No runtime or joint carrier result.
 
+**Taken — snajpagent, measure mounted cache payback as page residency changes.**
+Keep the offered reads and synced writes fixed across both arms. Check
+whether evidence from a cold window still supports a daemon cache when
+the next window includes Linux page hits. No runtime policy change.
+
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
 optional retention, a read grant, or a tier move. It keeps tail latency,
