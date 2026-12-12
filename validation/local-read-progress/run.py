@@ -54,7 +54,9 @@ SHRINK_OWNER_LOSS = "shrink-cold-owner-loss"
 SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LOSS)
 SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK_WARM_SEAL = "shrink-warm-seal"
+SHRINK_ALIGNED_MANIFEST = ("shrink-aligned-warm-seal", "shrink-aligned-cold-seal")
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
+          **dict.fromkeys(SHRINK_ALIGNED_MANIFEST, 2 * CHUNK),
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_WARM_SEAL), 2 * CHUNK + 4096)}
 GROW_TAIL = ("grow-tail", "grow-tail-cold")
 GROW_WARM_SEAL = "grow-warm-tail-seal"
@@ -413,7 +415,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL):
+        elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
+                                     *SHRINK_ALIGNED_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -505,7 +508,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
         if overwrite_admission in ("shrink-tail", "grow-tail", "grow-within-tail-warm", "grow-second-manifest",
-                                   *WARM_TAIL_SEAL):
+                                   *WARM_TAIL_SEAL, "shrink-aligned-warm-seal"):
             # Populate the exact allocation cache through a real write and
             # sync, without replacing the selected tail chunk.
             with second_path.open("r+b", buffering=0) as f:
