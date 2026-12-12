@@ -61,7 +61,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
     if reuse:
         points = ("reused", "group-reused")
     if bank_full_tail:
-        points = ("bank-full-tail",)
+        points = ("bank-full-tail-tip", "bank-full-tail-prior", "bank-full-tail")
     if replayable_media:
         points = tuple(f"replayable-media-{side}" for side in (
             "primary", "backup", "both", "permanent", "vacant"))

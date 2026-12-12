@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int replayable_member(int fd)
+static int member_path_is(int fd, const char *member)
 {
     char proc[64], path[128];
     snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
@@ -25,7 +25,7 @@ static int replayable_member(int fd)
     if (len < 0)
         return 0;
     path[len] = '\0';
-    return strcmp(path, "/member/replayable") == 0;
+    return strcmp(path, member) == 0;
 }
 
 static ssize_t read_at(int fd, void *buf, size_t count, off64_t offset)
@@ -38,7 +38,7 @@ static ssize_t read_at(int fd, void *buf, size_t count, off64_t offset)
         fault = &arena_injected;
     if (backup && !backup_injected && count >= 4096 && offset == strtoll(backup, NULL, 10))
         fault = &backup_injected;
-    if (fault && replayable_member(fd)) {
+    if (fault && member_path_is(fd, "/member/replayable")) {
         *fault = 1;
         int console = open("/dev/console", O_WRONLY | O_CLOEXEC);
         if (console < 0)
@@ -55,7 +55,7 @@ static ssize_t read_at(int fd, void *buf, size_t count, off64_t offset)
         (offset == strtoll(target, NULL, 10) ||
          (second && offset == strtoll(second, NULL, 10))) &&
         (second || getenv("TIDEFS_TEST_PERMANENT_READ_EIO") || !injected) &&
-        replayable_member(fd)) {
+        member_path_is(fd, "/member/replayable")) {
         injected = 1;
         dprintf(STDERR_FILENO, "INJECTED-INTENT-READ-EIO %lld\n", (long long)offset);
         errno = EIO;
@@ -106,25 +106,26 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
     const char *point = getenv("TIDEFS_TEST_CUT_POINT");
-    if (point && !strcmp(point, "bank-full-tail")) {
-        if (target && count == 4096 && offset == strtoll(target, NULL, 10)) {
+    if (point && (!strncmp(point, "bank-full-tail", sizeof("bank-full-tail") - 1) ||
+                  !strcmp(point, "bank-repair-eio"))) {
+        if (target && count == 4096 && offset == strtoll(target, NULL, 10) &&
+            member_path_is(fd, "/member/data")) {
+            if (!strcmp(point, "bank-repair-eio")) {
+                dprintf(STDERR_FILENO, "INJECTED-PACK-REPAIR-EIO\n");
+                errno = EIO;
+                return -1;
+            }
             int prior = open("/run/bank-cut-prior", O_RDONLY | O_CLOEXEC);
             if (prior >= 0) {
                 char digest[65];
-                char proc[64], path[128];
-                snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
-                ssize_t len = readlink(proc, path, sizeof(path) - 1);
-                if (len < 0 || read(prior, digest, 64) != 64)
+                if (read(prior, digest, 64) != 64)
                     _exit(88);
-                path[len] = '\0';
                 digest[64] = '\0';
                 close(prior);
                 // Every staged frame is already stable. Do not write or sync.
-                if (!strcmp(path, "/member/data")) {
-                    dprintf(STDERR_FILENO, "POWER-CUT %s %s\n", point, digest);
-                    for (;;)
-                        pause();
-                }
+                dprintf(STDERR_FILENO, "POWER-CUT %s %s\n", point, digest);
+                for (;;)
+                    pause();
             } else if (errno != ENOENT) {
                 _exit(88);
             }

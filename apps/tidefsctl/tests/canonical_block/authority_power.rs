@@ -41,7 +41,15 @@ fn pack_bank_takeover_after_unsealed_tail() {
         // and two for capture. The unacknowledged write spends the last five.
         size: 2 * LABEL_AREA_BYTES + 31 * 4096,
     };
-    let point = "bank-full-tail";
+    let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
+    let missing = match point.as_str() {
+        "bank-full-tail" => None,
+        "bank-full-tail-tip" => Some(tidefs_canonical_frame::root_wire::slot_offset(BASE)),
+        "bank-full-tail-prior" => Some(
+            f.size - LABEL_AREA_BYTES + tidefs_canonical_frame::root_wire::slot_offset(BASE - 1),
+        ),
+        _ => panic!("unknown cut {point}"),
+    };
     let pack = f.tier.join("tidefs-bank-0.tpack");
     let mut image = vec![0; IMAGE_BYTES];
     image[..4096].fill(0x74);
@@ -51,10 +59,19 @@ fn pack_bank_takeover_after_unsealed_tail() {
 
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
         assert_eq!(root(&f, BASE), digest);
+        let damaged = missing.map(|offset| {
+            let raw = OpenOptions::new().read(true).write(true).open(&f.member).unwrap();
+            let mut original = [0; 4096];
+            raw.read_exact_at(&mut original, offset).unwrap();
+            assert_ne!(original, [0; 4096]);
+            raw.write_all_at(&[0; 4096], offset).unwrap();
+            raw.sync_all().unwrap();
+            (offset as usize, original)
+        });
         let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
         let view = reader.recover_pool(BASE).unwrap();
         assert_eq!(view.stamp().generation.get(), BASE);
-        assert_eq!(view.missing_root_copies(), Some(0));
+        assert_eq!(view.missing_root_copies(), Some(u8::from(missing.is_some())));
         assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), image);
         assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
         let budget = view.inspect_append_recovery().unwrap();
@@ -67,6 +84,15 @@ fn pack_bank_takeover_after_unsealed_tail() {
         let sealed = fs::read(&pack).unwrap();
         crate::ublk::expect_refused(f.command(BASE, &"00".repeat(32)), "RootDigestMismatch");
         assert_eq!(fs::read(&f.member).unwrap(), original);
+        if let Some((offset, _)) = &damaged {
+            let mut failed = f.command(BASE, &digest);
+            failed.env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_CUT_POINT", "bank-repair-eio")
+                .env("TIDEFS_TEST_CUT_SEAL", offset.to_string());
+            crate::ublk::expect_refused(failed, "INJECTED-PACK-REPAIR-EIO");
+            assert_eq!(fs::read(&f.member).unwrap(), original);
+            assert_eq!(fs::read(&pack).unwrap(), sealed);
+        }
 
         let (srv, device, direct) = f.attach(BASE, &digest);
         let reader_bytes = fs::read(&f.member).unwrap();
@@ -78,6 +104,11 @@ fn pack_bank_takeover_after_unsealed_tail() {
         assert_eq!(descriptor.parent, prior.stamp.digest);
         assert_eq!(descriptor.refs[0].digest, prior.roots.catalog.frame.digest);
         assert_eq!(descriptor.refs[2].digest, prior.roots.lifecycle.frame.digest);
+        // The takeover rotates the predecessor pair. For a repaired tip the
+        // original raw copy survives that rotation and must match exactly.
+        if let Some((offset, bytes)) = damaged.filter(|_| point == "bank-full-tail-tip") {
+            assert_eq!(reader_bytes[offset..offset + 4096], bytes);
+        }
         let alloc = descriptor.refs[1].offset as usize;
         assert!(alloc < (f.size - LABEL_AREA_BYTES - budget.abandoned_prefix_bytes) as usize);
         assert_ne!(alloc as u64, prior.roots.allocator.offset);
@@ -113,7 +144,7 @@ fn pack_bank_takeover_after_unsealed_tail() {
         |cmd| {
             let offset = f.size - LABEL_AREA_BYTES + tidefs_canonical_frame::root_wire::slot_offset(BASE + 1);
             cmd.env("LD_PRELOAD", "/cut-before-seal.so")
-                .env("TIDEFS_TEST_CUT_POINT", point)
+                .env("TIDEFS_TEST_CUT_POINT", &point)
                 .env("TIDEFS_TEST_CUT_SEAL", offset.to_string());
         },
     );
