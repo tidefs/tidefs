@@ -247,6 +247,12 @@ the original sibling write must sync and advance the inventory selector
 before decoding resumes. The primary must not reply early, and both
 volumes must reopen with the exact written bytes.
 
+For the clean read variant, instrument with `instrument-leaf-wake.py
+SOURCE read`. Add `--primary-blocks 8` and use `--hold-read-decode wait`
+on the baseline or `--hold-read-decode overlap` on the candidate. Check
+the exact read reply after releasing the decode gate and the unchanged
+primary bytes after reopening.
+
 ## Zero a mapped range at the append limit
 
 To use `BLKZEROOUT` instead of the boundary write, run:

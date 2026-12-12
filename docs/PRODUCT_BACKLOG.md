@@ -34685,10 +34685,11 @@ receipt sync failure returned `EIO`, fenced retries, and reopened the
 unwritten predecessor. Grouped singleton and mirror FLUSHes still selected
 one successor generation. Live authority and capacity checks are unchanged.
 
-**Taken — standalone clean read checkpoint wake (snajpagent):**
-notify a reserved append-limit checkpoint after a flat-map reader releases
-its pin, before span decoding. Hold the read and then the decode; check
-sibling sync, exact reply and reopen, and unchanged live birth checks.
+**Standalone flat-map reads wake a reserved checkpoint before span
+decoding.** Once the member read released its pin, the append-limit
+sibling synced while span decoding was still held. The baseline waited.
+The read replied only after release and passed the byte check. Both
+volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
 **Standalone ublk wakes a reserved checkpoint before leaf decoding.** On
 Linux, an append-limit sibling retried its original write and synced after
