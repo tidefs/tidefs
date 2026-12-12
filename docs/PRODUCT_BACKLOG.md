@@ -4421,6 +4421,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — leased tail read for clean FUSE growth (snajpagent):**
+move the old short-tail payload read and zero extension outside the Pool
+owner when the exact allocation is already verified. Keep cold allocation,
+tail installation, reclaim, selection and reply semantics guarded.
+
 **Detached planning manifest for clean FUSE growth:** on primary and
 attached mounts, an unrelated writer synced while the first manifest read
 was held during extension across a partial committed EOF. Both `d59b37f72`
