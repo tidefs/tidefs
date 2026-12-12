@@ -2093,6 +2093,11 @@ fn prepare_mount(
             let fence = owner.retain_member_io().map_err(|error| format!("retain exact host manifest import record: {error}"))?;
             adapter = adapter.with_hosted_fsync(shared_pool_owner.clone(), directory.into(), fence);
         }
+        if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_FILE_READ").filter(|_| managed_root) {
+            let owner = import_owner.as_deref().ok_or("host file read needs a live import record")?;
+            let fence = owner.retain_member_io().map_err(|error| format!("retain exact host file read import record: {error}"))?;
+            adapter = adapter.with_hosted_read(shared_pool_owner.clone(), directory.into(), fence);
+        }
         if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_APPEND_WRITE").filter(|_| managed_root) {
             let owner = import_owner.as_deref().ok_or("host append write needs a live import record")?;
             let fence = Arc::new(owner.retain_member_io()

@@ -3288,6 +3288,25 @@ type FsyncManifest = tidefs_local_filesystem::FsyncManifest;
 type FsyncManifest = std::convert::Infallible;
 
 #[cfg(target_os = "linux")]
+struct HostedRead {
+    owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    directory: std::path::PathBuf,
+    fence: std::fs::File,
+    pending: Option<HostedReadReply>,
+}
+
+#[cfg(target_os = "linux")]
+struct HostedReadReply {
+    read: tidefs_local_filesystem::PendingOpenFileRead,
+    handle: EngineFileHandle,
+    ino: u64,
+    fh: u64,
+    reply: ReplyData,
+    abort: AbortHandle,
+    deadline: std::time::Instant,
+}
+
+#[cfg(target_os = "linux")]
 struct HostedFsync {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     manifest_lane: Option<(std::path::PathBuf, std::fs::File)>,
@@ -3341,6 +3360,8 @@ pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     #[cfg(target_os = "linux")]
     hosted_fsync: Option<HostedFsync>,
+    #[cfg(target_os = "linux")]
+    hosted_read: Option<HostedRead>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
@@ -3501,6 +3522,8 @@ impl FuseVfsAdapter {
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
             #[cfg(target_os = "linux")]
             hosted_fsync: None,
+            #[cfg(target_os = "linux")]
+            hosted_read: None,
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::new(256))),
             retain_payload: true,
@@ -3956,6 +3979,64 @@ impl FuseVfsAdapter {
             owner, manifest_lane: None, append_lane: false, pending: None, waiting: Default::default(),
         }).append_lane = true;
         self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_hosted_read(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+        directory: std::path::PathBuf, fence: std::fs::File) -> Self {
+        self.hosted_read = Some(HostedRead { owner, directory, fence, pending: None });
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_hosted_read(&self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>)
+        -> Result<Option<(EngineFileHandle, tidefs_local_filesystem::PendingOpenFileRead)>, Errno>
+    {
+        let Some(lane) = &self.hosted_read else { return Ok(None); };
+        if size != 128 * 1024 || lane.pending.is_some() || self.writeback_cache_enabled
+            || self.timestamp_policy != TimestampPolicy::NoAtime || lock_owner.is_some()
+            || self.block_volume.lock().unwrap().is_some() {
+            return Ok(None);
+        }
+        let handle = self.resolve_file_handle(ino, fh, 0)?;
+        let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, None)?;
+        if handle.open_flags & libc::O_DIRECT as u32 == 0 || plan.offset % DIRECT_IO_ALIGNMENT != 0 {
+            return Ok(None);
+        }
+        let Some(generation) = self.engine.lock().unwrap().detached_direct_handle_generation(&handle)? else {
+            return Ok(None);
+        };
+        let read = lane.owner.post_open_file_read(handle.inode_id, handle.fh_id.0, generation,
+            plan.offset, size as usize, &lane.directory, &lane.fence)?;
+        Ok(read.map(|read| (handle, read)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_hosted_read(&mut self) {
+        let Some(lane) = &mut self.hosted_read else { return; };
+        let Some(mut pending) = lane.pending.take() else { return; };
+        let result = if std::time::Instant::now() >= pending.deadline {
+            Err(Errno::EIO)
+        } else {
+            match pending.read.poll() {
+                Ok(None) => { lane.pending = Some(pending); return; }
+                Ok(Some(bytes)) => Ok(bytes),
+                Err(error) => Err(error),
+            }
+        };
+        let current = lane.owner.open_file_read_is_current(&pending.read);
+        if pending.abort.is_aborted() {
+            pending.reply.reply_errno(Errno::EINTR);
+        } else if self.resolve_file_handle(pending.ino, pending.fh, 0) != Ok(pending.handle) {
+            pending.reply.reply_errno(Errno::EBADF);
+        } else if !current {
+            pending.reply.reply_errno(Errno::EAGAIN);
+        } else {
+            match result {
+                Ok(bytes) => pending.reply.data(&bytes),
+                Err(error) => pending.reply.reply_errno(error),
+            }
+        }
     }
 
     pub(crate) fn with_read_cache_budget(
@@ -9866,20 +9947,33 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    fn defers_file_read(&self) -> bool { self.hosted_read.is_some() }
+
+    #[cfg(target_os = "linux")]
+    fn pending_read_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(self.hosted_read.as_ref()?.pending.as_ref()?.read.readiness())
+    }
+
+    #[cfg(target_os = "linux")]
     fn holds_mutations_for_completion(&self) -> bool {
         self.hosted_fsync.as_ref().is_some_and(|hosted| matches!(hosted.pending, Some((_, HostedFsyncIo::Append(_)))))
     }
 
     #[cfg(target_os = "linux")]
     fn pending_completion_timeout(&self) -> Option<Duration> {
-        match &self.hosted_fsync.as_ref()?.pending.as_ref()?.1 {
-            HostedFsyncIo::Append(append) => Some(append.remaining()),
-            HostedFsyncIo::Manifest(_) => None,
-        }
+        let read = self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref())
+            .map(|r| r.deadline.saturating_duration_since(std::time::Instant::now()));
+        let write = self.hosted_fsync.as_ref().and_then(|lane| lane.pending.as_ref())
+            .and_then(|(_, io)| match io {
+                HostedFsyncIo::Append(append) => Some(append.remaining()),
+                HostedFsyncIo::Manifest(_) => None,
+            });
+        read.into_iter().chain(write).min()
     }
 
     #[cfg(target_os = "linux")]
     fn complete_pending(&mut self) {
+        self.complete_hosted_read();
         let Some(hosted) = self.hosted_fsync.as_mut() else { return; };
         let Some((request, pending)) = hosted.pending.take() else { return; };
         let owner = hosted.owner.clone();
@@ -9979,6 +10073,13 @@ impl Filesystem for FuseVfsAdapter {
         match self.lock_dispatch.lock() {
             Ok(mut dispatch) => dispatch.reset(),
             Err(_) => eprintln!("FuseVfsAdapter::destroy: local lock dispatch poisoned"),
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(pending) = self.hosted_read.take().and_then(|lane| lane.pending) {
+            pending.reply.reply_errno(Errno::EINTR);
+            // An uncollected token keeps the raw generation charged. The
+            // delegated claim protects the exact import record across exit.
         }
 
         #[cfg(target_os = "linux")]
@@ -10409,6 +10510,20 @@ impl Filesystem for FuseVfsAdapter {
                     "workload materialized"
                 );
                 self.signature_cache.refresh(stats);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(abort) = req.abort_handle() {
+            match self.post_hosted_read(ino, fh, offset, size, lock_owner) {
+                Ok(Some((handle, read))) => {
+                    self.hosted_read.as_mut().unwrap().pending = Some(HostedReadReply {
+                        read, handle, ino, fh, reply, abort,
+                        deadline: std::time::Instant::now() + Duration::from_secs(2),
+                    });
+                    return;
+                }
+                Ok(None) => (),
+                Err(error) => return reply.reply_errno(error),
             }
         }
         match self.dispatch_read(&ctx, ino, fh, offset, size, lock_owner) {
