@@ -3894,6 +3894,11 @@ on the second copy with this accounting build.
 | Retirement cut and cold reopen | `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf` |
 | Quota fixture output (identical for both runs) | `3b126c332c40481e42e5fea66b0119b10a5e021eb762b06d5d61c08cbaaf7151` |
 
+**Taken — session six, standalone ublk admin custody at export.**
+Check that named standalone ublk refuses new requests during shutdown and
+retains Pool custody until already-admitted member operations are terminal.
+Keep export reply waiters and sibling detach out of the admin join.
+
 **Installed — bounded ublk drain deadlines.** Ordinary named attach and
 standalone image serving reject deadlines outside 1–300 seconds before
 acquiring Pool custody or creating a Linux ublk slot. The default package
