@@ -102,3 +102,24 @@ End GhostWeight.
 Print Assumptions ghost_push_exact.
 Print Assumptions ghost_remove_exact.
 Print Assumptions ghost_filter_exact.
+
+(* Charge the retained payload and allocated tables together. A private
+   candidate table does not enter residency until its net growth is funded. *)
+Definition funded_refill free payload tables next_payload next_tables :=
+  if next_payload + next_tables <=? payload + tables + free
+  then (next_payload, next_tables) else (payload, tables).
+
+Theorem funded_refill_bounds_combined_weight free payload tables next_payload next_tables :
+  let '(p, t) := funded_refill free payload tables next_payload next_tables in
+  p + t <= payload + tables + free.
+Proof.
+  unfold funded_refill. destruct (_ <=? _) eqn:H; [now apply Nat.leb_le in H | lia].
+Qed.
+
+Theorem unfunded_refill_preserves_residency free payload tables next_payload next_tables :
+  payload + tables + free < next_payload + next_tables ->
+  funded_refill free payload tables next_payload next_tables = (payload, tables).
+Proof. intros H. unfold funded_refill. apply Nat.leb_gt in H. now rewrite H. Qed.
+
+Print Assumptions funded_refill_bounds_combined_weight.
+Print Assumptions unfunded_refill_preserves_residency.

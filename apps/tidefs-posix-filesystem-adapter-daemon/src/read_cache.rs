@@ -104,7 +104,7 @@ impl ReadCache {
         }
     }
 
-    fn table_bytes(&self) -> usize {
+    pub(crate) fn table_bytes(&self) -> usize {
         self.data.allocation_size() + self.order.capacity() * size_of::<u64>()
     }
 
@@ -396,7 +396,7 @@ mod tests {
         for ino in 1..=8 {
             cache.insert(ino, b"payload", 1);
         }
-        assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 56);
+        assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), (56 + cache.table_bytes()) as u64);
         for ino in 1..8 {
             cache.invalidate(ino);
         }
@@ -423,7 +423,8 @@ mod tests {
         assert!(cache.get(1).is_some());
         assert!(cache.get(3).is_some());
         governor.admit_for_partition([2; 16].into(), BudgetCategory::DataCache, home).unwrap();
-        governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - 6).unwrap();
+        let resident = 6 + cache.table_bytes() as u64;
+        governor.admit_for_partition([3; 16].into(), BudgetCategory::DataCache, home - resident).unwrap();
 
         cache.insert(4, b"4444", 2);
         assert_eq!(cache.order, [1, 2, 3]);
@@ -448,8 +449,11 @@ mod tests {
     #[test]
     fn shared_budget_releases_evictions_invalidation_and_last_mount_handle() {
         use tidefs_cache_core::GovernorConfig;
+        let mut sample = ReadCache::new(1);
+        sample.insert(1, b"sample", 0);
+        let weight = 6 + sample.table_bytes() as u64;
         let budget = Governor::new(GovernorConfig {
-            total_budget_bytes: 12,
+            total_budget_bytes: 2 * weight,
             data_cache_fraction: 1.0,
             meta_cache_fraction: 0.0,
             dirty_bytes_fraction: 0.0,
@@ -460,7 +464,7 @@ mod tests {
         })
         .unwrap();
         let open = |id| {
-            let mut r = ReadCache::new(4);
+            let mut r = ReadCache::new(1);
             r.set_budget(budget.clone(), [id; 16].into());
             r
         };
@@ -472,16 +476,37 @@ mod tests {
         b.insert(2, b"bbbbbb", 4);
         c.insert(2, b"cccccc", 4);
         assert!(c.get(2).is_none());
-        assert_eq!(budget.total_used(), 12);
+        assert_eq!(budget.total_used(), 2 * weight);
         drop(a);
-        assert_eq!(budget.total_used(), 6);
+        assert_eq!(budget.total_used(), weight);
         c.insert(2, b"cccccc", 4);
         assert_eq!(c.get_range(2, 0, 6, 4), Some(b"cccccc".to_vec()));
         c.invalidate(2);
-        assert_eq!(budget.total_used(), 6);
+        assert_eq!(budget.total_used(), weight);
         assert_eq!(b.get_range(2, 0, 6, 4), Some(b"bbbbbb".to_vec()));
         b.clear();
         assert_eq!(budget.total_used(), 0);
+    }
+
+    #[test]
+    fn table_growth_is_refused_before_replacing_the_working_set() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let category = BudgetCategory::DataCache;
+        let limit = governor.partition_limit(dataset, category);
+        let mut cache = ReadCache::new(8);
+        cache.set_budget(governor.clone(), dataset);
+        cache.insert(1, b"a", 1);
+        let used = (1 + cache.table_bytes()) as u64;
+        governor.admit_for_partition(dataset, category, limit - used - 1).unwrap();
+        cache.insert(2, b"b", 1);
+        assert_eq!(cache.get(1), Some(&b"a"[..]));
+        assert!(cache.get(2).is_none());
+        assert_eq!(governor.partition_used(dataset, category), limit - 1);
+        governor.release_for_partition(dataset, category, limit - used - 1);
+        cache.insert(2, b"b", 1);
+        assert_eq!(cache.get(2), Some(&b"b"[..]));
+        assert_eq!(governor.partition_used(dataset, category), (2 + cache.table_bytes()) as u64);
     }
 
     #[test]

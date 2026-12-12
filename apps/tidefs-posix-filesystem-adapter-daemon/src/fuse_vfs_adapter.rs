@@ -36780,7 +36780,11 @@ mod tests {
         let wait_for = |expected| {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
-                if used() == expected { break; }
+                let (payload, tables) = {
+                    let cache = cache.lock().unwrap();
+                    (cache.used_bytes(), cache.table_bytes())
+                };
+                if payload == expected && used() == (payload + tables) as u64 { break; }
                 assert!(std::time::Instant::now() < deadline, "charge {}, expected {expected}", used());
                 std::thread::sleep(Duration::from_millis(5));
             }
