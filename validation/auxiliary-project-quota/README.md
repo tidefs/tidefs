@@ -282,12 +282,12 @@ enforced ceilings as well, pass `--pack-quota-max-kib`.
 TideFS reads the marker from the locked directory inode before it opens
 the member. A marked directory requires matching IDs even if you omit
 `--require-pack-quota-owner`. An unmarked directory remains compatible
-unless you require the marker. When you configure quota IDs, TideFS
-rechecks the admitted marker state on the same descriptor before creating
-an anonymous pack and before linking it. Adding, removing, or changing the
-marker, or an error reading it, stops the copy worker without taking the
-volume offline. Renaming a directory
-preserves its marker; a replacement directory does not inherit it. Allow
+unless you require the marker. TideFS rechecks the admitted marker state
+on the same descriptor before creating an anonymous pack and before
+linking it, even when you omit quota IDs. Adding, removing, or changing
+the marker, or an error reading it, stops the copy worker without taking
+the volume offline. Renaming a directory preserves its marker; a
+replacement directory does not inherit it. Allow
 for the marker's disk charge when provisioning quotas. It used 4 KiB in
 the ext4 test.
 
@@ -308,6 +308,14 @@ no owner marker. The test adds a foreign marker after the anonymous pack
 syncs, then tests adding it before the next staging attempt. A fresh
 attachment refuses the foreign marker. After restoring the rightful marker,
 the worker can build a verified pack and the members reopen with exact bytes.
+
+Append `legacy-quota-owner` to run the same test without quota options on
+the initial attachment. Keep the kernel quotas active so the test can
+verify that the anonymous stage's charge is released. The fixed worker
+discards the synced stage and makes no new anonymous create attempt
+after observing the marker. The open ublk device keeps serving exact
+member bytes. To reproduce the old behavior, run the same fixture against
+the old build with `TIDEFS_TEST_ATTACH_ONLY_OWNER=1`.
 
 Append `quota-owner` to run the Linux ublk test. An unmarked directory
 first accepted another Pool using the same quota IDs. After marking,
