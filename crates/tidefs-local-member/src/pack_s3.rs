@@ -161,30 +161,38 @@ impl S3Mirror {
         }
         Ok(())
     }
-    /// Permit one signed range GET if neither local copy can supply a frame.
+    /// Permit one signed range GET when both local routes fail.
     pub fn with_read_fallback(mut self) -> Self {
         self.read_fallback = true;
         self
     }
-    pub(crate) fn fetch_frame(&self, p: &PackedFrame) -> Result<Vec<u8>, Error> {
-        let start = (u64::from(p.slot()) + 1) * FRAME_BYTES as u64;
-        let mut get = self.command(p.pack())?;
+    pub(crate) fn fetch_frames(&self, first: &PackedFrame, second: Option<&PackedFrame>) -> Result<Vec<u8>, Error> {
+        if second.is_some_and(|row| !first.adjacent_at(row, 1)) {
+            return Err(Error::InvalidPack);
+        }
+        let expected_len = FRAME_BYTES * (1 + usize::from(second.is_some()));
+        let start = (u64::from(first.slot()) + 1) * FRAME_BYTES as u64;
+        let mut get = self.command(first.pack())?;
         get.args([
             "--header",
             EMPTY_PAYLOAD,
             "--max-time",
             "2",
             "--range",
-            &format!("{}-{}", start, start + FRAME_BYTES as u64 - 1),
+            &format!("{}-{}", start, start + expected_len as u64 - 1),
             "--max-filesize",
-            &FRAME_BYTES.to_string(),
+            &expected_len.to_string(),
         ]);
-        let (exit, code, got) = Self::response(get, FRAME_BYTES, None, None)?;
+        let (exit, code, got) = Self::response(get, expected_len, None, None)?;
         let ok = exit.success();
         if !include!("remote_read_get.in") {
             return Err(Error::InvalidPack);
         }
-        Ok(tidefs_canonical_frame::verify(&p.expected(), &got)?.to_vec())
+        tidefs_canonical_frame::verify(&first.expected(), &got[..FRAME_BYTES])?;
+        if let Some(row) = second {
+            tidefs_canonical_frame::verify(&row.expected(), &got[FRAME_BYTES..])?;
+        }
+        Ok(got)
     }
     fn command(&self, id: PackId) -> Result<Command, Error> {
         Self::check_credentials(&self.netrc)?;

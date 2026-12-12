@@ -2237,16 +2237,16 @@ impl AttachedVolume {
         self.capacity
     }
     pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        self.read_completed(offset, len, |_, _, _, _| None)
+        self.read_completed(offset, len, |_, _, _| None)
     }
-    fn read_completed(
+    fn read_completed<'reply>(
         &mut self,
         offset: u64,
         len: usize,
-        mut substitute: impl FnMut(&PackedVolume, RootStamp, u64, &crate::FrameRef) -> Option<Vec<u8>>,
+        mut substitute: impl FnMut(&PackedVolume, RootStamp, &crate::PackedFrame) -> Option<&'reply [u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef| {
-            Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
+        let with = |p: &PackedVolume, root, row: &crate::PackedFrame, _: Option<&crate::PackedFrame>| {
+            Ok::<_, std::convert::Infallible>(substitute(p, root, row))
         };
         match self.read_using(offset, len, false, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
@@ -2254,7 +2254,7 @@ impl AttachedVolume {
         }
     }
     // A copy miss may suspend this request. It is not a storage error or a hole.
-    fn read_using<B>(
+    fn read_using<'reply, B>(
         &mut self,
         offset: u64,
         len: usize,
@@ -2262,9 +2262,9 @@ impl AttachedVolume {
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
-            u64,
-            &crate::FrameRef,
-        ) -> Result<Option<Vec<u8>>, B>,
+            &crate::PackedFrame,
+            Option<&crate::PackedFrame>,
+        ) -> Result<Option<&'reply [u8]>, B>,
     ) -> Result<std::ops::ControlFlow<B, Vec<u8>>, Error> {
         enum Stop<B> {
             Storage(Error),
@@ -2316,10 +2316,23 @@ impl AttachedVolume {
                                 Err(error) => Some(error),
                             }
                         } else { None };
-                        if let Some(bytes) =
-                            miss(copy, stamp, q, &p.frame).map_err(Stop::Pending)?
+                        // Only the two frames of one aligned block can share
+                        // a rescue. The same binding already covers both.
+                        let second = if member_error.is_some() && stamp == copy.stamp()
+                            && len == FRAME_BYTES && offset % BLOCK == 0
+                            && q == offset / CHUNK && q + 1 == (end - 1) / CHUNK
                         {
-                            return Ok(append_piece(out, &bytes, piece)?);
+                            v.chunks.get(&(q + 1)).and_then(|next| {
+                                let other = copy.matching_frame(q + 1, &next.frame)?;
+                                (row.adjacent_at(other, 1)
+                                    && copy.with_frame(pack_reader, q + 1, other, &v.chunks, end, |_| ()).is_err()
+                                    && reader.with_frame(next, |_| ()).is_err()).then_some(other)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(bytes) = miss(copy, stamp, row, second).map_err(Stop::Pending)? {
+                            return Ok(append_piece(out, bytes, piece)?);
                         }
                         self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
                         if let Some(error) = member_error {

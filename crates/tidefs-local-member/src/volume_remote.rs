@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One frame, from a pinned immutable object. A delayed reply cannot supply
+//! A bounded range from a pinned immutable object. A delayed reply cannot supply
 //! a byte until the entire request is assembled again on a verified cut.
 use super::*;
 use std::{ops::ControlFlow, sync::Mutex};
 
 struct Probe {
     cut: Arc<Cut>,
-    row: PackedFrame,
+    first: PackedFrame,
+    second: Option<PackedFrame>,
     remote: Arc<crate::S3Mirror>,
 }
 impl AttachedVolume {
@@ -20,10 +21,11 @@ impl AttachedVolume {
         {
             return v.read(offset, len);
         }
-        let probe = match v.read_using(offset, len, true, |copy, root, q, frame| {
+        let probe = match v.read_using(offset, len, true, |copy, root, first, second| {
             if root == copy.cut.root {
-                if let (Some(row), Some(remote)) = (copy.matching_frame(q, frame), &copy.remote) {
-                    return Err(Probe { cut: copy.cut.clone(), row: row.clone(), remote: remote.clone() });
+                if let Some(remote) = &copy.remote {
+                    return Err(Probe { cut: copy.cut.clone(), first: first.clone(),
+                        second: second.cloned(), remote: remote.clone() });
                 }
             }
             Ok(None)
@@ -34,23 +36,27 @@ impl AttachedVolume {
         let permit = Arc::new(());
         v.remote_busy = Arc::downgrade(&permit);
         drop(v);
-        let reply = probe.remote.fetch_frame(&probe.row);
+        let reply = probe.remote.fetch_frames(&probe.first, probe.second.as_ref()).ok();
         let mut v = lock()?;
-        let mut bytes = reply.ok();
-        let mut used = false;
-        let out = v.read_completed(offset, len, |map, root, _, frame| {
+        let mut used = 0u64;
+        let out = v.read_completed(offset, len, |map, root, row| {
             let same_map = Arc::ptr_eq(&map.cut, &probe.cut);
             let current = root == probe.cut.root;
-            let verified = *frame == probe.row.frame && bytes.is_some();
+            let matches = |expected: &PackedFrame| expected.adjacent_at(row, 0) && expected.frame == row.frame;
+            let at = if matches(&probe.first) { 0 }
+                else if probe.second.as_ref().is_some_and(matches) { FRAME_BYTES }
+                else { return None };
+            let verified = reply.is_some();
             if include!("remote_read_cut.in") {
-                used = true;
-                bytes.take()
+                used += 1;
+                let start = at + tidefs_canonical_frame::HEADER_BYTES;
+                reply.as_ref()?.get(start..start + row.frame.payload_len as usize)
             } else {
                 None
             }
         })?;
-        if used {
-            v.remote_reads.0 = v.remote_reads.0.saturating_add(1)
+        if used != 0 {
+            v.remote_reads.0 = v.remote_reads.0.saturating_add(used)
         } else {
             v.remote_reads.1 = v.remote_reads.1.saturating_add(1)
         }
