@@ -241,6 +241,15 @@ impl Active {
         }
     }
 
+    pub(super) fn serial_seal_reserve(self, phases: u64, successor_barriers: u64) -> Option<u64> {
+        // Inventory has a different replay epoch. This exception is only
+        // for the virgin serial chain and must not hide a selector repair.
+        (self.repair_copy.is_none() && self.checkpoint_metadata_end.is_none())
+            .then_some(())?;
+        self.selection.generation.checked_add(phases)?.checked_add(successor_barriers)?;
+        MAX_SEAL_GAP.checked_mul(phases)
+    }
+
     pub(super) fn prepare_seal(self, cursor: u64) -> Result<Option<Transition>> {
         if self.serial_seal_gap_bound() == 0 {
             // The selected checkpoint already bounds replay to this window.

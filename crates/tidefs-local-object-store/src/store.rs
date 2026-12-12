@@ -8445,6 +8445,17 @@ impl LocalObjectStore {
             && self.fits_raw_checkpoint_prefix(encoded_upper_bound)
     }
 
+    /// Root-only retirement may cross a serial span seal. Each existing
+    /// phase barrier can seal once. The bytes are still read back in the
+    /// same replay epoch (zero), and the root prices its own barriers.
+    pub(crate) fn serial_raw_deletion_seal_reserve(&self, phases: u64, successor_barriers: u64) -> Option<u64> {
+        (self.has_synchronous_record_appends()
+            && self.can_use_raw_prefix_barrier(self.next_sequence)
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair()))
+            .then_some(())?;
+        self.raw_span?.serial_seal_reserve(phases, successor_barriers)
+    }
+
     /// Read and authenticate the installed batch, then prove it covers the
     /// same contiguous births observed by the staging writer. The readback
     /// range must exist: individually valid records do not fill a prefix gap.

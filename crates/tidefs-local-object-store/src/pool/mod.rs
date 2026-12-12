@@ -10620,17 +10620,30 @@ impl Pool {
             let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
                 .and_then(|spent| spent.checked_add(bodies))
                 .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return false; };
-            let Some(total) = spent.checked_add(protected_data) else { return false; };
-            // Every appended record consumes at least a zero-payload frame.
-            // Bound the combined sequence frontier without assuming receipt reuse.
-            let fits_prefix = retirement.is_none() || {
+            let mut retirement_seals = 0;
+            if retirement.is_some() {
+                // Every appended record consumes at least a zero-payload
+                // frame. A seal consumes bytes but no record birth.
                 let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
-                store.can_append_raw_deletion_prefix(spent)
-                    && store.raw_member_next_record()
-                        .and_then(|next| next.checked_add(record_bound))
-                        .is_some_and(|end| end < u64::MAX)
-            };
-            total <= data_append_credit(capacity, free) && fits_prefix
+                if store.raw_member_next_record()
+                    .and_then(|next| next.checked_add(record_bound))
+                    .is_none_or(|end| end == u64::MAX)
+                {
+                    return false;
+                }
+                if !store.can_append_raw_deletion_prefix(spent) {
+                    if !entries.is_empty() { return false; }
+                    let phases = if roster.len() == 2 { 4 } else { 3 };
+                    // Also reserve selector generations for the root's
+                    // normal four barriers and possible ceiling extension.
+                    let Some(reserve) = store.serial_raw_deletion_seal_reserve(phases, 5)
+                    else { return false; };
+                    retirement_seals = reserve;
+                }
+            }
+            spent.checked_add(retirement_seals)
+                .and_then(|bytes| bytes.checked_add(protected_data))
+                .is_some_and(|total| total <= data_append_credit(capacity, free))
         }))
     }
 
