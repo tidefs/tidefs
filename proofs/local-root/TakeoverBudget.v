@@ -180,3 +180,20 @@ Proof.
 Qed.
 
 Redirect "takeover-reuse" Eval vm_compute in "(existing_reuse || (pack_bank && pinned))".
+
+Definition takeover_pack_repair pack_bank pinned one_missing :=
+  pack_bank && pinned && one_missing.
+
+Theorem pack_bank_repair_before_reuse pack_bank pinned one_missing exact_repaired
+    base first next older tip s :
+  takeover_pack_repair pack_bank pinned one_missing = true ->
+  exact_repaired = true ->
+  rescue_slot true true 0 base first next next (fun p => older p || tip p) = Some s ->
+  pack_bank = true /\ pinned = true /\ one_missing = true /\ exact_repaired = true /\
+  base <= s < first /\ older s = false /\ tip s = false.
+Proof.
+  unfold takeover_pack_repair. repeat rewrite Bool.andb_true_iff.
+  intros [[B P] M] E S. apply rescue_preserves_both_graphs in S. tauto.
+Qed.
+
+Redirect "takeover-pack-repair" Eval vm_compute in "pack_bank && pinned && one_missing".

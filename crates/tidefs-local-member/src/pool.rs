@@ -896,6 +896,9 @@ impl PendingTakeover {
         let repair_rescue = layout.format == crate::MemberFormat::Replayable
             && pinned
             && scanned.missing_copies() == Some(1);
+        let pack_bank = layout.format == crate::MemberFormat::PackBank;
+        let one_missing = scanned.missing_copies() == Some(1);
+        let pack_repair = include!("takeover_pack_repair.inc");
         let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
             None
         } else {
@@ -905,12 +908,11 @@ impl PendingTakeover {
                 layout.format,
                 crate::MemberFormat::Reclaimable | crate::MemberFormat::Replayable
             );
-            let pack_bank = layout.format == crate::MemberFormat::PackBank;
             if !include!("takeover_reuse.inc")
                 || mutation_frames != 0
                 || first_free >= next
                 || next != layout.backup()
-                || (!repair_rescue
+                || (!(repair_rescue || pack_repair)
                     && (scanned.missing_copies() != Some(0)
                         || !crate::root::may_rotate(g, &scanned.pairs)))
             {
@@ -947,7 +949,17 @@ impl PendingTakeover {
         if let Some(batch) = &mut intent {
             batch.repair_unreadable(writer.reader())?;
         }
-        writer.prepare_takeover(&scanned)?;
+        if allocator_slot.is_some() && pack_repair {
+            // Ordinary takeover does not need the predecessor's backup if
+            // its primary is exact. Prefix reuse requires both complete pairs.
+            let reader = writer.reader();
+            reader.repair_missing(&scanned)?;
+            let repaired = reader.retained_roots(g.get())?;
+            repaired.check_repair(&scanned)?;
+            writer.prepare_takeover(&repaired)?;
+        } else {
+            writer.prepare_takeover(&scanned)?;
+        }
         if seal_allocator && repair_rescue {
             // Before spending the marked slot, reread the repaired pair
             // under the same lock. Repair may not change either root.
