@@ -9,8 +9,8 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
 ```
 
 Use new, empty scratch and evidence directories on a QA host with KVM,
-`cc` with static linking, `cpio`, and `gzip`. The fixture creates a
-96 MiB disposable member and boots guests without a network device.
+`cc` with static linking, `cpio`, and `gzip`. The fixture creates a separate 96 MiB disposable member for each directory
+layout and boots guests without a network device.
 The guest disallows writes to held block devices so the test can check
 exclusive custody.
 
@@ -24,12 +24,15 @@ refuses writes and a writable remount, and keeps out a raw writer even
 after the mount input descriptors close. Unmount leaves the member
 unchanged.
 
-Six more boots each damage one selected dependency: the superblock,
-manifest, inode, directory, file layout, or content chunk. Each must
-refuse the mount without changing the damaged image. The fixture restores
-the bytes between boots. The final boot reopens the original member through
-FUSE and checks the same file bytes and modes.
+For the inline directory, six separate boots each damage one selected
+record: the superblock, manifest, inode, directory, file layout, or content
+chunk. For the indexed directory, FUSE creates 161 names and native VFS
+lists them and checks names across the directory. Separate boots damage a
+selected branch and a selected leaf of that directory. Each damaged image
+must refuse the mount without changing the member. The fixture restores
+the bytes between boots. A final boot for each layout reopens that member
+through FUSE and checks the names, file bytes and modes.
 
-This fixture covers small uncompressed content and an inline manifest
-and directories on one member. It does not qualify indexed directories,
-sparse readback, native writes, performance, or physical power loss.
+The fixture covers small uncompressed content, inline transaction manifests,
+and both directory layouts. It does not qualify sparse readback, native
+writes, performance, or physical power loss.

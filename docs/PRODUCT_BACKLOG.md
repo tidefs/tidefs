@@ -4928,13 +4928,21 @@ and the [foreign-namespace FUSE drain retry](../validation/mounted-volume-prepar
 on Linux `7.0.0-44-generic`. Combined log SHA-256:
 `2b19e43136123ef65de8c35328a92e81982f5c0da45c9445f83b354a705991f3`.
 
-**Taken — session b851, M3 native indexed-directory handoff.**
-Read the existing authenticated directory pages through the ordinary native
-mount, checking scoped keys, ordered ranges, page depth and parent/rank
-bounds. Grow a directory with ordinary host FUSE until it indexes, list
-and open its entries through native VFS, and prove that damage to a selected
-page refuses the mount without changing the member. Keep the inline fixture
-as a separate regression. Writable and headless ownership are separate.
+**Native named filesystem indexed-directory handoff.**
+The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
+listed a 161-entry directory created by host FUSE, opened files across its
+index, and returned no entry for an absent name. A damaged selected branch
+and a damaged selected leaf each prevented a native mount in a separate
+cold boot without changing the member. FUSE reopened after the harness
+restored the original bytes. The original inline fixture also passed;
+this does not exercise a paged transaction manifest. Evidence manifest
+SHA-256: `88239643efe5b147f76c7e64e08db015ed51bdba24f913debf8b80ef48f5bdc8`.
+
+**Taken — session b851, M3 native sparse reads and hard-linked names.**
+Exercise real host FUSE writes at separated offsets and aliases of that
+inode through the ordinary native VFS mount. Verify readback across both
+hole boundaries, EOF, inode identity, and aliases after FUSE reopens. Fix
+any observed mismatch without accepting missing placement as a hole.
 
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
