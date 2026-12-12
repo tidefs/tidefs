@@ -18395,6 +18395,15 @@ read and wrote exact data; after restoring the quota, a fresh attachment
 installed a verified pack. The checks do not fence concurrent quota edits
 or qualify physical NVMe or cluster-wide accounting.
 
+**Taken — session four, ordinary named ublk warm direct reads.** Locate the
+cost of repeated verification and copying on a synced, fully populated
+singleton volume with a cleared owner and warm host pages. Use the same
+exact Linux read and corruption controls, and split map, leaf, allocation,
+and queue cost before proposing a change. Retain the existing verification
+on every read unless a real read authority with matching refusal can be
+shown. This does not change hosted auxiliary reads, ready FLUSH writes,
+near-full reclaim, or clustered admission and routing.
+
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
 1,733 IOPS and 0.684 ms median p95, versus 8,537 IOPS and 0.137 ms on the
