@@ -210,6 +210,40 @@ This test does not simulate loss of power to the host or drives.
 Retain the four consoles, the interrupted survivor and candidate images,
 and `media.sha256` for each row.
 
+## Ordinary FUSE: mix buffered, direct, and mapped I/O
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" builtin "$ARTIFACTS" --ordinary-fuse-mixed-io
+```
+
+This mode requires KVM and does not use ublk. The first guest mounts a
+fresh 128 MiB raw member with `--coherency writeback --writeback-cache`.
+A buffered write must become visible in a shared mapping, and aligned
+`O_DIRECT` reads must see pending buffered and mapped edits. Direct writes
+must refresh both buffered and mapped views without losing a dirty page
+outside the written ranges.
+
+The host cuts QEMU after `msync(MS_SYNC)` and file and directory `fsync`
+return, while the mapping and both file descriptors are still open. A fresh
+read-only mount checks the length and all 16 KiB, then exports. This checks
+one ordered local workload and guest loss, not concurrent write ordering or
+physical power loss.
+
+The installed `f755ac7a91359b4f13f45789201713fcec16d09d` build passed on
+Linux `7.0.0-44-generic` in a two-vCPU KVM guest. The seed guest emitted
+`fuse-mixed-io-acked-with-mapping-held` before the cut. The cold guest
+emitted `fuse-mixed-io-cold-exact` and exported cleanly. The same package
+also passed `--mixed-loss-to-ublk`: the stale disk rejected I/O, the new
+standalone disk returned the expected bytes and exported, and a cold
+FUSE reopen verified the independent guard file and exported.
+
+| Artifact | Digest |
+| --- | --- |
+| Installed `tidefsctl` (SHA-256) | `893848e0085a7982780f8120de6c2c7631b916f86f2ceab8015a7acbc33c3f49` |
+| Installed NAR (SRI) | `sha256-TKW0WwV2B9ElzK1alByZGFNIuDM/Qw71+tdweO9rE6A=` |
+| `ordinary-fuse-mixed-io.log` (SHA-256) | `2b118798dd610fda1996cd779f0bb5c272273ef4b94a302ef0c81ff4831b0220` |
+| `mixed-loss-to-ublk.log` (SHA-256) | `51cb9766a2360b52416daad02c288459b1cda92daae05a7ba3e1e18eefb009e8` |
+
 ## Ordinary FUSE: cut before the Pool-root receipt
 
 ```sh

@@ -10712,12 +10712,16 @@ verified owner retention, and terminal custody across Pool processes.
 and mapped I/O against the same transactional view. Preserve carrier
 semantics and measure copies rather than adding a staging copy by default.
 
-**Taken — session six, local FUSE mixed I/O recovery.** Use aligned
-`O_DIRECT` and normal descriptors beside an active shared mapping on the
-same file in the existing writeback profile. Check live visibility and
-recover the exact image after `msync` and file and directory `fsync`
-without closing the descriptors. This does not claim enabling mmap on
-strict direct opens, the native path, or cache policy changes.
+**Installed — ordinary FUSE mixed I/O recovery.** On the previous installed
+build (`2fca9a7c6`), an aligned `O_DIRECT` read hung after a buffered overwrite
+on the mapped file. The daemon tried to invalidate a page before replying to
+the kernel writeback that held it. `764e0badb` classifies the request by its
+writeback flag, not the handle's open mode. On the exact installed `f755ac7a9`
+build, the [mixed I/O gate](../validation/power-cut/README.md#ordinary-fuse-mix-buffered-direct-and-mapped-io)
+verified live visibility and recovered all 16 KiB after `msync`, file and
+directory `fsync`, and guest loss with the mapping and descriptors still live.
+The cold read-only import exported cleanly. Strict-direct mmap, the native
+path, and copy and performance measurements remain outside this result.
 
 **Detached singleton body range on the current inventory, private:**
 the existing raw checkpoint installer reserved a range outside serial

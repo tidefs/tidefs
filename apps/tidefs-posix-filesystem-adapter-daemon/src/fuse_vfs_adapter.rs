@@ -6424,12 +6424,14 @@ impl FuseVfsAdapter {
                     return Err(Errno::EIO);
                 };
                 if !clean_write_through_recorded {
-                    if let Err(errno) = self.reconcile_write_through_dirty_range_without_block_volume(
-                        ino,
-                        effective_offset as u64,
-                        written,
-                        written_data,
-                    ) {
+                    if let Err(errno) = self
+                        .reconcile_write_through_dirty_range_without_block_volume(
+                            ino,
+                            effective_offset as u64,
+                            written,
+                            written_data,
+                        )
+                    {
                         if let Some(fallback) = fallback_to_release.take() {
                             let e = self.engine.lock().unwrap();
                             let _ = e.release(&fallback);
