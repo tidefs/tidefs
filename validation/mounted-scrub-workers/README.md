@@ -75,6 +75,42 @@ and the probe does not show isolation on a stalled or busy device.
 Candidate release build: `tidefs/tidefs@6900448a4`. Trial log SHA-256:
 `d9c3f042fcebe8438cf6f204a682da25a52a7c40bf10b8dd4c9076bab4b636d1`.
 
+## Measure read deadlines while scrub runs
+
+On the shared-pin build, one client repeatedly read exact 256 KiB ranges
+through an already-open `O_DIRECT` handle. Six rotated sets at each offer
+period compared foreground alone, foreground plus repeated live scrubs,
+and scrub alone. Each arm ran for about two seconds on a fresh 128 MiB
+direct-I/O loop member backed by guest ext4. The fixture dropped clean
+buffered pages on that member every 100 ms in all arms to exercise the
+guest block path. It measured latency from the scheduled offer, including
+delay from an earlier request. It counted full 82-block clean scrubs
+completed inside the offer window, separately from the last scan that could
+finish after it. In mixed runs, at most one read per run was issued outside
+a scrub command's elapsed interval.
+
+| Offer period | Median run p99, alone → mixed | Deadline misses per run, alone → mixed | In-window clean scans, scrub alone → mixed |
+| --- | --- | --- | --- |
+| 5 ms (400 reads) | 3.00 → 3.16 ms | 0 → 0 | 19–20 → 19–24 |
+| 3 ms (666 reads) | 3.07 → 3.08 ms | 5–24 → 5–18 | 19–20 → 19–26 |
+
+At 5 ms, mixed p99 rose in five of six pairs. At 3 ms, both arms missed
+deadlines and the paired changes varied. Loop counters recorded about
+42 MiB read in foreground-only runs versus 203–204 MiB in mixed runs,
+with no block writes in the measured interval. These are aggregate guest
+counts, not per-command overlap or host media service times. Every arm
+reopened both files byte-for-byte after file and directory `fsync` in setup.
+
+Already-open reads and complete scrubs made progress together on this
+guest. The tighter deadline failed even without scrub. Do not treat either
+row as a queue-isolation guarantee or use it to fund an optional rebake
+barrier. The forced cache turnover, preopened reads, and single guest
+do not establish production latency or parity with OpenZFS or Ceph.
+
+Linux `7.0.0-44-generic`, release build `tidefs/tidefs@6900448a4`.
+Trial log SHA-256:
+`30b552fb7769b1c8a98fbc520c481e58667beaacddffb3d88a8c2d0c449eeaca`.
+
 ## Verify compressed reads and scrub
 
 With a release binary built with `data-policy`, pass `--codec zstd` or

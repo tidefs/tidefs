@@ -67,6 +67,13 @@ worst-case bound. If a credible bound cannot be established, require proven
 queue isolation or keep that step off the contested route. Independently
 serviceable queues can still have a common CPU, memory or link limit.
 
+The [paced mounted scrub trial](../../validation/mounted-scrub-workers/README.md#measure-read-deadlines-while-scrub-runs)
+shows why the foreground-only run matters: its tighter 3 ms deadline
+already failed without scrub. Completed background work and a similar p99
+do not rescue that envelope. Reject it before estimating a discretionary
+share. Keep read-service measurements separate from the delay bound for
+a non-preemptible staging or selector barrier.
+
 ## Defer idle work when a mounted request is readable
 
 The current FUSE receiver sets a demand flag around dispatch. On Linux
