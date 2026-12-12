@@ -25201,6 +25201,26 @@ on old metadata and to quote the actual placement paths. Captures:
 `linux-runtime-placement-mounted-pressure-shrink.tar.gz` and
 `linux-runtime-placement-mounted-metadata-drain.tar.gz`.
 
+The canonical filesystem writer now selects an authenticated zero-length
+inode without staging a separate empty content object. The same selection
+queues the prior content; retained snapshots still protect its bytes.
+On Linux loop members, Strict and Writeback FUSE both kept the synced zero
+length, inode, ACLs and xattrs after owner loss and read-only import, then
+regrew the same inode with a 128 KiB direct write after writable import.
+The focused Pool test verified no empty body or receipt and exact cold
+snapshot data. This removes an unnecessary allocation, not the refill limit.
+Capture: `linux-authenticated-empty-fuse-82e7230de.tar.gz`.
+
+In the separate private placement run, routing each receipt with its body
+removed exact Store refusals in both profiles. The 256 MiB first pass
+wrote 256,245,760 bytes; copy two reached 251,920,384 bytes in each profile
+but left 29 Strict and 30 Writeback files short. Removing the earlier scalar
+admission charge without an exact replacement over-admitted the last dirty
+group and made the following truncate fail before selection. Keep the
+protected reserve and quote the actual publication before acknowledging
+buffered growth. Captures: `linux-runtime-placement-mounted-paired-route.tar.gz`
+and `linux-runtime-placement-mounted-observed-credit.tar.gz`.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same

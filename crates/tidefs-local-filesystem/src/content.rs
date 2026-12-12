@@ -1954,7 +1954,7 @@ fn decode_and_validate_content_layout(
     Ok(layout)
 }
 
-fn empty_chunked_layout(inode_id: InodeId, data_version: u64) -> ContentLayout {
+pub(super) fn empty_chunked_layout(inode_id: InodeId, data_version: u64) -> ContentLayout {
     ContentLayout::Chunked(ContentManifestObject {
         inode_id,
         data_version,

@@ -16493,51 +16493,67 @@ impl PoolDatasetOwner {
         record.data_version = tick;
         record.metadata_version = tick;
         Self::advance_subtree_revision(&mut record);
-        let reader = self.mounted_content_reader();
-        let resize_tail = retained.as_deref().and_then(|m| reader.current_resize_tail(&old_record, m));
-        let confirmed_resize_layout = retained.as_deref()
-            .and_then(|m| reader.current_confirmed_resize_layout(&old_record, m));
-        let result = {
-            let mut dedup = self.filesystem.dedup_index.borrow_mut();
-            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-            let pool_store = self.store.pool_mut().pool_store_mut();
-            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-            write_chunked_content_with_overlay(WriteChunkedContentOverlay {
-                dedup_enabled: self.filesystem.dedup_enabled,
-                store: &mut content_store,
-                inode_id,
-                old_record: &old_record,
-                new_record: &record,
-                overlay_offset,
-                overlay_bytes,
-                allow_holes,
-                confirmed_resize_layout,
-                resize_tail,
-                dedup_index: &mut dedup,
-                #[cfg(feature = "quorum-write")]
-                quorum_store: self.filesystem.quorum_store.as_mut(),
-                compression_policy: &self.filesystem.content_compression_policy,
-            })
-        };
-        let content_write = match result {
-            Ok(content_write) => content_write,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
-            }
-        };
-        // Build deferred extent trims for old content objects replaced by
-        // this overlay write.  Each (old_key, new_key) pair defers reclaim
-        // of the old object until the replacement receipt is durable.  The
-        // plan is rollback-owned until the new inode selection is durable.
-        // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
-        let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, old_layout, false, &record, &content_write)
+        let (mut rewrite_trim_plan, receipted_allocation_entries) = if old_record.size != 0
+            && new_size == 0
+            && overlay_bytes.is_empty()
+            && allow_holes
+            && canonical_reclaim_evidence_enabled(self.store.pool())
         {
-            Ok(side_state) => side_state,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
+            // The selected inode describes an empty content graph. Queue
+            // the predecessor with that selection; it is not released here.
+            let empty = content::empty_chunked_layout(inode_id, record.data_version);
+            let trimmable = obsolete_extent_keys_after_receipted_full_replace(inode_id, old_layout, &empty)
+                .into_iter()
+                .map(|key| self.object_keyspace().scope(key))
+                .collect();
+            (RewriteTrimPlan { trimmable, ..RewriteTrimPlan::default() }, Some(BTreeMap::new()))
+        } else {
+            let reader = self.mounted_content_reader();
+            let resize_tail = retained.as_deref().and_then(|m| reader.current_resize_tail(&old_record, m));
+            let confirmed_resize_layout = retained.as_deref()
+                .and_then(|m| reader.current_confirmed_resize_layout(&old_record, m));
+            let result = {
+                let mut dedup = self.filesystem.dedup_index.borrow_mut();
+                let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+                let pool_store = self.store.pool_mut().pool_store_mut();
+                let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+                write_chunked_content_with_overlay(WriteChunkedContentOverlay {
+                    dedup_enabled: self.filesystem.dedup_enabled,
+                    store: &mut content_store,
+                    inode_id,
+                    old_record: &old_record,
+                    new_record: &record,
+                    overlay_offset,
+                    overlay_bytes,
+                    allow_holes,
+                    confirmed_resize_layout,
+                    resize_tail,
+                    dedup_index: &mut dedup,
+                    #[cfg(feature = "quorum-write")]
+                    quorum_store: self.filesystem.quorum_store.as_mut(),
+                    compression_policy: &self.filesystem.content_compression_policy,
+                })
+            };
+            let content_write = match result {
+                Ok(content_write) => content_write,
+                Err(err) => {
+                    self.rollback_mutation_delta();
+                    return Err(err);
+                }
+            };
+            // Build deferred extent trims for old content objects replaced by
+            // this overlay write.  Each (old_key, new_key) pair defers reclaim
+            // of the old object until the replacement receipt is durable.  The
+            // plan is rollback-owned until the new inode selection is durable.
+            // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
+            match self
+                .rewrite_side_state_after_content_write(inode_id, old_layout, false, &record, &content_write)
+            {
+                Ok(side_state) => side_state,
+                Err(err) => {
+                    self.rollback_mutation_delta();
+                    return Err(err);
+                }
             }
         };
         rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
