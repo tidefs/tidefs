@@ -12425,10 +12425,11 @@ returned no successful `fsync`. Reopen recovered the predecessor before
 the first normal selector write and the exact successor after one or
 both selector barriers. No device fault or runtime change on master.
 
-**Taken — snajpagent, exercise fresh-file FUSE prepare I/O faults.**
-On the private warm singleton, inject a short append, failed prepare
-barrier, and damaged prefix before readback. Check the `fsync` error,
-live retry refusal, and predecessor on reopen. No other carrier change.
+**Private FUSE trial — recover the predecessor after prepare I/O faults.**
+Six [faulted attempts](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+returned `EIO` and refused retry. All 18 imports recovered the exact
+predecessor and guard. Two fault-free controls recovered the successor.
+No power-loss evidence or runtime change on master.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

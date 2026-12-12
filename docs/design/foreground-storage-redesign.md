@@ -942,10 +942,18 @@ caller, with no successful `fsync`. All 18 imports (read-only, writable,
 then read-only for each cut) matched the expected file and guard. Log
 SHA-256: `64da58490eb9749744931ebfbbacb0e23468c5e8f0f346b1671fb393c5192052`.
 
-Before enabling the path, test exact-fit and one-short admission, short
-append, failed barrier, and damaged readback. These cuts did not
-interrupt a device write or simulate power loss. Keep default runtime
-and rebake unchanged.
+A private build (`tidefs/tidefs@bdb30e4c5`) then exercised three faults
+before selection: a real 7,820-byte transfer of a 15,641-byte append, an
+injected prepare-barrier error, and a byte changed on the member before
+strict readback. In two repeats per fault, full `fsync` and retry both
+returned `EIO`. All 18 imports after owner loss recovered the empty
+predecessor and unchanged guard. Two fault-free controls selected and
+recovered the exact successor. Linux log SHA-256:
+`fc034cf5be2f0bca044f2612d2ac5474b5ff42eb078f02da3de5acc15a001e5a`.
+
+Exact-fit and one-short admission still need testing. Neither these
+faults nor the selector cuts simulate a power loss. Keep default
+runtime and rebake unchanged.
 
 #### Make large scratch retention optional
 
