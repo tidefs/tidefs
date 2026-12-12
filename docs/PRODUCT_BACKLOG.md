@@ -9788,9 +9788,10 @@ routed a mounted data transfer to a separate write worker without adding a
 member barrier. A partial transfer fenced the owner and recovered the exact
 predecessor. Two mounted Pools shared the worker limit, and a killed owner's
 in-flight write prevented takeover until the worker released its claim.
-An unrelated direct read on the held mount still waited. Nonblocking write
-handoff, production backpressure, power-loss recovery and matched throughput
-remain open.
+An unrelated direct read on the held mount still waited. The new private
+append reservation keeps the in-flight prefix out of the live index, as
+verified through the Pool API. Nonblocking mounted handoff, production
+backpressure, power-loss recovery and matched throughput remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay

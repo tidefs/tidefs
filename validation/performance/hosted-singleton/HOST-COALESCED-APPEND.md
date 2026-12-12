@@ -41,10 +41,29 @@ The transport now separates submission from polling, but the caller still
 waits inside the existing append boundary. That boundary installs
 provisional Store index entries before the transfer. Releasing the lock
 there would let readers see those entries and would not protect the
-frontier against another publisher. The next slice must keep pending
-records out of the live index and reserve the exact raw prefix until the
-owner collects the result. Power-loss recovery and performance remain
-untested for this trial. Keep the runtime on `experiment/host-foreground-write`.
+frontier against another publisher.
+
+## Private append reservation
+
+The new Pool API reserves one raw prefix for an immutable payload and its
+placement receipt. On Linux, while the actual write worker was held, the
+Pool still returned exact bytes for an unrelated object. It did not expose
+the pending object or advance the raw frontier, and it refused a competing
+write without fencing the owner.
+
+After a successful transfer, the owner checked the live frontier, ran the
+member barrier, and verified the recorded bytes before indexing either
+record. The live Pool returned the exact payload and receipt. Read-only reopen
+found the exact payload without changing the selected root. Killing the worker fenced the owner and left the
+pending key absent. In a separate fault, flipping a payload byte after the
+worker reported success caused readback to reject the prefix without
+indexing it. That fault was tested in the live owner, not on reopen.
+
+These tests call the Pool API directly. Mounted `fsync()` still uses the
+blocking coalesced path. The next step is to connect the reservation and
+completion to its file writeback without stalling the mount. Power-loss
+recovery and matched performance remain open. Keep the runtime on
+`experiment/host-foreground-write`.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -61,3 +80,7 @@ untested for this trial. Keep the runtime on `experiment/host-foreground-write`.
 | Split transport success and fault log | `f563bd2b6f878eb613764af66729e12bfb0a7429014e7decdf12bbc36d47a288` |
 | Two-Pool log | `01d742dc1005d5fc54a7b1f582851809e1c1545d21c2cf0ff87f6388f4766986` |
 | Owner-loss log | `ae0740d171bb66f1783c68ea8c08a2e3e00a50c3f5c660a6e89d6e4cb3b4d2ae` |
+| Private reservation source and fixture | `268bc65011ae85daaa9d9546215b0ba2759eea9c` |
+| Linux Pool test | `e5aa721b778e12c7424d7ca9d7c661f159cab8564727bd24f9e3922c21a369ee` |
+| Linux worker, private reservation fixture | `075762141ff3cc9488ad11e9a4e63331245eae9f59212a45523dbe5ea5a20427` |
+| Private reservation and readback log | `ad0b1553204b75088d28aca16597596571667a1d3bc6297509152fed57a15bba` |
