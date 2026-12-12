@@ -3597,6 +3597,71 @@ fn receipt_generation_high_water_for_devices(
     })
 }
 
+/// Observed ceiling under one admitted import claim. A split can validate
+/// existing receipts only through the lower value. The higher value is a
+/// reservation to finish and burn, not authority to accept newer receipts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OpenReceiptCeiling {
+    Uniform(u64),
+    Interrupted { old: u64, high: u64 },
+}
+
+impl OpenReceiptCeiling {
+    fn observe(devices: &[Device], pool_guid: [u8; 16], allow_split: bool) -> Result<Self> {
+        let conflict = || StoreError::InvalidOptions {
+            reason: "placement receipt generation high-water markers conflict across devices",
+        };
+        let [left, right] = devices else {
+            return receipt_generation_high_water_for_devices(devices, pool_guid).map(Self::Uniform);
+        };
+        if !allow_split {
+            return receipt_generation_high_water_for_devices(devices, pool_guid).map(Self::Uniform);
+        }
+        let a = require_receipt_generation_high_water(left, pool_guid)?.reserved_through;
+        let b = require_receipt_generation_high_water(right, pool_guid)?.reserved_through;
+        if a == b {
+            return Ok(Self::Uniform(a));
+        }
+        let (old, high, higher) = if a < b { (a, b, right) } else { (b, a, left) };
+        // A small reservation can extend the old ceiling by a window and
+        // at most the bounded request's excess. Leave other formats and
+        // larger or exhausted requests on the ordinary fail-closed path.
+        const WINDOW: u64 = pool_keys_wire::GENERATION_RESERVATION_SIZE;
+        if !(WINDOW..WINDOW + 128).contains(&(high - old)) || high == u64::MAX {
+            return Err(conflict());
+        }
+        let (Some(left_store), Some(right_store), Some(store)) = (
+            left.single_raw_receipt_store(), right.single_raw_receipt_store(),
+            higher.single_raw_receipt_store(),
+        ) else { return Err(conflict()); };
+        let key = receipt_generation_high_water_key();
+        let locations = store.version_locations(key);
+        let [.., parent, latest] = locations else { return Err(conflict()); };
+        if store.location_of(key) != Some(*latest)
+            || latest.sequence.checked_add(1) != store.raw_member_next_record()
+            || decode_receipt_generation_high_water(&store.get_at_location(*parent)?)?
+                != (ReceiptGenerationHighWater { pool_guid, reserved_through: old })
+        {
+            return Err(conflict());
+        }
+        // Do not combine reservation repair with a mixed-root selection or
+        // allow a blank choice to turn this into fresh Pool bootstrap.
+        let (Some(a), Some(b)) = (
+            left_store.read_raw_canonical_choice()?, right_store.read_raw_canonical_choice()?,
+        ) else { return Err(conflict()); };
+        if a.bytes != b.bytes {
+            return Err(conflict());
+        }
+        Ok(Self::Interrupted { old, high })
+    }
+
+    fn receipt_limit(self) -> u64 {
+        match self {
+            Self::Uniform(n) | Self::Interrupted { old: n, .. } => n,
+        }
+    }
+}
+
 fn max_valid_placement_receipt_generation(devices: &[Device]) -> Result<u64> {
     let [device] = devices else {
         return Ok(discover_placement_receipt_inventory(devices)?.max_generation);
@@ -4636,6 +4701,7 @@ impl Pool {
         } else {
             (BTreeMap::new(), None)
         };
+        let admitted_volume = admitted_files.is_some();
         let mut properties = properties;
         if mode.has_read_only_namespace() {
             if !config.root_path.is_dir() {
@@ -5157,20 +5223,27 @@ impl Pool {
             (0..config.devices.len()).map(|_| None).collect()
         };
 
+        // Only a named carrier with an exact import claim and ordinary
+        // complete raw mirror may recover a marker-only reservation cut.
+        let allow_split = admitted_volume
+            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe | PoolOpenMode::Writable)
+            && !label_is_encrypted
+            && selected_lifecycle.is_none()
+            && expected_device_count == 2
+            && device_guids == durable_device_guids
+            && device_label_indices == [0, 1]
+            && properties.redundancy_policy == PoolRedundancyPolicy::replicated(2)
+            && config.devices.iter().all(|member| member.class == DeviceClass::Data);
         // Preflight opens a non-mutating Store view over duplicate handles.
         // Activation rescans the original handles, not the preflight index.
-        let preflight_reserved_through = if mode.opens_writable_devices() {
+        let preflight_ceiling = if mode.opens_writable_devices() {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
-            let reserved_through =
-                receipt_generation_high_water_for_devices(&preflight_devices, pg)?;
+            let ceiling = OpenReceiptCeiling::observe(&preflight_devices, pg, allow_split)?;
             if !locked {
-                validate_receipts_within_generation_high_water(
-                    &preflight_devices,
-                    reserved_through,
-                )?;
+                validate_receipts_within_generation_high_water(&preflight_devices, ceiling.receipt_limit())?;
             }
-            Some(reserved_through)
+            Some(ceiling)
         } else {
             None
         };
@@ -5187,11 +5260,8 @@ impl Pool {
                 open_devices_read_only_existing(&config, options, &identities, admitted_files)?
             }
         };
-        let reserved_placement_receipt_generation_through =
-            receipt_generation_high_water_for_devices(&devices, pg)?;
-        if preflight_reserved_through
-            .is_some_and(|preflight| preflight != reserved_placement_receipt_generation_through)
-        {
+        let ceiling = OpenReceiptCeiling::observe(&devices, pg, allow_split)?;
+        if preflight_ceiling.is_some_and(|preflight| preflight != ceiling) {
             return Err(StoreError::InvalidOptions {
                 reason: "placement receipt generation high-water changed during pool import",
             });
@@ -5199,15 +5269,22 @@ impl Pool {
         // Without the key, placement receipts remain encrypted frames. The
         // raw-only high-water marker is still fully validated above, while
         // semantic receipt validation is deferred to a key-bearing reopen.
-        // A locked import has no generation allocator and its raw mutation
-        // gate remains closed, so deferral cannot publish or reuse a
-        // generation.
+        let receipt_limit = ceiling.receipt_limit();
         if !locked {
-            validate_receipts_within_generation_high_water(
-                &devices,
-                reserved_placement_receipt_generation_through,
-            )?;
+            validate_receipts_within_generation_high_water(&devices, receipt_limit)?;
         }
+        let (reserved_placement_receipt_generation_through, verified_deletions) = match ceiling {
+            OpenReceiptCeiling::Interrupted { old, high } if mode == PoolOpenMode::Writable => {
+                // No Pool allocator or mutation capability exists yet. Check
+                // deletion authority against the old ceiling before publishing
+                // the one missing marker. The existing barrier syncs and
+                // verifies both members, including the observed high copy.
+                let deletions = discover_pending_deletions(&devices, &device_guids, pg, old)?;
+                publish_receipt_generation_high_water(&mut devices, pg, old, high)?;
+                (high, Some(deletions))
+            }
+            _ => (receipt_limit, None),
+        };
         let next_placement_receipt_generation = match mode {
             PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild if !locked => {
                 reserved_placement_receipt_generation_through
@@ -5334,7 +5411,9 @@ impl Pool {
         // authority. They expose no data I/O or generation allocator, so
         // defer semantic discovery to the first key-bearing reopen just as we
         // already do for placement receipts above.
-        if !pool.locked {
+        if let Some(deletions) = verified_deletions {
+            pool.pending_deletions = deletions;
+        } else if !pool.locked {
             pool.pending_deletions = discover_pending_deletions(
                 &pool.devices,
                 &pool.device_guids,
@@ -25768,6 +25847,67 @@ mod tests {
             let offset = 456 + index as u64;
             file.seek(SeekFrom::Start(offset)).unwrap();
             assert_eq!(observer.stream_position().unwrap(), offset);
+        }
+    }
+
+    #[test]
+    fn raw_mirror_ceiling_split_recovers_only_a_proven_interrupted_extension() {
+        for (delta, tail, allowed, reason) in [
+            (4097, true, true, ""),
+            (8192, true, false, "markers conflict"),
+            (4097, false, false, "markers conflict"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            std::fs::create_dir_all(&config.root_path).unwrap();
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let key = Pool::canonical_root_key();
+            pool.put_with_receipt(IoClass::Data, key, b"prior root").unwrap();
+            pool.sync_all().unwrap();
+            let old = pool.reserved_placement_receipt_generation_through;
+            let high = old + delta;
+            let encoded = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
+                pool_guid: pool.pool_guid, reserved_through: high,
+            });
+            pool.devices[1].put_pool_internal(receipt_generation_high_water_key(), &encoded).unwrap();
+            if !tail {
+                pool.devices[1].put_pool_internal(ObjectKey::from_name(b"later append"), b"not marker-only").unwrap();
+            }
+            pool.devices[1].sync_receipt_generation_authority().unwrap();
+            drop(pool);
+            let admitted = |view| {
+                let (_, labels) = select_highest_complete_pool_topology(&config).unwrap().unwrap();
+                let members = config.devices.iter().map(|member| {
+                    let file = std::fs::OpenOptions::new().read(true)
+                        .write(view == AdmittedVolumeOpen::Writable).open(&member.path).unwrap();
+                    let selected_label = labels[&member.path].clone();
+                    (member.path.clone(), AdmittedVolumeMember { file, selected_label })
+                }).collect();
+                Pool::open_admitted_volume(config.clone(), properties.clone(), &options, view, members)
+            };
+            let probe = admitted(AdmittedVolumeOpen::VolumeProbe);
+            if !allowed {
+                assert_invalid_options_reason_contains(probe, reason);
+                assert_invalid_options_reason_contains(admitted(AdmittedVolumeOpen::Writable), reason);
+                continue;
+            }
+            let probe = probe.unwrap();
+            assert_eq!(probe.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
+            assert_eq!(probe.reserved_placement_receipt_generation_through, old);
+            assert!(probe.is_read_only());
+            drop(probe);
+            assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
+            let mut recovered = admitted(AdmittedVolumeOpen::Writable).unwrap();
+            assert_eq!(receipt_generation_high_water_for_devices(&recovered.devices, recovered.pool_guid).unwrap(), high);
+            assert_eq!(recovered.next_placement_receipt_generation, high + 1);
+            assert_eq!(recovered.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
+            let (_, next) = recovered.put_with_receipt(IoClass::Data, key, b"new root").unwrap();
+            assert!(next.generation > high);
         }
     }
 
