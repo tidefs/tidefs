@@ -101,14 +101,39 @@ credit. This is a measured credit change, not a byte charge to use for
 other reclaim plans. Linux log SHA-256:
 `722496a62ace5af1fe58202eb275d3aff381bcc887ac7d8402545f87acf8898d`.
 
-Restoring an ingest hold in a mount callback or immediately after
-`PoolRuntime::open` returns is therefore too late. In the proposed first
-singleton slice, restore it during open, after authenticating the selected
-descriptor and before resuming the volume reclaim cursor. If that recovery
-work cannot account for the hold, leave the cursor pending rather than
-let it consume finishing space. This test did not cover mutations during
-earlier member open or multi-member repair; audit those separately before
-admitting either geometry.
+An earlier cut on the same carrier geometry exposed another spender.
+After a committed object deletion but before its cleanup, read-only
+`Pool` open left the handoff pending, kept the deleted object absent, and
+read an unrelated guard exactly. Writable `Pool::open` advanced the next
+record from 10 to 14 and used 1,099 raw append bytes while reconciling the
+handoff, before constructing a runtime. A fresh read-only open saw the
+completed cleanup and the exact guard; a second writable open spent no
+more space. This is a raw frontier measurement, not a Data append-credit
+quote or a maximum deletion charge. Linux log SHA-256:
+`58f80dacf970084d851634ef2331a2bed1bacc48ed62af5e64a5b35c7ae03b27`.
+
+For ingest, separate recovery of authority from append-spending cleanup.
+Keep the same exclusive owner and member handles from replay to writable
+admission. Recover the committed deletion view without reconciling its
+handoffs, authenticate the selected root and ingest descriptor, then
+restore the hold on the allocator that will serve the mount. Do not
+return an ordinary writable `Pool` as an intermediate result. If the
+root or hold fails validation, return without running append-spending
+cleanup. Once the hold is in force, price both Pool deletion reconciliation
+and Runtime volume reclaim against unheld space, or leave them pending
+for a bounded maintenance turn. Continue to hide committed deletions
+while cleanup waits. This split is proposed, not implemented. Audit
+other pre-Runtime mutations and multi-member repair separately.
+
+**Is this good enough?** Do not run a read-only preflight and scan the
+same member again to restore the hold. A second full replay increases
+restart I/O on inexpensive media and makes recovery on wide Pools wait
+on another pass, without proving the two opens observed the same choice.
+On the first carrier, test a committed deletion and a pending volume
+reclaim alongside a hold that leaves neither enough unheld append space.
+Verify both queues stay pending and new claims cannot consume the hold;
+then retire the ingest debt and show that both queues can finish and
+reopen cleanly. The two measured costs are not admission constants.
 
 ## Make restart use the same space
 

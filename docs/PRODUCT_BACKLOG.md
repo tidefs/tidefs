@@ -12878,9 +12878,12 @@ selected volume reclaim cursor. Read-only and clean writable opens did
 not advance the record frontier. Restore any future ingest hold before
 reclaim resumes, not after open returns. No runtime change.
 
-**Taken — snajpagent, locate ingest's first append-spending open step.**
-Measure the ordinary singleton's committed deletion replay before the
-runtime opens. No allocator, deletion protocol, or publication change.
+**Writable Pool open can spend space before Runtime open.**
+On a 64 MiB Linux singleton, committed deletion reconciliation spent
+1,099 raw append bytes. Read-only open kept the same deletion view without
+doing cleanup. The [ingest design](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+now requires the same Pool owner to restore the hold before either open
+path spends finishing space. No runtime change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

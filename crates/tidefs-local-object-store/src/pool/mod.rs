@@ -24412,6 +24412,61 @@ mod tests {
     }
 
     #[test]
+    fn raw_pool_open_spends_append_space_before_runtime_can_restore_ingest_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let inspect = || Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        let open = || Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let frontier = |pool: &Pool| {
+            let store = pool.raw_primary_store();
+            (store.raw_member_next_record().unwrap(), store.pool_member_append_capacity().unwrap().1)
+        };
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let released = ObjectKey::from_name(b"released before ingest hold recovery");
+        let guard = ObjectKey::from_name(b"guard across raw Pool open");
+        pool.put(IoClass::Data, released, b"released").unwrap();
+        pool.put(IoClass::Data, guard, b"exact guard bytes").unwrap();
+        pool.sync_all().unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, released).unwrap());
+        let handoff = *pool.pending_deletions.keys().next().unwrap();
+        let before = frontier(&pool);
+        drop(pool);
+
+        let check_view = |pool: &Pool| {
+            assert!(pool.get(IoClass::Data, released).unwrap().is_none());
+            assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"exact guard bytes"[..]));
+        };
+        let pool = inspect();
+        assert_eq!(frontier(&pool), before);
+        assert_eq!(pool.pending_deletions[&handoff].phase, PendingDeletionPhase::Committed);
+        check_view(&pool);
+        drop(pool);
+
+        let pool = open();
+        let after = frontier(&pool);
+        assert!(pool.pending_deletions.is_empty());
+        assert!(after.0 > before.0 && after.1 < before.1, "raw frontier: {before:?} -> {after:?}");
+        check_view(&pool);
+        println!("before Runtime open: raw next record {} -> {}; raw append space {} -> {} ({} bytes spent)",
+                 before.0, after.0, before.1, after.1, before.1 - after.1);
+        drop(pool);
+
+        // No explicit sync after open: reconciliation must have persisted
+        // the handoff cleanup before exposing this writable owner.
+        let pool = inspect();
+        assert!(pool.pending_deletions.is_empty());
+        assert_eq!(frontier(&pool), after);
+        check_view(&pool);
+        drop(pool);
+        let pool = open();
+        assert_eq!(frontier(&pool), after);
+        check_view(&pool);
+    }
+
+    #[test]
     fn pool_delete_recreated_key_advances_physical_reclaim_receipt() {
         let root = temp_dir("delete-recreated-key-reclaim-receipt");
         let _ = std::fs::remove_dir_all(&root);
