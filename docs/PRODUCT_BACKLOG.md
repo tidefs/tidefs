@@ -32105,13 +32105,35 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, one publication for two ready standalone ublk FLUSHes.**
-Try disjoint named volumes over one raw standalone owner. Share the existing
-ordered publication only when both bounded dirty requests are already ready.
-Do not wait to assemble a group, acknowledge before the final barrier, or
-spend a third volume's claim. Keep the singleton and mirror QD1 parity gate
-open. This does not claim FUSE, log design, shared host workers, retirement,
-pack placement, or clustered carriers.
+**Installed — two ready standalone ublk FLUSHes share one Pool publication.**
+`tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
+volumes on a raw singleton. The first can admit a peer only while waiting for
+the Pool owner; there is no gather timer. The existing publisher prices the
+combined append without spending other claims or persisted filesystem grants.
+A pre-write refusal returns each request to its own path. Neither request
+completes ahead of the selecting barrier.
+
+The default Nix install from `tidefs/tidefs@cc260e1b4` passed the
+[three-volume gate](../validation/standalone-volume-read-progress/README.md#two-ready-flushes-share-one-pool-publication)
+on Linux `7.0.0-44-generic`. With both dirty flushes blocked behind a held
+clean sync, the installed control `tidefs/tidefs@173272823` wrote two new Pool
+roots; the new build wrote one. Both edits and the unchanged guard reopened
+byte-exact. Failing the first normal selector write returned `EIO` to both
+callers and both retries, and reopened both predecessors and the guard.
+The same package passed the held-map sibling-write control and the existing
+8 MiB sparse sibling test after a whole-QEMU cut. The latter does not cut a
+grouped publication. The checked `MountedGroupOwnedPublication` model covers
+whole-group acknowledgment, no retry after uncertainty, and outsider credit;
+it does not prove the allocator, Linux, or media. No QD1 or OpenZFS-class
+performance claim follows from this grouped I/O count.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `5548534c46a30b8ac02a299751e9b4042075efec53eca30f31ba1184175db348` |
+| Ready pair | `52eaed05ef4788d5a5be95100f7da1b1dbcbab351b28359ed3ded47cdac5797c` |
+| Selector refusal | `685f548bed4f1145f3227729bd327197714c3133313b8853c50e79342452eee1` |
+| Held-map sibling write | `896cfdf632973d93a3c8b793acd10b1c66fa25e0066675b937ee4171b947d930` |
+| Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
 **Not shipped — compact local placement replay encoding.**
 The `tidefs/tidefs@df2a27f61` development trial reduced a two-member receipt
