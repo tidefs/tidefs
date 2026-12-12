@@ -16050,6 +16050,12 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
+**Taken — Pool cache delivery:** let strict auxiliary pack attachments
+verify operator-declared project and group inode ceilings alongside
+byte ceilings on the locked directory. Test missing and excessive
+limits, an inode ceiling raised after stage sync, and exact member
+fallback on the same Linux ublk device.
+
 **Linux ublk resumes auxiliary copying after a shared inode quota refusal.**
 In the [ext4 carrier test](../validation/auxiliary-project-quota/README.md#share-an-inode-limit-across-two-pools),
 the kernel refused an anonymous pack at three of three inodes while only
