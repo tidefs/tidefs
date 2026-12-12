@@ -35735,6 +35735,12 @@ failure, not the successor-writer EIO. The failed disks were retained;
 console archive SHA-256
 `a8d4a3fc545486d59ae825c58f3758ff49ab3a47a30c68fc0b3fb13112fe4f88`.
 
+**Taken — Pool cache delivery:** trial one explicitly provisioned standby
+frame source in the managed block sink. Require a fresh checked pair for
+each source; switch only after checked absence or a definite refusal before
+receive setup. Test the same Linux device through committed source return.
+No change to the frame-source handler, voter control or quorum protocol.
+
 **Taken — session nine (within #2719):** isolate the canonical frame
 source's control failure before a peer SEND. Scope: source pair/witness
 requests and voter control refusal, not Pool/journal apply, frame residency,
