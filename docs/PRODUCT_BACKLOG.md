@@ -526,7 +526,10 @@ framework is a deliverable.
   just the first flush or a counter of eliminated sync calls.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
-     derived path in `DatasetCatalog::rename` before mutation. Extend the
+     derived path in `DatasetCatalog::rename` before mutation.
+     **Taken — session six, acceptance specification only:** trace the
+     offline and mounted volume rename cases for derived snapshot names.
+     Catalog implementation remains open. Extend the
      [named identity case](../validation/local-dataset-identity/README.md)
      with `v@s` following `v` to a 253-byte base (fits) and a 254-byte base
      (refuse). Cross 4096 bytes with a descendant. Check collision refusal,
