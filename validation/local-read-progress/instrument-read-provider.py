@@ -7,6 +7,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('source', type=Path)
+parser.add_argument('--detached', action='store_true')
 args = parser.parse_args()
 path = args.source / 'crates/tidefs-local-object-store/src/host_manifest_read.rs'
 source = path.read_text()
@@ -24,5 +25,7 @@ after = '''    if matches!(kind, FrameReadKind::File) {
         }
     }
 '''
+if args.detached:
+    after = after.replace('FrameReadKind::File)', 'FrameReadKind::Detached)')
 assert source.count(before) == 1, 'unexpected host read transport'
 path.write_text(source.replace(before, after + before))

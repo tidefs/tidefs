@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import argparse
+import errno
 import hashlib
 import json
 import mmap
@@ -9,7 +10,22 @@ from pathlib import Path
 import secrets
 import struct
 import subprocess as sp
+import sys
 import time
+from select import select
+
+if len(sys.argv) == 3 and sys.argv[1] == '--read-actor':
+    fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECT)
+    try:
+        with mmap.mmap(-1, 128 << 10) as data:
+            try:
+                count = os.preadv(fd, [data], 0)
+                print(f'data {count} {hashlib.sha256(data[:count]).hexdigest()}', flush=True)
+            except OSError as error:
+                print(f'error {errno.errorcode[error.errno]}', flush=True)
+    finally:
+        os.close(fd)
+    sys.exit(0)
 
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
 parser.add_argument('cli', type=Path)
@@ -17,10 +33,14 @@ parser.add_argument('scratch', type=Path)
 cases = parser.add_mutually_exclusive_group()
 cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
 cases.add_argument('--scrub', action='store_true')
+cases.add_argument('--held-read', choices=['stale', 'timeout'])
+parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
     parser.error('--cut requires an absolute --shim path to the selector interposer')
+if args.held_read and not args.provider:
+    parser.error('--held-read requires --provider')
 cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
 root.mkdir()
@@ -125,6 +145,88 @@ def corrupt_and_restore(record, check):
             os.fsync(f.fileno())
 
 
+def hosted_case(first, original, A, B, C):
+    runtime = root / 'host'
+    held, release, released = (root / mark for mark in ('held', 'release', 'released'))
+    runtime.mkdir(mode=0o700)
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    worker = actor = None
+    D = hashlib.shake_256(b'after terminal release').digest(len(A))
+
+    def until(check, timeout):
+        deadline = time.monotonic() + timeout
+        while not check():
+            assert worker.poll() is None and time.monotonic() < deadline, 'provider rendezvous timed out'
+            time.sleep(.005)
+
+    def reply(expected):
+        assert select([actor.stdout], [], [], 4)[0], 'FUSE reply did not complete'
+        actual = actor.stdout.readline().strip()
+        assert actual == expected, actual
+        assert actor.wait(timeout=3) == 0
+
+    try:
+        export()
+        marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held),
+                     QA_READ_RELEASE=str(release), QA_READ_RELEASED=str(released))
+        with (root / 'provider.log').open('xb') as log:
+            worker = sp.Popen([args.provider.resolve(strict=True), runtime, '1'], env=dict(env, **marks),
+                              stdout=log, stderr=sp.STDOUT)
+        until((runtime / 'manifest-read').is_socket, 3)
+        env['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
+        mount('hosted')
+        actor = sp.Popen([sys.executable, __file__, '--read-actor', point / 'file'],
+                         stdout=sp.PIPE, stderr=sp.PIPE)
+        until(lambda: held.is_file() and held.stat().st_size != 0, 1.5)
+        assert int(held.read_text()) == first[0]
+        if args.held_read == 'timeout':
+            reply(b'error EIO')
+            assert not released.exists()
+        # B supersedes the read's committed birth. C would reuse slot zero
+        # if the allocator confused root release with terminal custody.
+        write('file', B)
+        write('other', C)
+        assert not released.exists() and locations(A) == original
+        assert locations(B)[0][0] == first[0] + 132 * 1024
+        assert locations(C)[0][0] == first[0] + 2 * 132 * 1024
+        if args.held_read == 'stale':
+            assert not select([actor.stdout], [], [], 0)[0]
+        print('held hosted read; same-mount writes synced at', locations(B), locations(C), flush=True)
+        os.write(gate, b'g')
+        if args.held_read == 'stale':
+            reply(b'error EAGAIN')
+        until(released.is_file, 2)
+        # Observe another successful request on the same host READ lane.
+        # Its admission proves the timed-out slot was collected, rather than
+        # guessing that a sideband worker marker means custody ended.
+        retry_deadline = time.monotonic() + 1.5
+        held.unlink()
+        while not held.exists():
+            assert time.monotonic() < retry_deadline, 'host READ slot did not rearm'
+            os.write(gate, b'g')
+            actor = sp.Popen([sys.executable, __file__, '--read-actor', point / 'file'],
+                             stdout=sp.PIPE, stderr=sp.PIPE)
+            reply(f'data {len(B)} {hashlib.sha256(B).hexdigest()}'.encode())
+        write('last', D)
+        [(offset, birth)] = locations(D)
+        assert offset == first[0] and birth > first[1]
+        print('terminal hosted read; reused original offset at later birth', offset, birth, flush=True)
+        export()
+        del env['TIDEFS_EXPERIMENT_HOST_FILE_READ']
+        mount('hosted-reopen', '--read-only')
+        for path, want in [('file', B), ('other', C), ('last', D)]:
+            assert (point / path).read_bytes() == want
+        export()
+    finally:
+        os.write(gate, b'g' * 8)
+        os.close(gate)
+        for proc in (actor, worker):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
 A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]
 print('fixture', root, name, flush=True)
 try:
@@ -137,6 +239,9 @@ try:
     first, first_birth = result[0]
     print('first', first, first_birth, flush=True)
     assert (point / 'file').read_bytes() == A
+    if args.held_read:
+        hosted_case(result[0], result, A, B, C)
+        sys.exit(0)
     ctl('snapshot', 'create', name + '@hold')
     write('file', b'')
     write('other', B)

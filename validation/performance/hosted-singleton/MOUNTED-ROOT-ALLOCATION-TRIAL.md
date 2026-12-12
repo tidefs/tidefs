@@ -102,3 +102,50 @@ that test, without introducing a per-mount executor.
 | Linux engine test log | `69d95eb9b0b84ca146e597e2ef5d8af0248d2bb51f7417897ee50aff38d350cf` |
 | Linux FUSE regression log | `42f55884bd7431e6201452477f131159470451fa61d6ef18c284dd99085cfd11` |
 | Rocq lifetime model, nine closed checks | `8bf18aae43edc120d95ea6d610c58611eefa8c99` |
+
+## Shared host READ holds the slot through timeout
+
+On the combined experiment branch, a single host READ worker transfers a
+pinned, selected detached frame. The worker receives only the bounded read
+location and the import fence. The Pool owner retains the exact slot pin,
+checks the returned frame and digest, and rechecks the live inode and open
+handle before accepting the bytes. A timed-out reply does not clear the pin.
+A lost or incomplete terminal status leaves the slot charged until reopen.
+
+To reproduce, build the CLI and host reader together:
+
+```sh
+cargo build --locked --release -p tidefsctl --bin tidefsctl \
+  -p tidefs-local-object-store --bin tidefs-host-manifest-read \
+  --features tidefsctl/root-bound-allocation-trial
+```
+
+In a disposable copy of the source, run
+`python3 validation/local-read-progress/instrument-read-provider.py . --detached`.
+Build `tidefs-host-manifest-read` from that copy with
+`-p tidefs-local-object-store --features root-bound-allocation-trial`. Pass
+its path as `--provider` to the mounted runner. Use the uninstrumented CLI.
+Run the fixture with `--held-read stale` and again with `--held-read timeout`.
+
+In both Linux FUSE runs the worker stopped before reading the frame at
+129622016. An overwrite and an unrelated file write on the same mount each
+completed `fsync`, at offsets 129757184 and 129892352. The stale read returned
+`EAGAIN` after completion; the timed-out read returned `EIO` before the worker
+resumed. The old bytes remained intact in both cases while custody was held.
+After another request succeeded through the same READ worker, the next writer
+reused 129622016 at birth 4135, replacing birth 7. A read-only reopen verified
+all three live files.
+
+This test qualifies one aligned 128 KiB clean direct read on the experimental
+singleton. The two writers used ordinary FUSE and the original Pool publisher.
+They did not run through a host WRITE worker in this test. It did not qualify
+host-wide capacity for detached reads, the buffered read path, or matched
+performance.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Combined implementation | `6035fd0b4b2a07b2a85af7762c1bdf28af3aa418` |
+| Linux CLI | `b4b593aba908adf12cb400e91f86d2faf86866c7711d6860fff318781fce5373` |
+| Instrumented Linux READ provider | `a3224a755b17da0db4a82f1b940dfa02fd0d70996c64c70640ed09d5b95a3ca6` |
+| Held-read runner | `89dfbe5195af177a783033d2df4275cf4a60af238b85f52d69c74b3c0cb2f86f` |
+| Linux mounted held-read run | `990e4927475e97255acb382a9a56e9f7d0bbaa41243b03f0b7ee749ca79fb961` |
