@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool PeanoNat.
 
 (* The delegated attachment may be reserved (not yet started), serving,
    or draining: it owns its reservation until cleanup returns custody.
@@ -211,3 +211,22 @@ Proof. reflexivity. Qed.
 
 Print Assumptions remount_finishes_only_the_requested_detached_carrier.
 Print Assumptions child_remount_preserves_the_root_exit_policy.
+
+(* An inventory observation reports a registered path only if that exact
+   Linux mount still serves it. This observation does not close the carrier
+   or change the separately committed dataset row. *)
+Definition observed_mount (registered visible : option nat) (finished : bool) :=
+  match registered, visible with
+  | Some expected, Some actual => negb finished && Nat.eqb expected actual
+  | _, _ => false
+  end.
+
+Theorem reported_mount_needs_live_identity registered visible finished :
+  observed_mount registered visible finished = true ->
+  finished = false /\ exists id, registered = Some id /\ visible = Some id.
+Proof.
+  destruct registered as [r|], visible as [v|], finished; cbn; try discriminate.
+  intros H. apply PeanoNat.Nat.eqb_eq in H. subst v. eauto.
+Qed.
+
+Print Assumptions reported_mount_needs_live_identity.

@@ -3607,6 +3607,12 @@ carrier or a different mount at the former path. The default install from
 root-only exit policy. See the [installed lifecycle gate and failure
 checks](../validation/mounted-volume-preparation/README.md#external-fuse-child-unmount).
 
+**Taken — session six, report visible FUSE mounts in live dataset listings.**
+After Linux `umount` or replacement of a mount, clear the former path in
+`dataset list` and `filesystem list`. Use the live owner's carrier identity
+and keep committed rows available without waiting for the Pool writer.
+This does not change remount configuration or admission.
+
 ### Installed named filesystem lifecycle
 
 The default Nix install from `tidefs/tidefs@c1fd2779` on Linux
