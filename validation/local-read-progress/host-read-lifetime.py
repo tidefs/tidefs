@@ -21,6 +21,7 @@ LENGTH = 128 << 10
 OLD = hashlib.shake_256(b'held committed leaf').digest(LENGTH)
 UPDATED = hashlib.shake_256(b'new committed leaf').digest(LENGTH)
 UNIT_FILE = OLD + hashlib.shake_256(b'retained tail').digest((1 << 20) - LENGTH)
+UNIT_PEER = hashlib.shake_256(b'other committed unit leaf').digest(1 << 20)
 
 
 def until(check, process, timeout=3):
@@ -108,11 +109,18 @@ def scenario(cli, probe, scratch, mode):
         maintenance = root / 'allow-maintenance'
         reclaim_release = root / 'release-reclaim'
         joining = mode == 'unit-join'
+        two = mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        second = root / 'second'
+        second_gate = root / 'second-gate'
         initial = UNIT_FILE if unit else OLD
         point.mkdir()
         runtime.mkdir(mode=0o700)
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+        peer_gate = None
+        if mode in ('unit-saturation', 'unit-dual-loss'):
+            os.mkfifo(second_gate, 0o600)
+            peer_gate = os.open(second_gate, os.O_RDWR | os.O_NONBLOCK)
         with member.open('xb') as image:
             image.truncate(128 << 20)
         procs = []
@@ -125,7 +133,9 @@ def scenario(cli, probe, scratch, mode):
             config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if host else env
             if unit and not readonly:
                 config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
-                if mode in ('unit-join', 'unit-truncate'):
+                if two:
+                    config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = '2'
+                if two or mode in ('unit-join', 'unit-truncate'):
                     config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 if joining:
                     config['TIDEFS_QA_UNIT_RECLAIM_RELEASE'] = str(reclaim_release)
@@ -156,13 +166,22 @@ def scenario(cli, probe, scratch, mode):
             with (point / 'file').open('xb', buffering=0) as writer:
                 assert writer.write(initial) == len(initial)
                 os.fsync(writer.fileno())
+            if two:
+                with (point / 'peer').open('xb', buffering=0) as writer:
+                    assert writer.write(UNIT_PEER) == len(UNIT_PEER)
+                    os.fsync(writer.fileno())
             unmount(owner)
             marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held), QA_READ_RELEASE=str(release),
                          QA_READ_RELEASED=str(released))
             if unit:
                 marks['QA_READ_UNIT'] = '1'
+            if two:
+                marks['QA_READ_SECOND'] = str(second)
+                if peer_gate is not None:
+                    marks['QA_READ_SECOND_GATE'] = str(second_gate)
+            width = '2' if mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
             with (root / 'worker.log').open('xb') as log:
-                worker = sp.Popen([probe, runtime, '1'], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
+                worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
@@ -177,12 +196,47 @@ def scenario(cli, probe, scratch, mode):
                     os.fsync(directory)
                 finally:
                     os.close(directory)
+            peer = actor('read', point / 'peer') if two else None
             read = actor('read', point / 'file')
             step(read, b'g')
             until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
             assert not select([read.stdout], [], [], 0)[0]
             expected = initial
-            if mutator:
+            if two:
+                step(peer, b'g')
+                peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
+                if width == '1':
+                    assert not select([peer.stdout], [], [], .25)[0] and not second.exists()
+                else:
+                    until(lambda: second.is_file() and second.stat().st_size != 0, peer, timeout=1.5)
+                    if peer_gate is None:
+                        line(peer, peer_reply)
+                    elif mode == 'unit-dual-loss':
+                        assert not select([read.stdout, peer.stdout], [], [], 0)[0]
+                        worker.kill()
+                        assert worker.wait(timeout=2) == -signal.SIGKILL
+                        line(read, b'error EIO')
+                        line(peer, b'error EIO')
+                        assert owner.poll() is None
+                        print('both pending reads returned EIO after shared worker exit', flush=True)
+                    else:
+                        overflow = actor('read', point / 'file')
+                        step(overflow, b'g')
+                        line(overflow, b'error EAGAIN', timeout=.5)
+                        assert overflow.wait(timeout=1) == 0
+                        os.write(peer_gate, b'g')
+                        line(peer, peer_reply)
+                    if mode != 'unit-dual-loss':
+                        assert not select([read.stdout], [], [], 0)[0]
+                if mode != 'unit-dual-loss':
+                    os.write(gate, b'g')
+                    line(read, f'data {LENGTH} {hashlib.sha256(OLD).hexdigest()}'.encode())
+                if width == '1':
+                    line(peer, peer_reply)
+                assert peer.wait(timeout=2) == 0 and second.is_file()
+                assert int(second.read_text()) != int(held.read_text())
+                print(f'{mode}: two exact worker offsets {held.read_text()} {second.read_text()}', flush=True)
+            elif mutator:
                 step(mutator, b'g')
                 line(mutator, b'synced', timeout=1.5)
                 assert mutator.wait(timeout=1) == 0
@@ -247,7 +301,7 @@ def scenario(cli, probe, scratch, mode):
             else:
                 raise AssertionError(mode)
             assert read.wait(timeout=3) == 0
-            if unit:
+            if unit and not two:
                 events = [row.split() for row in (root / 'active.log').read_text().splitlines()
                           if row.startswith('QA_UNIT ')]
                 posts = [(i, row[2:]) for i, row in enumerate(events) if row[1] == 'post']
@@ -274,6 +328,8 @@ def scenario(cli, probe, scratch, mode):
             unmount(owner)
             reopened = mount('reopened', readonly=True)
             assert (point / 'file').read_bytes() == expected
+            if two:
+                assert (point / 'peer').read_bytes() == UNIT_PEER
             unmount(reopened)
             print(f'{mode}: exact live and reopened bytes', flush=True)
         except Exception:
@@ -286,6 +342,8 @@ def scenario(cli, probe, scratch, mode):
                     process.kill()
                     process.wait(timeout=5)
             os.close(gate)
+            if peer_gate is not None:
+                os.close(peer_gate)
             if sp.run(['findmnt', '-rn', '-M', point], stdout=sp.DEVNULL, timeout=3).returncode == 0:
                 sp.run(['umount', point], timeout=5, check=True)
 
@@ -298,7 +356,8 @@ if __name__ == '__main__':
         for arg in ('cli', 'probe', 'scratch'):
             parser.add_argument(arg, type=Path)
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
-                                             'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join'))
+                                             'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
+                                             'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode)

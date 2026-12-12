@@ -20,6 +20,17 @@ after = '''    if matches!(kind, FrameReadKind::File | FrameReadKind::FirstUnit)
         }
         let marker = |key| std::env::var_os(key).map(std::path::PathBuf::from);
         if marker("QA_READ_MEMBER").as_ref() == Some(&path) {
+            if let Some(second) = marker("QA_READ_SECOND") {
+                let held = marker("QA_READ_HELD").expect("held marker");
+                // The fixture only issues B after A writes its exact offset.
+                if held.is_file() && std::fs::read_to_string(&held)? != ranges[1].0.to_string() {
+                    std::fs::write(second, ranges[1].0.to_string())?;
+                    if let Some(gate) = marker("QA_READ_SECOND_GATE") {
+                        File::open(gate)?.read_exact(&mut [0])?;
+                    }
+                    return copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_tail(ranges)?));
+                }
+            }
             eprintln!("QA read frame lengths {:?}; tail {:?}", ranges.map(|(_, n)| n), kind.unit_tail(ranges)?.map(|(_, n)| n));
             std::fs::write(marker("QA_READ_HELD").expect("held marker"), ranges[1].0.to_string())?;
             File::open(marker("QA_READ_RELEASE").expect("release gate"))?.read_exact(&mut [0])?;
