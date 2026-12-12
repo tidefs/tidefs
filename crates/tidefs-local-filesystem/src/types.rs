@@ -2202,10 +2202,9 @@ pub(crate) struct TransactionManifestRecord {
     pub(crate) entries: Vec<TransactionManifestEntry>,
 }
 
-pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
-pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
+pub(crate) use crate::root_authentication_wire::{ROOT_COMMIT_MAGIC, ROOT_COMMIT_RESERVED};
 pub(crate) const ROOT_COMMIT_MIN_TRANSACTION_ID: u64 = 1;
-pub(crate) const ROOT_AUTHENTICATION_MAGIC: [u8; 8] = ROOT_AUTHENTICATION_MAGIC_BYTES;
+pub(crate) use crate::root_authentication_wire::AUTH_MAGIC as ROOT_AUTHENTICATION_MAGIC;
 pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.superblock.v1";
 pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =

@@ -6,6 +6,121 @@
 // exact selected dataset root before it uses either dependency digest.
 const DOMAIN: &[u8] = b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
 
+pub const FILESYSTEM_FORMAT_VERSION: u16 = 6;
+pub const FILESYSTEM_ROOT_SLOT_COUNT: u64 = 4;
+pub const ROOT_AUTHENTICATION_RECORD_VERSION: u16 = 1;
+pub const ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID: u16 = 1;
+pub const ROOT_AUTHENTICATION_POLICY_EPOCH: u64 = 1;
+
+pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
+pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
+pub(crate) const AUTH_MAGIC: [u8; 8] = *b"VFSRATH1";
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum FrameError {
+    FutureVersion(u16),
+    Invalid(&'static str),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Authentication {
+    pub record_version: u16,
+    pub algorithm_suite: u16,
+    pub policy_epoch: u64,
+    pub superblock_digest: [u8; 32],
+    pub manifest_digest: [u8; 32],
+    pub code: [u8; 32],
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Commit {
+    pub slot: u64,
+    pub transaction: u64,
+    pub generation: u64,
+    pub next_inode: u64,
+    pub inode_count: u64,
+    pub superblock_checksum: u64,
+    pub manifest_checksum: u64,
+    pub manifest_entries: u64,
+    pub authentication: Option<Authentication>,
+}
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], FrameError> {
+    let (front, tail) = bytes
+        .split_at_checked(N)
+        .ok_or(FrameError::Invalid("record ended early"))?;
+    *bytes = tail;
+    Ok(front.try_into().unwrap())
+}
+
+impl Commit {
+    // Classify old authentication-less records as before. They may decode
+    // for offline inspection, but cannot authorize a recovery or mount.
+    pub(crate) fn decode(mut bytes: &[u8]) -> Result<Self, FrameError> {
+        if take(&mut bytes)? != ROOT_COMMIT_MAGIC {
+            return Err(FrameError::Invalid("magic bytes do not match"));
+        }
+        let version = u16::from_le_bytes(take(&mut bytes)?);
+        if version > FILESYSTEM_FORMAT_VERSION {
+            return Err(FrameError::FutureVersion(version));
+        }
+        if version != FILESYSTEM_FORMAT_VERSION {
+            return Err(FrameError::Invalid("unsupported format version"));
+        }
+        if u16::from_le_bytes(take(&mut bytes)?) != ROOT_COMMIT_RESERVED {
+            return Err(FrameError::Invalid("reserved field is non-zero"));
+        }
+        let slot = u64::from_le_bytes(take(&mut bytes)?);
+        if slot >= FILESYSTEM_ROOT_SLOT_COUNT {
+            return Err(FrameError::Invalid(
+                "root slot is outside the root-slot ring",
+            ));
+        }
+        let transaction = u64::from_le_bytes(take(&mut bytes)?);
+        let generation = u64::from_le_bytes(take(&mut bytes)?);
+        let next_inode = u64::from_le_bytes(take(&mut bytes)?);
+        let inode_count = u64::from_le_bytes(take(&mut bytes)?);
+        let superblock_checksum = u64::from_le_bytes(take(&mut bytes)?);
+        let (manifest_checksum, manifest_entries) = if bytes.is_empty() {
+            (0, 0)
+        } else {
+            (
+                u64::from_le_bytes(take(&mut bytes)?),
+                u64::from_le_bytes(take(&mut bytes)?),
+            )
+        };
+        let authentication = if bytes.is_empty() {
+            None
+        } else {
+            if take(&mut bytes)? != AUTH_MAGIC {
+                return Err(FrameError::Invalid("magic bytes do not match"));
+            }
+            Some(Authentication {
+                record_version: u16::from_le_bytes(take(&mut bytes)?),
+                algorithm_suite: u16::from_le_bytes(take(&mut bytes)?),
+                policy_epoch: u64::from_le_bytes(take(&mut bytes)?),
+                superblock_digest: take(&mut bytes)?,
+                manifest_digest: take(&mut bytes)?,
+                code: take(&mut bytes)?,
+            })
+        };
+        if !bytes.is_empty() {
+            return Err(FrameError::Invalid("trailing bytes after record"));
+        }
+        Ok(Self {
+            slot,
+            transaction,
+            generation,
+            next_inode,
+            inode_count,
+            superblock_checksum,
+            manifest_checksum,
+            manifest_entries,
+            authentication,
+        })
+    }
+}
+
 pub(crate) struct RootTranscript<'a> {
     pub format_version: u16,
     pub record_version: u16,
@@ -46,6 +161,79 @@ impl RootTranscript<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_frame_retains_error_and_legacy_boundaries() {
+        let mut frame = b"VFSROOT1\x06\0\0\0".to_vec();
+        for value in [3u64, 13, 14, 15, 16, 17, 18, 19] {
+            frame.extend(value.to_le_bytes());
+        }
+        frame.extend(b"VFSRATH1\x01\0\x01\0\x01\0\0\0\0\0\0\0");
+        frame.extend([0x61; 32]);
+        frame.extend([0x62; 32]);
+        frame.extend([0x63; 32]);
+        assert_eq!(frame.len(), 192);
+        for cut in 0..frame.len() {
+            match cut {
+                60 => {
+                    let old = Commit::decode(&frame[..cut]).unwrap();
+                    assert_eq!((old.manifest_checksum, old.manifest_entries), (0, 0));
+                    assert_eq!(old.authentication, None);
+                }
+                76 => {
+                    let old = Commit::decode(&frame[..cut]).unwrap();
+                    assert_eq!((old.manifest_checksum, old.manifest_entries), (18, 19));
+                    assert_eq!(old.authentication, None);
+                }
+                _ => assert_eq!(
+                    Commit::decode(&frame[..cut]),
+                    Err(FrameError::Invalid("record ended early"))
+                ),
+            }
+        }
+        assert_eq!(
+            Commit::decode(&frame).unwrap(),
+            Commit {
+                slot: 3,
+                transaction: 13,
+                generation: 14,
+                next_inode: 15,
+                inode_count: 16,
+                superblock_checksum: 17,
+                manifest_checksum: 18,
+                manifest_entries: 19,
+                authentication: Some(Authentication {
+                    record_version: 1,
+                    algorithm_suite: 1,
+                    policy_epoch: 1,
+                    superblock_digest: [0x61; 32],
+                    manifest_digest: [0x62; 32],
+                    code: [0x63; 32]
+                }),
+            }
+        );
+        for (offset, value, error) in [
+            (0, 0, FrameError::Invalid("magic bytes do not match")),
+            (8, 7, FrameError::FutureVersion(7)),
+            (8, 5, FrameError::Invalid("unsupported format version")),
+            (10, 1, FrameError::Invalid("reserved field is non-zero")),
+            (
+                12,
+                4,
+                FrameError::Invalid("root slot is outside the root-slot ring"),
+            ),
+            (76, 0, FrameError::Invalid("magic bytes do not match")),
+        ] {
+            let old = core::mem::replace(&mut frame[offset], value);
+            assert_eq!(Commit::decode(&frame), Err(error));
+            frame[offset] = old;
+        }
+        frame.push(0);
+        assert_eq!(
+            Commit::decode(&frame),
+            Err(FrameError::Invalid("trailing bytes after record"))
+        );
+    }
 
     // Fixed independent byte layout: all numeric input bytes differ in
     // order, so swapping same-width fields cannot preserve the transcript.
