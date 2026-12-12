@@ -57,6 +57,7 @@ HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
 HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
 RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
+SHARED_INODES = sys.argv[4:] == ['shared-inodes']
 CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
@@ -81,7 +82,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -538,6 +539,58 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def shared_inode_quota(left, right):
+    project = left.project
+    assert right.project == project
+    trace = ROOT / 'inode-quota-creates'
+
+    def charges(inodes, blocks):
+        raw = sp.check_output([ROOT / 'quota', '--inodes', DEVICE, str(project)], text=True, timeout=10)
+        assert tuple(map(int, raw.split())) == (3, inodes), raw
+        assert project_charge(project) == (64, blocks * BLOCK)
+
+    def refused():
+        return sum('O_TMPFILE' in line and str(right.directory) in line and '= -1 EDQUOT' in line
+                   for log in ROOT.glob(trace.name + '.*') for line in log.read_text().splitlines())
+
+    charges(2, 2)
+    with contextlib.ExitStack() as contender, contextlib.ExitStack() as pins:
+        with left.attached('inode-quota', follow=True) as (a, alog):
+            pack = installed(left, a, 0x21)
+            pinned = pins.enter_context(pack.open('rb'))
+            charges(3, 5)
+            b, blog = contender.enter_context(right.attached('inode-quota', follow=True, create_trace=trace))
+            seq = right.diskseq
+            until(refused, blog.read_text)
+            assert left.packs() == {pack} and not right.packs()
+            charges(3, 5)
+            exact(b, 0x32)
+        # Unlink freed the name, not the inode or its storage charge.
+        assert os.fstat(pinned.fileno()).st_nlink == 0
+        assert not left.packs() and not right.packs()
+        charges(3, 5)
+        before = refused()
+        until(lambda: refused() > before, blog.read_text)
+        exact(b, 0x32)
+        charges(3, 5)
+        print('warm and after unlink: O_TMPFILE refused at 3/3 inodes with only 20/64 KiB charged', flush=True)
+        pins.close()
+        installed(right, b, 0x32)
+        assert right.diskseq == seq
+        charges(3, 5)
+        exact(b, 0x32)
+    assert ' retired=1 ' in alog.read_text()
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', blog.read_text()), blog.read_text()
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', blog.read_text()), blog.read_text()
+    assert not left.packs() and not right.packs()
+    charges(2, 2)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('inode-quota-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: last close released the shared inode; same ublk device verified a pack; both members reopened exact',
+          flush=True)
 
 
 def layered_quota(left, right, *, strict=False):
@@ -2824,7 +2877,7 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
-left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS or CONTRACT else 22)
+left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
         offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
@@ -2911,6 +2964,10 @@ if UNLINK_REFUSAL_DETACH:
 
 if SHARED:
     shared_project(left, right)
+    sys.exit(0)
+
+if SHARED_INODES:
+    shared_inode_quota(left, right)
     sys.exit(0)
 
 if CONTRACT:
