@@ -20668,6 +20668,11 @@ mod tests {
         pool.sync_all().expect("sync predecessor Pool");
         let missing_device_guid = pool.device_guid_for_index(0);
         let survivor_device_guid = pool.device_guid_for_index(1);
+        let source_key = subjects[0].0;
+        let source_birth = pool.devices[1]
+            .current_receipt_bound_physical_lifetimes_pool_internal(source_key)
+            .expect("survivor allocation before removal");
+        assert_eq!(source_birth.len(), 1);
         let missing_device_path = config.devices[0].path.clone();
         drop(pool);
 
@@ -20706,6 +20711,12 @@ mod tests {
         assert_eq!(prepared.objects_rebuilt, subjects.len() as u64);
         assert_eq!(prepared.verified_receipt_count, subjects.len() as u64);
         assert_eq!(prepared.objects_failed, 0);
+        assert_eq!(
+            recovery.devices[1].current_receipt_bound_physical_lifetimes_pool_internal(source_key)
+                .expect("survivor allocation after rebuild"),
+            source_birth,
+            "rebuild copied an already authenticated survivor payload",
+        );
         assert!(!prepared.complete);
         let (key, payload) = &subjects[0];
         assert_eq!(
