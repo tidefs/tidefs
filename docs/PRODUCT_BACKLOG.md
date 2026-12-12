@@ -36020,6 +36020,11 @@ sibling synced while span decoding was still held. The baseline waited.
 The read replied only after release and passed the byte check. Both
 volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
+**Taken — keep standalone checkpoint owner admission within its deadline (snajpagent).**
+Release the last read pin before expiry while a clean FLUSH holds the
+Pool owner. If the owner stays busy, return the original `ENOSPC` without
+installing a checkpoint or applying the edit after its deadline.
+
 **An expired standalone checkpoint turn returns without the Pool lock.**
 On Linux, `BLKZEROOUT` returned `ENOSPC` while an unrelated clean FLUSH
 held the member sync; the baseline waited for that sync. The expired turn
