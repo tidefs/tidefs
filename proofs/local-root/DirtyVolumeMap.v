@@ -468,3 +468,8 @@ Theorem stale_branch_reprices_edit parent child verified guarded reserve left ol
     (fresh_edit_path parent (Some false) child verified guarded) reserve left old next =
   admit_private_and_fresh true guarded reserve left old next.
 Proof. now destruct parent, child as [[]|]. Qed.
+
+Theorem shared_branch_pair_requires_every_birth parent branch left right verified guarded :
+  parent = false \/ branch = Some false \/ left = Some false \/ right = Some false ->
+  fresh_edit_pair (flush_branch_current parent branch) left right verified guarded = guarded.
+Proof. destruct parent, branch as [[]|], left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
