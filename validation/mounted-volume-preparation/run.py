@@ -158,6 +158,49 @@ def allocation_positions(image):
         return allocation, receipt
 
 
+def trace_allocation_reads(owner, member, disk, allocation, expected):
+    instance = Path('/sys/kernel/tracing/instances') / ('tidefs-s6-scatter-' + str(os.getpid()))
+    instance.mkdir()
+    try:
+        (instance / 'tracing_on').write_text('0')
+        fd_matches = []
+        for f in Path(f'/proc/{owner}/fd').iterdir():
+            try:
+                if f.readlink() == Path(member):
+                    fd_matches.append(int(f.name))
+            except FileNotFoundError:
+                continue
+        assert fd_matches, (owner, member)
+        offsets = (allocation - 96, allocation)
+        for name, pos in (('pread64', 'pos'), ('preadv', 'pos_l')):
+            event = instance / 'events' / 'syscalls' / ('sys_enter_' + name)
+            # Per-read leases can clone the member fd. The exact raw
+            # offsets and live owner's TIDs identify this one allocation.
+            (event / 'filter').write_text(' || '.join(pos + ' == ' + str(at) for at in offsets))
+            (event / 'enable').write_text('1')
+        fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+        try:
+            (instance / 'tracing_on').write_text('1')
+            for _ in range(16):
+                block_io(fd, 3 * BLOCK, expected)
+            (instance / 'tracing_on').write_text('0')
+        finally:
+            os.close(fd)
+        trace = (instance / 'trace').read_text()
+        p = re.compile(r'\S+-(\d+) +\[.*?sys_pread(64|v)\(')
+        tids = {entry.name for entry in Path(f'/proc/{owner}/task').iterdir()}
+        calls = [kind for tid, kind in p.findall(trace) if tid in tids]
+        print(trace, flush=True)
+        print(f'16 exact reads: pread64={calls.count("64")} preadv={calls.count("v")}', flush=True)
+        if os.environ.get('TIDEFS_QA_EXPECT_SPLIT'):
+            assert calls.count('64') == 32 and calls.count('v') == 0, calls
+        else:
+            assert calls.count('64') == 0 and calls.count('v') == 16, calls
+    finally:
+        (instance / 'tracing_on').write_text('0')
+        instance.rmdir()
+
+
 def check_allocation_damage(member, disk, allocation, receipt):
     expected = SPAN[BLOCK:5 * BLOCK]
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
@@ -169,6 +212,25 @@ def check_allocation_damage(member, disk, allocation, receipt):
 
             block_io(fd, 3 * BLOCK, expected)
             try:
+                # Keep the selected receipt valid while changing an unread
+                # portion of the body, the header, or the production trailer.
+                for at in (allocation, allocation - 96, allocation + len(PREFIX + SPAN) + 16 + 48):
+                    saved = os.pread(backing.fileno(), 1, at)
+                    assert len(saved) == 1
+                    set_byte(at, bytes([saved[0] ^ 1]))
+                    try:
+                        sentinel = b'\xa7' * len(expected)
+                        page[:] = sentinel
+                        try:
+                            os.preadv(fd, [page], 3 * BLOCK)
+                        except OSError as error:
+                            assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                        else:
+                            raise AssertionError(f'framing or unrequested allocation damage accepted at {at}')
+                    finally:
+                        set_byte(at, saved)
+                    block_io(fd, 3 * BLOCK, expected)
+                print('valid receipt: body, header and trailer damage refused', flush=True)
                 set_byte(receipt, b'!')
                 block_io(fd, 3 * BLOCK, expected)
                 print('unreadable allocation receipt: guarded range exact', flush=True)
@@ -950,6 +1012,7 @@ def scenario(cli, work, mode):
                 check_volume_node(member, disks['volume'], at, node_hold)
             if receipt_hold:
                 check_allocation_damage(member, disks['volume'], allocation, receipt)
+                trace_allocation_reads(owner.pid, member, disks['volume'], allocation, SPAN[BLOCK:5 * BLOCK])
             export()
             mount('reopen')
             for volume, disk in disks.items():
