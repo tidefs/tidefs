@@ -227,3 +227,32 @@ Proof. lia. Qed.
 
 Print Assumptions cut_after_both_ready_flush_replies.
 Print Assumptions one_selector_advance_excludes_two_publications.
+
+(* The paired volume roots reside in one mirror checkpoint. The existing
+   publisher supplies its result only after the ordered roster barrier.
+   Admission does not borrow unused credit from the opposite member. *)
+Definition mirror_pair_fits spent outsider left_free right_free :=
+  (spent + outsider <=? left_free) && (spent + outsider <=? right_free).
+
+Theorem mirror_pair_preserves_each_members_outsider_credit spent outsider left_free right_free :
+  mirror_pair_fits spent outsider left_free right_free = true ->
+  outsider <= left_free - spent /\ outsider <= right_free - spent.
+Proof.
+  unfold mirror_pair_fits. rewrite Bool.andb_true_iff, !Nat.leb_le. lia.
+Qed.
+
+Definition mirror_pair_attempt (started complete_roster : bool) :=
+  if complete_roster then GroupDurable
+  else if started then GroupUncertain else NotGrouped.
+
+Theorem incomplete_mirror_pair_never_acknowledges started :
+  pair_ack (mirror_pair_attempt started false) = (false, false).
+Proof. now destruct started. Qed.
+
+Theorem incomplete_mirror_pair_after_start_cannot_retry :
+  pair_serial_allowed (mirror_pair_attempt true false) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions mirror_pair_preserves_each_members_outsider_credit.
+Print Assumptions incomplete_mirror_pair_never_acknowledges.
+Print Assumptions incomplete_mirror_pair_after_start_cannot_retry.
