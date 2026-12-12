@@ -5929,6 +5929,16 @@ mount and its VM fixture, and the corresponding proof. The receipt code
 will expose a checked prepared state to the filesystem owner only. This
 does not change mounted ublk, canonical block storage, or userspace repair.
 
+**Taken — session b851, M3 cut between native filesystem normal selectors.**
+After the first normal selector reaches the prepared filesystem checkpoint,
+a fresh writable filesystem owner must verify the same predecessor, witness,
+and acknowledged graph before sealing the remaining normal selector. Refuse
+an unexpected normal slot and any unrelated or damaged candidate. Test the
+ordered one-copy state and repeat the cold reopen without rewriting the
+prepared graph. Scope: `kmod/src/ordinary/receipt.rs`, the native VFS VM
+fixture, and the prepared-checkpoint proof. Other carriers retain their
+current selection and write admission.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
