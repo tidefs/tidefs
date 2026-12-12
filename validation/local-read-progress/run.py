@@ -80,6 +80,7 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-large": len(PAYLOAD) + 8192,
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
+PUNCH_ADMISSION = {"punch-aligned": 0, "punch-partial": 4096}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -188,6 +189,9 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 f.seek(0)
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
+                print("punched", flush=True)
+            elif kind in PUNCH_ADMISSION:
+                punch(f.fileno(), offset + PUNCH_ADMISSION[kind], CHUNK)
                 print("punched", flush=True)
             elif kind == "manifest-writer":
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
@@ -702,6 +706,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             print(f"append returned ENOSPC before {funded} accepted root bytes were synced")
         elif overwrite_admission in RESIZE:
             assert reader.stdout.read() == b"truncated\nverified\n"
+        elif overwrite_admission in PUNCH_ADMISSION:
+            assert reader.stdout.read() == b"punched\nverified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
@@ -826,9 +832,16 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:cut]
                 if overwrite_admission in GROW:
                     expected_read = readable.ljust(offset + GROW[overwrite_admission], b"\0")
+                if overwrite_admission in PUNCH_ADMISSION:
+                    start = offset + PUNCH_ADMISSION[overwrite_admission]
+                    expected_read = readable[:start] + bytes(CHUNK) + readable[start + CHUNK:]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
+                if overwrite_admission == "punch-aligned":
+                    with second_path.open("rb") as f:
+                        assert os.lseek(f.fileno(), offset - 1, os.SEEK_HOLE) == offset
+                        assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + CHUNK
                 if overwrite_admission in ("grow-aligned", *GROW_ALIGNED_ROWS, *GROW_SECOND_MANIFEST, GROW_COLD_SEAL):
                     with second_path.open("rb") as f:
                         assert os.lseek(f.fileno(), len(readable) - 1, os.SEEK_HOLE) == len(readable)
@@ -891,8 +904,8 @@ if __name__ == "__main__":
         parser.add_argument("--read-first", action="store_true", help="stall the payload read, not the write barrier")
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
-        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE),
-                            help="hold a write or truncate at its manifest or retained tail read")
+        parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION),
+                            help="hold a write, truncate, or hole punch at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
