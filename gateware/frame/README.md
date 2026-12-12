@@ -701,7 +701,8 @@ power-up assumptions before SAT. Otherwise the proof could pass just
 because a flip-flop cannot power up in the state under test. These are
 checks of the quarantine properties, not full netlist equivalence.
 
-From the repository root, with an absolute scratch directory outside the
+Use Yosys, Verilator, a C++ compiler, nextpnr-ecp5 and the repository's Rust
+compiler. From the repository root, put the scratch directory outside the
 checkout and the file member on an admitted filesystem:
 
 ```sh
@@ -715,27 +716,43 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
   yosys -p "read_verilog -sv tidefs_*.sv; synth_ecp5 -top tidefs_join_slot -json $work/slot.json; check -assert; write_verilog -noattr -noexpr $work/ecp5.v"
   yosys -p "read_verilog -sv tidefs_*.sv; synth_xilinx -top tidefs_join_slot -family xcup -flatten -noiopad -noclkbuf; check -assert; write_verilog -noattr -noexpr $work/xilinx.v"
 )
+# Make changes made by $sscanf visible to the compiled testbench.
+cat >"$work/tb.vlt" <<'EOF'
+`verilator_config
+public_flat_rw -module "verify_io_test" -var "*"
+EOF
 for family in ecp5 xilinx; do
   cells=${YOSYS_DATDIR:-/usr/share/yosys}/$family
-  yosys -p "read_verilog -sv -I$cells $cells/cells_sim.v $work/$family.v; script proofs/frame-join/SlotQuarantine.ys mapped:"
-done
-for family in ecp5 xilinx; do
-  cells=${YOSYS_DATDIR:-/usr/share/yosys}/$family
-  iverilog -g2012 -s verify_io_test -I"$cells" -o "$work/$family.vvp" \
-    gateware/frame/rtl/verify_io_tb.sv "$work/$family.v" "$cells/cells_sim.v"
+  read_cells="read_verilog -sv -I$cells $cells/cells_sim.v $work/$family.v"
+  yosys -p "$read_cells; script proofs/frame-join/SlotQuarantine.ys mapped:"
+  # The cut is only for simulation. Prove the unmodified netlist above.
+  yosys -p "$read_cells; hierarchy -check -top tidefs_join_slot;
+    expose -cut tidefs_join_slot/lifecycle; proc; flatten;
+    opt_clean; opt_expr; opt_clean; check -assert; scc -expect 0;
+    rename -hide w:*; splitnets; write_verilog -noattr $work/$family-flat.v"
+  verilator --binary --timing -j 3 --top-module verify_io_test \
+    --Mdir "$work/$family-obj" -Wno-UNOPTFLAT -DTIDEFS_SLOT_CUT \
+    "$work/tb.vlt" gateware/frame/rtl/verify_io_tb.sv "$work/$family-flat.v"
   cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join \
-    -- "$work/$family.vvp" --handoff-only
+    -- --native "$work/$family-obj/Vverify_io_test"
 done
 # Keep the original constraint. A timing miss must fail this command.
 nextpnr-ecp5 --85k --package CABGA381 --speed 8 --out-of-context \
   --freq 200 --seed 1 --threads 2 --json "$work/slot.json" --report "$work/timing.json"
 ```
 
-`--handoff-only` keeps the file-backed eight-placement sequence, including
-malformed and damaged commands, abort, early and late receipts, session
-handoffs, and an upset before rearm. It omits the separate Pool, guest and
-lost-completion runs. Use `rtl/check-join.sh` for the full RTL replay.
-The netlist simulation uses zero-delay cell models, not routed timing.
+The compiled replay uses two-state, zero-delay models. Yosys checks for
+combinational loops before the build ignores Verilator's vector-level
+`UNOPTFLAT` warning. Cut the lifecycle wires **before** flattening: the
+bench feeds the register outputs back unchanged except for one injected
+fault. Forcing a surviving name after flattening can change an unused
+alias instead of the signal the gates see. Neither the cut nor the bench
+is present in the routed circuit.
+
+Use `rtl/check-join.sh` for the four-state source RTL replay. Both paths
+use the same Rust driver. Append `--handoff-only` to `rtl_join` for just
+the eight placements, refusals, session handoffs and upset before rearm;
+this omits Pool recovery, guest I/O and lost-completion tests.
 
 ## Recheck
 

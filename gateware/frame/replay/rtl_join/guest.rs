@@ -130,7 +130,7 @@ impl Guest {
 }
 
 pub(super) fn write_recovery(
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;

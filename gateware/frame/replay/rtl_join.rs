@@ -13,6 +13,12 @@ use tidefs_local_member::{
 #[path = "rtl_join/pool.rs"]
 mod pool;
 
+#[derive(Clone, Copy)]
+enum Simulator<'a> {
+    Vvp(&'a std::ffi::OsStr),
+    Native(&'a std::ffi::OsStr),
+}
+
 struct Rtl {
     published: u64,
     child: Child,
@@ -95,9 +101,16 @@ fn hex(line: &mut Vec<u8>, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 impl Rtl {
-    fn open(sim: std::ffi::OsString) -> io::Result<Self> {
-        let mut child = Command::new("vvp")
-            .arg(sim)
+    fn open(sim: Simulator<'_>) -> io::Result<Self> {
+        let mut command = match sim {
+            Simulator::Vvp(image) => {
+                let mut vvp = Command::new("vvp");
+                vvp.arg(image);
+                vvp
+            }
+            Simulator::Native(program) => Command::new(program),
+        };
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -966,14 +979,22 @@ fn lost_completion(
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let usage = || io::Error::other("usage: rtl_join COMPILED_VVP [--handoff-only]");
-    let sim = args.next().ok_or_else(usage)?;
+    let usage =
+        || io::Error::other("usage: rtl_join {COMPILED_VVP | --native PROGRAM} [--handoff-only]");
+    let first = args.next().ok_or_else(usage)?;
+    let program;
+    let sim = if first == "--native" {
+        program = args.next().ok_or_else(usage)?;
+        Simulator::Native(&program)
+    } else {
+        Simulator::Vvp(&first)
+    };
     let handoff_only = match args.next() {
         None => false,
         Some(arg) if arg == "--handoff-only" && args.next().is_none() => true,
         _ => return Err(usage().into()),
     };
-    let mut rtl = Rtl::open(sim.clone())?;
+    let mut rtl = Rtl::open(sim)?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("member");
     let id = MemberIdentity {
@@ -1599,8 +1620,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Eight placements reopened across clean handoffs; lifecycle upset fenced rearm until reset");
         return Ok(());
     }
-    pool::recovery(sim.clone(), id)?;
-    let mut drain = Rtl::open(sim.clone())?;
+    pool::recovery(sim, id)?;
+    let mut drain = Rtl::open(sim)?;
     drain_retired_read(&mut drain, id, key)?;
     drain.close()?;
     for loss in [
@@ -1611,7 +1632,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Loss::WrongProducer,
     ] {
         // Independent fixtures, not a claimed recovery of the quarantined session.
-        let mut separate = Rtl::open(sim.clone())?;
+        let mut separate = Rtl::open(sim)?;
         lost_completion(&mut separate, id, key, loss)?;
         separate.close()?;
     }

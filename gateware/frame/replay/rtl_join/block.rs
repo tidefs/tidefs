@@ -75,7 +75,7 @@ impl Front {
 }
 
 pub(super) fn write_recovery(
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for flush in [false, true] {
@@ -84,7 +84,7 @@ pub(super) fn write_recovery(
     Ok(())
 }
 fn replay(
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
     flush: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {

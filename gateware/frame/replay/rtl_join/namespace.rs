@@ -3,7 +3,7 @@ use super::*;
 use tidefs_local_member::{AttachedNamespace, RenameMode};
 
 pub(super) fn rename_recovery(
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;

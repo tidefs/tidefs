@@ -64,30 +64,30 @@ edge 1494. Those 906 elapsed clocks include stalled reads, receipt handling
 and completion backpressure. They exclude the time the host spends writing
 and flushing media between edges. They are not a storage benchmark.
 
-Test a single bank of four G lanes shared by columns and diagonals. Retain
-the intermediate words in the existing mix register. Only the diagonal
-step may advance the round, permute the message or finish a block. Neither
-step owns admission, receipts or completion credit. Reset or abort between
-steps must invalidate the partial calculation. The writer must still get
-either a verified, receipt-backed completion for those bytes or no success;
-recovery must reopen the last committed placement after a failed overwrite.
+**Keep one round per clock.** We tried sharing four G lanes between columns
+and diagonals. The existing mix register held the intermediate words; only
+the diagonal step advanced the round and permuted the message. SAT checked
+that the two steps composed to the emitted round on every input. The RTL
+trial reopened all eight placements. Neither check proves arbitrary
+interrupted histories or an implementation of the entire participant.
 
-This trades a shorter path for one extra clock in each of 67 × 7 rounds.
-It needs no new frame buffer, media format or host ABI. Duplicating engines
-would not shorten the dependency within a single frame, and the current
-slot cannot supply a second independent command. Keep the software path on
-hosts without a card. At high concurrency this one slot still serializes
-reads and waits for receipts; do not extrapolate its rate to 16 slots.
+| ECP5-85F, speed 8, seed 1 | Original | Shared lanes |
+|---|---:|---:|
+| Combinational sites | 21,731 | 20,641 |
+| Flip-flops | 4,462 | 4,463 |
+| Estimated clock after routing | 28.17 MHz | 36.40 MHz |
+| Acceptance to transfer, same late receipt | 906 clocks | 1,375 clocks |
+| Estimated elapsed time, excluding host work | 32.16 µs | 37.77 µs |
 
-Keep the current schedule unless the candidate beats its elapsed time on
-the same file transaction, with the same stalls, part, clock constraint
-and routing seed. At 1,375 elapsed clocks that requires more than 42.75 MHz
-against the 28.17 MHz baseline. Also compare resources, prove that the two
-steps compose to the emitted round, check clock correspondence and rerun
-the invalid, aborted, stale and lost-completion cases through recovery.
-A failure sends the schedule back to design. Neither a win here nor a faster
-hash in isolation establishes U250 timing closure or a product advantage
-over the software participant.
+Sharing saved logic but added one cycle for each of 67 × 7 rounds. The
+trial needed more than 42.75 MHz to break even. Its longest path ran from
+hash phase to the receipt consumer enable (7.4 ns logic, 20.1 ns routing).
+Both designs missed 200 MHz. A new schedule must address both paths, keep
+receipt handling independent of hashing and beat the original transaction
+under the same stalls. Duplicating engines would not shorten dependencies
+within a frame, and one slot cannot supply a second independent command.
+Keep software available without a card. Do not extrapolate these estimates
+to 16 slots, U250 timing closure or storage performance.
 
 ## Failure, trust and acceptance
 

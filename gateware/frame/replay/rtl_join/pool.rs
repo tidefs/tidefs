@@ -32,7 +32,7 @@ struct Fault {
 }
 impl PoolPort {
     fn new(
-        sim: &std::ffi::OsStr,
+        sim: Simulator<'_>,
         failure: Failure,
         armed: bool,
     ) -> io::Result<(Box<Self>, Arc<Mutex<Fault>>)> {
@@ -43,7 +43,7 @@ impl PoolPort {
         Ok((
             Box::new(Self {
                 failure,
-                rtl: Rtl::open(sim.to_owned())?,
+                rtl: Rtl::open(sim)?,
                 loss: loss.clone(),
             }),
             loss,
@@ -204,7 +204,7 @@ impl FileJoinPort for PoolPort {
 struct InterruptedCredit;
 
 fn unwind_after_credit(
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
@@ -256,10 +256,10 @@ mod guest;
 mod namespace;
 
 pub(super) fn recovery(
-    sim: std::ffi::OsString,
+    sim: Simulator<'_>,
     id: MemberIdentity,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    unwind_after_credit(&sim, id)?;
+    unwind_after_credit(sim, id)?;
     for failure in [
         Failure::ReservedAtCompletion,
         Failure::RegressedCreditHigh,
@@ -268,21 +268,21 @@ pub(super) fn recovery(
         Failure::LostProducerRead,
         Failure::DamagedBeat,
     ] {
-        try_recovery(sim.clone(), id, failure)?;
+        try_recovery(sim, id, failure)?;
     }
-    namespace::rename_recovery(&sim, id)?;
-    guest::write_recovery(&sim, id)?;
-    block::write_recovery(&sim, id)?;
+    namespace::rename_recovery(sim, id)?;
+    guest::write_recovery(sim, id)?;
+    block::write_recovery(sim, id)?;
     Ok(())
 }
 fn try_recovery(
-    sim: std::ffi::OsString,
+    sim: Simulator<'_>,
     id: MemberIdentity,
     failure: Failure,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("pool");
-    let (port, fault) = PoolPort::new(&sim, failure, false)?;
+    let (port, fault) = PoolPort::new(sim, failure, false)?;
     let size = 2 * LABEL_AREA_BYTES + 32 * FRAME_BYTES as u64;
     let mut pool = LocalPool::create_new_with_file_port(&path, id, size, port)?;
     let vol = DatasetId([4; 16]);
@@ -356,13 +356,13 @@ fn try_recovery(
         "File-pool recovery retained the committed volume after {failure:?} on the allocator Join"
     );
     drop(reader);
-    takeover(&path, &sim, id, vol, prior, orphan, failure)?;
+    takeover(&path, sim, id, vol, prior, orphan, failure)?;
     Ok(())
 }
 
 fn takeover(
     path: &std::path::Path,
-    sim: &std::ffi::OsStr,
+    sim: Simulator<'_>,
     id: MemberIdentity,
     vol: DatasetId,
     prior: RootStamp,

@@ -40649,25 +40649,21 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: synthesize the complete Join slot
 
-**Taken — FPGA gateware maintainer: mapped file replay and hash timing.**
-Complete the file handoff on the mapped `tidefs_join_slot` and address the
-long BLAKE3 path in `gateware/frame/rtl` without changing verified bytes,
-receipt ordering or the software fallback. Compare both clock period and
-cycles per frame.
+**Single-slot synthesis and replay complete; timing remains open.**
+`3f23bc01e` preserves the two-bit lifecycle decoder and `c1ed3bbc0`
+exercises rearm after a fault. Before the fix Yosys tied the quarantine
+latch low and SAT found a valid completion in a multi-hot state. The held
+completion test failed before the fix and passed afterward. `1acabd06d`
+checks the same five quarantine properties after coarse ECP5 synthesis
+and on both mapped cell models with unconstrained register state.
 
-**Landed:** `3f23bc01e` preserves the two-bit lifecycle decoder and
-`c1ed3bbc0` exercises rearm after a fault. Before the fix Yosys tied the
-quarantine latch low and SAT found a valid completion in a multi-hot state.
-All five quarantine checks now pass after coarse ECP5 synthesis and on
-both exported netlists with unconstrained register state. A held-result
-fault in the mapped ECP5 simulation failed before the fix and passed
-afterward. The full source RTL replay passed, including Pool recovery and
-guest I/O. In one compiled simulation the `xcup` cells refused a fresh
-head after a stale descriptor. Independent event simulation with unit
-combinational delays matched the RTL on all 1,511 recorded edges, including
-that transfer. This checks the disputed prefix, not a full mapped handoff.
-The [schedule comparison](../openspec/changes/design-verified-tidefs/fpga-participant.md#choosing-the-compression-schedule)
-uses the first verified late receipt in that trace.
+The full file-backed `rtl_join` replay passed on both flattened cell
+models, including Pool recovery, namespace operations and guest I/O. An
+earlier simulation of the unflattened `xcup` cells refused a fresh head
+after a stale descriptor. Independent event simulation with unit delays
+matched the RTL on all 1,511 recorded edges, including that transfer.
+The compiled replay now cuts the lifecycle wires before flattening so the
+injected fault reaches the decoder, not a disconnected alias.
 
 [Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
 with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow
@@ -40677,6 +40673,13 @@ With seed 1, nextpnr-ecp5 0.6 routed the block out of context but **failed
 200 MHz**: estimated 28.17 MHz. The critical path from `mix_state` through
 the compression round to `cv` took 9.7 ns logic and 25.8 ns routing.
 These are not board measurements or throughput results.
+
+The [shared-lane trial](../openspec/changes/design-verified-tidefs/fpga-participant.md#choosing-the-compression-schedule)
+reached 36.40 MHz but made the same late-receipt transaction about 17%
+slower. Keep the original schedule. A new design must shorten both the
+hash path and the path from the verifier to the receipt consumer without
+weakening abort, credit or receipt ordering. U250 placement and routing,
+PCIe, DMA, reset isolation and board validation remain open.
 
 ### M6: reject older Join sessions across clean slot handoffs
 
