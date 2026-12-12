@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+
+//! Private raw reader for the selected plain-unit carrier trial.
+use std::ops::Range;
+
+use super::{
+    INTEGRITY_TRAILER_V2_LEN, LocalObjectStore, ObjectLocation, RECORD_FOOTER_LEN,
+    RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RawPositionedIo, RawReadLease, Result,
+    StoreError, checked_record_range, decode_header, decode_footer, decode_integrity_trailer_v2,
+    io_error, validate_location_header,
+};
+
+pub(super) const UNIT: usize = 128 * 1024;
+pub(super) const MAX_UNITS: usize = 8;
+const ENVELOPE_LEN: usize = RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
+
+/// Supplied by an authenticated selected mapping, not by inspecting the read candidate.
+pub(super) struct PlainUnitWitness<'a> {
+    pub(super) location: ObjectLocation,
+    pub(super) envelope: blake3::Hash,
+    pub(super) units: &'a [blake3::Hash],
+}
+
+/// Verified bytes for this request only. The caller still owes live-view
+/// authorization and physical custody through reply delivery.
+#[must_use]
+pub(super) struct VerifiedUnits {
+    buffer: Vec<u8>,
+    reply: Range<usize>,
+}
+
+impl AsRef<[u8]> for VerifiedUnits {
+    fn as_ref(&self) -> &[u8] {
+        &self.buffer[self.reply.clone()]
+    }
+}
+
+impl RawReadLease {
+    /// Read one run of complete units, including a possibly short last unit.
+    /// Do not use this as a whole-record scrub verdict.
+    pub(super) fn read_authenticated_plain_units(
+        &self, witness: &PlainUnitWitness<'_>, request: Range<usize>,
+    ) -> Result<VerifiedUnits> {
+        assert!(self.held, "raw member read requires a held generation");
+        let at = witness.location;
+        let corrupt = |reason| StoreError::CorruptHeader {
+            segment_id: at.segment_id, offset: at.record_offset, reason,
+        };
+        let len = usize::try_from(at.payload_len).map_err(|_| corrupt("plain unit length overflow"))?;
+        if !(1..=MAX_UNITS * UNIT).contains(&len)
+            || witness.units.len() != len.div_ceil(UNIT)
+            || request.start >= request.end || request.end > len
+        {
+            return Err(corrupt("invalid selected plain unit geometry"));
+        }
+        LocalObjectStore::validate_indexed_payload_offset(at)?;
+        let range = checked_record_range(RECORD_FORMAT_VERSION, at.payload_len, at.record_offset)?;
+        if range.end_offset > self.data_end {
+            return Err(corrupt("selected plain record extends beyond the admitted member"));
+        }
+
+        let mut envelope = [0; ENVELOPE_LEN];
+        let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN);
+        let read = |bytes, offset| RawPositionedIo::SingleAttempt.read_at(&self.current_file, bytes, offset)
+            .map_err(|error| io_error("read authenticated plain units", &self.path, error));
+        read(header, at.record_offset)?;
+        read(tail, range.footer_offset)?;
+        if blake3::hash(&envelope) != witness.envelope {
+            return Err(corrupt("plain record envelope differs from selected mapping"));
+        }
+        let header = decode_header(envelope[..RECORD_HEADER_LEN].try_into().unwrap(), at.segment_id, at.record_offset)?;
+        validate_location_header(at, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
+            return Err(corrupt("selected plain unit record is not a plain production frame"));
+        }
+        let footer_end = RECORD_HEADER_LEN + RECORD_FOOTER_LEN;
+        decode_footer(envelope[RECORD_HEADER_LEN..footer_end].try_into().unwrap(), header, at.segment_id, range.footer_offset)?;
+        decode_integrity_trailer_v2(envelope[footer_end..].try_into().unwrap())?;
+
+        let first = request.start / UNIT;
+        let stop = request.end.div_ceil(UNIT);
+        let start = first * UNIT;
+        let end = (stop * UNIT).min(len);
+        let mut buffer = vec![0; end - start];
+        read(&mut buffer, range.payload_offset + start as u64)?;
+        for (bytes, expected) in buffer.chunks(UNIT).zip(&witness.units[first..stop]) {
+            if blake3::hash(bytes) != *expected {
+                return Err(corrupt("plain unit differs from selected mapping"));
+            }
+        }
+        Ok(VerifiedUnits { buffer, reply: request.start - start..request.end - start })
+    }
+}
