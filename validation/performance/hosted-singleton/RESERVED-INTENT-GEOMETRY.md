@@ -212,6 +212,24 @@ passed 111 tests. The model checks replay eligibility given a selected root
 and a verified head. The test stops one process; the host and its page
 cache stay up. It does not interrupt the selector write or cut power.
 
+### Error during the first selector write
+
+On the disposable Linux Pool, the fixture returned `EIO` after writing
+24 of 80 bytes to the first ordinary receipt selector. The other selector
+was unchanged. A fresh mount showed the old name and content. A fresh
+owner could then replay the still-uncovered record once.
+
+Writing all 80 bytes before returning `EIO` instead left the successor
+root and its coverage visible to a fresh owner. The fresh owner skipped
+the covered record without writing. Both failures blocked retry on the
+original owner. The mounted checks preserved the inode and exact file
+bytes, and all 111 Pool runtime regression tests passed.
+
+The fixture checks the bytes read back from the file-backed member after
+each injected error. The host and its page cache stay up. A complete
+transfer followed by `EIO` is not proof of persistence through power loss.
+The ordinary publisher, import, and rename acknowledgment are unchanged.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -259,3 +277,7 @@ cache stay up. It does not interrupt the selector write or cut power.
 | Rename process-death fixture executable | `ba24a624655e5c8dc7b865384cc03ff8660daa622cf84a9b7f598284172965fe` |
 | Rename process-death and Pool regression log | `ef664f23c33972c0778daa8a38b6c0fd227376ae20e87489caa801b04f2d54ba` |
 | Rename cut Rocq log | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |
+| First selector write fault fixture tip | `b357540e03864059b25f1bc88cef417767999f45` |
+| First selector write fault fixture executable | `11a8f99bcecdc850dcb29bb4040406b197824114150221c1d7fdac11f69c484f` |
+| First selector write fault interposer | `0dd1a19734f6c44f7d66935cc11f5bfa34d1f7d03f087c994956b8ef862b0e8a` |
+| First selector write fault and Pool regression log | `5e29d0353b906bd86f1b4122a96b2497ab9f78da29c24c0702199b1309b2fa3a` |

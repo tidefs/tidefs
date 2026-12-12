@@ -10556,13 +10556,11 @@ fixture invokes replay before mounting; ordinary mount and synchronous
 request completion are unchanged. Process death before and after the
 publisher produced the expected old and new states. An injected sync
 error fenced the owner, and explicit replay refused restored heads that
-predated the selected coverage. Qualify selector-write failures, media
-power loss, and recovery admission before enabling this path.
-
-**Taken — foreground storage redesign agent:** exercise short and
-completed-but-errored writes to the first ordinary receipt selector
-while publishing a reserved-log rename. Scope: disposable singleton
-fixture only; no changes to the common publisher or live rename.
+predated the selected coverage. A partial first selector write followed
+by `EIO` left the old root selected; a complete first selector write
+followed by `EIO` selected the new root and its coverage. Both fenced the
+live owner. Qualify recovery admission and media power loss before
+enabling this path.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
