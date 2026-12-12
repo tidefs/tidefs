@@ -811,7 +811,7 @@ def sibling_inode_budget(cli, scratch):
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
 
-        pool.mount('pressure', '--options', 'noatime')
+        pool.mount('pressure', '--coherency', 'strict', '--options', 'noatime')
         assert mounted(quiet)
         assert_locked(policy / 'slot-0', True)
         assert os.getxattr(sentinel, key) == value(count)
@@ -835,13 +835,20 @@ def sibling_inode_budget(cli, scratch):
         assert inode_weights() == {ROOT: before_unmount[ROOT]}
         pool.ctl('fs', 'mount', target, quiet, '--read-only')
         assert mounted(quiet)
-        after_mount = inode_weights()
-        assert os.getxattr(sentinel, key) == value(count)
-        reopened = inode_weights()
-        # Mounting can itself consult the mountpoint on the root filesystem.
-        # The child's refill must not change the root's retained charge.
+        # Resolve the mountpoint before sampling the child refill. Read its
+        # xattr through the open descriptor, with no second parent lookup.
+        with sentinel.open('rb', buffering=0) as opened:
+            after_mount = inode_weights()
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            reopened = inode_weights()
         assert after_mount[ROOT] > cap - 2 * size, (before_unmount, after_mount)
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
+        # A separate read-only import must return the same authoritative bytes.
+        pool.export()
+        pool.mount('cold', '--read-only', '--coherency', 'strict')
+        assert os.getxattr(paths[0], key) == value(0)
+        assert os.getxattr(paths[-1], key) == value(count - 1)
+        assert os.getxattr(sentinel, key) == value(count)
         pool.export()
         assert_locked(policy / 'slot-0', False)
     print(json.dumps(dict(reads=count, inode_limit=cap, before=before, pressure=rows,
