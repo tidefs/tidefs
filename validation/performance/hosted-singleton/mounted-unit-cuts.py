@@ -68,7 +68,7 @@ def scenario(cli, scratch, case):
             cfg = dict(env)
             if case != 'strict':
                 cfg['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
-            if phase == 'write' and case.startswith('after-') and case != 'after-fsync':
+            if phase == 'write' and case in ('before-batch', 'after-batch'):
                 cfg['TIDEFS_EXPERIMENT_CONTENT_CUT'] = case
             with log.open('xb') as out:
                 owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
