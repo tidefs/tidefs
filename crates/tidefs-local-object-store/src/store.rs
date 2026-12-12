@@ -17278,38 +17278,65 @@ mod block_device_open_tests {
 
     #[test]
     fn raw_checkpoint_moves_a_record_below_the_next_preset_budget() {
-        raw_checkpoint_relocation_case(false, false);
+        raw_checkpoint_relocation_case(false, false, false);
     }
 
     #[test]
     fn raw_checkpoint_refuses_to_select_a_damaged_staged_copy() {
-        raw_checkpoint_relocation_case(true, false);
+        raw_checkpoint_relocation_case(true, false, false);
     }
 
     #[test]
     fn raw_checkpoint_fences_a_corrupt_relocation_source() {
-        raw_checkpoint_relocation_case(false, true);
+        raw_checkpoint_relocation_case(false, true, false);
     }
 
-    fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool) {
+    #[test]
+    fn reserved_intent_tail_is_neither_checkpoint_staging_nor_reuse() {
+        raw_checkpoint_relocation_case(false, false, true);
+        raw_checkpoint_relocation_case(true, false, true);
+    }
+
+    fn raw_checkpoint_relocation_case(damage_copy: bool, damage_source: bool, reserved_tail: bool) {
         const MIB: u64 = 1 << 20;
         let dir = tempdir().unwrap();
         let mut image = dir.path().join("member.img");
         File::create(&image).unwrap().set_len(32 * MIB).unwrap();
         #[cfg(target_os = "linux")]
-        if let Some(path) = std::env::var_os(if damage_copy {
+        if let Some(path) = (!reserved_tail).then(|| std::env::var_os(if damage_copy {
             "TIDEFS_TEST_DAMAGED_CHECKPOINT_COPY_MEMBER"
         } else if damage_source {
             "TIDEFS_TEST_DAMAGED_CHECKPOINT_SOURCE_MEMBER"
         } else {
             "TIDEFS_TEST_RELOCATION_CEILING_MEMBER"
-        }) {
+        })).flatten() {
             use std::os::unix::fs::FileTypeExt;
             image = PathBuf::from(path);
             assert!(image.metadata().unwrap().file_type().is_block_device());
         }
         let id = block_test_identity();
         LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let reservation = reserved_tail.then(|| {
+            // Make the extra region large enough to tempt the planner if
+            // it ever substitutes whole-member capacity for the Store cap.
+            let start = 32 * MIB - POOL_LABEL_SIZE as u64;
+            let end = start + 12 * MIB;
+            let arena = raw_member_wire::IntentArena { start, end };
+            let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+            disk.set_len(end + POOL_LABEL_SIZE as u64).unwrap();
+            disk.write_all_at(&raw_member_wire::encode_intent_header(id, arena),
+                              BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            disk.write_all_at(&vec![0xa7; (end - start) as usize], start).unwrap();
+            disk.sync_all().unwrap();
+            arena
+        });
+        let check_reserved = || {
+            if let Some(arena) = reservation {
+                let mut tail = vec![0; (arena.end - arena.start) as usize];
+                File::open(&image).unwrap().read_exact_at(&mut tail, arena.start).unwrap();
+                assert!(tail.iter().all(|&b| b == 0xa7));
+            }
+        };
         let options = block_options(16 * MIB);
         let mut store =
             LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id)
@@ -17328,6 +17355,7 @@ mod block_device_open_tests {
         let original = store.location_of(bridge).unwrap();
         store.put_direct(after, &bytes(5 * MIB, 0x92)).unwrap();
         let limit = store.capacity_bytes() / raw_span::ALIGN * raw_span::ALIGN;
+        if let Some(arena) = reservation { assert_eq!(limit, arena.start); }
         let right_end = limit - (512 << 10) - 2 * RECORD_OVERHEAD_BYTES;
         let right_bytes = bytes(right_end - store.current_offset, 0x79);
         store.put_direct(right, &right_bytes).unwrap();
@@ -17389,7 +17417,7 @@ mod block_device_open_tests {
             assert_eq!((store.current_offset, store.next_sequence), (cursor, frontier));
         }
         #[cfg(target_os = "linux")]
-        if let Some(injection) = (!damage_source)
+        if let Some(injection) = (!reserved_tail && !damage_source)
             .then(|| std::env::var("TIDEFS_TEST_CHECKPOINT_COPY_TRANSFER_ERROR").ok()).flatten()
         {
             let (operation, kind, requires_reopen) = match injection.as_str() {
@@ -17527,6 +17555,7 @@ mod block_device_open_tests {
             ] {
                 assert_eq!(cold.get(key).unwrap().unwrap(), expected);
             }
+            check_reserved();
             return;
         }
         assert!(store.checkpoint_raw_online().unwrap() > 0);
@@ -17560,6 +17589,7 @@ mod block_device_open_tests {
         }
         assert!(cold.version_locations_of(before).is_empty());
         assert!(cold.version_locations_of(after).is_empty());
+        check_reserved();
     }
 
     #[test]
