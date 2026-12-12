@@ -28375,6 +28375,19 @@ full ublk journey. The 48 checkpoint and 21 replacement tests passed.
 `ReceiptedCheckpoint.v` checks the exact-birth rule, not media behavior.
 Evidence archive SHA-256: `b54246ab1e68b26dcc625ed77281e974647223007447b6d9629620d102fbc7b7`.
 
+The existing [named ublk clean-root gate](../validation/power-cut/README.md#standalone-named-ublk-lose-receipt-selectors-after-acknowledgement)
+also passed on Linux 7.0.0-44 with `abf8f29b5` applied to `d9d221b27`.
+On the original descriptor, damage to the selected root made the clean
+flush and later writes return `EIO`. Two attaches after a guest cut
+refused without changing the member. Restoring the flipped bit on a copy
+recovered the exact live volume and snapshot and allowed a new synced
+write. The healthy arm acknowledged the flush and recovered the same
+bytes after a separate guest cut. This gate did not plant a newer
+unselected append; the loop regression above covers that layout. These
+were QEMU cuts, not physical power loss. Linux CLI SHA-256:
+`5a7900fb0041aaa1506e6962967c446ad10a691e901ee0e5277409771a7cc282`.
+QA archive SHA-256: `5900e3a93c0e8c3a7462e06f6f31288e40533da04e68fe495a38d47ae2fc0c6b`.
+
 **Landed — an oversized raw grant does not suppress ordinary cleanup.**
 An exact grant that cannot reopen enough append space still consumes one
 of the bounded request slots, but no longer spends the ordinary checkpoint
