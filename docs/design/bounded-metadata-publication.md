@@ -99,6 +99,23 @@ Once the row does the same work, use its matched timings and a bound on
 unchanged-namespace reads to choose between verified incremental admission
 and full revalidation; do not lower the durability boundary to gain speed.
 
+## Reuse a verified payload without reusing placement authority
+
+Native warm mutations under the mount I/O mutex may reuse an immutable
+resident chunk from the same held member and dataset. Re-admit the Pool
+selector and filesystem root, verify the manifest and layout, and read the
+current receipt. Key, checked frame, range, receipt generation, digest and
+layout binding must match before sharing the old bytes. A different record
+uses the full lower read and verification. Every selected extent still pays
+its full graph residency charge. There is no separate unbounded cache.
+
+A hit does not scrub the physical payload underneath it. Cold mounts,
+prepared recovery and checkpoint verification do not use the warm witness.
+Reuse does not acknowledge writes, select roots or change the wire format.
+It avoids rereading and hashing the same bodies, not the namespace walk,
+receipt reads, Pool inventory scan or raw rollover. The next performance
+comparison still needs a passing, unchanged row on both filesystems.
+
 ## Check the catalog without joining it all again
 
 Start from a verified pair of indexes. The name index maps one canonical

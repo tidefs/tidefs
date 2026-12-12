@@ -76,7 +76,7 @@ impl TryFrom<u16> for RecordKind {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Header {
     pub(crate) format_version: u16,
     pub(crate) raw_window_epoch: u64,
@@ -453,7 +453,12 @@ pub(crate) fn encode_trailer(trailer: &Trailer) -> [u8; INTEGRITY_TRAILER_V2_LEN
     write_u16(&mut out[12..14], INTEGRITY_TRAILER_V2_LEN as u16);
     out[16..48].copy_from_slice(&trailer.payload_digest);
     out[48..80].copy_from_slice(&trailer.record_digest);
-    out[80..84].copy_from_slice(&[trailer.shard_count, trailer.shard_index, trailer.ec_k, trailer.ec_m]);
+    out[80..84].copy_from_slice(&[
+        trailer.shard_count,
+        trailer.shard_index,
+        trailer.ec_k,
+        trailer.ec_m,
+    ]);
     out
 }
 

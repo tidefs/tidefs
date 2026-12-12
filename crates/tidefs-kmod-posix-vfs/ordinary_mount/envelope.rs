@@ -189,6 +189,7 @@ pub(super) fn verify(
     id: [u8; 16],
     root: &wire::Commit,
     auth: &wire::Authentication,
+    resident: Option<&super::namespace::Namespace>,
 ) -> Result<Verified> {
     let logical_len = usize::try_from(root.manifest_entries)
         .ok()
@@ -204,7 +205,8 @@ pub(super) fn verify(
     let inline = !stored.starts_with(wire::MANIFEST_PAGE_MAGIC);
     let logical = reassemble(objects, id, root, stored, logical_len)?;
     let entries = verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
-    let namespace = super::namespace::load(objects, id, root, &superblock, &logical, &entries)?;
+    let namespace =
+        super::namespace::load(objects, id, root, &superblock, &logical, &entries, resident)?;
     Ok(Verified {
         namespace,
         superblock,

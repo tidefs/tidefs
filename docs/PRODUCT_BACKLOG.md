@@ -6845,19 +6845,30 @@ matched ext4 passed at 19.05 s with the same tracing. The native arm spent
 24.09 s in `renameat2` (summed syscall wall times, not an additive elapsed
 breakdown). It completed 169 `unlinkat` and 36 `renameat2` calls successfully.
 Trace manifest: `19da3194d348f17b0a5ca194c6eac125084e88c99c5d845a287208fc1c8b4814`.
-A separate instrumented native run attributed 126.90 s of its first roughly
-146 s in the reader/writer verification path to the filesystem envelope
-and namespace, versus 13.12 s for Pool admission and 3.39 s for publication.
+A separate instrumented native run spent 485.17 s verifying envelopes and
+namespaces out of 532.54 s in the two verification passes combined. Pool
+admission accounted for 35.78 s and publication for 5.77 s. The row still
+timed out. Phase trace: `9c3e78fd40843d1e6fa3a17dde1f36fe359e38ac2ead9b89ccf7520dc3523ba6`.
 Open writers, pending range writes, packed inode removal, extra hard links
 and rmdir are outside this slice. Raw records are not reclaimed by unlink.
 This does not qualify POSIX or performance acceptance.
 
-**Taken — session b851, M3 native VFS warm verification cost.**
-Reduce the repeated resident file payload verification demonstrated by the
-unchanged `generic/001` timeout. Scope: the ordinary native VFS filesystem
-verifier and installed timing/recovery checks. Keep keyed-root authority,
-selected placement checks, bounded residency and full cold/prepared reads;
-no timeout extension, POSIX feature expansion, or change of wire format.
+**M3 native VFS reuses exact resident chunks during warm publication.**
+A fresh selected manifest, layout and placement receipt must still authorize
+an exact record. The mount reuses immutable resident bytes only when the
+record framing identity and digest match; otherwise it reads and verifies the
+payload. Cold mounts and prepared recovery do not use resident witnesses.
+`NativeResidentChunk.v` checked the identity, fallback and budget rules.
+The rebuilt Linux 7.3.8 module with the prior installed CLI passed the 20
+focused unlink and recovery cases:
+`a4a5877e1ca3870c3d33ef9f439885198b27098d5f30bcc69a05f10f396265e4`.
+Under the matched syscall tracing, unchanged `generic/001` returned a real
+failure after 115.96 s instead of timing out. Iteration 2 first reported
+unsupported replacement rename (`small.2` to `small.last`); final cleanup
+also failed to remove `sub`. Evidence:
+`68ce914cbaf717a6e654667110ac79241c6ca45819e8069f618d5268caa3755b`.
+Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
+metadata re-admission still occurs and the runs did not do equal work.
 
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in

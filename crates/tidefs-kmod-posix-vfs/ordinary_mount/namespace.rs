@@ -319,6 +319,7 @@ pub(super) fn load(
     superblock: &[u8],
     manifest: &[u8],
     entries: &Manifest,
+    resident: Option<&Namespace>,
 ) -> Result<Namespace> {
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
@@ -365,6 +366,9 @@ pub(super) fn load(
                 inode.data_version,
                 inode.size,
                 &mut budget,
+                resident
+                    .and_then(|ns| ns.0.get(&inode_id))
+                    .and_then(|old| old.file.as_deref()),
             )?;
             inode.attr.blocks = file
                 .iter()

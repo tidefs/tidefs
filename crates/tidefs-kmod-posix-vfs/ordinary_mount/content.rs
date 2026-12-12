@@ -5,10 +5,15 @@ use super::{
     namespace::u32_at,
 };
 use crate::{
-    ordinary::{dirty, object::Objects, record_wire::checksum64, unsupported},
+    ordinary::{
+        dirty,
+        object::{Object, Objects},
+        record_wire::checksum64,
+        unsupported,
+    },
     root_authentication_wire as wire,
 };
-use kernel::{prelude::*, rbtree::RBTree};
+use kernel::{prelude::*, rbtree::RBTree, sync::Arc};
 
 pub(super) type Manifest = RBTree<[u8; 32], (u16, u64)>;
 pub(super) const RESIDENT_BUDGET: usize = 32 * 1024 * 1024;
@@ -20,8 +25,11 @@ const CHUNK_HEADER: usize = 44;
 
 pub(super) struct Extent {
     pub(super) start: u64,
-    pub(super) bytes: KVVec<u8>,
+    pub(super) bytes: Arc<KVVec<u8>>,
     pub(super) payload: usize,
+    // Present only for chunk records checked against a receipted placement.
+    record: Option<Object>,
+    checksum: u64,
 }
 
 pub(super) type File = KVVec<Extent>;
@@ -29,8 +37,10 @@ pub(super) type File = KVVec<Extent>;
 fn retain(
     file: &mut File,
     start: u64,
-    bytes: KVVec<u8>,
+    bytes: Arc<KVVec<u8>>,
     payload: usize,
+    record: Option<Object>,
+    checksum: u64,
     budget: &mut usize,
 ) -> Result<()> {
     *budget = budget
@@ -41,6 +51,8 @@ fn retain(
             start,
             bytes,
             payload,
+            record,
+            checksum,
         },
         GFP_KERNEL,
     )?;
@@ -77,20 +89,14 @@ fn read_layout(
 #[inline(never)]
 fn read_chunk(
     objects: &Objects<'_>,
-    key: [u8; 32],
-    generation: u64,
+    record: &Object,
     inode: u64,
     index: u64,
     version: u64,
     len: usize,
     checksum: u64,
 ) -> Result<KVVec<u8>> {
-    // The chunk edge names its placement birth as well as its data version.
-    let bytes = objects.read_receipted_at(
-        key,
-        CHUNK_HEADER + len,
-        (generation != 0).then_some(generation),
-    )?;
+    let bytes = record.read(objects.member, CHUNK_HEADER + len)?;
     if !bytes.starts_with(&wire::CONTENT_CHUNK_MAGIC) {
         return Err(unsupported());
     }
@@ -119,6 +125,7 @@ pub(super) fn load(
     version: u64,
     size: u64,
     budget: &mut usize,
+    resident: Option<&File>,
 ) -> Result<File> {
     if size > i64::MAX as u64 {
         return Err(unsupported());
@@ -142,7 +149,16 @@ pub(super) fn load(
         // Read extents uniformly: retain only the header and the checked data.
         let mut layout = layout;
         layout.truncate(end);
-        return retain(&mut file, 0, layout, 36, budget).map(|()| file);
+        return retain(
+            &mut file,
+            0,
+            Arc::new(layout, GFP_KERNEL)?,
+            36,
+            None,
+            0,
+            budget,
+        )
+        .map(|()| file);
     }
     if !(layout.starts_with(&wire::CONTENT_MANIFEST_MAGIC) && kind == 0
         || layout.starts_with(&wire::CONTENT_MANIFEST_SPARSE_MAGIC) && kind == 1)
@@ -162,6 +178,8 @@ pub(super) fn load(
         return Err(dirty());
     }
     let mut previous = None;
+    // The signed layout and resident extents are both strictly ordered.
+    let mut resident = resident.into_iter().flat_map(|f| f.iter()).peekable();
     for row in layout[LAYOUT_HEADER..].chunks_exact(CHUNK_ROW) {
         let index = u64_at(row, 0)?;
         let data = u64_at(row, 8)?;
@@ -190,17 +208,39 @@ pub(super) fn load(
         if entries.get(&key) != Some(&(5, checksum)) {
             return Err(dirty());
         }
-        let bytes = read_chunk(
-            objects,
-            key,
-            generation,
-            inode,
-            index,
-            data,
-            len as usize,
+        let record = objects.locate_receipted_at(key, (generation != 0).then_some(generation))?;
+        while resident.peek().is_some_and(|extent| extent.start < start) {
+            resident.next();
+        }
+        // Placement is resolved from the new admitted index, never from RAM.
+        // Record equality includes offset, sequence/epoch, full digest and
+        // receipt generation. Still bind the candidate to this layout row.
+        let reused = resident.peek().filter(|extent| {
+            extent.start == start
+                && extent.record == Some(record)
+                && extent.bytes.len() == CHUNK_HEADER + len as usize
+                && u64_at(&extent.bytes, 12).ok() == Some(inode)
+                && u64_at(&extent.bytes, 20).ok() == Some(data)
+                && u64_at(&extent.bytes, 28).ok() == Some(index)
+                && extent.checksum == checksum
+        });
+        let bytes = if let Some(extent) = reused {
+            extent.bytes.clone()
+        } else {
+            Arc::new(
+                read_chunk(objects, &record, inode, index, data, len as usize, checksum)?,
+                GFP_KERNEL,
+            )?
+        };
+        retain(
+            &mut file,
+            start,
+            bytes,
+            CHUNK_HEADER,
+            Some(record),
             checksum,
+            budget,
         )?;
-        retain(&mut file, start, bytes, CHUNK_HEADER, budget)?;
     }
     Ok(file)
 }

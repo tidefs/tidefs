@@ -196,11 +196,12 @@ pub(crate) struct Objects<'a> {
     pub(crate) reserved: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Object {
     record: Header,
     range: CheckedRecordRange,
     digest: [u8; 32],
+    generation: Option<u64>,
 }
 impl Object {
     pub(crate) fn payload_offset(&self) -> u64 {
@@ -220,6 +221,7 @@ impl Object {
             record,
             range,
             digest,
+            generation: None,
         }
     }
 
@@ -259,8 +261,16 @@ impl Objects<'_> {
         max: usize,
         generation: Option<u64>,
     ) -> Result<KVVec<u8>> {
-        self.locate_impl(key, None, true, generation)?
+        self.locate_receipted_at(key, generation)?
             .read(self.member, max)
+    }
+
+    pub(crate) fn locate_receipted_at(
+        &self,
+        key: [u8; 32],
+        generation: Option<u64>,
+    ) -> Result<Object> {
+        self.locate_impl(key, None, true, generation)
     }
 
     #[inline(never)]
@@ -292,7 +302,7 @@ impl Objects<'_> {
             .index
             .current(self.member, self.end, self.canonical_receipt_key, key)?
             .ok_or_else(|| corrupt(self.end, "missing referenced immutable object"))?;
-        let digest = if let Some((receipt, placement)) = self.index.current(
+        let (digest, generation) = if let Some((receipt, placement)) = self.index.current(
             self.member,
             self.end,
             self.canonical_receipt_key,
@@ -317,15 +327,15 @@ impl Objects<'_> {
                         placement.payload_offset,
                         "placement disagrees with immutable object reference",
                     )
-                })?
-                .digest
+                })
+                .map(|authority| (authority.digest, Some(authority.generation)))?
         } else if require_receipt {
             return Err(corrupt(
                 self.end,
                 "missing placement receipt for referenced object",
             ));
         } else {
-            expected.ok_or_else(dirty)?
+            (expected.ok_or_else(dirty)?, None)
         };
         // Ordinary Pool reads also allow an absent conventional receipt.
         // Still require the active raw record, verified framing and the full
@@ -334,6 +344,7 @@ impl Objects<'_> {
             record,
             range,
             digest,
+            generation,
         })
     }
 }
