@@ -27251,6 +27251,28 @@ Capture: `linux-runtime-placement-reuse-authenticated-pages.tar.gz` in the
 same handoff, SHA-256
 `3f3367207d0f204a69a276895a18209fb5ebb00cbf2718206a04df48c317515f`.
 
+**Not shipped — denser placement leaves do not sustain refill.**
+The detached candidate held 712,704 bytes of placement-page sectors at the
+first refused full replacement. At the third refusal that had grown to
+815,104 bytes in Strict and 811,008 bytes in Writeback, even as the count
+of selected payload records fell. The manifest occupied 94,208 bytes of
+sectors not shared by another measured record. Do not equate cumulative
+bytes written with sectors held by the selected tree.
+
+Merging two neighboring leaves on retirement released at most 16,384
+bytes of page sectors at those cuts and did not add any complete files.
+Packing completed leaves when appending sorted keys saved about 115–144
+KiB of page sectors at the measured cuts. Both profiles filled one extra
+128 KiB chunk on copy one and each had the same three short files on copy
+two. Both trials passed isolated truncate/write/fsync owner-loss recovery;
+neither completed the full-copy runner. These changes did not waive the
+recovery floor, and saving pages does not make the following publication
+fit. The next allocator trial must keep its selecting workspace available
+at the later, fuller starting state as well.
+Captures: `linux-runtime-placement-live-sectors.tar.gz`,
+`linux-runtime-placement-merge-leaves.tar.gz`, and
+`linux-runtime-placement-dense-append.tar.gz` in the same handoff.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
