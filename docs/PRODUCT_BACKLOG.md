@@ -1716,8 +1716,8 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass on `231bda42`. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the mirrored archive slice still took 21.90× as long as OpenZFS on `d18cfa27`. |
-| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-d18cfa27-repeat) recovered exactly but delivered 48.08% of OpenZFS throughput at 2.11× p95 with both arms inside the noise limit. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed exact read-only native admission with a covered intent head still present. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass on `231bda42`. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the mirrored archive slice still took 21.90× as long as OpenZFS on `d18cfa27`. |
+| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) also passed the first cold FLUSH fault, grouped FLUSH cut, and mounted overlap controls. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-d18cfa27-repeat) recovered exactly but delivered 48.08% of OpenZFS throughput at 2.11× p95 with both arms inside the noise limit. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
 | Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
@@ -2770,6 +2770,46 @@ Use the matched 12,288-write mirror fixture to measure `pwrite` and
 cut, and full cold-byte check. Compare against the uninstrumented workload
 and report the split as diagnosis, not a performance pass or an attribution
 to an internal barrier. Session six retains ublk publisher changes.
+
+<a id="combined-offline-local-recovery-on-b9c0b688"></a>
+### Combined offline local recovery on `b9c0b688`
+
+The empty offline receiver authenticated 28 closure paths on
+`tidefs/tidefs@b9c0b688` and refused six invalid bundles before import.
+The installed CLI passed all ten standalone ublk, mounted ublk and FUSE
+cases on Linux `7.0.0-44-generic`:
+
+- A singleton's first dirty FLUSH used five member syncs. Faulting its
+  first receipt-reservation sync returned `EIO`, fenced the original
+  descriptor, and appended no successor. Both volumes reopened byte-exact.
+- Two mounted FLUSH callers received success before the whole VM was cut.
+  The selector advanced once, from 6 to 7, and cold attach matched both
+  written volumes and the untouched guard.
+- A FUSE sync completed while one flat ublk edit leaf or either of two
+  FLUSH map branches was held. It waited for the deeper edit or three
+  FLUSH branches. All four cases recovered exact bytes.
+- A bounded FUSE `KEEP_SIZE | ZERO_RANGE` held the edited file's reader
+  while allowing the other file to proceed, for both parent and child
+  mounts. A refused reservation returned `ENOSPC`, left both readers
+  waiting until release, and preserved the original state after reopen.
+
+The separate native VFS fixture cut the guest after mounted FUSE selected
+birth 280 (from 161), before it retired the still-present intent head.
+The fixture restored only clean exported labels. Read-only native import
+then verified the file and left the entire member unchanged. This tests
+native admission of the selected root, not writable native fold recovery
+or loss of actual power to the storage device.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `762e2a231cd9e7483aa9ee4dcaed6cd6b55134a50773236ef856e12b5946c648` |
+| Offline manifest | `c4995e14e647ebe3c94ec01fc10f9d5abcd828e6a690b2d2f8fda7835f68a57f` |
+| Combined qualification log | `0569b16c9d8f4941bcf0c9a117d14c62580de62ccc968e678d7a1a91175148cf` |
+| Native selected-root witness | `239d6dc57a14ee8c5d9e4a82e246ac7fd79a4c9ddd2e4ac330b4000670f06106` |
+| Native cold read console | `e6cc95ab4563c7c294d82f3db36b8c79d1bf5223d449a52fd2bb8fb4155b8fd1` |
+
+These runs do not close the performance, clustered rejoin, or near-full
+recovery gates. They predate the later two-level mounted edit admission.
 
 <a id="repeat-local-recovery-and-performance-on-d18cfa27"></a>
 
