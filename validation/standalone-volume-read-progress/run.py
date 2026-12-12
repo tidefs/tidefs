@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -746,10 +746,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
-        if hold_edit_copy or unseeded_primary:
+        if hold_edit_copy or unseeded_primary or hold_serial_pack:
             # Use only the private-preparation gate, not the member interposer.
             probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
-            held_read = 'admitted edit copy' if hold_edit_copy else 'first volume-root encoding'
+            held_read = ('admitted edit copy' if hold_edit_copy else 'dirty leaf packing' if hold_serial_pack
+                         else 'first volume-root encoding')
         if hold_payload_assembly:
             allocation_offset = row / 'allocation-offset'
             allocation_offset.write_text(str(allocation))
@@ -1004,6 +1005,8 @@ if __name__ == "__main__":
                                  help='hold range assembly after release of the exact allocation read')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
+        hold.add_argument('--hold-serial-pack', action='store_true',
+                          help='hold packing during a serial dirty FLUSH on an instrumented build')
         hold.add_argument("--hold-volume-map", action="store_true",
                           help="hold the first read of the primary volume map")
         hold.add_argument("--hold-volume-leaf", action="store_true",
@@ -1140,7 +1143,10 @@ if __name__ == "__main__":
             parser.error('--mapped-hole requires a map or leaf hold')
         if args.fault_flush_map and (not args.flush_primary or args.write_sibling):
             parser.error('--fault-flush-map requires --flush-primary and a sibling read')
-        if args.flush_primary and (not (args.hold_volume_map or args.unseeded_primary) or args.absent_leaf
+        if args.hold_serial_pack and (not args.flush_primary or not args.flush_pair_boundary
+                                      or args.fault_flush_map or args.unseeded_primary):
+            parser.error('--hold-serial-pack needs a populated split --flush-primary without map fault injection')
+        if args.flush_primary and (not (args.hold_volume_map or args.unseeded_primary or args.hold_serial_pack) or args.absent_leaf
                 or args.mapped_hole or args.check_range_fallback):
             parser.error('--flush-primary requires --hold-volume-map with populated data')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
@@ -1156,4 +1162,5 @@ if __name__ == "__main__":
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
-            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly)
+            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
+            args.hold_serial_pack)
