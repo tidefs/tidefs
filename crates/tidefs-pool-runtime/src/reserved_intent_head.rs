@@ -84,6 +84,9 @@ impl PoolRuntime {
         let extent = self.reserved_intent_extent(id, birth).ok_or(
             PoolRuntimeError::InvalidFilesystem("intent log requires an exact selected dataset extent"),
         )?;
+        if extent.covered.is_none() {
+            return Err(PoolRuntimeError::InvalidFilesystem("reserved intent log has no selected activation"));
+        }
         let binding = binding(self.pool.pool_guid(), extent);
         let mut log = ReservedIntentLog { owner: self, extent, binding, selected: Head::default() };
         let (prior, selected) = log.read_heads()?;
@@ -104,24 +107,40 @@ impl PoolRuntime {
         Ok(())
     }
 
-    /// QA fixture only. Do not initialize a previously used extent this way.
-    #[cfg(feature = "root-sync-fault")]
+    /// Private activation pilot. The mounted owner never calls this path.
+    #[cfg(any(test, feature = "root-sync-fault"))]
     #[doc(hidden)]
     pub fn activate_reserved_intent_for_test(&mut self, id: DatasetId, birth: u64) -> Result<()> {
-        let extent = self.reserved_intent_extent(id, birth).ok_or(corrupt("test has no intent extent"))?;
+        self.ensure_writable_owner("activate reserved intent log")?;
+        let extent = self.reserved_intent_extent(id, birth).ok_or(corrupt("activation has no exact intent extent"))?;
         if extent.covered.is_some() || self.pending_metadata.is_some() {
-            return Err(corrupt("test activation requires an inactive reserved extent"));
-        }
-        let binding = binding(self.pool.pool_guid(), extent);
-        for offset in [0, SECTOR as u64] {
-            let genesis = encode_head(&binding, offset, Head::default());
-            self.write_sync_reserved_intent(id, birth, offset, &genesis)?;
-            let mut observed = [0; SECTOR];
-            self.read_reserved_intent(id, birth, offset, &mut observed)?;
-            if observed != genesis { return Err(corrupt("test activation genesis readback changed")); }
+            return Err(corrupt("activation requires an inactive reserved extent"));
         }
         let mut next = self.root.clone();
         next.generation = crate::next_generation(next.generation)?;
+        let binding = binding(self.pool.pool_guid(), extent);
+        let offsets = [0, SECTOR as u64];
+        let heads = offsets.map(|offset| encode_head(&binding, offset, Head::default()));
+        let mut observed = [0; SECTOR];
+        // Preflight both slots before touching either. A failed transfer can
+        // leave the exact prefix of its genesis sector over an all-zero suffix.
+        for (offset, genesis) in offsets.into_iter().zip(&heads) {
+            self.read_reserved_intent(id, birth, offset, &mut observed)?;
+            let end = observed.iter().rposition(|&byte| byte != 0).map_or(0, |i| i + 1);
+            if observed[..end] != genesis[..end] {
+                return Err(corrupt("inactive reserved extent has non-genesis head bytes"));
+            }
+        }
+        self.read_reserved_intent(id, birth, HEAD_BYTES, &mut observed)?;
+        if observed != [0; SECTOR] {
+            return Err(corrupt("inactive reserved extent has a nonempty first record slot"));
+        }
+        // Even a complete prior write could have returned before a barrier.
+        for (offset, genesis) in offsets.into_iter().zip(&heads) {
+            self.write_sync_reserved_intent(id, birth, offset, genesis)?;
+            self.read_reserved_intent(id, birth, offset, &mut observed)?;
+            if &observed != genesis { return Err(corrupt("activation genesis readback changed")); }
+        }
         Arc::make_mut(&mut next.intent_extents).insert(id, ReservedIntentExtent {
             covered: Some(CoveredPrefix { sequence: 0, chain: [0; 32] }), ..extent
         });
@@ -393,16 +412,16 @@ mod tests {
             pool.read_reserved_intent(extent.dataset_id, extent.creation_txg, offset, &mut bytes).unwrap();
             bytes
         };
-        let root_before = pool.generation();
-        assert!(pool.open_reserved_intent_log(a_id, a_birth).is_err()); // nonzero, not formatted
+        assert!(pool.open_reserved_intent_log(a_id, a_birth).is_err());
         let pool_id = pool.pool.pool_guid();
         let genesis = encode_head(&binding(pool_id, a), SECTOR as u64, Head::default());
         for extent in [a, b] {
-            let digest = binding(pool_id, extent);
-            for offset in [0, SECTOR as u64] {
-                write_at(&mut pool, extent, offset, &encode_head(&digest, offset, Head::default()));
+            for offset in [0, SECTOR as u64, HEAD_BYTES] {
+                write_at(&mut pool, extent, offset, &[0; SECTOR]);
             }
+            pool.activate_reserved_intent_for_test(extent.dataset_id, extent.creation_txg).unwrap();
         }
+        let root_before = pool.generation();
         assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 0);
         assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().append(b"first in a").unwrap(), 1);
         assert_eq!(pool.open_reserved_intent_log(b_id, b_birth).unwrap().append(b"first in b").unwrap(), 1);

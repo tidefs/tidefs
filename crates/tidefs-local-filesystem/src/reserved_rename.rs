@@ -149,6 +149,15 @@ pub(super) mod tests {
         fs.stop_background_scheduler();
         let id = fs.filesystem.state.dataset_id();
         let (_, _, _, birth, _, _) = fs.store.dataset_catalog().get_by_id(&id).unwrap();
+        // The geometry fixture marks the raw arena. Give only the three
+        // sectors this activation trial needs a verified virgin state.
+        let prepare = |fs: &mut LocalFileSystem, id, birth| {
+            let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
+            fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
+            for offset in [0, 4096, 8192] {
+                fs.store.write_sync_reserved_intent(id, birth, offset, &[0; 4096]).unwrap();
+            }
+        };
         match mode.as_str() {
             "initialize" | "activate-child" => {
                 let (id, birth) = if mode == "activate-child" {
@@ -158,19 +167,60 @@ pub(super) mod tests {
                 } else {
                     (id, birth)
                 };
-                let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
-                fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
+                prepare(&mut fs, id, birth);
                 fs.store.activate_reserved_intent_for_test(id, birth).unwrap();
                 if mode == "activate-child" {
                     assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().append(b"uncovered child record").unwrap(), 1);
                 }
             }
+            "reserve-fresh" => prepare(&mut fs, id, birth),
+            "activate-fresh" => {
+                fs.store.activate_reserved_intent_for_test(id, birth).unwrap();
+                assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().selected_records(), 0);
+                println!("selected fresh log activation with both verified genesis heads");
+            }
+            "check-inactive" => {
+                let image = std::fs::read(&member).unwrap();
+                let result = fs.store.open_reserved_intent_log(id, birth);
+                assert!(matches!(result, Err(tidefs_pool_runtime::PoolRuntimeError::InvalidFilesystem(
+                    "reserved intent log has no selected activation"
+                ))));
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+            }
+            "check-active" => {
+                assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().selected_records(), 0);
+            }
+            "activation-refused" => {
+                let image = std::fs::read(&member).unwrap();
+                assert!(fs.store.activate_reserved_intent_for_test(id, birth).is_err());
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+            }
+            "activation-genesis-error" | "activation-root-error" => {
+                let generation = fs.store.generation();
+                let arm = root.join("genesis.armed");
+                if mode == "activation-genesis-error" {
+                    assert_eq!(std::env::var_os("TIDEFS_QA_INTENT_ARM").as_deref(), Some(arm.as_os_str()));
+                    std::fs::File::create_new(&arm).unwrap();
+                    assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
+                        Err(tidefs_pool_runtime::PoolRuntimeError::Store(tidefs_local_object_store::StoreError::Io { source, .. }))
+                        if source.kind() == std::io::ErrorKind::WriteZero));
+                } else {
+                    fs.store.fail_next_root_sync_for_test(std::io::Error::other("activation outcome uncertain"));
+                    assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
+                        Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))));
+                }
+                assert!(!arm.exists());
+                assert_eq!(fs.store.generation(), generation);
+                let image = std::fs::read(&member).unwrap();
+                assert!(matches!(fs.store.activate_reserved_intent_for_test(id, birth),
+                    Err(tidefs_pool_runtime::PoolRuntimeError::PublicationRequiresReopen)));
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+            }
             "erase-head" => {
                 fs.store.write_sync_reserved_intent(id, birth, 0, &[0; 4096]).unwrap();
             }
             "stage" | "mismatch" => {
-                let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
-                fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
+                prepare(&mut fs, id, birth);
                 fs.store.activate_reserved_intent_for_test(id, birth).unwrap();
                 let mut genesis = [0; 4096];
                 fs.store.read_reserved_intent(id, birth, 0, &mut genesis).unwrap();
