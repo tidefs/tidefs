@@ -1268,7 +1268,7 @@ fn flush_ready_volume(
     reply: &Arc<VolumeFlushReply>,
 ) -> Result<(), BackendError> {
     let volume = slot.as_mut().expect("live export");
-    if !volume.can_prepare_local_flush() {
+    if !volume.can_offer_standalone_flush_pair() {
         return flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?);
     }
     match runtime.try_lock() {

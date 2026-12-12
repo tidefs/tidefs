@@ -5838,17 +5838,17 @@ impl PoolVolume {
     #[must_use]
     pub fn can_prepare_local_flush_pair(&self, other: &Self) -> bool {
         self.dataset_id != other.dataset_id
-            && [self, other].into_iter().all(|volume| {
-                volume.export_pin.is_some()
-                    && !volume.export_read_only()
-                    && volume.can_prepare_bounded_local_flush()
-            })
+            && self.can_offer_standalone_flush_pair()
+            && other.can_offer_standalone_flush_pair()
     }
 
-    /// Bound both private packing and the eventual map rewrite.
+    /// Reject requests that cannot use the ready slot based on their export
+    /// alone. A joint publication still needs the live owner's checks.
     #[must_use]
-    pub fn can_prepare_bounded_local_flush(&self) -> bool {
-        self.can_prepare_local_flush()
+    pub fn can_offer_standalone_flush_pair(&self) -> bool {
+        self.export_pin.is_some()
+            && !self.export_read_only()
+            && self.can_prepare_local_flush()
             && self.local_flush_map_fits(self.root.geometry.map_level())
     }
 

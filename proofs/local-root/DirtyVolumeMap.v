@@ -696,3 +696,14 @@ Proof.
   destruct left_current, right_current, left_read, right_read;
     rewrite ?(Left _ eq_refl eq_refl), ?(Right _ eq_refl eq_refl); reflexivity.
 Qed.
+
+(* The export can reject an offer without consulting or changing the slot.
+   Live authority and credit remain the owner's publication decision. *)
+Definition offer_ready_flush {A : Type} (eligible : bool) (request : A)
+    (waiting : list A) : list A :=
+  if eligible then firstn 2 (waiting ++ [request]) else waiting.
+
+Theorem serial_flush_keeps_ready_slot {A : Type} (serial left right : A) :
+  offer_ready_flush true right
+    (offer_ready_flush false serial (offer_ready_flush true left [])) = [left; right].
+Proof. reflexivity. Qed.
