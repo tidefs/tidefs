@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -40,7 +40,13 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
         owners, jobs = [], []
-        provider = None
+        provider = reader = None
+        read_held = row / 'read-held'
+        read_release = row / 'read-release'
+        read_gate = None
+        if read_provider_bin:
+            os.mkfifo(read_release, 0o600)
+            read_gate = os.open(read_release, os.O_RDWR | os.O_NONBLOCK)
 
         def ctl(*args):
             result = sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=20)
@@ -49,6 +55,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
         def mount(index, stage, hosted=False, readonly=False):
             config = dict(env, TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(sockets)) if hosted else env
             opts = ['--read-only'] if readonly else []
+            if hosted and read_provider_bin:
+                config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(sockets)
+                opts.extend(['-o', 'noatime'])
             log = row / f'{stage}-{index}.log'
             with log.open('xb') as out:
                 owner = sp.Popen([cli, 'pool', 'import', names[index], '--foreground', '--mountpoint',
@@ -107,6 +116,13 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 provider = sp.Popen([provider_bin, sockets, str(width)], env=dict(env, **marks),
                                     stdout=log, stderr=sp.STDOUT)
             until((sockets / 'append-write').is_socket, provider)
+            if read_provider_bin:
+                read_marks = dict(QA_READ_MEMBER=str(members[0]), QA_READ_HELD=str(read_held),
+                                  QA_READ_RELEASE=str(read_release))
+                with (row / 'reader.log').open('xb') as log:
+                    reader = sp.Popen([read_provider_bin, sockets, '2'], env=dict(env, **read_marks),
+                                      stdout=log, stderr=sp.STDOUT)
+                until((sockets / 'manifest-read').is_socket, reader)
             assert active[0].pid != active[1].pid
             # A fresh stat of a mounted root can wait behind its sync. Pin
             # the fixture's fusectl paths before it starts either writer.
@@ -128,7 +144,14 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             if guard:
                 start(guard)
                 if read_progress:
+                    if read_provider_bin:
+                        until(read_held.is_file, guard, timeout=1.5)
+                        assert not select([guard.stdout], [], [], .1)[0]
+                        assert a.poll() is None
+                        os.write(read_gate, b'g')
                     expect(guard, b'exact\n')
+                    if read_provider_bin:
+                        print('exact hosted file worker served A guard before A write release', flush=True)
                     # The read replied, but FLUSH/RELEASE may park until A drains.
                     assert a.poll() is None
             start(b)
@@ -255,7 +278,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             raise
         finally:
             os.close(gate)
-            for process in [*jobs, provider, *owners]:
+            if read_gate is not None:
+                os.close(read_gate)
+            for process in [*jobs, provider, reader, *owners]:
                 if process is not None and process.poll() is None:
                     process.kill()
                     process.wait(timeout=8)
@@ -344,7 +369,10 @@ if __name__ == '__main__':
     parser.add_argument('--read-progress', action='store_true')
     parser.add_argument('--deadline', action='store_true')
     parser.add_argument('--interrupt', action='store_true')
+    parser.add_argument('--host-read-provider', type=Path)
     args = parser.parse_args()
+    if args.host_read_provider and not args.read_progress:
+        parser.error('the hosted read needs --read-progress')
     if args.interrupt and (not args.read_progress or args.owner_loss or args.width != 2):
         parser.error('the interrupt row uses two workers and --read-progress without --owner-loss')
     if args.deadline and not (args.owner_loss and args.read_progress):
@@ -352,4 +380,5 @@ if __name__ == '__main__':
     if args.owner_loss and args.width != 2:
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
-             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt)
+             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None)
