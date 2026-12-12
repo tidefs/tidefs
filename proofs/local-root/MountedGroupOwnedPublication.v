@@ -162,3 +162,49 @@ Proof. intros H. cbn. apply Nat.leb_gt; lia. Qed.
 Print Assumptions stale_group_cannot_spend.
 Print Assumptions fresh_group_preserves_reserve.
 Print Assumptions fresh_group_one_byte_short.
+
+(* Two distinct, ready volume flushes may share one successor. A refusal
+   precedes staging; it gives no reply and leaves serial preparation available.
+   After an attempted publication fails, the caller cannot replay either flush
+   against the live owner. Recovery selects one whole Pool root. *)
+Inductive ready_pair_outcome := NotGrouped | GroupUncertain | GroupDurable.
+
+Definition select_ready_pair left_live right_live distinct funded
+    (attempt : unit -> ready_pair_outcome) :=
+  if left_live && right_live && distinct && funded then attempt tt else NotGrouped.
+
+Definition pair_ack outcome :=
+  match outcome with GroupDurable => (true, true) | _ => (false, false) end.
+
+Definition pair_live {A : Type} outcome (before after : A * A) :=
+  match outcome with GroupDurable => after | _ => before end.
+
+Definition pair_serial_allowed outcome :=
+  match outcome with NotGrouped => true | _ => false end.
+
+Theorem ready_pair_requires_both_live_disjoint_funded left right distinct funded attempt :
+  select_ready_pair left right distinct funded attempt <> NotGrouped ->
+  left = true /\ right = true /\ distinct = true /\ funded = true.
+Proof.
+  unfold select_ready_pair.
+  destruct left, right, distinct, funded; cbn; intuition discriminate.
+Qed.
+
+Theorem ready_pair_adopts_both_or_neither A outcome (before after : A * A) :
+  (pair_ack outcome = (true, true) /\ pair_live outcome before after = after) \/
+  (pair_ack outcome = (false, false) /\ pair_live outcome before after = before).
+Proof. destruct outcome; cbn; auto. Qed.
+
+Theorem failed_ready_pair_cannot_retry : pair_serial_allowed GroupUncertain = false.
+Proof. reflexivity. Qed.
+
+Theorem pair_spend_protects_outside_claims append root left right outsider capacity :
+  append + root <= left + right ->
+  left + right + outsider <= capacity ->
+  outsider <= capacity - (append + root).
+Proof. lia. Qed.
+
+Print Assumptions ready_pair_requires_both_live_disjoint_funded.
+Print Assumptions ready_pair_adopts_both_or_neither.
+Print Assumptions failed_ready_pair_cannot_retry.
+Print Assumptions pair_spend_protects_outside_claims.
