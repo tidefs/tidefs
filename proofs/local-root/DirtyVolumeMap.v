@@ -598,3 +598,20 @@ Theorem standalone_retry_releases_only_after_reserving live reserve left right o
   release_admitted_edit (snd (admit_private_pair live reserve left right (old, old) (next, next))) old next =
   if live && reserve (left + right) then (old, next, true) else (old, old, false).
 Proof. unfold admit_private_pair. now destruct (live && reserve (left + right)). Qed.
+
+(* An empty-predecessor encoding has no member births to pin. It supplies
+   bytes, not authority: the live owner must still allow publication. *)
+Definition first_flush_with_plan {A : Type}
+    (live capacity : bool) (guarded : A) (prepared : option A) :=
+  if live && capacity then Some (match prepared with Some p => p | None => guarded end)
+  else None.
+
+Theorem standalone_first_flush_preparation_matches_guarded
+    {A : Type} live capacity (guarded : A) prepared :
+  (forall p, prepared = Some p -> p = guarded) ->
+  first_flush_with_plan live capacity guarded prepared =
+  first_flush_with_plan live capacity guarded None.
+Proof.
+  intros Same. unfold first_flush_with_plan.
+  destruct prepared as [p|]; [now rewrite (Same p eq_refl)|reflexivity].
+Qed.
