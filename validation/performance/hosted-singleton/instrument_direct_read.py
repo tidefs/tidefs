@@ -64,12 +64,12 @@ insert(fs + 'content.rs', 'impl PendingChunkRead {', [
      '            .map(Some);\n        eprintln!("QA_DIRECT decode {}", start.elapsed().as_nanos());\n        result\n    }'),
 ])
 insert(store + 'pool/mod.rs', 'impl PendingMemberFileRead {', [
-    ('        let plan = &self.plan.plans[0];', '        let start = std::time::Instant::now();\n        let plan = &self.plan.plans[0];'),
+    ('        let plan = &self.plan.plans[0];', '        let verifying = std::time::Instant::now();\n        let plan = &self.plan.plans[0];'),
     ('        let payload = self.plan.accounting.observe',
      '        let receipted = std::time::Instant::now();\n        let payload = self.plan.accounting.observe'),
     ('        verify_detached_payload(payload, expected)?;',
      '        let raw_checked = std::time::Instant::now();\n        verify_detached_payload(payload, expected)?;\n        let body_checked = std::time::Instant::now();'),
-    ('        Ok(Some(frames))', '''        eprintln!("QA_DIRECT verify {} {} {} {}", (receipted - start).as_nanos(),
+    ('        Ok(Some(frames))', '''        eprintln!("QA_DIRECT verify {} {} {} {}", (receipted - verifying).as_nanos(),
             (raw_checked - receipted).as_nanos(), (body_checked - raw_checked).as_nanos(), body_checked.elapsed().as_nanos());
         Ok(Some(frames))'''),
 ])
