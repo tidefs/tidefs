@@ -34687,6 +34687,11 @@ receipt sync failure returned `EIO`, fenced retries, and reopened the
 unwritten predecessor. Grouped singleton and mirror FLUSHes still selected
 one successor generation. Live authority and capacity checks are unchanged.
 
+**Taken — standalone payload-read checkpoint wake (snajpagent):**
+wake a waiting append-limit checkpoint after verified member payloads
+release the pin, before range assembly. Hold the member read and then the
+assembly; check sibling sync, exact reply and reopen, and unchanged fallback.
+
 **Standalone flat-map reads wake a reserved checkpoint before span
 decoding.** Once the member read released its pin, the append-limit
 sibling synced while span decoding was still held. The baseline waited.
