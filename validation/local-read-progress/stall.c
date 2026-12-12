@@ -117,6 +117,15 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
 ssize_t write(int fd, const void *buf, size_t count) {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     if (!real) _exit(199);
+    // Fail before even the header so the other member can hold the only
+    // complete new reservation regardless of guest/device write caching.
+    const unsigned char *header = buf;
+    if (getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && count == 96 &&
+        !memcmp(header, "VLOSREC1", 8) && !memcmp(header + 56, "TFSPRGHW", 8) &&
+        stall_member(fd, 0)) {
+        errno = EIO;
+        return -1;
+    }
     int probe = before_member_write(fd, buf, count);
     ssize_t result = real(fd, buf, count);
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
@@ -217,7 +226,7 @@ int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
@@ -229,7 +238,7 @@ int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;

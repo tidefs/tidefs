@@ -1411,7 +1411,12 @@ int main(int argc, char **argv)
         CHECK(close(fd) == 0);
     } else if (strncmp(argv[1], "volume-scrub-", 13) == 0 && argc == 4)
         volume_scrub_test(argv[1], argv[2], argv[3]);
-    else if (!strcmp(argv[1], "volume-dsync") && argc == 4) {
+    else if (!strcmp(argv[1], "member-sync") && argc == 3) {
+        int fd = open(argv[2], O_RDWR | O_NOFOLLOW);
+        CHECK(fd >= 0);
+        CHECK(fsync(fd) == 0);
+        CHECK(close(fd) == 0);
+    } else if (!strcmp(argv[1], "volume-dsync") && argc == 4) {
         CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
         volume_dsync(argv[2], !strcmp(argv[3], "fault"));
     } else if (!strcmp(argv[1], "volume-dsync-check") && argc == 4) {

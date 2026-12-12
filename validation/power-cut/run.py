@@ -2161,7 +2161,7 @@ def main():
             with path.open('xb') as image:
                 image.truncate(128 << 20)
         boot(opts, 'volume-fence-siblings-ceiling-fault', disk, members=(peer,),
-             expect=('M2:mirror-ceiling-member-sync-held',),
+             expect=('M2:mirror-ceiling-second-append-held',),
              cut_when=('M2:ublk-dsync-write-eio',))
         boot(opts, 'volume-fence-siblings-ceiling-repair-cut', disk, members=(peer,),
              cut_when=('M2:mirror-ceiling-repair-sync-held',))

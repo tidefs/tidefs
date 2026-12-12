@@ -1189,12 +1189,13 @@ siblings-ceiling-*)
     fi
     case "$arm" in
         fault|repair-cut)
-            export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
+            export TIDEFS_TEST_STALL_MEMBER=/dev/vdb TIDEFS_TEST_STALL_ARM=/stall-arm
             export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
             export TIDEFS_TEST_STALL_FAIL_SYNC=1
             $bb mkfifo /stall-release
             export LD_PRELOAD=/stall.so
             if [ "$arm" = fault ]; then
+                export TIDEFS_TEST_STALL_CEILING_APPEND=1
                 attach
                 : > /stall-arm
                 m2-consumer volume-dsync /dev/ublkb0 fault >/dsync-result & writer=$!
@@ -1213,13 +1214,16 @@ siblings-ceiling-*)
                 echo M2:mirror-ceiling-repair-sync-held
             else
                 [ ! -s /dsync-result ]
-                echo M2:mirror-ceiling-member-sync-held
+                echo M2:mirror-ceiling-second-append-held
                 echo e > /stall-release
                 tries=0
                 until [ -s /dsync-result ]; do
                     kill -0 "$writer"; tries=$((tries+1)); [ "$tries" -lt 100 ]; $bb sleep 0.05
                 done
                 kill -0 "$writer"; kill -0 "$owner"
+                # Force the completed first marker to disk, not a dirty ublk
+                # buffer. The rejected second append was never submitted.
+                m2-consumer member-sync /dev/vda
                 $bb cat /dsync-result
             fi
             while :; do $bb sleep 60; done
