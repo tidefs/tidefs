@@ -1293,6 +1293,21 @@ fn apply_mounted_volume_edit(
     if local {
         guard.checkpoint_before_mounted_volume_write().map_err(map_filesystem_error)?;
     }
+    let edit = if local {
+        use tidefs_pool_runtime::MountedVolumeLeafAdmission;
+        match edit.pin_fresh_leaf(guard.pool_runtime()).map_err(map_pool_runtime_error)? {
+            MountedVolumeLeafAdmission::Guarded(edit) => edit,
+            MountedVolumeLeafAdmission::Pinned(pinned) => {
+                drop(guard);
+                let read = pinned.read();
+                guard = owner.borrow();
+                guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+                read.finish(guard.pool_runtime()).map_err(map_pool_runtime_error)?
+            }
+        }
+    } else {
+        edit
+    };
     let (guard, edit) = if local && edit.can_capture_fresh_leaves() {
         let captured = edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?;
         drop(guard);

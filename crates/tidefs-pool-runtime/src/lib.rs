@@ -3861,6 +3861,70 @@ pub struct CapturedMountedVolumeWrite<'volume, 'data> {
     leaves: Vec<(VolumeLeafRange, Option<Vec<u8>>)>,
 }
 
+/// A bounded edit either keeps the guarded path or takes one shared node pin.
+pub enum MountedVolumeLeafAdmission<'volume, 'data> {
+    Guarded(PlannedMountedVolumeWrite<'volume, 'data>),
+    Pinned(PinnedMountedVolumeLeaf<'volume, 'data>),
+}
+
+pub struct PinnedMountedVolumeLeaf<'volume, 'data> {
+    write: PlannedMountedVolumeWrite<'volume, 'data>,
+    range: VolumeLeafRange,
+    read: PreparedMemberNodeWalk,
+}
+
+pub struct VerifiedMountedVolumeLeaf<'volume, 'data> {
+    write: PlannedMountedVolumeWrite<'volume, 'data>,
+    leaf: Option<VerifiedVolumeLeaf<'data>>,
+}
+
+struct VerifiedVolumeLeaf<'data> {
+    parent: ObservedMemberNode,
+    child: Option<ObservedMemberNode>,
+    entry: (u64, VolumeLeafChanges<'data>, Option<volume_ranges::DirtyLeaf>),
+}
+
+impl<'volume, 'data> PinnedMountedVolumeLeaf<'volume, 'data> {
+    pub fn read(self) -> VerifiedMountedVolumeLeaf<'volume, 'data> {
+        let Self { write, range, read } = self;
+        let leaf = (|| {
+            let (parent, child) = read.read(|bytes| {
+                let reference = select_volume_map_child(bytes, 0, range.index as u8).ok()?;
+                Some(reference.map(|leaf| (leaf.object_key, leaf.digest)))
+            })?;
+            let (child, bytes) = child.unzip();
+            if bytes.as_ref().is_some_and(|bytes| {
+                bytes.len() as u64 > volume_ranges::encoded_len(u64::from(volume_ranges::BLOCKS))
+            }) {
+                return None;
+            }
+            let leaf = decode_fresh_volume_leaf(bytes).ok()?;
+            let changes = plan_volume_leaf_changes(
+                &leaf, range.start, range.count, range.consumed, &write.operation,
+            );
+            Some(VerifiedVolumeLeaf { parent, child, entry: (range.index, changes, Some(leaf)) })
+        })();
+        VerifiedMountedVolumeLeaf { write, leaf }
+    }
+}
+
+impl<'volume, 'data> VerifiedMountedVolumeLeaf<'volume, 'data> {
+    /// The pin covered I/O only. A changed birth goes through guarded capture.
+    pub fn finish(self, runtime: &PoolRuntime) -> Result<PlannedMountedVolumeWrite<'volume, 'data>> {
+        let Self { mut write, leaf } = self;
+        write.volume.check_flush_predecessor(runtime, false)?;
+        if let Some(leaf) = leaf {
+            let pool = runtime.pool();
+            if leaf.parent.is_current(pool) && leaf.child.is_none_or(|birth| birth.is_current(pool)) {
+                let planned = write.planned.get_or_insert_with(Vec::new);
+                planned.push(leaf.entry);
+                planned.sort_unstable_by_key(|entry| entry.0);
+            }
+        }
+        Ok(write)
+    }
+}
+
 struct VolumeLeafRange {
     index: u64,
     start: u16,
@@ -3945,6 +4009,27 @@ impl<'volume, 'data> PlannedMountedVolumeWrite<'volume, 'data> {
     #[must_use]
     pub fn can_capture_fresh_leaves(&self) -> bool {
         self.fresh_leaf_ranges().next().is_some()
+    }
+
+    pub fn pin_fresh_leaf(self, runtime: &PoolRuntime) -> Result<MountedVolumeLeafAdmission<'volume, 'data>> {
+        let plan = (|| -> Result<_> {
+            if self.volume.root.geometry.map_level() != 0 {
+                return Ok(None);
+            }
+            let mut fresh = self.fresh_leaf_ranges();
+            let Some(range) = fresh.next() else { return Ok(None); };
+            if fresh.next().is_some() {
+                return Ok(None);
+            }
+            self.volume.check_flush_predecessor(runtime, false)?;
+            let map = self.volume.root.map_root.expect("fresh leaf has committed map");
+            Ok(runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)?
+                .map(|read| (range, read)))
+        })()?;
+        Ok(match plan {
+            Some((range, read)) => MountedVolumeLeafAdmission::Pinned(PinnedMountedVolumeLeaf { write: self, range, read }),
+            None => MountedVolumeLeafAdmission::Guarded(self),
+        })
     }
 
     pub fn capture_fresh_leaves(self, runtime: &PoolRuntime) -> Result<CapturedMountedVolumeWrite<'volume, 'data>> {
@@ -7794,6 +7879,37 @@ mod tests {
         drop(volume);
         let pool = reopen(pool);
         assert_eq!(pool.open_volume("vol").unwrap().read_blocks(&pool, 0, 4).unwrap(), expected);
+    }
+
+    #[test]
+    fn planned_mounted_pinned_leaf_refuses_a_replaced_birth_before_admission() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let id = create_volume(&mut pool, "vol", 7);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 0, &[1; 4 * BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.root.map_root.unwrap();
+        let leaf = lookup_volume_map(pool.pool(), Some(map), 0, 0).unwrap().unwrap().object_key;
+        let parent_birth = pool.pool().raw_receipt_identity(DeviceIoClass::Data, map.object_key).unwrap();
+        let bytes = [[0; BLOCK], [2; BLOCK]].concat();
+        let MountedVolumeLeafAdmission::Pinned(pinned) = volume
+            .plan_mounted_write(1, ClassifiedVolumeWrite::classify(&bytes)).pin_fresh_leaf(&pool).unwrap()
+        else { panic!("expected one pinned leaf"); };
+        let read = pinned.read();
+        assert!(read.leaf.is_some());
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, leaf, b"other bytes").unwrap();
+        assert_eq!(pool.pool().raw_receipt_identity(DeviceIoClass::Data, map.object_key), Some(parent_birth));
+        let root = *pool.dataset_root(id).unwrap();
+        let frontier = pool.pool().raw_member_next_records();
+        let plan = read.finish(&pool).unwrap();
+        assert!(plan.can_capture_fresh_leaves());
+        assert!(matches!(plan.capture_fresh_leaves(&pool), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert!(volume.dirty_ranges.is_empty());
+        assert_eq!(pool.pending_payload.total(), 0);
+        assert_eq!(*pool.dataset_root(id).unwrap(), root);
+        assert_eq!(pool.pool().raw_member_next_records(), frontier);
     }
 
     #[test]
