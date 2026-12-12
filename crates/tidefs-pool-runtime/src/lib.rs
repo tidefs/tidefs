@@ -3864,60 +3864,70 @@ pub struct CapturedLocalVolumeEdit<'volume, 'data> {
 /// A bounded edit either keeps the guarded path or takes one shared node pin.
 pub enum LocalVolumeLeafAdmission<'volume, 'data> {
     Guarded(PlannedLocalVolumeEdit<'volume, 'data>),
-    Pinned(PinnedLocalVolumeLeaf<'volume, 'data>),
+    Pinned(PinnedLocalVolumeLeaves<'volume, 'data>),
 }
 
-pub struct PinnedLocalVolumeLeaf<'volume, 'data> {
+pub struct PinnedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
-    range: VolumeLeafRange,
+    ranges: [Option<VolumeLeafRange>; 2],
     read: PreparedMemberNodeWalk,
 }
 
-pub struct VerifiedLocalVolumeLeaf<'volume, 'data> {
+pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
-    leaf: Option<VerifiedVolumeLeaf<'data>>,
+    verified: Option<(ObservedMemberNode, [Option<VerifiedVolumeLeaf<'data>>; 2])>,
 }
 
 struct VerifiedVolumeLeaf<'data> {
-    parent: ObservedMemberNode,
-    child: Option<ObservedMemberNode>,
+    birth: Option<ObservedMemberNode>,
     entry: (u64, VolumeLeafChanges<'data>, Option<volume_ranges::DirtyLeaf>),
 }
 
-impl<'volume, 'data> PinnedLocalVolumeLeaf<'volume, 'data> {
-    pub fn read(self) -> VerifiedLocalVolumeLeaf<'volume, 'data> {
-        let Self { write, range, read } = self;
-        let leaf = (|| {
-            let (parent, child) = read.read(|bytes| {
-                let reference = select_volume_map_child(bytes, 0, range.index as u8).ok()?;
-                Some(reference.map(|leaf| (leaf.object_key, leaf.digest)))
+impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
+    pub fn read(self) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
+        let Self { write, ranges, read } = self;
+        let verified = (|| {
+            let (parent, children) = read.read_children(|bytes| {
+                let node = volume_map_wire::Node::decode(bytes).ok()?;
+                if node.level != 0 { return None; }
+                let mut references = [None, None];
+                for (digit, reference) in node.children() {
+                    for (range, slot) in ranges.iter().zip(&mut references) {
+                        if range.as_ref().is_some_and(|range| range.index == u64::from(digit)) {
+                            *slot = Some((ObjectKey::from_bytes32(reference.key), reference.digest));
+                        }
+                    }
+                }
+                Some(references)
             })?;
-            let (child, bytes) = child.unzip();
-            if bytes.as_ref().is_some_and(|bytes| {
-                bytes.len() as u64 > volume_ranges::encoded_len(u64::from(volume_ranges::BLOCKS))
-            }) {
-                return None;
+            let mut leaves = [None, None];
+            for ((range, child), slot) in ranges.into_iter().zip(children).zip(&mut leaves) {
+                let Some(range) = range else { continue; };
+                let (birth, bytes) = child.unzip();
+                let leaf = decode_fresh_volume_leaf(bytes).ok()?;
+                let changes = plan_volume_leaf_changes(
+                    &leaf, range.start, range.count, range.consumed, &write.operation,
+                );
+                *slot = Some(VerifiedVolumeLeaf { birth, entry: (range.index, changes, Some(leaf)) });
             }
-            let leaf = decode_fresh_volume_leaf(bytes).ok()?;
-            let changes = plan_volume_leaf_changes(
-                &leaf, range.start, range.count, range.consumed, &write.operation,
-            );
-            Some(VerifiedVolumeLeaf { parent, child, entry: (range.index, changes, Some(leaf)) })
+            Some((parent, leaves))
         })();
-        VerifiedLocalVolumeLeaf { write, leaf }
+        VerifiedLocalVolumeLeaves { write, verified }
     }
 }
 
-impl<'volume, 'data> VerifiedLocalVolumeLeaf<'volume, 'data> {
-    /// The pin covered I/O only. A changed birth goes through guarded capture.
+impl<'volume, 'data> VerifiedLocalVolumeLeaves<'volume, 'data> {
+    /// The pin covered I/O only. If any birth changed, recapture all fresh leaves.
     pub fn finish(self, runtime: &PoolRuntime) -> Result<PlannedLocalVolumeEdit<'volume, 'data>> {
-        let Self { mut write, leaf } = self;
+        let Self { mut write, verified } = self;
         write.volume.check_flush_predecessor(runtime, false)?;
-        if let Some(leaf) = leaf {
+        if let Some((parent, leaves)) = verified {
             let pool = runtime.pool();
-            if leaf.parent.is_current(pool) && leaf.child.is_none_or(|birth| birth.is_current(pool)) {
+            if parent.is_current(pool) && leaves.iter().flatten().all(|leaf| {
+                leaf.birth.as_ref().is_none_or(|birth| birth.is_current(pool))
+            }) {
                 let planned = write.planned.get_or_insert_with(Vec::new);
-                planned.push(leaf.entry);
+                planned.extend(leaves.into_iter().flatten().map(|leaf| leaf.entry));
                 planned.sort_unstable_by_key(|entry| entry.0);
             }
         }
@@ -4016,24 +4026,40 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         self,
         runtime: &PoolRuntime,
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
+        self.pin_fresh_with_limit(runtime, 1)
+    }
+
+    pub fn pin_fresh_leaves(
+        self,
+        runtime: &PoolRuntime,
+    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
+        self.pin_fresh_with_limit(runtime, 2)
+    }
+
+    fn pin_fresh_with_limit(
+        self,
+        runtime: &PoolRuntime,
+        limit: usize,
+    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             if self.volume.root.geometry.map_level() != 0 {
                 return Ok(None);
             }
             let mut fresh = self.fresh_leaf_ranges();
-            let Some(range) = fresh.next() else { return Ok(None); };
-            if fresh.next().is_some() {
+            let Some(first) = fresh.next() else { return Ok(None); };
+            let second = fresh.next();
+            if limit == 1 && second.is_some() {
                 return Ok(None);
             }
             self.volume.check_flush_predecessor(runtime, false)?;
             let map = self.volume.root.map_root.expect("fresh leaf has committed map");
-            Ok(runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)?
-                .map(|read| (range, read)))
+            let pin = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)?;
+            Ok(pin.map(|read| ([Some(first), second], read)))
         })()?;
         Ok(match plan {
-            Some((range, read)) => LocalVolumeLeafAdmission::Pinned(PinnedLocalVolumeLeaf {
+            Some((ranges, read)) => LocalVolumeLeafAdmission::Pinned(PinnedLocalVolumeLeaves {
                 write: self,
-                range,
+                ranges,
                 read,
             }),
             None => LocalVolumeLeafAdmission::Guarded(self),
@@ -7950,7 +7976,7 @@ mod tests {
             panic!("expected one pinned leaf");
         };
         let read = pinned.read();
-        assert!(read.leaf.is_some());
+        assert!(read.verified.is_some());
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, leaf, b"other bytes").unwrap();
         assert_eq!(pool.pool().raw_receipt_identity(DeviceIoClass::Data, map.object_key), Some(parent_birth));
         let root = *pool.dataset_root(id).unwrap();
@@ -7962,6 +7988,40 @@ mod tests {
         assert_eq!(pool.pending_payload.total(), 0);
         assert_eq!(*pool.dataset_root(id).unwrap(), root);
         assert_eq!(pool.pool().raw_member_next_records(), frontier);
+    }
+
+    #[test]
+    fn planned_mounted_pinned_pair_drops_both_plans_when_the_second_birth_changes() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let id = create_volume(&mut pool, "vol", 7);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let start = u64::from(BLOCKS) - 1;
+        let old = [1; 2 * BLOCK];
+        volume.write_blocks(&pool, start, &old).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.root.map_root.unwrap();
+        let leaf = lookup_volume_map(pool.pool(), Some(map), 0, 1).unwrap().unwrap().object_key;
+        let replacement = [2; 2 * BLOCK];
+        let LocalVolumeLeafAdmission::Pinned(pinned) = volume
+            .plan_local_write(start, ClassifiedVolumeWrite::classify(&replacement))
+            .pin_fresh_leaves(&pool).unwrap()
+        else { panic!("expected two pinned leaves"); };
+        let read = pinned.read();
+        let (_, leaves) = read.verified.as_ref().unwrap();
+        assert!(leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
+        let root = *pool.dataset_root(id).unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, leaf, b"other bytes").unwrap();
+        let frontier = pool.pool().raw_member_next_records();
+        let guarded = read.finish(&pool).unwrap();
+        assert_eq!(guarded.fresh_leaf_ranges().count(), 2);
+        assert!(matches!(guarded.capture_fresh_leaves(&pool), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert!(volume.dirty_ranges.is_empty());
+        assert_eq!(pool.pending_payload.total(), 0);
+        assert_eq!(*pool.dataset_root(id).unwrap(), root);
+        assert_eq!(pool.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.read_blocks(&pool, start, 1).unwrap(), old[..BLOCK]);
     }
 
     #[test]

@@ -1353,7 +1353,7 @@ fn apply_mounted_volume_edit(
     }
     let edit = if local {
         use tidefs_pool_runtime::LocalVolumeLeafAdmission;
-        match edit.pin_fresh_leaf(guard.pool_runtime()).map_err(map_pool_runtime_error)? {
+        match edit.pin_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)? {
             LocalVolumeLeafAdmission::Guarded(edit) => edit,
             LocalVolumeLeafAdmission::Pinned(pinned) => {
                 drop(guard);
