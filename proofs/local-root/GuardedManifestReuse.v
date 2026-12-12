@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Bool.Bool.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lists.List.
 
 (* The verified layout token names the full layout, not a projected window.
    Guard continuity includes the owner, dataset, inode, and current mapping.
@@ -144,3 +144,21 @@ Section ShrinkTail.
     shrink_tail row false verified fresh len = prefix len fresh.
   Proof. destruct row; reflexivity. Qed.
 End ShrinkTail.
+
+Section ColdAllocation.
+  Context {Allocation : Type}.
+
+  (* No row is exempted by the later shrink, including removed rows.
+     Detached verification is advisory until every current birth matches. *)
+  Definition select_cold_allocation manifest births (checked : option Allocation) :=
+    if (manifest && forallb (fun b => b) births)%bool then checked else None.
+
+  Theorem cold_allocation_requires_all_births manifest births checked allocation :
+    select_cold_allocation manifest births checked = Some allocation ->
+    manifest = true /\ (forall b, List.In b births -> b = true) /\ checked = Some allocation.
+  Proof.
+    unfold select_cold_allocation. destruct manifest; simpl; try discriminate.
+    destruct (forallb (fun b => b) births) eqn:All; try discriminate.
+    intro E. split; [reflexivity|]. split; [exact (proj1 (forallb_forall _ _) All)|exact E].
+  Qed.
+End ColdAllocation.
