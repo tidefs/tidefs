@@ -319,6 +319,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission,
              old_manifest_reads):
     clean_env = dict(os.environ)
+    zero_reader = punch_mode in ("zero-reader", "zero-refuse")
+    zero_refused = punch_mode == "zero-refuse"
+    edit_reader = punch_mode == "reader" or zero_reader
     if overwrite_admission == "overwrite-small-crossing":
         offset -= 1024
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
@@ -502,7 +505,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
         for path, data in files:
             with path.open("xb") as f:
-                if (sparse or overwrite_admission in SPARSE_SEEK) and path == read_dir / "readable":
+                if zero_reader and path == second_path:
+                    if zero_refused:
+                        f.write(data)
+                        # The requested reservation cannot fit on this 256 MiB member.
+                        f.truncate(512 << 20)
+                    else:
+                        # Leave one hole inside the zero range, between materialized rows.
+                        f.write(data[:offset + CHUNK])
+                        f.seek(CHUNK, os.SEEK_CUR)
+                        f.write(data[offset + 2 * CHUNK:])
+                elif (sparse or overwrite_admission in SPARSE_SEEK) and path == read_dir / "readable":
                     f.write(PREFIX)
                     if sparse == "one" or overwrite_admission in SPARSE_SEEK:
                         f.seek(offset + SPARSE_START)
@@ -516,7 +529,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             os.fsync(fd)
             os.close(fd)
-        if overwrite_admission in (*ZERO_RANGE_ADMISSION, *ALLOCATE):
+        if zero_reader or overwrite_admission in (*ZERO_RANGE_ADMISSION, *ALLOCATE):
             original_blocks = second_path.stat().st_blocks
             assert original_blocks > 0
         ok("pool", "export", name)
@@ -573,7 +586,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer = start("pressure-writer", writer_path)
         else:
             writer = start("append" if append_writer else "write", writer_path)
-        read_kind = ("read-punched" if punch_mode == "reader" else "read-replaced" if replace_child
+        read_kind = ("read-punched" if edit_reader and not zero_refused else "read-replaced" if replace_child
                      else "read-writable" if reader_manifest or (primary_reader and read_first)
                      else short_read if short_read in EOF_TAILS
                      else {"one": "read-sparse", "empty": "read-hole"}.get(sparse, "read"))
@@ -609,12 +622,26 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert status["carrier_statfs"]["total_blocks"] > 0, status
         elif observe_capacity == "statvfs":
             assert os.statvfs(read_dir).f_blocks > 0
-        if punch_mode == "reader":
-            # Keep the original child handle open. Its old admission cannot
-            # return the pre-punch bytes during the later root barrier.
-            with (read_dir / "readable").open("r+b", buffering=0) as f:
-                punch(f.fileno(), offset, len(HOLE))
-                os.fsync(f.fileno())
+        if edit_reader:
+            # Keep the original reader open to check its admission after the edit.
+            with second_path.open("r+b", buffering=0) as f:
+                if zero_refused:
+                    before = os.fstat(f.fileno())
+                    try:
+                        fallocate_range(f.fileno(), 0x11, offset, before.st_size - offset)
+                    except OSError as error:
+                        assert error.errno == errno.ENOSPC, error
+                    else:
+                        raise AssertionError("oversized zero reservation succeeded")
+                    after = os.fstat(f.fileno())
+                    assert (before.st_size, before.st_blocks) == (after.st_size, after.st_blocks)
+                    print("zero reservation refused with ENOSPC", flush=True)
+                else:
+                    if zero_reader:
+                        fallocate_range(f.fileno(), 0x11, offset, len(HOLE))
+                    else:
+                        punch(f.fileno(), offset, len(HOLE))
+                    os.fsync(f.fileno())
         if replace_child:
             # Keep the original read handle open. The old plan must not
             # return old bytes once another handle rewrites the inode.
@@ -715,7 +742,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert file_reader.stdout.readline() == b"verified\n"
             return True
 
-        probe_untouched_first = replace_child or punch_mode == "reader"
+        probe_untouched_first = replace_child or edit_reader
         if file_reader and probe_untouched_first:
             file_completed = probe_second_file()
         second.stdin.write(b"g")
@@ -905,7 +932,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             print(f"second child: read {'completed during stall' if other_completed else 'blocked until release'}")
             if require_overlap:
                 assert other_completed, "second child did not complete before member release"
-        if require_overlap and not (replace_child or dual_cut or punch_mode == "reader"):
+        if require_overlap and not (replace_child or dual_cut or edit_reader):
             assert completed, f"{observer} did not complete before member release"
         if file_reader:
             want_overlap = second_file == "overlap"
@@ -917,8 +944,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "a rewritten reader must not use its withdrawn view"
         if directory_sync == "dirty":
             assert not completed, "a dirty directory commit must withdraw the view"
-        if punch_mode == "reader":
-            assert not completed, "a punched child must not use its withdrawn view"
+        if edit_reader:
+            assert not completed, "an edited or refused reader must not use its withdrawn view"
         verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
                          or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest
                          or reader_manifest or overwrite_admission)
@@ -980,9 +1007,18 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         length = min(length, len(readable) - start)
                         expected_read = readable[:start] + bytes(length) + readable[start + length:]
                         assert second_path.stat().st_blocks == original_blocks
-                if punch_mode == "reader":
+                if edit_reader and not zero_refused:
                     expected_read = readable[:offset] + HOLE
-                assert (read_dir / "readable").read_bytes() == expected_read
+                if zero_refused:
+                    with second_path.open("rb") as f:
+                        assert f.read(len(readable)) == readable
+                        assert os.lseek(f.fileno(), len(readable) - 1, os.SEEK_HOLE) == len(readable)
+                        assert os.fstat(f.fileno()).st_size == 512 << 20
+                        assert os.fstat(f.fileno()).st_blocks == original_blocks
+                else:
+                    assert second_path.read_bytes() == expected_read
+                    if zero_reader:
+                        assert second_path.stat().st_blocks == original_blocks + CHUNK // 512
                 if overwrite_admission == "punch-aligned":
                     with second_path.open("rb") as f:
                         assert os.lseek(f.fileno(), offset - 1, os.SEEK_HOLE) == offset
@@ -1085,6 +1121,8 @@ if __name__ == "__main__":
                             help="sync the opened clean reader file before arming the writer")
         parser.add_argument("--punch", choices=("writer", "reader"),
                             help="punch the writer or check withdrawal of the opened reader after a punch")
+        parser.add_argument("--zero-reader", choices=("reserve", "enospc"),
+                            help="zero the opened reader's range, or refuse a reservation that cannot fit")
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
         parser.add_argument("--old-manifest-reads", type=int, choices=(2, 3),
                             help="require this many reads at the old manifest's exact member offset")
@@ -1102,6 +1140,10 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if args.zero_reader:
+            if args.punch or not args.second_file or (args.zero_reader == "enospc" and args.second_file != "serial"):
+                parser.error("--zero-reader requires --second-file (serial for enospc) and excludes --punch")
+            args.punch = "reader"
         if (args.old_manifest_reads is not None) != (args.overwrite_admission in COUNTED_MANIFEST):
             parser.error("--old-manifest-reads is required only for " + ", ".join(COUNTED_MANIFEST))
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
@@ -1207,6 +1249,8 @@ if __name__ == "__main__":
                  len(PREFIX) + (CHUNK // 2 if args.short_read == "crossing" else 0) if args.nonzero_offset else 0,
                  args.status_during_barrier, args.sibling_writer, args.observe_capacity,
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
-                 args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
+                 args.catalog_during_barrier,
+                 {"reserve": "zero-reader", "enospc": "zero-refuse"}.get(args.zero_reader, args.punch),
+                 args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
                  args.reader_manifest, args.overwrite_admission, args.old_manifest_reads)
