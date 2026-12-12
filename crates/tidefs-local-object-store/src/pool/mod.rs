@@ -11572,6 +11572,94 @@ impl Pool {
         self.replacement_generations_fit(1)
     }
 
+    /// Fund the receipt ceiling for one serial replacement before staging.
+    /// The caller holds exclusive member custody and supplies an upper bound
+    /// on the remaining framed appends, including the final selector's root
+    /// and receipt. Later phases still check their own plans and credit.
+    /// `false` defers admission; a failed submission fences writes until reopen.
+    pub fn reserve_cold_replacement_receipts(
+        &mut self,
+        selected: RawCanonicalSelection,
+        receipts: usize,
+        remaining_append_bytes: u64,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+    ) -> Result<bool> {
+        if !cfg!(target_os = "linux")
+            || !(1..=Self::MAX_REPLACEMENT_STAGING_OBJECTS + 3).contains(&receipts)
+            || self.raw_canonical_selection() != Some(selected)
+            || self.label_lifecycle.is_some()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.properties.low_watermark_bytes != 0
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("reserve cold replacement receipts")?;
+        let next = self.next_placement_receipt_generation;
+        let Some(last) = next.checked_add(receipts as u64 - 1).filter(|&last| next != 0 && last < u64::MAX) else {
+            return Ok(false);
+        };
+        let from = self.reserved_placement_receipt_generation_through;
+        if last <= from {
+            return Ok(true);
+        }
+        let marker = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
+            pool_guid: self.pool_guid,
+            reserved_through: last,
+        });
+        let marker_bytes = LocalObjectStore::checked_record_total_len_u64(marker.len() as u64);
+        let store = self.raw_primary_store();
+        let Some(total) = marker_bytes.checked_add(remaining_append_bytes) else { return Ok(false); };
+        let (capacity, free) = store.pool_member_append_capacity().expect("raw singleton");
+        if total.checked_add(protected_data).is_none_or(|n| n > data_append_credit(capacity, free)) {
+            return Ok(false);
+        }
+        let Some(start) = store.replacement_stage_offset(total) else { return Ok(false); };
+        let first = store.raw_member_next_record().expect("raw singleton");
+        let Some(end) = first.checked_add(1).filter(|&end| end < u64::MAX) else { return Ok(false); };
+        let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(marker_bytes);
+        let mut grant = *credit;
+        if !grant.charge(ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 2, bytes: read_bytes },
+            writes: 1, write_bytes, data_barriers: 1,
+        }) {
+            return Ok(false);
+        }
+        let observed = self.verify_replacement_selection(selected, &mut grant.read);
+        credit.read = ReplacementReadCredit {
+            reads: grant.read.reads + 2,
+            bytes: grant.read.bytes + read_bytes,
+        };
+        if observed?.is_none() {
+            return Ok(false);
+        }
+
+        // Begin while raw admission still sees the verified old ceiling.
+        // After this point do not let an ordinary writer consume the range.
+        self.devices[0].store_mut().begin_funded_replacement_stage(start, marker_bytes)?;
+        *credit = grant;
+        self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::ReservationPending { from, through: last });
+        let key = receipt_generation_high_water_key();
+        let issued = (|| {
+            self.devices[0].put_pool_internal(key, &marker)?;
+            let store = self.devices[0].store_mut();
+            store.seal_funded_replacement_stage(start, marker_bytes, first, end)?;
+            if !store.verify_prepublication_batch_payload(key, &marker)? {
+                return Err(StoreError::InvalidOptions { reason: "funded replacement marker did not verify" });
+            }
+            store.clear_prepublication_batch_readback();
+            Ok(())
+        })();
+        if let Err(error) = issued {
+            self.fail_staged_batch_readback(&[0]);
+            return Err(error);
+        }
+        self.reserved_placement_receipt_generation_through = last;
+        self.receipt_generation_authority_state = ReceiptGenerationAuthorityState::Converged;
+        self.refresh_raw_store_mutation_gate();
+        Ok(true)
+    }
+
     fn replacement_generations_fit(&self, count: usize) -> bool {
         let next = self.next_placement_receipt_generation;
         next != 0 && u64::try_from(count).ok()
@@ -36519,6 +36607,107 @@ mod tests {
         member.sync_data().unwrap();
         assert!(matches!(pool.verify_clean_raw_volume_receipts(), Err(StoreError::ChecksumMismatch { .. })));
         assert!(pool.mutation_requires_reopen());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn cold_replacement_marker_is_funded_and_keeps_the_selected_root() {
+        use std::os::unix::fs::FileTypeExt;
+
+        for fail_readback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = regular_file_pool_config(dir.path(), "cold-marker", 64 << 20);
+            if let Some(path) = std::env::var_os("TIDEFS_TEST_COLD_REBAKE_MARKER_MEMBER") {
+                // The two cases use distinct media; the caller must supply
+                // two disposable, zeroed raw members for this arm.
+                let path = PathBuf::from(path).join(if fail_readback { "fault" } else { "ok" });
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                config.devices[0].path = path.clone();
+                config.devices[0].kind = DeviceKind::Block { path };
+                config.devices[0].backing = DeviceBacking::BlockDevice;
+            }
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let root = Pool::canonical_root_key();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            drop(pool);
+
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            let selected = pool.raw_canonical_selection().unwrap();
+            let from = pool.reserved_placement_receipt_generation_through;
+            let next = pool.next_placement_receipt_generation;
+            assert_eq!(next, from + 1);
+            let frontier = pool.raw_member_next_records();
+            let marker_bytes = LocalObjectStore::checked_record_total_len_u64(
+                RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+            );
+            let (write_bytes, read_bytes) = LocalObjectStore::replacement_stage_framing(marker_bytes);
+            let store = pool.raw_primary_store();
+            let (mut reads, mut bytes) = LocalObjectStore::raw_receipt_selector_read_bound();
+            for loc in [selected.records.payload, selected.records.receipt,
+                pool.raw_replacement_generation_location(store).unwrap()] {
+                let (r, b) = store.raw_frame_read_bound(loc);
+                reads += r;
+                bytes += b;
+            }
+            let exact = ReplacementCommitCredit {
+                read: ReplacementReadCredit { reads: reads + 2, bytes: bytes + read_bytes },
+                writes: 1, write_bytes, data_barriers: 1,
+            };
+            let (capacity, free) = store.pool_member_append_capacity().unwrap();
+            let framed = 16 << 10;
+            assert!(store.replacement_stage_offset(framed + marker_bytes).is_some());
+            let protected = data_append_credit(capacity, free) - framed - marker_bytes;
+            let mut short = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..exact };
+            assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected, &mut short).unwrap());
+            assert_eq!(short.write_bytes, write_bytes - 1);
+            assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected + 1, &mut { exact }).unwrap());
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.reserved_placement_receipt_generation_through, from);
+            assert!(!pool.has_reserved_replacement_generation());
+
+            if fail_readback {
+                crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+            }
+            let mut credit = exact;
+            let result = pool.reserve_cold_replacement_receipts(selected, 4, framed, protected, &mut credit);
+            assert_eq!(credit, ReplacementCommitCredit::default());
+            assert_eq!(pool.next_placement_receipt_generation, next);
+            if fail_readback {
+                assert!(result.is_err(), "marker readback must fail");
+                assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+                assert!(pool.mutation_requires_reopen());
+                assert_eq!(pool.reserved_placement_receipt_generation_through, from);
+                assert!(!pool.reserve_cold_replacement_receipts(selected, 4, framed, protected, &mut { exact }).unwrap());
+            } else {
+                assert!(result.unwrap());
+                assert_eq!(pool.reserved_placement_receipt_generation_through, next + 3);
+                assert_eq!(pool.raw_member_next_records()[&pool.device_guids[0]], frontier[&pool.device_guids[0]] + 1);
+                assert_eq!(pool.raw_canonical_selection(), Some(selected));
+                assert!(pool.replacement_generations_fit(4));
+                assert!(!pool.replacement_generations_fit(5));
+                let keep = ObjectKey::from_name(b"cold marker funded staging");
+                let mut staging = ReplacementCommitCredit {
+                    read: ReplacementReadCredit { reads: 128, bytes: 1 << 20 },
+                    writes: 1, write_bytes: framed, data_barriers: 1,
+                };
+                let staged = pool.stage_canonical_replacement_dependencies(
+                    selected, &[(keep, b"unselected bytes")], protected, &mut staging,
+                ).unwrap().expect("funded reservation can stage without an ordinary write");
+                assert_eq!(staged.placements[0].generation, next);
+                assert_eq!(pool.raw_canonical_selection(), Some(selected));
+            }
+            drop(pool);
+
+            let reopened = Pool::open(config, properties, &options).unwrap();
+            assert_eq!(reopened.raw_canonical_selection(), Some(selected));
+            assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
+            assert_eq!(reopened.reserved_placement_receipt_generation_through, next + 3);
+            assert_eq!(reopened.next_placement_receipt_generation, next + 4);
+            assert!(!reopened.has_reserved_replacement_generation());
+        }
     }
 
     #[test]

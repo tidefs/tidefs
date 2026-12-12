@@ -132,6 +132,33 @@ Proof. reflexivity. Qed.
 
 Print Assumptions stale_quote_refused.
 Print Assumptions rollover_refused.
+
+(* A cold reservation is a separate append. A successful marker changes
+   the ceiling, not the next generation or the selected root. An issued
+   but unverified marker grants no later mutation until reopen. *)
+Definition cold_marker_fits room marker planned protected :=
+  marker + planned + protected <=? room.
+
+Definition cold_marker_result issued verified (root next old_ceiling last : nat) :=
+  (root, next, if issued && verified then last else old_ceiling,
+   negb issued || verified).
+
+Theorem cold_marker_leaves_room room marker planned protected :
+  cold_marker_fits room marker planned protected = true ->
+  planned + protected <= room - marker.
+Proof. unfold cold_marker_fits. rewrite Nat.leb_le. lia. Qed.
+
+Theorem cold_marker_preserves_selection root next old last :
+  cold_marker_result true true root next old last = (root, next, last, true).
+Proof. reflexivity. Qed.
+
+Theorem unverified_cold_marker_fences root next old last :
+  cold_marker_result true false root next old last = (root, next, old, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions cold_marker_leaves_room.
+Print Assumptions cold_marker_preserves_selection.
+Print Assumptions unverified_cold_marker_fences.
 Print Assumptions not_enough_device_credit.
 Print Assumptions reservation_requires_live_selector.
 Print Assumptions reservation_preserves_protected_credit.

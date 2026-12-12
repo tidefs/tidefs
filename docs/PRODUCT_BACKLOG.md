@@ -19185,9 +19185,12 @@ appended anything or changed the reserved generations or selected root
 when the cold Pool had no reserved generation left. Offline rebake needs
 a separate funded reservation; mounted staging must not issue it.
 
-**Taken — snajpagent, bound the cold singleton rebake reservation write.**
-Exercise the marker and its readback on a cold raw singleton. Keep mounted
-staging and the existing checkpoint refill path unchanged.
+**The cold singleton reservation has a bounded marker write.**
+On Linux file and loop-backed members, one byte short refused without an
+append. Exact credit paid for the marker, and staging used the first new
+generation without a foreground write. A post-barrier readback fault fenced
+the writer; cold recovery still selected the predecessor. No command calls
+this operation yet. Mounted staging and checkpoint refill are unchanged.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
