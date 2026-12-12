@@ -466,3 +466,59 @@ route against native and strict hosted controls before widening it.
 | Read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
 | Write worker probe | `3358fee792bf714955b546a9056f4bdb55449dcd2936b2948411f797ab19bc13` |
 | Mounted Linux log | `2303100424a7fa01d6f817faa250434cfefee7d4e487ebada4c81a23ab6035ce` |
+
+## Hosted first-unit performance
+
+The hosted first-unit route led the TideFS controls with one client,
+then slowed with two. It fell short of the matched OpenZFS workload
+in both cases. Keep the runtime private: a second untraced pass also
+stopped on `EAGAIN` in the one-client first-unit arm.
+
+| Read path | One client, MiB/s | One client, file p95 ms | Two clients, MiB/s | Two clients, file p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS native, 128 KiB allocation | 117.06 | 1.835 | 137.60 | 2.624 |
+| TideFS native, 1 MiB allocation | 31.76 | 5.844 | 33.80 | 9.854 |
+| TideFS strict hosted, 128 KiB allocation | 94.70 | 2.147 | 134.06 | 2.607 |
+| TideFS hosted first unit, 1 MiB allocation | 134.07 | 1.585 | 47.67 | 7.008 |
+| OpenZFS direct, 128 KiB records | 219.92 | 1.017 | 323.78 | 1.318 |
+
+Each cell is the median of five untraced runs from the first complete
+bracket. The fixture used identical 1 MiB files and read the first
+128 KiB of each of 16 files after writable import. Timing includes
+open, read, and close. All timed replies were exact. The fixture synced
+files and the directory before export and verified all files again on
+read-only import. The OpenZFS counters recorded 16 direct reads and
+2 MiB per run. Both systems used disposable single file-backed members;
+the fixture did not clear the backing-file page cache.
+
+A separate routing diagnostic identified the exact worker request and
+counted successful output seals. The native controls had zero worker
+requests. With one client, the strict hosted arm sealed 16 results
+and the first-unit arm sealed 16. One first-unit request in that sample
+returned `EAGAIN` at the application despite worker completion. With
+two clients, 4 of 16 strict requests and 8 of 16 first-unit requests
+completed on the worker. All 16 application reads were exact in each
+of those two traced arms. These samples establish mixed routing, not
+routing percentages for the untraced runs. The untraced repeat stopped
+after 21 completed runs; its results are not pooled with the first
+bracket. The fixture did not retry either application error.
+
+The runtime has one pending hosted read per mount. A concurrent read
+can take the native path, where a strict read of a 1 MiB allocation
+still verifies the whole object. That is a plausible contributor to
+the two-client result. The benchmark did not attribute each fallback
+or the cause of `EAGAIN`. The next gate is to identify why a completed
+worker reply loses its selected view, then give qualified concurrent
+reads bounded admission without relying on strict fallback for progress.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `a304f830b27b2b5be358aa92c15f8eb917cfacac` |
+| Reproducer branch | `09824de66f3d86ca2f8445e5ca404374ee2d4244` |
+| TideFS executable | `ab38fbeb6c79957436bb1342cba51b2ef9ac5b39ec2af1a9932b147dfb1b98b2` |
+| Host read worker | `c8e7db90faa3f9c5f62f0e262b3af87623a4c04640da2a48ec91d49b5377c819` |
+| Linux kernel | `7.0.0-44-generic` |
+| OpenZFS userspace / module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+| 50 untraced rows | `8878adeaed876257dc0d698ae1e21fc60700c513c11f798e2d9d193d2a04ed45` |
+| Eight routing rows | `fab46ece6b3acf188defead47574dbd8c61cedddd9d4b4deb47744c70f87a1af` |
+| Aborted untraced repeat log | `6cab4ac305301ae54224aff54b05564b50472b2006fb77a887bcfe58ab5b0f2f` |

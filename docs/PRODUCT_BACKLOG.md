@@ -11139,10 +11139,11 @@ while a separate write worker held an append. The mounted reader rejected
 a corrupt first unit. The route covers one aligned request on a clean
 file; performance and wider admission remain open.
 
-**Taken — shared execution redesign:** time the authenticated first-unit
-read on the existing host lane. Include matched native and strict hosted
-controls, and count worker completions separately from timing. No runtime
-or publisher changes.
+**Private mounted trial — first-unit read performance.** The
+[matched comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#hosted-first-unit-performance)
+found a one-client TideFS win and a two-client regression. The trace
+showed mixed native and hosted service with two clients. An untraced
+repeat returned `EAGAIN` with one client. Keep the route off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
