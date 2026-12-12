@@ -35,6 +35,10 @@ pub struct VolumePackPlan {
     destination: Arc<PackDirectory>,
     reuse_attempted: Option<usize>,
 }
+/// A short-lived duplicate of the writer's locked file description. Only
+/// append-only arena placements may be read through it without the owner.
+pub(crate) struct AppendPackSource(MemberReader);
+
 /// A batch owns verified bytes, not a pool descriptor. It can be sealed away
 /// from the foreground owner; its receipt still cannot install itself.
 pub struct PackBatch {
@@ -469,6 +473,46 @@ impl VolumePackPlan {
         })))
     }
 
+    pub(crate) fn append_source(&self, v: &AttachedVolume) -> Result<Option<AppendPackSource>, Error> {
+        self.cut.check(v)?;
+        let reader = v.owner.member.reader();
+        if reader.format() != crate::MemberFormat::AppendOnly || self.done.len() == self.rows.len() {
+            return Ok(None);
+        }
+        Ok(Some(AppendPackSource(MemberReader {
+            file: reader.file.try_clone()?,
+            identity: reader.identity,
+            layout: reader.layout,
+            authority: None,
+            replay_frames: false,
+            frame_images: Default::default(),
+        })))
+    }
+
+    pub(crate) fn stage_append(
+        &self,
+        source: AppendPackSource,
+        target: PackTarget,
+        limit: usize,
+        running: impl Fn() -> bool,
+    ) -> Result<Option<PackBatch>, Error> {
+        self.stage_frames(target, limit, |_, place| {
+            if !running() {
+                return Err(Error::WriterFenced);
+            }
+            source.0.read_raw_frame(place)
+        })
+    }
+
+    pub(crate) fn settle_append_stage(
+        &self, v: &mut AttachedVolume, result: Result<Option<PackBatch>, Error>,
+    ) -> Result<Option<PackBatch>, Error> {
+        // Observe root/owner before interpreting the result. In particular,
+        // a read error on an obsolete cut does not fence the current writer.
+        self.cut.check(v)?;
+        result.inspect_err(|_| v.owner.member.fence())
+    }
+
     /// At most one target pack, or fewer frames when the caller's budget is
     /// smaller. A zero budget makes no progress. The previous map is an input
     /// for repacking only: a row must still match the live manifest exactly.
@@ -480,13 +524,7 @@ impl VolumePackPlan {
         previous: Option<&PackedVolume>,
     ) -> Result<Option<PackBatch>, Error> {
         self.cut.check(v)?;
-        let start = self.done.len();
-        let count = (self.rows.len() - start).min(target.frames()).min(limit);
-        if count == 0 {
-            return Ok(None);
-        }
-        let mut frames = Vec::with_capacity(count);
-        for (q, p) in &self.rows[start..start + count] {
+        self.stage_frames(target, limit, |q, p| {
             let old = previous
                 .filter(|c| c.cut.pool == self.cut.pool && c.cut.id == self.cut.id)
                 .and_then(|c| {
@@ -495,16 +533,27 @@ impl VolumePackPlan {
                         .filter(|old| old.frame == p.frame)
                         .map(|old| (c, old))
                 });
-            let raw = if let Some((c, old)) = old {
-                c.store.read_raw(old)?
+            if let Some((c, old)) = old {
+                c.store.read_raw(old)
             } else {
-                v.owner
-                    .member
-                    .reader()
-                    .read_raw_frame(p)
-                    .inspect_err(|_| v.owner.member.fence())?
-            };
-            frames.push((p.frame, raw));
+                v.owner.member.reader().read_raw_frame(p)
+                    .inspect_err(|_| v.owner.member.fence())
+            }
+        })
+    }
+
+    fn stage_frames(
+        &self, target: PackTarget, limit: usize,
+        mut read: impl FnMut(&u64, &FramePlacement) -> Result<[u8; FRAME_BYTES], Error>,
+    ) -> Result<Option<PackBatch>, Error> {
+        let start = self.done.len();
+        let count = (self.rows.len() - start).min(target.frames()).min(limit);
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut frames = Vec::with_capacity(count);
+        for (q, p) in &self.rows[start..start + count] {
+            frames.push((p.frame, read(q, p)?));
         }
         Ok(Some(PackBatch {
             cut: self.cut.clone(),

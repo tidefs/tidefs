@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One opt-in auxiliary copy. Stage source frames on the foreground owner,
-//! then release it for all destination writes, syncs and full readback.
+//! One opt-in auxiliary copy. Verify the source, then seal, sync and
+//! read back the destination before installing it on the same cut.
 use crate::{AttachedVolume, Error, BLOCK};
 use std::{
     sync::{Arc, Mutex},
@@ -318,7 +318,7 @@ impl CopyService {
             }
         }
         let plan = self.plan.as_mut().ok_or(Error::StalePackCopy)?;
-        let (reuse, batch) = {
+        let (reuse, batch, detached) = {
             let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
@@ -337,13 +337,20 @@ impl CopyService {
             } else {
                 None
             };
+            let mut detached = None;
             let batch = if reuse.is_none() {
                 let limit = if self.follow { plan.local_stage_limit(&o, self.target, limit) } else { limit };
-                plan.stage(&mut o, self.target, limit, None)?
+                let source = if self.follow && limit != 0 { plan.append_source(&o)? } else { None };
+                if let Some(source) = source {
+                    detached = Some((source, limit));
+                    None
+                } else {
+                    plan.stage(&mut o, self.target, limit, None)?
+                }
             } else {
                 None
             };
-            (reuse, batch)
+            (reuse, batch, detached)
         };
         if let Some(reuse) = reuse {
             let count = reuse.frames() as u64;
@@ -362,6 +369,16 @@ impl CopyService {
             // this same position. Budget the failed verification alone.
             return Ok(r);
         }
+        let batch = if let Some((source, limit)) = detached {
+            let result = plan.stage_append(source, self.target, limit, || !self.stop.load(Ordering::Acquire));
+            let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
+            if self.stop.load(Ordering::Acquire) {
+                return Err(Error::WriterFenced);
+            }
+            plan.settle_append_stage(&mut owner, result)?
+        } else {
+            batch
+        };
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
@@ -586,7 +603,7 @@ impl BackgroundService for CopyService {
 }
 impl PackWorker {
     /// One worker on the serialized volume already serving the export. It
-    /// owns no member descriptor, root publisher or member allocation budget.
+    /// owns no root publisher or member allocation budget.
     pub fn start(
         owner: &Arc<Mutex<AttachedVolume>>,
         store: Arc<PackDirectory>,
