@@ -2887,6 +2887,16 @@ impl PoolRuntime {
         &self.last_volume_reclaim
     }
 
+    /// Includes completed cursors still awaiting selected removal. No plan or
+    /// member reads; both counts describe the current in-memory selected root.
+    #[must_use]
+    pub fn volume_reclaim_debt(&self) -> VolumeReclaimDebt {
+        VolumeReclaimDebt {
+            pending_plans: self.root.volume_reclaim_cursors.len() as u64,
+            pending_objects: self.pending_volume_reclaim_objects(),
+        }
+    }
+
     /// Durable released-volume candidate debt still awaiting Pool deletion.
     #[must_use]
     pub fn pending_volume_reclaim_objects(&self) -> u64 {
@@ -3588,6 +3598,13 @@ pub struct VolumeReclaimOutcome {
     pub pending_objects: u64,
     pub pending_plans: u64,
     pub handoff_error: Option<String>,
+}
+
+/// Selected named-volume release cursors, not reclaimable byte credit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VolumeReclaimDebt {
+    pub pending_plans: u64,
+    pub pending_objects: u64,
 }
 
 /// Committed destruction of one Pool-backed volume.

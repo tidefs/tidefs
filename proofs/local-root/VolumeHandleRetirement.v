@@ -187,3 +187,18 @@ Theorem parked_plan_allows_next_if_funded budget parked next rest :
   (Some next, budget - cost parked - cost next).
 Proof. simpl. intros A B C D. now rewrite A, B, C, D. Qed.
 End IdlePlanBudget.
+
+(* The owner projects one selected root, without consulting the candidate
+   bodies, the last attempt, or the physical allocator. A completed plan (its
+   count equals its next index) remains visible until cursor removal selects. *)
+Definition release_debt (cursors : list (nat * nat)) : nat * nat :=
+  (length cursors, fold_right (fun '(count, next) rest => count - next + rest) 0 cursors).
+
+Theorem unselected_release_does_not_change_debt selected staged published :
+  published = false ->
+  release_debt (if published then staged else selected) = release_debt selected.
+Proof. now intros ->. Qed.
+
+Theorem completed_release_is_visible_until_removed count :
+  release_debt [(count, count)] = (1, 0) /\ release_debt [] = (0, 0).
+Proof. unfold release_debt. simpl. rewrite Nat.sub_diag. auto. Qed.

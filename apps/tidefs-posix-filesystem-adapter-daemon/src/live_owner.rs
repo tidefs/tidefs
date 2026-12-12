@@ -3160,7 +3160,7 @@ fn pool_status(
         return live_admin_typed_error(err);
     }
 
-    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget) = match admin {
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -3178,6 +3178,7 @@ fn pool_status(
                 statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
+                owner.pool_runtime().volume_reclaim_debt(),
             )
         }
         #[cfg(feature = "block-volume")]
@@ -3188,6 +3189,7 @@ fn pool_status(
                 None,
                 runtime.physical_capacity(),
                 None,
+                runtime.volume_reclaim_debt(),
             ),
             Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -3229,6 +3231,10 @@ fn pool_status(
     if request.output.wants_json() {
         let mut status =
             pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
+        status["volume_reclaim"] = json!({
+            "pending_plans": release_debt.pending_plans,
+            "pending_objects": release_debt.pending_objects,
+        });
         #[cfg(feature = "block-volume")]
         {
             status["block_attachments"] = json!(attachments.iter().map(|(name, device)| json!({
@@ -3258,6 +3264,11 @@ fn pool_status(
             &topology,
             access,
         );
+        {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  volume reclaim: pending_plans={} pending_objects={}",
+                release_debt.pending_plans, release_debt.pending_objects);
+        }
         #[cfg(feature = "block-volume")]
         for (name, device) in attachments {
             use std::fmt::Write;
