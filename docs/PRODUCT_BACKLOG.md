@@ -9206,6 +9206,14 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+The [mixed preparation control](../validation/mounted-volume-preparation/POOL-WRITEBACK-CREDITS.md)
+showed that one held FUSE flush and one held ublk flush can exhaust a
+shared Pool budget while a separate mount still syncs. The next ublk flush
+reached preparation on the split-budget control and queued on the
+candidate. Both cold reopens matched. The candidate stays off `master`:
+ordinary same-mount dispatch remains serial, and the matched file-write
+row reached 33.69 MiB/s against OpenZFS at 160.49 MiB/s.
+
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay
 and retirement at the log-head and selected-root cuts, including two
