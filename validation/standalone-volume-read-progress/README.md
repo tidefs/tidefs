@@ -331,6 +331,17 @@ retries must still get `EIO`, but recovery can finish a complete selection
 from the other member. The two volumes must reopen as an exact pair,
 never a mix of the predecessor and successor. The guard must stay exact.
 
+### Hold a committed map read during a FLUSH pair
+
+Run `--flush-pair success --hold-pair-map` on both revisions without source
+instrumentation. Add `--require-overlap` for the candidate. A real member
+sync first queues both FLUSHes. The fixture then holds the exact primary
+volume-map read and requires a third export's clean FLUSH to finish before
+the read is released. The paired requests must not reply or select a root
+early. Check one successor generation and exact reopen of all three volumes.
+Run `--flush-pair fault` to check selector failure and recovery of both
+predecessors.
+
 ### Hold packing for two populated FLUSHes
 
 Build both revisions with the `flush-pack` instrumentation in disposable
