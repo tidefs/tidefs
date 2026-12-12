@@ -9594,9 +9594,11 @@ returned `EIO`; retry and cold reopen returned exact bytes. Separating
 manifest and dirty-image credits also let an unrelated dirty close return
 during the hold. Two mounted Pool owners shared the worker limit for these
 manifest reads. Killing a held owner fenced takeover until the worker
-drained, then read-only reopen returned the exact predecessor. The runtime
-stays off `master`. Same-Pool saturation, the write lane, power-loss
-recovery and matched throughput remain open.
+drained, then read-only reopen returned the exact predecessor. A bounded
+same-mount queue kept a later sync waiting without blocking an ordinary
+read. It drained after either success or failure of the first sync. The
+runtime stays off `master`. Production backpressure, the write lane,
+power-loss recovery and matched throughput remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay

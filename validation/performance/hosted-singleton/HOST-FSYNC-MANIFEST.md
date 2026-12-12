@@ -55,6 +55,22 @@ members for each Pool. Both Pools reopened with exact writer and guard bytes.
 This shows that the bounded manifest reads share host workers across Pool
 processes; it does not measure throughput or the general foreground read pool.
 
+## Queued syncs on one mount
+
+The earlier candidate returned `EAGAIN` to a second qualifying `fsync`
+while the first held the Pool's manifest-read credit. The revised adapter
+queues the second request without pinning a member range or capturing a
+write image. It rechecks the handle and current state when the first reply
+retires. An unrelated direct read completed while both syncs were waiting.
+An injected `EIO` on the first sync did not prevent the second from
+completing before the first caller retried. All files matched on cold reopen.
+
+The queue test also filled the experimental limit with one active sync and
+32 parked requests on separate inodes. The next request got `EBUSY` and an
+unrelated read still completed. After release, all parked callers completed
+and the refused caller retried successfully. This refusal is an experiment
+limit, not the final product backpressure policy.
+
 ## Scope and next gate
 
 The experiment covers the initial predecessor read for a bounded, plain
@@ -62,11 +78,10 @@ manifest on a writable Linux singleton root mount. It does not move ordinary
 read payloads, later predecessor reads, encoding, member writes or publication
 onto shared lanes. The owner still copies the small sealed frame pair into its
 verification buffer. The process-loss rows do not exercise power loss during
-media writes, selected-root recovery or cancellation. The experiment still
-returns `EAGAIN` when a second qualified `fsync` cannot get the same Pool's
-manifest credit. Queued continuation under saturation, the shared write lane
-and matched throughput remain open. The runtime stays on
-`experiment/host-fsync-manifest`.
+media writes, selected-root recovery or cancellation. The bounded queue
+covers the primary mount only. Production backpressure, host admission
+when the provider's socket queue is full, the shared write lane and matched
+throughput remain open. The runtime stays on `experiment/host-fsync-manifest`.
 
 | Input | Commit or SHA-256 |
 | --- | --- |
@@ -90,3 +105,9 @@ and matched throughput remain open. The runtime stays on
 | Worker-death log | `63331c626052be5170f8a5828b53eaa7bcfe3cd739b54e9c710abd5ab20c3b7c` |
 | Owner-death log | `a0fdd3c0282719e96e31d3aa68bb25b574de60e39c947c7bdc28c7d11bf258e9` |
 | Two-Pool log | `1eb56f11a71c4d6b732406f5d77ce63d0a2bf1c9c3c9864ff95f131109af3ec3` |
+| Queued CLI source | `068caac06057d2f6297399966776072d353e109c` |
+| Queued CLI binary | `89740435b9c005bbfaadef4536eca7e20e5d4ee2e177a4857d762760d7b2700e` |
+| Queued success and failure fixture | `e691a1f1f0eed5c3dd69bb0abe9ea7109c222468` |
+| Queue cap fixture | `01b4ceb4599cca21204012476ce052ed67909137` |
+| Queued success and failure log | `1e492509c1ba3aace70b8b3633cfa90c4a99288734ea4547557c44681560266b` |
+| Queue cap log | `d154fd1d6e5065ae58c466815314c8023fec70d473925e2b6a24d1c1964528a4` |
