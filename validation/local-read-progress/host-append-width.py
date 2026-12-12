@@ -16,6 +16,7 @@ import time
 
 PAYLOAD = hashlib.shake_256(b'foreground append width').digest(131072)
 GUARD = PAYLOAD[::-1]
+UNIT_GUARD = GUARD + hashlib.shake_256(b'host unit guard tail').digest((1 << 20) - len(GUARD))
 
 
 def until(predicate, witness, timeout=5):
@@ -25,10 +26,13 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, units):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
+    if units:
+        env.update(TIDEFS_EXPERIMENT_CONTENT_UNITS='1', TIDEFS_CONTENT_CHUNK_SIZE=str(1 << 20))
+    guard_bytes = UNIT_GUARD if units else GUARD
     with tempfile.TemporaryDirectory(prefix='append-width-', dir=scratch) as root:
         row = Path(root)
         names = ['qawrite' + secrets.token_hex(4) for _ in range(2)]
@@ -99,7 +103,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 owner = mount(i, 'seed')
                 (points[i] / 'payload').touch(exist_ok=False)
                 with (points[i] / 'guard').open('xb', buffering=0) as file:
-                    assert file.write(GUARD) == len(GUARD)
+                    assert file.write(guard_bytes) == len(guard_bytes)
                     os.fsync(file.fileno())
                 unmount(i, owner)
             active = [mount(i, 'active', hosted=True) for i in range(2)]
@@ -121,6 +125,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 read_marks = dict(QA_READ_MEMBER=str(members[0]), QA_READ_HELD=str(read_held),
                                   QA_READ_RELEASE=str(read_release), QA_READ_PEER_MEMBER=str(members[1]),
                                   QA_READ_PEER=str(read_peer))
+                if units:
+                    read_marks['QA_READ_UNIT'] = '1'
                 with (row / 'reader.log').open('xb') as log:
                     reader = sp.Popen([read_provider_bin, sockets, str(read_width)], env=dict(env, **read_marks),
                                       stdout=log, stderr=sp.STDOUT)
@@ -236,13 +242,13 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 post_drain = digest()
                 assert post_drain != before, 'released worker did not actually write the prefix'
                 assert (points[0] / 'payload').read_bytes() == b''
-                assert (points[0] / 'guard').read_bytes() == GUARD
+                assert (points[0] / 'guard').read_bytes() == guard_bytes
                 unmount(0, observation)
                 assert provider.poll() is None and digest() == post_drain
                 unmount(1, active[1])
                 recovered = mount(1, 'reopen', readonly=True)
                 assert (points[1] / 'payload').read_bytes() == PAYLOAD
-                assert (points[1] / 'guard').read_bytes() == GUARD
+                assert (points[1] / 'guard').read_bytes() == guard_bytes
                 unmount(1, recovered)
                 print('same worker drained after owner death; recovered exact A predecessor and B successor', flush=True)
                 return
@@ -279,7 +285,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 unmount(i, active[i])
                 owner = mount(i, 'reopen', readonly=True)
                 assert (points[i] / 'payload').read_bytes() == PAYLOAD
-                assert (points[i] / 'guard').read_bytes() == GUARD
+                assert (points[i] / 'guard').read_bytes() == guard_bytes
                 if mutation and i == 0:
                     assert not (points[i] / 'warm').exists()
                     assert (points[i] / 'renamed').read_bytes() == b'native generation warmup'
@@ -386,7 +392,10 @@ if __name__ == '__main__':
     parser.add_argument('--interrupt', action='store_true')
     parser.add_argument('--host-read-provider', type=Path)
     parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
+    parser.add_argument('--units', action='store_true')
     args = parser.parse_args()
+    if args.units and not args.host_read_provider:
+        parser.error('the first-unit row requires its provider probe')
     if args.host_read_provider and not args.read_progress:
         parser.error('the hosted read needs --read-progress')
     if args.interrupt and (not args.read_progress or args.owner_loss or args.width != 2):
@@ -397,4 +406,4 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.units)
