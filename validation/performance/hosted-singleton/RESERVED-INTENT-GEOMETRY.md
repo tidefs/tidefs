@@ -249,6 +249,25 @@ tests passed.
 Activation is fixture-only. The trial does not qualify whole-root
 rollback, power loss, log retirement, or synchronous acknowledgment.
 
+### Interrupted log activation
+
+The fixture checks both head slots and the first record slot before
+writing. It accepts zero-filled heads or an exact prefix of each head's
+expected empty encoding with a zero-filled suffix. It synchronizes and
+reads back both heads before selecting activation in the Pool root.
+Append and replay reject an inactive reservation even when it contains
+both complete empty heads.
+
+A short head write and a torn first selector write both blocked retry
+on the original owner. After reopen, the reservation remained inactive
+and the new owner could finish activation. In a separate test, a sync
+error left activation selected. The new owner then refused to initialize
+the log again, including after a head was erased. A foreign second head
+or an occupied first record slot also blocked initialization without
+changing the member image. The test does not qualify whole-root
+rollback, power loss, or log reuse. All 111 Pool runtime regression tests
+passed.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -304,3 +323,7 @@ rollback, power loss, log retirement, or synchronous acknowledgment.
 | Reserved log mount admission Linux CLI | `c5724b7bf4688a9a6467defde41c211c6caf7827d202ff7038a5a5decb821de0` |
 | Admission mount and regression log | `aa708c71c3c3ecd73e47d755115dbad402b45036fa879c82cdfe73f310a51986` |
 | Admission Rocq log | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
+| Reserved log activation trial tip | `262ac5bea2775941c339d25435972ac2206f7f9b` |
+| Reserved log activation Linux CLI | `37ea0fe69f2360f4604d9483020209ef51b79bd3be586a11d13c5bc3dcc96029` |
+| Activation and Pool regression log | `e9472715253fbf748673da73888a9871fe1136c001033a240710a5181a973f51` |
+| Activation Rocq log | `81f586bfbd3f35f05ac2932a6cd4ef157b02ce0c30264f58f2f74067791cf9bf` |

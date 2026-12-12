@@ -10651,10 +10651,11 @@ attachments refused without writing in disposable Linux checks. Explicit
 replay remains separate. Qualify activation and the remaining recovery and
 retirement boundaries before using this format for synchronous replies.
 
-**Taken — foreground storage redesign agent:** qualify interrupted fresh
-reserved-log initialization and selected activation on disposable
-singleton media. Scope: the experimental reserved extent and mount gate;
-no ordinary formatter, foreground log acknowledgment, or retirement.
+**Private trial — interrupted reserved log activation.** A fresh owner
+completed activation after a short head write or torn selector write. It
+refused to initialize a selected log again, even after a head was erased.
+The append and replay paths require selected activation. This does not
+qualify a production formatter, power loss, or whole-root rollback.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
