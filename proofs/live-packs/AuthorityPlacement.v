@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List Strings.String NArith.
+From Stdlib Require Import Arith Bool List Strings.String NArith Lia.
 Require Import SlotReuse.
 Import ListNotations.
 (* A frame identity includes its canonical key, digest and length. The pack
