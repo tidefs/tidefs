@@ -148,6 +148,7 @@ fn mounted_read_progresses_while_fsync_waits_for_completion() {
     use std::ffi::OsStr;
     use std::io::{Read, Write};
     use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc::{self, Sender};
     use std::time::Duration;
@@ -235,7 +236,10 @@ fn mounted_read_progresses_while_fsync_waits_for_completion() {
         }
     }
 
+    assert_ne!(std::fs::read_link("/proc/self/ns/mnt").unwrap(),
+               std::fs::read_link("/proc/1/ns/mnt").unwrap());
     let tmp = tempfile::tempdir().unwrap();
+    let containing_dev = tmp.path().metadata().unwrap().dev();
     let (completion, mut provider) = UnixStream::pair().unwrap();
     completion.set_nonblocking(true).unwrap();
     let (has_request, admitted) = mpsc::channel();
@@ -243,6 +247,11 @@ fn mounted_read_progresses_while_fsync_waits_for_completion() {
         Gate { completion, has_request, reply: None }, tmp.path(), &[MountOption::DefaultPermissions],
     ).unwrap();
     assert!(session.wait_until_initialized(WAIT).unwrap());
+    let dev = tmp.path().metadata().unwrap().dev();
+    assert_ne!(dev, containing_dev);
+    assert_eq!(libc::major(dev), 0);
+    let mut abort = std::fs::OpenOptions::new().write(true)
+        .open(format!("/sys/fs/fuse/connections/{}/abort", libc::minor(dev))).unwrap();
     let sync_file = std::fs::OpenOptions::new().write(true).open(tmp.path().join("sync")).unwrap();
     let mut read_file = std::fs::File::open(tmp.path().join("read")).unwrap();
     let (synced, sync_done) = mpsc::channel();
@@ -253,20 +262,39 @@ fn mounted_read_progresses_while_fsync_waits_for_completion() {
             synced.send(sync_file.sync_all()).unwrap();
         }
     });
-    admitted.recv_timeout(WAIT).unwrap();
     let (read, read_done) = mpsc::channel();
+    let (start_read, read_requested) = mpsc::channel();
     let reader = std::thread::spawn(move || {
+        if read_requested.recv().is_err() {
+            return;
+        }
         let mut bytes = [0];
         read.send(read_file.read_exact(&mut bytes).map(|()| bytes)).unwrap();
     });
-    assert_eq!(read_done.recv_timeout(WAIT).unwrap().unwrap(), *b"b");
-    assert!(matches!(sync_done.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    provider.write_all(&[1]).unwrap();
-    sync_done.recv_timeout(WAIT).unwrap().unwrap();
-    admitted.recv_timeout(WAIT).unwrap();
-    provider.write_all(&[0]).unwrap();
-    assert_eq!(sync_done.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
-    reader.join().unwrap();
-    syncer.join().unwrap();
-    session.join().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        admitted.recv_timeout(WAIT).expect("fsync ignored by the mount");
+        start_read.send(()).unwrap();
+        assert_eq!(read_done.recv_timeout(WAIT).unwrap().unwrap(), *b"b");
+        assert!(matches!(sync_done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        provider.write_all(&[1]).unwrap();
+        sync_done.recv_timeout(WAIT).expect("completion did not wake the session").unwrap();
+        admitted.recv_timeout(WAIT).unwrap();
+        provider.write_all(&[0]).unwrap();
+        assert_eq!(sync_done.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+    }));
+    drop(start_read);
+    if result.is_err() {
+        // A missing receiver leaves an uninterruptible FUSE syscall. Abort
+        // only our already-open connection before joining the test clients.
+        abort.write_all(b"1").unwrap();
+    }
+    let reader = reader.join();
+    let syncer = syncer.join();
+    let session = session.join();
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+    reader.unwrap();
+    syncer.unwrap();
+    session.unwrap();
 }
