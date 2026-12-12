@@ -17781,8 +17781,13 @@ impl PoolDatasetOwner {
         // `do_commit` persists all dirty inode records, namespace,
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
+        let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
+            .then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        let result = self.finish_mounted_sync();
+        let result = self.store.finish_local_file_sync(prior).map_err(|error| {
+            self.arm_mutation_reopen_fence();
+            FileSystemError::from(error)
+        });
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count

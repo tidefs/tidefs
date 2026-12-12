@@ -11303,6 +11303,20 @@ impl Pool {
         result
     }
 
+    /// Reuse a same-operation selector seal only on the exact quiet raw member.
+    pub fn try_reuse_scoped_file_barrier(&mut self, selected: RawCanonicalSelection) -> Result<bool> {
+        if self.raw_canonical_selection() != Some(selected)
+            || !self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence)
+            || self.raw_primary_store().space_accounting_dirty()
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("complete scoped file sync from selector")?;
+        self.validate_receipt_generation_high_water()?;
+        self.devices[0].store_mut().verify_live_checkpoint_receipt_selector()?;
+        Ok(true)
+    }
+
     /// Bind an already imported or just installed root to its exact settled
     /// selector and adjacent indexed pair. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {

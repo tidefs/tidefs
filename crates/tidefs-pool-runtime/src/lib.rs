@@ -693,6 +693,13 @@ pub struct PoolRuntime {
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
+/// The selected predecessor observed before one mounted file commit.
+#[derive(Debug)]
+pub struct LocalFileSyncStart {
+    generation: u64,
+    selection: Option<RawCanonicalSelection>,
+}
+
 impl PoolRuntime {
     /// Open the canonical composition carried by `pool`, or an unpublished
     /// empty composition for a genuinely fresh Pool.
@@ -896,6 +903,30 @@ impl PoolRuntime {
         self.pool.sync_all().inspect_err(|_| {
             self.publication_requires_reopen = true;
         })
+    }
+
+    /// Capture the predecessor before committing one ordinary local file sync.
+    pub fn local_file_sync_start(&self) -> LocalFileSyncStart {
+        LocalFileSyncStart { generation: self.generation(), selection: self.raw_canonical_selection }
+    }
+
+    /// The commit tail can add work. Keep the full barrier unless a new
+    /// selection covers the exact Store frontier after that tail.
+    pub fn finish_local_file_sync(
+        &mut self, prior: Option<LocalFileSyncStart>,
+    ) -> tidefs_local_object_store::Result<()> {
+        if let Some(selected) = self.raw_canonical_selection.filter(|&selected| {
+            self.external_mutation_deadline.is_none() && !self.publication_requires_reopen()
+                && prior.is_some_and(|prior| prior.selection != Some(selected)
+                    && prior.generation.checked_add(1) == Some(self.generation()))
+        }) {
+            if self.pool.try_reuse_scoped_file_barrier(selected).inspect_err(|_| {
+                self.publication_requires_reopen = true;
+            })? {
+                return Ok(());
+            }
+        }
+        self.finish_local_carrier_sync()
     }
 
     fn finish_clean_volume_sync(&mut self) -> tidefs_local_object_store::Result<()> {
