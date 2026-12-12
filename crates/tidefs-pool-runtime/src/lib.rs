@@ -1685,9 +1685,10 @@ impl PoolRuntime {
             && self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none();
         if publication.standalone
+            && inventory_owns_mirror_predecessor
             && self.pool.checkpoint_needs_receipt_refill(dependencies.len())
-            && self.external_mutation_deadline.is_none()
-            && self.root.replicated_volume.is_none()
+            && (self.pool.has_single_raw_checkpoint_inventory()
+                || self.pool.has_complete_raw_protection_mirror())
         {
             let mut uncertain = false;
             let protected = protected_data
