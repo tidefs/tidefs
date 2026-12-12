@@ -555,6 +555,9 @@ framework is a deliverable.
      while mounted, both parents, link counts and cleanup on cold reopen.
 - **Bound work per changed range.** Use the [range design](design/adaptive-storage.md#separate-indexing-rewriting-verification-and-transfer)
   with the existing manifest and dirty map work. Deliver through both engines.
+  **Taken — session six, design and model only:** specify the shared
+  durability check for split writes with overlapping completions per target.
+  No claim on file, volume, raw range or publisher implementation.
   1. **Edit:** share the checked split, offset and splice rules. Overwrite
      4 KiB in the middle of an immutable run, pin a snapshot, then truncate
      or discard and reopen. Cross the [leaf representation boundary](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
