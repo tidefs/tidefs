@@ -16239,6 +16239,16 @@ cut or how to fence a live owner after an uncertain head write. Keep the
 current mounted barrier until the real Pool and FUSE tests cover those
 cases. The model changes no mounted behavior.
 
+**Taken — session four, share the mirror prepare for mounted replacement rename.**
+Try the existing bounded Pool prepare for the exact immutable namespace
+closure and the selecting root on an ordinary local two-member mirror.
+Keep both copies, the final mounted sync, and current reclaim ownership.
+Decline without mutation for unsupported shapes or unfunded credit; never
+try the serial route after an attempted prepare fails. This trial changes
+neither receipt reservation, Store selection, nor singleton/grouped close.
+Check the mirrored cut model, then run real replacement and matched copy-chain
+timing. Keep it off master unless the change survives both.
+
 The [mounted replacement control](../validation/mounted-rename-final-sync/README.md)
 passed all eight replacement cases on the offline-verified `1fbc5aed`
 CLI, Linux `7.0.0-44-generic` and two 1 GiB loop members. Both Strict and
