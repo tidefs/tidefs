@@ -12220,10 +12220,12 @@ placement hashing. Removing even all three costs in isolation would
 not close the matched OpenZFS gap. Keep the checks and test a layout and
 execution path that reduces both repeated hashing and per-chunk work.
 
-**Taken — shared execution redesign:** trace the real buffered FUSE
-request window before proposing adjacent-chunk submission. Keep checks
-and layout intact; distinguish the ordinary path from per-mount Linux
-read-ahead controls on disposable media.
+**Wider FUSE requests help but do not close the read gap.** The
+[mounted window trial](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#measure-the-buffered-fuse-window)
+cut FUSE requests from 512 to 64 per pass. Throughput rose about 12%
+with 1 MiB read-ahead but remained well below OpenZFS. Keep the default.
+Use the wider window as a diagnostic control for authenticated batches,
+and require the ordinary window to benefit as well.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

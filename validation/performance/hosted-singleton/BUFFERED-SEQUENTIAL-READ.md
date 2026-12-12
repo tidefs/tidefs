@@ -207,3 +207,62 @@ and OpenZFS before widening the carrier.
 | Diagnostic CLI | `7ace0d108a777ffcff96615255031fdbca133ae5da088d763d08c92d3fc54c00` |
 | Captured rows and phase archive manifest | `b1321bbf1052ce94228ce1f436c4dea52440b3baf925a86b4e2dabe2a7a1a961` |
 | Validated summary | `5237ca2566a7797d6a0d250306f20a172fb0f934d1e31934fab13ba4bc2e881b` |
+
+## Measure the buffered FUSE window
+
+A larger Linux read-ahead window let four or eight adjacent chunks arrive
+in one FUSE request. It improved throughput by at most 12% in the paired
+comparison. This is a way to test a wider request, not a reason to change
+the default.
+
+The fixture traced successful reads from `/dev/fuse` after read-only
+reopen. It used the syscall return time to place each `READ` in its
+application pass. It checked the target inode, unique request IDs, and
+exact coverage of the file with no gaps or duplicate ranges. The kernel
+offered 128 KiB read-ahead at `INIT` and the mount started at 128 KiB.
+The two wider arms changed only the backing-device read-ahead setting of
+the disposable FUSE mount and restored it before export. They did not
+change kernel negotiation, the layout, or the verifier.
+
+| Read-ahead window | Requests per 64 MiB pass | Observed FUSE request size |
+| --- | ---: | ---: |
+| 128 KiB default | 512 | 128 KiB |
+| 512 KiB override | 128 | 512 KiB |
+| 1 MiB override | 64 | 1 MiB |
+
+Eight untraced rounds rotated the three TideFS configurations and the
+OpenZFS control on the same nine-vCPU Linux guest. TideFS used the same
+retained-manifest build in all three arms. Each pass read the same 64 MiB
+file using 64 buffered 1 MiB `preadv` calls. All 64 timed passes and six
+separate traced passes matched length, EOF, and SHA-256. No arm dropped
+host caches.
+
+| Arm | First MiB/s | Repeat MiB/s | First p95 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS, 128 KiB | 235.23 | 238.93 | 4.400 ms | 4.286 ms |
+| TideFS, 512 KiB | 261.09 | 260.20 | 3.925 ms | 3.988 ms |
+| TideFS, 1 MiB | 265.37 | 266.62 | 3.959 ms | 3.905 ms |
+| OpenZFS | 1,535.55 | 2,332.07 | 0.817 ms | 0.468 ms |
+
+At 1 MiB, median paired throughput rose 12.3% on the first pass and
+11.7% on repeat. All eight pairs improved on both passes. Paired p95
+fell by 10.3% and 9.5%. The table reports medians of individual runs,
+not medians of pair ratios. The comparison covers one sequential reader
+on this guest. It does not show how larger windows affect sparse reads,
+mixed streams, memory pressure, or interrupt latency.
+
+Use the 512 KiB request to test one bounded handoff for four adjacent
+128 KiB verification units. Keep the default 128 KiB case in the same
+bracket. On that case, the layout must verify only the requested unit
+without requiring kernel tuning or charging the full transfer group.
+Do not delay a 128 KiB reply to wait for the next request. The wider
+request is useful only if the selected map and output bind each unit
+independently, and scrub still verifies the full stored frame.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| TideFS runtime | `650c7c5747d5603882fdb6cc9cba7292c19356fd` |
+| Fixture and analyzer | `a41f61c72dc456f2898b213390634e7ca3b3e357` |
+| TideFS CLI | `110e8572de4cc613db2a670b0ef451a0c506cbaf7c6fb5d98780bebf38bdc947` |
+| Timing and wire-trace archive manifest | `025d6669ac32f2c6f33e4190633cad9b6da208e3d416822c5a8ece14c56c4f50` |
+| Validated summary | `d233e9a5b41e9056985dd282d605e9de34d0506efba13156baeb72bbfb311156` |
