@@ -18752,6 +18752,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, avoid whole-inode copies on live xattr hits.**
+Use the mounted inode ARC to return one attribute or its name list
+without copying unrelated values. Scope: local filesystem metadata read
+path and mounted tests. Keep ACL encoding, permissions, invalidation,
+write-buffer handling and miss accounting intact.
+
 **Repeated inode lookups can reuse a clean slot at the byte limit.**
 Across four [mounted pairs](../validation/mounted-ram-admission/README.md),
 256 repeated attribute reads went from 1,024 ARC misses to 1,024 hits per
