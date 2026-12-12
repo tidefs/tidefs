@@ -504,6 +504,69 @@ space each cycle. On a small host cap the batch and planning memory. With
 many writers measure time waiting for the common publisher. Faster price
 lookups do not help if each deletion still holds it across device I/O.
 
+#### Reserve space for repeated cuts during replay
+
+An edit can fit on the leader and still strand a returning voter. The
+[filesystem log](../../crates/tidefs-pool-log/src/filesystem_apply.rs)
+checks the leader's space and the enrolled append limit. The limit bounds
+uninterrupted edits on append-only voters. It does not pay for a second
+takeover after a crash during the first. Apply the following calculation to the
+[cold reservation](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
+on **each** required member, not to an average or a majority. The same
+calculation applies to a local recovery plan. The encoders and allocator
+must supply the costs for that plan.
+
+Start at the member's verified cursor. Include takeover, the entire
+unapplied suffix, the proposed edit and the work through the next safe
+stop. Split the work at verified boundaries. At each stage `i` price two
+outcomes with the [same three numbers](#fund-reclaim-to-the-next-safe-stop).
+Price each branch separately, without also including the retry in the
+forward peak.
+
+- `advance[i]` reaches the next boundary. Include reconciliation if a
+  lost reply hid an already selected change. Do not apply it twice.
+- `retry[i]` returns to the same logical boundary after one cut. Charge
+  abandoned space, takeover and reconciliation. Credit only space already
+  reusable there. The bound must hold on the next attempt too.
+
+Keep the remaining grants at the stop in `after`. Let `R[i,j]` be the
+space required from stage `i` with up to `j` more interruptions anywhere
+in the remaining work. For `m` stages and a promised budget of `k` cuts:
+
+```text
+R[m,j] = after
+R[i,0] = need(advance[i], R[i+1,0])
+R[i,j] = max(need(advance[i], R[i+1,j]),
+             need(retry[i],   R[i,j-1]))    for j > 0
+```
+
+For example, two stages need six and eight frames respectively and
+return everything they spend. An interruption strands three frames at
+the first stage or two at the second, with peaks of four and five.
+With `after = 0`, reserve 8, 11 or 14 frames for zero, one or two cuts.
+Reserving 13 for two cuts assumes each stage fails only once. Both cuts
+can hit the first stage, leaving seven for the second.
+
+[ReplayRunway.v](../../proofs/local-root/ReplayRunway.v) proves this bound
+is necessary and sufficient for all histories of those fixed stages.
+Use a backward pass over stages and update a single row from `0` to `k`
+in ascending order: `O(m(k+1))` work and `k+1` checked counters per
+resource. For zero cuts use the existing ordered fold. Price bounded
+suffixes directly. For a long offline interval reserve a conservative
+envelope at a verified prefix, including the worst permitted future edit
+mix, instead of scanning the entire log on every write. Replace the
+envelope only at a verified renewal. Never add a repeat report or reset
+the cut budget on election.
+
+This calculation cannot establish that the allocator has the right
+ranges or that a retry really reaches the same boundary. If a cut during
+reconciliation leads elsewhere, include that state and its remaining
+costs before relying on the bound. If a cut can strand space indefinitely,
+no finite reserve covers unlimited cuts. Reconcile consumption durably or
+use a bound safe for all possible remaining histories. If neither works,
+stop promising new writes against that capacity. Keep existing obligations
+and distinguish missing evidence from proved exhaustion.
+
 #### Bound the cost of checking other writers
 
 Start with inline member entries and a bounded flat fold over active rows.

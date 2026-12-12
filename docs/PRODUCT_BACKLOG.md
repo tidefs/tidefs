@@ -722,9 +722,16 @@ evidence that it used combined file preparation.
      keeping votes reachable. Refuse service, restore the route, verify the
      last synced bytes and make a successor edit. Compare cached decisions
      with a full walk before and after a topology change.
-   - **Taken — session six, design and model only:** price repeated cuts
-     across a pending replay suffix in the shared space budget. No claim
-     on member window reuse, voter code, cluster proofs or carrier tests.
+   - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
+     Extend the [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+     beyond the enrolled limit check. Cut twice at the same unselected
+     edit, then on separate edits. Repeat with a lost reply after selection.
+     Compare actual stranded frames and verified cursor with the reservation
+     on each restart. Check exact fit and refuse one frame short before
+     committing the edit. Preserve earlier synced data and grant return on
+     every surviving pair. Measure usable capacity and admission time as
+     the offline interval grows. Reusing an intact window is a control,
+     not evidence about interruptions during publication.
 
 #### Reuse the operator journeys
 
