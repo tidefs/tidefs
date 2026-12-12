@@ -191,4 +191,15 @@ Section ColdAllocation.
     destruct (forallb (fun b => b) births) eqn:All; [|reflexivity].
     apply (proj1 (forallb_forall _ _) All) in Stale. discriminate.
   Qed.
+  Definition cold_resize_seal manifest births (confirmed : bool) (checked : option Allocation) :=
+    if confirmed then select_cold_allocation manifest births checked else None.
+
+  Theorem cold_resize_seal_requires_confirmation manifest births confirmed checked allocation :
+    cold_resize_seal manifest births confirmed checked = Some allocation ->
+    confirmed = true /\ manifest = true /\ (forall b, List.In b births -> b = true).
+  Proof.
+    destruct confirmed; cbn; try discriminate.
+    intros H. apply cold_allocation_requires_all_births in H.
+    intuition.
+  Qed.
 End ColdAllocation.
