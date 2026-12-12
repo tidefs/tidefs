@@ -849,6 +849,12 @@ def sibling_inode_budget(cli, scratch):
     def inode_weights():
         return retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
 
+    def activity():
+        arc = pool.status()['mounted_inode_cache']['activity']
+        assert arc['hits'] == arc['t1_hits'] + arc['t2_hits'], arc
+        assert max(arc['b1_hits'], arc['b2_hits']) <= arc['misses'], arc
+        return arc
+
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
         policy = configure('one')
@@ -872,6 +878,7 @@ def sibling_inode_budget(cli, scratch):
         before = inode_weights()
         quiet_charge = before[dataset]
         assert quiet_charge >= size, before
+        initial = activity()
         pressure = []
         for i, path in enumerate(paths):
             assert os.getxattr(path, key) == value(i), i
@@ -881,12 +888,26 @@ def sibling_inode_budget(cli, scratch):
         # A hundred light names can fit. Requiring a near-full inode charge
         # makes this a byte-pressure test, not just a pair of mounts.
         assert cap - 2 * size < rows[ROOT] <= cap, rows
-        assert os.getxattr(sentinel, key) == value(count)
+        loaded = activity()
+        assert loaded['misses'] > initial['misses'] and loaded['insertions'] > initial['insertions'], loaded
+        with sentinel.open('rb', buffering=0) as opened:
+            # No path walk on either probe: count hits in the child, not
+            # incidental parent lookups while traversing its mountpoint.
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            warm = activity()
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            reused = activity()
+            assert reused['t2_hits'] > warm['t2_hits'] and reused['misses'] == warm['misses'], (warm, reused)
         before_unmount = inode_weights()
         pool.ctl('fs', 'umount', target)
         assert not mounted(quiet) and mounted(pool.mnt)
         assert_locked(policy / 'slot-0', True)
         assert inode_weights() == {ROOT: before_unmount[ROOT]}
+        detached = activity()
+        assert all(detached[k] >= v for k, v in reused.items()), (reused, detached)
+        text = pool.ctl('pool', 'status', pool.name)
+        fields = text.split('inode ARC since import: ', 1)[1].splitlines()[0].split()
+        assert all(f'{key}={value}' in fields for key, value in detached.items()), (text, detached)
         pool.ctl('fs', 'mount', target, quiet, '--read-only')
         assert mounted(quiet)
         # Resolve the mountpoint before sampling the child refill. Read its
@@ -897,9 +918,12 @@ def sibling_inode_budget(cli, scratch):
             reopened = inode_weights()
         assert after_mount[ROOT] > cap - 2 * size, (before_unmount, after_mount)
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
+        assert activity()['misses'] > detached['misses']
+        print('inode ARC before child detach:', json.dumps(reused), flush=True)
         # A separate read-only import must return the same authoritative bytes.
         pool.export()
         pool.mount('cold', '--read-only', '--coherency', 'strict')
+        assert activity()['misses'] < detached['misses']
         assert os.getxattr(paths[0], key) == value(0)
         assert os.getxattr(paths[-1], key) == value(count - 1)
         assert os.getxattr(sentinel, key) == value(count)

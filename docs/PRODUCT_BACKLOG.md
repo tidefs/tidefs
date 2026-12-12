@@ -18734,10 +18734,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, measure mounted inode ARC reuse per Pool.**
-Expose existing inode lookup counters through live `pool status`. Separate
-recent and frequent hits from misses that found only an eviction record.
-Do not add work to lookups or change inode, manifest or payload admission.
+**Inode ARC activity is visible per Pool.** `pool status` now separates
+recent and frequent hits from misses that found only eviction history.
+The mounted sibling test saw 553 hits, 137 misses and 50 budget refusals
+while reading 93 large attributes and a quiet child. Child hits survived
+detach, and reimport reset the counters. No entries were evicted in that
+run; it does not measure reuse of eviction history or latency.
 
 **Mounted read-cache activity is visible per Pool.** `pool status`
 reports whole-file probes, bytes served, fills, refusals and removals in
