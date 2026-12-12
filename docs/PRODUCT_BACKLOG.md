@@ -1013,11 +1013,25 @@ persistence order, or format. Rocq checked the two-member decision, not
 Linux I/O. Integrated console manifest SHA-256:
 `eb633d4c2053fd12cdfac0a4be7dcbfbd10c231c3f39573d4daa64bddeccfd9a`.
 
-**Taken — session 926a, selected Pool root on a complete ordinary raw ublk mirror.**
-Check whether a clean flush can acknowledge corruption of one or both
-selected root frames with all receipts intact. Require the original open
-descriptor to agree with cold admission, and verify exact recovery on
-separate restored copies. Dirty publication and degraded import stay separate.
+**Clean ordinary ublk flush authenticates both roots on a complete raw mirror.**
+On Linux `7.0.0-44-generic`, release `7a913f00106a` acknowledged a clean
+`fdatasync` with a corrupt selected Pool root on either or both members.
+All three selectors and the receipt on each member were intact, but cold
+attach refused. The Pool now checks both exact root frames against one
+matching selected receipt after the existing barrier, and fences mutations
+if either check confirms damage.
+
+The release build from `495354208d78` passed 28 KVM boots with nine whole-VM
+cuts, including the singleton root and mirror receipt-body controls. Each
+damaged mirror arm returned `EIO` and refused later mutations on its original
+descriptor. Two cold attaches per arm refused without writing or creating
+a disk. Restoring only the flipped bits on separate copies recovered all
+8 MiB of live and snapshot bytes, including holes, and allowed another synced
+write. The intact mirror also passed. Console manifest SHA-256:
+`1fdde5099e7f902064f1b46dba01c0905bebb22a24b704f2480fcc4d77c70d1c`.
+`RawCheckpointReplayFence.v` checks the decision given those observations,
+not the Linux I/O. No extra barrier, format change, or change to dirty
+publication or degraded import. This is not a throughput or p95 result.
 
 **Clean ordinary ublk flush refuses a damaged selected mirror receipt body.**
 The old `6d1b02e029d0` Linux build acknowledged the clean flush even when
