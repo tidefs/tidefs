@@ -6,7 +6,7 @@ use tidefs_dataset_properties::{
 };
 
 const MAX_POOL_NAME_LEN: usize = 63;
-const MAX_DATASET_PATH_LEN: usize = 4096;
+pub(crate) const MAX_DATASET_PATH_LEN: usize = 4096;
 const MAX_DATASET_COMPONENT_LEN: usize = 255;
 const MAX_PROPERTY_STRING_LEN: usize = 255;
 

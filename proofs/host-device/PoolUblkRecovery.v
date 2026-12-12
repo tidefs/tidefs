@@ -380,6 +380,34 @@ Inductive StartupStep : DiskRecord -> DiskRecord -> Prop :=
   | retire_and_rearm old next : StartupStep (Pending old) (Pending next)
   | publish_started token disk : StartupStep (Pending token) (Published disk).
 
+(* With standalone exclusion held, a fresh attach can replace a pending
+   token left without a carrier claim. ADD requires the claim, and release
+   requires cleanup. The saved name is evidence only for actual takeover;
+   a valid Pool/boot record need not name the new request. An invalid
+   record, published disk, or claimed startup is not reusable here. *)
+Definition fresh_startup_record (carrier_claim : bool) (record : option DiskRecord) : bool :=
+  match record with
+  | Some Missing | Some (Pending _) => negb carrier_claim
+  | _ => false
+  end.
+
+Theorem unclaimed_pending_allows_retry token :
+  fresh_startup_record false (Some (Pending token)) = true.
+Proof. reflexivity. Qed.
+
+Theorem claimed_startup_not_overwritten record :
+  fresh_startup_record true record = false.
+Proof. destruct record as [[|token|disk]|]; reflexivity. Qed.
+
+Theorem ambiguous_startup_not_overwritten claim disk :
+  fresh_startup_record claim None = false /\
+  fresh_startup_record claim (Some (Published disk)) = false.
+Proof. auto. Qed.
+
+Print Assumptions unclaimed_pending_allows_retry.
+Print Assumptions claimed_startup_not_overwritten.
+Print Assumptions ambiguous_startup_not_overwritten.
+
 Definition may_dispatch (record : DiskRecord) : bool :=
   match record with Published _ => true | _ => false end.
 
