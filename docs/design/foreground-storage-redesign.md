@@ -954,6 +954,58 @@ recoverable cut. For a replayable candidate, also charge drain, deferred
 writes, and retirement until both arms reach the same final protection.
 A faster close or an unbounded deferred backlog is not a win.
 
+#### Check a split write on every required target
+
+An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A
+reports both 4 KiB halves and B reports the first half twice. The sum is
+16 KiB, but losing A would lose the second half. A count of successful
+calls, a byte total or a union across members would all miss this error.
+
+At `4a3f71da8`, [volume preparation](../../crates/tidefs-pool-runtime/src/lib.rs)
+packs dirty ranges into immutable objects. The [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+uses its own redundancy setting in `plan_pool_wide_placement_with_credit`
+and `receipt_from_decision`. At [dataset policy cutover](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-the-promise-before-admitting-work),
+use one bound revision for both decisions. The following check belongs to
+the common publisher, below the file manifest and volume map. Neither FUSE
+nor ublk should reconstruct it from completed requests.
+
+1. Freeze the accepted logical edit with its exact ticket. Verify the map
+   change covers that edit, including retained slices, holes and any short
+   prefix. For each new stored object, enumerate the required roles from
+   the admitted plan **before** dispatch. A missing completion cannot shrink
+   this list. Check the planned width, distinct devices and failure domains.
+   Use each role's actual encoded length, not the logical edit size. A hole
+   needs an authenticated map change, not a successful empty payload list.
+2. Match each result to the operation, cut, policy, member incarnation,
+   allocation birth, role and exact bytes. Reject overflow and out-of-grant
+   offsets. Count only bytes covered by the required persistence barrier.
+   A short transfer leaves a suffix pending and its reservation intact.
+   Conflicting contents or an uncertain device outcome require reconciliation,
+   not a union of intervals. Keep outstanding work pinned until terminal.
+3. For each role independently, walk the verified half-open intervals in
+   order of start. Begin at zero. If the next start exceeds the cursor,
+   there is a gap. Otherwise advance to the greater of the cursor and the
+   interval end. Require the exact end on every role. Reusing the same
+   physical result for two logical slices also requires both map bindings.
+4. Pass that result to the existing selection and reply check. Preparing
+   every payload does not select the map or replay prefix.
+   On recovery verify the selected dependencies, not an in-memory cursor.
+
+[SplitCoverage.v](../../proofs/local-root/SplitCoverage.v) proves that the
+scan accepts exactly full byte coverage for sorted inputs and a nonempty
+list of obligations. It assumes correct target assignment, version binding
+and durable observations. It does not prove any of those from a write reply.
+
+Keep the single-transfer check inline. For a known split, reserve slots in
+plan order and mark results by slot, not completion order. This takes one
+linear pass over the fragments. Sort irregular retry intervals within the
+reserved window only if necessary. Bound memory by in-flight fragments,
+not payload bytes. If another split cannot fit, stop issuing work and drain
+the window. Never drop an unresolved gap or relax the policy. At high fanout
+finish independent object checks outside the publisher lock and recheck
+their bindings under it. Reject this design if fragmented writes force a
+whole-dataset scan or make the ordered check dominate mixed sync latency.
+
 #### Reserve the drain before staging ingest
 
 Prefer direct placement when it meets the requested protection. If staged

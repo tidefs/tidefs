@@ -555,9 +555,6 @@ framework is a deliverable.
      while mounted, both parents, link counts and cleanup on cold reopen.
 - **Bound work per changed range.** Use the [range design](design/adaptive-storage.md#separate-indexing-rewriting-verification-and-transfer)
   with the existing manifest and dirty map work. Deliver through both engines.
-  **Taken — session six, design and model only:** specify the shared
-  durability check for split writes with overlapping completions per target.
-  No claim on file, volume, raw range or publisher implementation.
   1. **Edit:** share the checked split, offset and splice rules. Overwrite
      4 KiB in the middle of an immutable run, pin a snapshot, then truncate
      or discard and reopen. Cross the [leaf representation boundary](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
@@ -574,6 +571,14 @@ framework is a deliverable.
      bytes, member calls, retained memory and p95. Include write, sync and
      cleanup cost. Don't buy cheaper short reads by making the stream wait
      for one transfer per verification unit.
+  4. **Publish:** implement [split-write coverage](design/foreground-storage-redesign.md#check-a-split-write-on-every-required-target)
+     for mirrored file sync and named volume FLUSH. Split a write across
+     two allocations with different target pairs. Delay one suffix, replay
+     a duplicate prefix and deliver an old completion after a retry. Require
+     no durable success with a gap. Complete it, cut after acknowledgement,
+     then remove each member in turn and check the exact bytes and mapping.
+     Compare the single-transfer path and fragmented path at equal protection,
+     including completion memory and time under the publisher lock.
 - **Bound optional changes across layers.** Test the [shared switching budget](design/adaptive-marginal-payback.md#bound-the-cost-of-changing-direction)
   on the existing host owner with FUSE and ublk. Reverse demand after issue,
   hold a pin, replay the last sample, abort and deliver a late completion.
