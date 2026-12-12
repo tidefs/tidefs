@@ -3032,8 +3032,7 @@ impl SharedPoolDatasetOwner {
                 let grain = u64::from(content_chunk_size());
                 if owner.inode_has_pending_sync_work(inode) || record.nlink == 0
                     || record.size < grain
-                    || (size > record.size
-                        && (record.size % grain == 0 || size / grain == record.size / grain))
+                    || (size > record.size && size / grain == record.size / grain)
                 {
                     return None;
                 }
