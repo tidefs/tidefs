@@ -18922,9 +18922,12 @@ run. The quiet sibling kept its charge. An unfunded larger refill at the
 entry limit still left all three charges intact. One syscall can trigger
 replacement. Scan resistance and release performance remain unqualified.
 
-**Taken — Pool cache delivery:** charge the backing vector of FUSE negative
-name replies to the mounted inode allowance. Check Linux FUSE miss, expiry,
-and creation over a cached miss without changing lookup authority.
+**Shipped — charge the FUSE negative-name vector to the mounted inode allowance.**
+Name bytes are released on expiry or invalidation. The vector stays
+charged until its last entry leaves. On Linux FUSE, creating directories
+over cached misses released each name's bytes without releasing the
+128-byte vector early. The final removal freed the vector, the sibling's
+charge stayed unchanged, and lookups returned the new directories.
 
 **Shipped — charge the FUSE attribute-reply table to the mounted inode allowance.**
 The Linux FUSE test kept the full charge after invalidating one reply

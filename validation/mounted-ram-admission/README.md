@@ -11,8 +11,10 @@ tables. A table stays charged while it holds any entry, even when most of
 its slots are empty. The cache frees the tables when the last entry leaves.
 Attribute replies charge their allocated table to the inode allowance,
 including empty slots. Removing a reply returns no credit until its table
-shrinks or is freed. Positive and negative name replies count their inline
-records and retained name bytes, including both copies of a positive name.
+shrinks or is freed. Positive name replies count their inline records and
+both copies of the name. Negative replies count the retained names and the
+backing vector, including empty slots. The vector is freed when the last
+miss expires or is invalidated.
 Denied inode admission skips daemon retention without changing the reply
 or its kernel TTL. A zero attribute TTL also skips attribute retention.
 A lookup discards its expired attribute reply, and later fills prune
