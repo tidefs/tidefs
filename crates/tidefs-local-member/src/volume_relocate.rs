@@ -201,7 +201,8 @@ impl AttachedVolume {
             frames.push((place.frame, raw));
         }
         let store = p.member.member.authority.as_ref().ok_or(Error::UnsupportedBacking)?;
-        let destination = store.persist(&sources[0].1, &frames, PackWrite::Coalesce, None, cut)?;
+        let marks = retained.as_ref().map(|r| r.external);
+        let destination = store.persist(&sources[0].1, &frames, PackWrite::Coalesce, marks, cut)?;
         let same_cut = p.member.head.map(|h| h.0) == Some(cut);
         let external_sources = sources.iter().all(|(_, p)| layout.external(p));
         let durable = destination.is_some_and(|d| sources.iter().all(|(_, p)| p.offset != u64::from(d)));

@@ -465,4 +465,17 @@ Print Assumptions no_partial_selection.
 Print Assumptions logical_rows_unchanged.
 Print Assumptions verified_destination_supplies_every_row.
 Print Assumptions still_selected_pack_not_retired.
+(* A retry nominates only an unselected inode under the same writer's
+   custody and with the exact ordered frame digest vector. It must still
+   pass name, barrier and full frame verification before it can count as
+   durable. The retained graph also marks the two selected source slots. *)
+Definition retry clear owned exact_pages := clear && owned && exact_pages.
+Redirect "authority_coalesce_retry" Eval vm_compute in "clear && owned && exact_pages".
+Definition confirmed_retry clear owned exact_pages name_current synced all_frames :=
+  retry clear owned exact_pages && name_current && synced && all_frames.
+Theorem retry_requires_whole_group clear owned pages named synced verified :
+  confirmed_retry clear owned pages named synced verified=true ->
+  clear=true /\ owned=true /\ pages=true /\ named=true /\ synced=true /\ verified=true.
+Proof. unfold confirmed_retry,retry. rewrite !andb_true_iff. tauto. Qed.
+Print Assumptions retry_requires_whole_group.
 End Coalesce.

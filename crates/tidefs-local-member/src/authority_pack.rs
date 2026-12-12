@@ -292,10 +292,23 @@ impl AuthorityPack {
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        if mode != PackWrite::Coalesce {
-            if let Some(i) = matching_slot(&slots, r) {
-                return self.confirm_entry(&slots, i, [r]).map(Some);
+        if mode == PackWrite::Coalesce {
+            for (i, slot) in slots.iter().enumerate() {
+                let Some(entry) = &slot.published else {
+                    continue;
+                };
+                // A failed post-rename confirmation may have occupied the last
+                // slot. The retained walk, not the failed completion, proves
+                // this inode is not selected by either root or a snapshot.
+                let clear = unmarked(marks, i as u8);
+                let owned = entry.may_retire && !entry.unlinked;
+                let exact_pages = entry.pages.iter().eq(frames.iter().map(|(r, _)| &r.digest));
+                if include!("authority_coalesce_retry.in") {
+                    return self.confirm_entry(&slots, i, frames.iter().map(|(r, _)| r)).map(Some);
+                }
             }
+        } else if let Some(i) = matching_slot(&slots, r) {
+            return self.confirm_entry(&slots, i, [r]).map(Some);
         }
         #[cfg(not(target_os = "linux"))]
         return Err(Error::UnsupportedBacking);
