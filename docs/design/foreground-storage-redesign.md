@@ -4275,6 +4275,52 @@ verified receipt in that member's selected ancestry, including the payload
 length and digest. The new inventory removes the row and its exact old birth
 together. A later topology epoch by itself does not authorize either removal.
 
+#### Reuse an immutable page after a split retirement
+
+A [filesystem reclaim page](../../crates/tidefs-pool-runtime/src/filesystem_reclaim_index.rs)
+gets its key from the dataset ID and the page digest. A later queue can
+produce the same key. At `5432ceb51`, [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+requires both plans before starting retirement of a shared named pair,
+even if one member is quiet. That protects a refused proposal. It cannot
+make two inventory selections atomic. A cut after the first selection can
+leave a verified omission on A and the old payload and receipt on B.
+
+**Proposed recovery rule.** Resolve that split in Pool before admitting a
+new use of the key. Keep the ordinary strict read unchanged. Use the same
+decision for a single put and for `prepare_prepublication_batch`. Under the
+publisher, recheck the selected roots, outstanding pins and both inventory
+frontiers. Do not rely on the state at nomination time.
+
+| Verified state for the requested page | Action |
+| --- | --- |
+| Both targets have the exact pair | Reuse only after the normal equality and protection checks. Protect the reference before allowing a competing retirement to select. |
+| One selected omission matches the full receipt on the peer, and the old page is still unreachable | Finish the old retirement first. Verify both inventories before treating the key as free. A second cut can repeat the check in either orientation. |
+| Neither member advertises a live birth and no unresolved prepare or hold remains | Use a fresh receipt generation above the old one. Verify the payload and receipt on both targets before publishing the new reference. |
+| A selected root still needs the missing copy, the witness is stale, a pair is incomplete or the generation is uncertain | Stop. Do not infer free space or reuse from the omission. Reconcile interrupted writes under their own recovery rules. |
+
+The split case must not depend on first publishing the page that needs
+the key. Before the first omission, fund the peer's completion through a
+[replayable stop](pool-writeback-and-reuse.md#fund-reclaim-to-the-next-safe-stop).
+Keep that space through a cut. Charge the later installation separately
+unless already covered by a grant. If a new reference wins before either
+omission, discard the stale plan. After recreation, even if the new root
+has since released the page, reject an old retirement by receipt identity.
+Checking only that the key is now unused would delete the wrong birth.
+
+Use the existing member indexes for the common intact case. On a split,
+verify the selected omission inventory once per affected member and
+unchanged frontier, then check each affected receipt. Bound the group by
+available scratch. Measure extra inventory reads, held space, sync latency
+and actual refill. Do not scan both inventories on every page lookup.
+
+[RecurringRetirement.v](../../proofs/local-root/RecurringRetirement.v)
+checks that every selected step preserves both copies for a live reference
+and that no sequence after recreation reauthorizes the old retirement.
+It assumes verified observations and unique receipt generations. A refused
+step leaves the *selected* state unchanged, not necessarily the media.
+The model does not prove complete root discovery, recoverability of a
+partially written pair or sufficient space to finish the second inventory.
+
 #### Admit standalone idle retirement without spending the pressure path
 
 Standalone ublk currently calls the same retirement operation from its idle
