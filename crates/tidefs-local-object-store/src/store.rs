@@ -15349,6 +15349,7 @@ mod block_device_open_tests {
                 backing: DeviceBacking::RegularFileDev, compression: None, encryption: None,
             }],
         };
+        std::fs::create_dir(&config.root_path).unwrap();
         let begin = PoolProperties::default();
         let opts = StoreOptions::default();
         let pool = Pool::open(config.clone(), begin.clone(), &opts).unwrap();
