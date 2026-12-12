@@ -951,6 +951,63 @@ mod tests {
     }
 
     #[test]
+    fn mounted_ghost_buffers_stay_charged_until_freed() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let quiet = partition_key(2);
+        let mut cache = InodeCache::new(InodeCachePolicy { max_entries: 2, ..policy() });
+        cache.set_governor(governor.clone(), home);
+        let bytes = approx_entry_size(&cached(1));
+        governor.admit_for_partition(quiet, category, bytes).unwrap();
+        let check = |cache: &InodeCache| {
+            let history = cache.b1.buffer_bytes() + cache.b2.buffer_bytes();
+            assert_eq!(governor.partition_used(home, category), cache.resident_bytes + history);
+            assert_eq!(governor.partition_used(quiet, category), bytes);
+        };
+        for id in 1..=4 {
+            cache.insert(InodeId::new(id), cached(id));
+        }
+        assert_eq!(cache.b1.len(), 2);
+        let charged = cache.b1.buffer_bytes();
+        assert!(charged > 0);
+        check(&cache);
+        cache.invalidate(InodeId::new(1));
+        assert_eq!(cache.b1.buffer_bytes(), charged);
+        check(&cache);
+        assert!(cache.get(InodeId::new(2)).is_none());
+        assert_eq!(cache.b1.buffer_bytes(), 0);
+        check(&cache);
+        let priority = cache.adaptive_p;
+        cache.insert(InodeId::new(5), cached(5));
+        assert!(cache.b1.buffer_bytes() > 0);
+        assert!(priority > 0);
+        check(&cache);
+        cache.clear();
+        check(&cache);
+        assert_eq!(governor.partition_used(home, category), 0);
+    }
+
+    #[test]
+    fn mounted_ghost_refusal_keeps_the_funded_replacement() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let mut cache = InodeCache::new(InodeCachePolicy { max_entries: 1, ..policy() });
+        cache.set_governor(governor.clone(), home);
+        cache.insert(InodeId::new(1), cached(1));
+        let resident = cache.resident_bytes;
+        let cap = governor.partition_limit(home, category);
+        governor.admit_for_partition(home, category, cap - resident).unwrap();
+        cache.insert(InodeId::new(2), cached(2));
+        assert!(cache.get(InodeId::new(2)).is_some());
+        assert_eq!(cache.b1.buffer_bytes(), 0);
+        assert_eq!(governor.partition_used(home, category), cap);
+        drop(cache);
+        assert_eq!(governor.partition_used(home, category), cap - resident);
+    }
+
+    #[test]
     fn governor_charges_inode_entries_to_inode_state() {
         let governor = inode_governor();
         let mut cache = InodeCache::new(policy());
