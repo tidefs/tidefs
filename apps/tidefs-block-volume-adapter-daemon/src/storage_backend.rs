@@ -1294,23 +1294,7 @@ fn flush_ready_volume(
 ) -> Result<(), BackendError> {
     let volume = slot.as_mut().expect("live export");
     if !volume.can_offer_standalone_flush_pair() {
-        if runtime.pack_before_wait && volume.can_prepare_local_flush() {
-            match runtime.try_lock() {
-                Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
-                Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
-                Err(TryLockError::WouldBlock) => {}
-            }
-            if let Some(prepared) = volume.prepare_local_flush() {
-                let mut guard = lock_pool_runtime(runtime)?;
-                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
-                }
-                // A closed turn or changed roster keeps the guarded path.
-                drop(prepared);
-                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
-            }
-        }
-        return flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?);
+        return flush_unpaired_volume(runtime, volume);
     }
     match runtime.try_lock() {
         Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
@@ -1321,7 +1305,7 @@ fn flush_ready_volume(
     match &*ready {
         ReadyVolumeFlush::Paired(..) => {
             drop(ready);
-            return flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?);
+            return flush_unpaired_volume(runtime, volume);
         }
         ReadyVolumeFlush::Open => {
             *ready = ReadyVolumeFlush::Paired(WaitingVolumeFlush {
@@ -1422,6 +1406,30 @@ fn flush_ready_volume(
         drop(prepared);
     }
     flush_standalone_volume(runtime, volume, guard)
+}
+
+fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -> Result<(), BackendError> {
+    // Keep the chance to pin a populated singleton map. Empty maps and
+    // complete mirrors already need no detached predecessor read here.
+    if runtime.pack_before_wait && volume.can_prepare_local_flush()
+        && (runtime.pack_populated_before_wait || !volume.can_capture_local_flush_map())
+    {
+        match runtime.try_lock() {
+            Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
+            Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if let Some(prepared) = volume.prepare_local_flush() {
+            let mut guard = lock_pool_runtime(runtime)?;
+            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
+            // A closed turn or changed roster keeps the guarded path.
+            drop(prepared);
+            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        }
+    }
+    flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?)
 }
 
 fn prepare_standalone_pair_side(
