@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(cache.total_ghosts(), 1);
         assert_eq!(
             governor.partition_used(dataset, category),
-            resident + growth
+            resident + growth + cache.b1.buffer_bytes()
         );
         assert_eq!(governor.partition_used(sibling, category), cap);
     }
