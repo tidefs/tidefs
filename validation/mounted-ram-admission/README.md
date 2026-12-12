@@ -361,6 +361,40 @@ qualify a policy change.
 Result log SHA-256:
 `80017454f1294e94a7945a1d57510a93be800bae266c9d525c422bf5890e4e2b`.
 
+#### Share one Pool owner with the synced writer
+
+Run `same-pool-payback.py` in the same private namespace with the
+archived payload-bypass build from `tidefs/tidefs@622977df6`. The runner
+checks its checksum. It compares inode retention alone with inode and
+payload retention, with one host slot in both arms. One mounted owner
+and one file-backed raw member serve both files. Each arm reads the
+same 64 KiB file 48 times after checking that its Linux pages are
+absent, and offers 24 separate 4 KiB overwrites with full `fsync` at
+600 ms intervals. It kills the owner after the wave and imports
+read-only to verify both files.
+
+Four alternating timing pairs on Linux `7.0.0-44-generic` missed no read
+or write slots. Both p95 values improved in both windows of all four
+pairs. The medians below are across run p95 values and include queueing
+from the offered time.
+
+| Window | Reader p95, inode only / with payload | Writer p95, inode only / with payload |
+| --- | ---: | ---: |
+| First | 1.22 / 0.62 ms | 19.09 / 18.16 ms |
+| Second | 1.26 / 0.63 ms | 19.07 / 18.12 ms |
+
+Combined offered wait, including initial fill and owner-kill teardown,
+fell in all four pairs, by 8–15%. The separate traced pair counted 48
+FUSE READs in each arm and 3,332 versus 2,996 member preads without and
+with payload retention, including the writer's I/O. These are calls,
+not physical reads. All eight timed reopens were exact. This fixture
+does not measure clean export or cache eviction, pressure across more
+files, or power loss. Keep the current policy; the result supports a
+bounded repeat under pressure, not wider admission.
+
+Result log SHA-256:
+`1d145b7356bacd75429608ba00d94540048a656444518500121a4d7625fa406d`.
+
 ### Measure retention with resident Linux file pages
 
 The existing host slot cut cold-page reader p95, but the resident-page

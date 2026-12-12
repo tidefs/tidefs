@@ -18160,10 +18160,11 @@ retention improved reader p95 in both windows but never improved both
 reader and synced-writer p95 in both. All eight writers recovered exactly
 after owner loss. Keep the cache policy unchanged.
 
-**Taken — snajpagent, isolate payload retention on one mounted Pool.**
-Keep inode retention enabled, share one Pool owner and member with the
-synced writer, and compare the added payload retention under fixed
-daemon read demand. No release policy change.
+**Payload retention helped both queues on one mounted Pool.**
+With [inode retention held fixed](../validation/mounted-ram-admission/README.md#share-one-pool-owner-with-the-synced-writer),
+adding payload retention reduced reader and synced-writer p95 in both
+windows of four pairs. All eight read-only reopens matched after owner
+loss. This fixed-demand case does not qualify wider admission.
 
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
