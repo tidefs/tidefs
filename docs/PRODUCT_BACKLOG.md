@@ -27078,8 +27078,18 @@ reserve. An exact pin still made the grant refuse. Read-only reopen
 recovered the appended replacement, the four relocated frames, and the
 prior replay write; the retired pair stayed absent. All 45 focused
 checkpoint tests passed. Rocq checked the gap arithmetic and the staged
-range conditions, not the Rust planner or Linux I/O. This is one missed
-fit, not sustained full-member reuse or a mounted refill result.
+range conditions, not the Rust planner or Linux I/O.
+
+The landed `e1eec1992` CLI also passed the isolated truncate–direct
+write–fsync owner-loss check on 256 MiB Strict and Writeback FUSE loop
+members. Both started at 257,687,552 bytes and 61 full files. Strict
+refilled 202,113,024 bytes (39 full files); Writeback refilled 210,501,632
+bytes (41 full files). Both failed on the second copy before cold
+verification. This was not a matched comparison against the same parent,
+so it does not measure a mounted speedup or capacity gain from the fix.
+Capture: `linux-checkpoint-descriptor-small-gap.tar.gz` in the December 11
+raw-release handoff, SHA-256
+`38ad35dc03356a37563a37175e34e3de0fe73e646b332da1068f2599b24fdd2d`.
 
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
