@@ -345,13 +345,15 @@ def actor(kind, path):
             block_io(fd, extra, PREFIX, write=True)
             block_io(fd, 0, PREFIX + bytes(BLOCK) if empty else bytes(2 * BLOCK))
             block_io(fd, boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
-        elif kind in ('flush-map-branch', 'flush-map-branch-split'):
+        elif kind in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches'):
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
             fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
             block_io(fd, 2 * BOUNDARY, PAYLOAD, write=True)
-            if kind.endswith('-split'):
+            if kind != 'flush-map-branch':
                 block_io(fd, RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
+            if kind == 'flush-map-three-branches':
+                block_io(fd, 2 * RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
         elif kind == 'flush-map-flat-rewrite':
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -455,8 +457,9 @@ def scenario(cli, work, mode):
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
-    branch_hold = mode.startswith('flush-map-branch-')
-    branch_split = mode == 'flush-map-branch-split'
+    branch_hold = mode.startswith(('flush-map-branch-', 'flush-map-two-branches-', 'flush-map-three-branches-'))
+    branch_split = mode.startswith(('flush-map-two-branches-', 'flush-map-three-branches-'))
+    third_branch = mode == 'flush-map-three-branches-serial'
     map_wait = branch_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
@@ -1073,7 +1076,7 @@ def scenario(cli, work, mode):
             for volume in volumes:
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
                 if branch_hold:
-                    size = RADIX_BOUNDARY + 3 * BLOCK
+                    size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
@@ -1212,12 +1215,12 @@ def scenario(cli, work, mode):
                 finally:
                     os.close(fd)
             if map_wait or node_hold:
-                # The branch fixture's level-zero node with two entries is
-                # the left child; its sibling contains only one entry.
+                # The left child has two entries. In the split rows, hold
+                # the right child, which has one entry and is read second.
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
                     prefix = (b'TFSVSP01' if node_hold == 'leaf' else
-                              b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold else 2, 0, 0]))
+                              b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold or branch_split else 2, 0, 0]))
                     at = media.find(prefix)
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
                     assert media.find(prefix, at + 1) == -1
@@ -1267,7 +1270,7 @@ def scenario(cli, work, mode):
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
             elif branch_hold:
-                block = start('flush-map-branch-split' if branch_split else 'flush-map-branch', disks['volume'])
+                block = start(mode.rsplit('-', 1)[0], disks['volume'])
             elif flat_rewrite:
                 block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
@@ -1477,6 +1480,8 @@ def scenario(cli, work, mode):
                         block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
                         block_io(fd, RADIX_BOUNDARY - BLOCK, bytes(BLOCK) + DIRTY_BLOCK
                                  + (PREFIX if branch_split else bytes(BLOCK)) + bytes(BLOCK))
+                        if third_branch:
+                            block_io(fd, 2 * RADIX_BOUNDARY, bytes(BLOCK) + PREFIX + bytes(BLOCK))
                     elif flat_rewrite:
                         block_io(fd, 0, bytes(2 * BLOCK))
                         block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -1556,7 +1561,9 @@ if __name__ == '__main__':
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
                                              'flush-map-flat-rewrite-read-serial', 'flush-map-flat-rewrite-read-overlap',
-                                             'flush-map-branch-serial', 'flush-map-branch-overlap', 'flush-map-branch-split',
+                                             'flush-map-branch-serial', 'flush-map-branch-overlap',
+                                             'flush-map-two-branches-serial', 'flush-map-two-branches-overlap',
+                                             'flush-map-three-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
