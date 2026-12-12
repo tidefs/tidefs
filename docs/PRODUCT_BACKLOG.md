@@ -12175,10 +12175,11 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
-**Taken — shared execution redesign:** test one bounded verified
-manifest entry on ordinary read-only singleton FUSE. Bind reuse to the
-same imported Pool and exact selected inode, payload, and receipt.
-Keep chunk verification and compare against the uncached route and OpenZFS.
+**Private trial — bounded manifest reuse halves member read calls.** The
+[matched buffered run](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#retain-one-verified-manifest)
+improved paired throughput by 26–29%. The read-only singleton still
+trailed OpenZFS by 83–90%. Keep the prototype off master and measure the
+remaining chunk verification before widening the route.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

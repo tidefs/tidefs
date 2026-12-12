@@ -77,3 +77,70 @@ retention budget.
 | Runner log | `df80ed25743f6895996f60e496abe6d4ceb10351751927db0ef271c974c5a2f0` |
 | Linux | `7.0.0-44-generic` |
 | OpenZFS tools / module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+
+## Retain one verified manifest
+
+One retained manifest per imported Pool removed about half of the member
+read calls. Throughput rose in all six paired trials. OpenZFS still led
+by a wide margin, so the prototype stays off master.
+
+The trial enables the slot only for ordinary buffered partial reads on
+an opt-in read-only local singleton mount. A hit matches the filesystem
+view, dataset, inode generation, data version, size, and live raw
+payload and receipt identities under the owner borrow. A miss uses the
+existing checked read. Retention requires a plain checked raw-slot
+witness; recovered predecessor bytes do not supply one. The 32 KiB
+limit counts the decoded row capacity and entry fields. The slot carries
+neither a physical pin nor authority to skip chunk verification. This
+is a per-Pool limit, not a host-wide budget. There are no new workers,
+format changes, or writable-mount claims.
+
+| Pass | Control MiB/s | Retained MiB/s | OpenZFS MiB/s | Control p95 | Retained p95 | OpenZFS p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First after reopen | 179.66 | 230.12 | 1,398.06 | 8.844 ms | 4.572 ms | 0.848 ms |
+| Repeat | 190.75 | 238.51 | 2,336.32 | 5.364 ms | 5.065 ms | 0.462 ms |
+
+Each cell is the median of six batches. Both TideFS arms ran the same
+experimental build. The fixture rotated the order of the three arms,
+used the same 64 MiB exact-read workload, and did not drop caches. All
+36 timed passes and four separate traced passes matched length, EOF,
+and SHA-256. The median paired throughput gain over the control was
+29.0% on the first pass and 26.3% on repeat. First-pass p95 improved in
+five pairs; repeat p95 improved in three. The retained arm trailed
+OpenZFS throughput by 83.4% on the first pass and 89.7% on repeat, by
+median paired ratios rather than ratios of the table medians.
+
+| Trace per 64 MiB pass | Control, either pass | Retained, first | Retained, repeat |
+| --- | ---: | ---: | ---: |
+| Member `pread64` calls | 4,096 | 2,052 | 2,048 |
+| Manifest frame reads (tail) | 512 | 1 | 0 |
+| Chunk frame reads (tail) | 512 | 512 | 512 |
+| Total returned member bytes | 78,882,816 | 67,772,654 | 67,750,912 |
+
+In three disposable fault trials, damage before the first read returned
+`EIO`. After a verified manifest entered the slot, the next cold chunk
+read returned exact bytes using that retained metadata despite damage to
+the manifest on disk. A damaged chunk still returned `EIO`. Reading a
+second file evicted the first manifest and exposed the original manifest
+fault on the next uncached read. After restoring the bytes, both files
+matched on read-only reopen. A read from retained metadata does not
+certify the current media; scrub must do that independently. The Rocq
+model checks selected identity, the retention bound, and the separate
+payload check under their stated premises. It does not prove the Rust,
+carrier, or media behavior.
+
+The remaining gap is too large to justify widening the route on this
+result alone. Attribute the remaining chunk verification on this same
+fixture before deciding whether to reuse equivalent integrity evidence
+or change the layout. Preserve exact selected placement and independent
+scrub checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and Rocq model | `650c7c5747d5603882fdb6cc9cba7292c19356fd` |
+| Timing and fault fixtures | `1d6ccfc7527427f27b3b57012908380a46190203` |
+| Common TideFS CLI | `110e8572de4cc613db2a670b0ef451a0c506cbaf7c6fb5d98780bebf38bdc947` |
+| Timing and trace summary rows | `cd7fcee6793cd37c3bb88f9562b96d364cf853885262f41ea52dafe26044180a` |
+| Control member trace | `03b8ff87298f28a877610317d5a6234f87fa605bbabd1042fe09355112b566aa` |
+| Retained member trace | `40aae7ffaeb1f3f3ee6221a8fe51e040c212276101fdb997e985ffe969becc31` |
+| Three mounted fault trials | `81dd92024ac12c46683a8f693d318dc73f406425f0c5d607225d853c42001beb` |
