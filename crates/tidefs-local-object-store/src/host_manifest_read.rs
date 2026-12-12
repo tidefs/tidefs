@@ -17,6 +17,15 @@ use rustix::net::{connect, recvmsg, sendmsg, socket_with, AddressFamily, RecvAnc
     SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::pipe::{pipe_with, splice, PipeFlags, SpliceFlags};
 
+mod verifier;
+pub use verifier::run as run_verifier;
+
+pub(crate) enum UnitVerification {
+    Inline,
+    Pending,
+    Hash([u8; 32]),
+}
+
 const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
 const FILE_MAGIC: [u8; 4] = *b"TFR1";
 const UNIT_MAGIC: [u8; 4] = *b"TUR1";
@@ -148,12 +157,13 @@ pub struct PendingReadFrames {
     status: HostStatus,
     output: File,
     len: usize,
+    verification: Option<verifier::PendingHash>,
 }
 
 impl PendingReadFrames {
     /// Register this descriptor until the reply or EOF has been consumed.
     pub fn readiness(&self) -> BorrowedFd<'_> {
-        self.status.stream.as_fd()
+        self.verification.as_ref().map_or_else(|| self.status.stream.as_fd(), verifier::PendingHash::readiness)
     }
 
     /// Drain the descriptor handoff up to the supplied deadline.
@@ -166,7 +176,27 @@ impl PendingReadFrames {
     }
 
     pub(crate) fn poll_retired(&mut self) -> io::Result<Option<()>> {
+        if let Some(hash) = &mut self.verification {
+            return hash.poll().map(|status| status.map(|_| ()));
+        }
         self.status.poll()
+    }
+
+    pub(crate) fn poll_unit_verification(&mut self, receipt: usize) -> io::Result<UnitVerification> {
+        if let Some(hash) = &mut self.verification {
+            return Ok(hash.poll()?.map_or(UnitVerification::Pending, UnitVerification::Hash));
+        }
+        let Some(service) = verifier::Verifier::selected()? else { return Ok(UnitVerification::Inline); };
+        if self.status.poll()?.is_none() {
+            return Ok(UnitVerification::Pending);
+        }
+        // The helper may not see unsealed data. The owner checks again when
+        // mapping for its own receipt, framing and final reply checks.
+        if !fcntl_get_seals(&self.output)?.contains(immutable_seals()) {
+            return Err(invalid("verification requires permanently sealed output"));
+        }
+        self.verification = Some(service.post(&self.output, self.len, receipt)?);
+        Ok(UnitVerification::Pending)
     }
 
     pub(crate) fn poll_mapped(&mut self) -> io::Result<Option<tidefs_linux_fsverity::SealedReadMap>> {
@@ -210,7 +240,7 @@ pub(crate) fn post(
     if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
         let _ = stream.shutdown(std::net::Shutdown::Write);
     }
-    Ok(PendingReadFrames { status: HostStatus::new(stream), output, len })
+    Ok(PendingReadFrames { status: HostStatus::new(stream), output, len, verification: None })
 }
 
 fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>) -> io::Result<()> {

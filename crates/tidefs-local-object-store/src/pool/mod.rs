@@ -2559,6 +2559,20 @@ impl PendingMemberFileRead {
         let map_units = self.unit.is_some() && *MAP_UNITS.get_or_init(|| {
             std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAP_UNITS").is_some_and(|value| value == "1")
         });
+        let plan = &self.plan.plans[0];
+        let len = self.plan.lease.host_frame_len(&plan.copy);
+        let verified = if map_units {
+            use crate::host_manifest_read::UnitVerification;
+            match self.frames.poll_unit_verification(len).map_err(|error| {
+                crate::store::io_error("verify hosted file read", "host verifier lane", error)
+            })? {
+                UnitVerification::Pending => return Ok(None),
+                UnitVerification::Hash(hash) => Some(hash),
+                UnitVerification::Inline => None,
+            }
+        } else {
+            None
+        };
         let frames = if map_units {
             self.frames.poll_mapped().map(|value| value.map(HostedReadBuffer::Mapped))
         } else {
@@ -2567,16 +2581,14 @@ impl PendingMemberFileRead {
         let Some(frames) = frames.map_err(|error| {
             crate::store::io_error("collect hosted file read", "host read lane", error)
         })? else { return Ok(None); };
-        let plan = &self.plan.plans[0];
         let PreparedReadReceipt::Observed(expected) = &plan.receipt else { unreachable!("strict selection") };
-        let len = self.plan.lease.host_frame_len(&plan.copy);
         let (raw, bytes) = frames.as_slice().split_at_checked(len).ok_or(StoreError::InvalidOptions {
             reason: "host file output omits its exact receipt frame",
         })?;
         let raw = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.copy, raw))?;
         confirm_observed_read_receipt(raw, expected)?;
         let payload = if let Some((checksum, digest)) = self.unit {
-            self.plan.accounting.observe(self.plan.lease.verify_host_first_unit(&plan.payload, bytes, checksum, &digest))?
+            self.plan.accounting.observe(self.plan.lease.verify_host_first_unit(&plan.payload, bytes, checksum, &digest, verified))?
         } else {
             let payload = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.payload, bytes))?;
             verify_detached_payload(payload, expected)?;

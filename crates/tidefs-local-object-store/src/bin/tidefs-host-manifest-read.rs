@@ -6,13 +6,16 @@ fn main() -> std::io::Result<()> {
     use std::{io, path::PathBuf};
     let mut args = std::env::args_os().skip(1);
     let usage = || io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: tidefs-host-manifest-read <private-runtime-directory> <read-workers>");
+        "usage: tidefs-host-manifest-read <private-runtime-directory> <workers> [--verify]");
     let dir = PathBuf::from(args.next().ok_or_else(usage)?);
     let workers = args.next().and_then(|n| n.into_string().ok()).and_then(|n| n.parse().ok()).ok_or_else(usage)?;
-    if args.next().is_some() {
-        return Err(usage());
+    match (args.next(), args.next()) {
+        (None, None) => tidefs_local_object_store::host_manifest_read::run(&dir, workers),
+        (Some(mode), None) if mode == "--verify" => {
+            tidefs_local_object_store::host_manifest_read::run_verifier(&dir, workers)
+        }
+        _ => Err(usage()),
     }
-    tidefs_local_object_store::host_manifest_read::run(&dir, workers)
 }
 
 #[cfg(not(target_os = "linux"))]

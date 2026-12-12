@@ -1069,7 +1069,7 @@ impl RawReadLease {
     #[cfg(target_os = "linux")]
     pub(crate) fn verify_host_first_unit<'a>(
         &self, record: &LeasedRawRecord, frame: &'a [u8],
-        checksum: IntegrityDigest64, digest: &[u8; 32],
+        checksum: IntegrityDigest64, digest: &[u8; 32], verified: Option<[u8; 32]>,
     ) -> Result<&'a [u8]> {
         use crate::host_manifest_read::{GROUP_BYTES, UNIT_BYTES, UNIT_PREFIX};
         assert!(self.held);
@@ -1097,7 +1097,8 @@ impl RawReadLease {
         let trailer = decode_integrity_trailer_v2(trailer.try_into().map_err(|_| corrupt())?)?;
         record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, header.format_version)
             .map_err(|_| corrupt())?;
-        if blake3::hash(&payload[UNIT_PREFIX..]).as_bytes() != digest { return Err(corrupt()); }
+        let actual = verified.unwrap_or_else(|| *blake3::hash(&payload[UNIT_PREFIX..]).as_bytes());
+        if actual != *digest { return Err(corrupt()); }
         // The filesystem must match the prefix to its selected row before reply.
         Ok(payload)
     }
