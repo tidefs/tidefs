@@ -138,6 +138,9 @@ seven-chunk file during aligned growth. Use `--require-overlap` for both
 builds, with `--old-manifest-reads 3` on the baseline and
 `--old-manifest-reads 2` on the candidate. The runner counts only reads
 at the old manifest's member offset and verifies the hole after reopen.
+`grow-cold-tail-seal` uses the same read counts with a short last chunk that
+must be rewritten. Reopen checks the original bytes and the zero extension
+up to the new EOF.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
