@@ -12399,10 +12399,13 @@ single-file p95 was about 6% worse. Keep the existing one-entry cache.
 
 **Taken — successor architecture and first mounted transaction (snajpagent):**
 Follow the [succession design and acceptance](design/foreground-storage-redesign.md#succession-design-and-acceptance).
-Prove allocator-owned disjoint grants, sustained reuse and exact selection
-on ordinary mounted I/O before widening the worker path. Do not tune the
-serial path as a substitute. Existing carrier, allocator, repair and
-membership claims keep their current owners; coordinate their seams.
+In the [private mounted trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#reuse-across-mounted-owner-loss),
+B synced while A was held. Three fresh owners reused A's unselected range
+at new births, and snapshot rollback recovered the exact original B.
+Next, return a previously selected range only after durable retirement
+and release of every retained view. Prove sustained reuse and exact
+selection before widening the worker path. Existing carrier, allocator,
+repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
