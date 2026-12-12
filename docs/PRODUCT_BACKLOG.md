@@ -27071,6 +27071,23 @@ not cover the whole prepared filesystem checkpoint. No six-copy, retained
 snapshot, native-reader, or power-cut qualification follows from this.
 Capture: `linux-runtime-placement-mounted-selected-discharge.tar.gz`.
 
+**December 12: compact extent maps help; selecting space still runs out.**
+The raw singleton trace confirmed that truncate released all large frames
+from the first replaced file. The initial fill selected 61 live 5,055-byte
+extent maps and a 95,384-byte authenticated filesystem manifest. These
+objects are not retirement debt. A private trial stored the same extent
+maps in about 950 bytes each. At the same initial fill of 256,507,904 bytes,
+Strict and Writeback both refilled 256,114,688 bytes; three files were
+128 KiB short, down from six without packing. Both profiles recovered the
+isolated direct write after owner loss. Quoting the next canonical control
+update at 16 KiB changed which files fell short but did not increase refill.
+The recovery reserve was unchanged. Keep this a Pool/Store selecting-space
+problem; the filesystem owner still owns manifest layout, and any new extent
+encoding would need native-reader coverage. No runtime change or six-copy
+cold pass. Captures: `linux-runtime-placement-discharge-extent-packed.tar.gz`
+and `linux-runtime-placement-discharge-projected-fixed.tar.gz` in the
+December 11 raw-release handoff.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
