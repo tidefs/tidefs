@@ -631,6 +631,9 @@ framework is a deliverable.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.
+   - **Taken — session six, design and model only:** specify per-target
+     scrub coverage and stale repair refusal for files and volumes. No
+     claim on worker scheduling, member rebuild or carrier implementation.
 3. **Choose targets without a global scan.** After policy binding and
    per-member admission, implement [target search](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#find-targets-without-scanning-the-fleet)
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
