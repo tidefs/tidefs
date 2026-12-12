@@ -84,7 +84,7 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-large": len(PAYLOAD) + 8192,
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
-KEEP_SIZE_ALLOCATE = ("allocate-keep-size", "allocate-keep-size-short-tail")
+KEEP_SIZE_ALLOCATE = ("allocate-keep-size", "allocate-keep-size-eight", "allocate-keep-size-short-tail")
 ALLOCATE = ("allocate-aligned", "allocate-short-tail", *KEEP_SIZE_ALLOCATE)
 SPARSE_SEEK = ("seek-data", "seek-hole", "seek-data-buffered")
 PUNCH_SINGLE_EDGE = "punch-single-edge"
@@ -424,6 +424,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         readable = prefix + (SPARSE_PAYLOAD if overwrite_admission in SPARSE_SEEK else window)
         if overwrite_admission in ALLOCATE:
             tail = 4096 if overwrite_admission.endswith("short-tail") else 0
+            if overwrite_admission == "allocate-keep-size":
+                # The cold verification budget includes at most seven data chunks.
+                tail = CHUNK
             readable = readable[:offset - tail]
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
@@ -518,7 +521,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                    *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
                                    *ZERO_RANGE_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in ("allocate-keep-size", *GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
+        elif overwrite_admission in ("allocate-keep-size", "allocate-keep-size-eight",
+                                     *GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
