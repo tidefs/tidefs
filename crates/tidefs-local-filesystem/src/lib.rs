@@ -2199,6 +2199,7 @@ pub struct PoolDatasetOwner {
     store: PoolRuntime,
     filesystem: Box<FilesystemDatasetEngine>,
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
+    buffered_read_manifest: RefCell<content::BufferedReadManifest>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
@@ -6456,6 +6457,7 @@ impl PoolDatasetOwner {
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
+            buffered_read_manifest: RefCell::default(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -11466,6 +11468,28 @@ impl PoolDatasetOwner {
             offset,
             length,
         )
+    }
+
+    pub(crate) fn read_buffered_with_retained_manifest(
+        &self, inode: InodeId, offset: u64, length: usize,
+    ) -> Result<Vec<u8>> {
+        let record = self.inode(inode)?;
+        if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
+            || self.has_buffered_file_state(inode)
+            || self.filesystem.state.corrupted_inodes.contains(&inode)
+            || length == 0 || offset >= record.size
+            || (offset == 0 && length as u64 >= record.size)
+        {
+            return self.read_file_range_by_inode(inode, offset, length);
+        }
+        let clipped = length.min(usize::try_from(record.size - offset).unwrap_or(usize::MAX));
+        let reader = self.mounted_content_reader();
+        if let Some(data) = self.buffered_read_manifest.borrow_mut()
+            .read_range(&reader, self.generation(), &record, offset, clipped)?
+        {
+            return Ok(data);
+        }
+        self.read_committed_content_range(inode, &record, offset, length)
     }
 
     fn read_file_range_by_inode_with_target(

@@ -177,6 +177,7 @@ fn map_errno(err: &FileSystemError) -> Errno {
 pub struct VfsLocalFileSystem {
     fs: SharedPoolDatasetOwner,
     read_only: bool,
+    retain_buffered_manifest: bool,
     path_cache: RefCell<BTreeMap<InodeId, String>>,
     file_handle_table: RefCell<FileHandleTable>,
     active_dir_handles: RefCell<BTreeMap<DirHandleId, InodeId>>,
@@ -212,6 +213,7 @@ impl VfsLocalFileSystem {
         Self {
             fs,
             read_only: false,
+            retain_buffered_manifest: false,
             path_cache: RefCell::new(path_cache),
             file_handle_table: RefCell::new(FileHandleTable::new()),
             active_dir_handles: RefCell::new(BTreeMap::new()),
@@ -221,6 +223,12 @@ impl VfsLocalFileSystem {
             timestamp_policy: TimestampPolicy::Relatime,
             sync_guarantee: SyncGuarantee::Local,
         }
+    }
+
+    /// Retain one checked manifest for ordinary buffered reads on a read-only singleton.
+    pub fn with_retained_buffered_manifest(mut self) -> Self {
+        self.retain_buffered_manifest = true;
+        self
     }
 
     /// Scope all path resolution to a dataset directory within the pool.
@@ -6881,6 +6889,8 @@ impl VfsLocalFileSystem {
         }
         let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
+        } else if self.read_only && self.retain_buffered_manifest {
+            self.fs.borrow().read_buffered_with_retained_manifest(fh.inode_id, offset, size as usize)
         } else {
             self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
         };

@@ -1040,6 +1040,76 @@ impl ContentVerificationWorkers {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BufferedManifestKey {
+    dataset: FilesystemObjectKeyspace,
+    view: u64,
+    inode: InodeId,
+    birth: tidefs_types_vfs_core::Generation,
+    version: u64,
+    size: u64,
+    selected: RawReceiptIdentity,
+}
+
+/// One slot owned by the imported Pool, not by each open file or mount.
+/// Retention does not pin the member or grant access to data chunks.
+#[derive(Debug, Default)]
+pub(crate) struct BufferedReadManifest {
+    entry: Option<(BufferedManifestKey, ContentManifestObject)>,
+}
+
+impl BufferedReadManifest {
+    const MAX_ENTRY_BYTES: usize = 32 * 1024;
+
+    pub(crate) fn read_range(
+        &mut self,
+        reader: &MountedContentReadAuthority<'_>,
+        view: u64,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let inode = record.inode_id;
+        let object = reader.keyspace.scope(content_object_key_for_version(inode, record.data_version));
+        let selected = || reader.pool.raw_receipt_identity(DeviceIoClass::Data, object);
+        let Some(identity) = selected() else {
+            self.entry = None;
+            return Ok(None);
+        };
+        let key = BufferedManifestKey {
+            dataset: reader.keyspace, view, inode, birth: record.generation,
+            version: record.data_version, size: record.size, selected: identity,
+        };
+        let read = |manifest: &ContentManifestObject| {
+            read_manifest_range(manifest, offset, len, |ino, row| reader.read_chunk(ino, row))
+        };
+        if let Some((retained, manifest)) = &self.entry {
+            if *retained == key {
+                return read(manifest).map(Some);
+            }
+        }
+        self.entry = None;
+        let observed = reader.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, object)?;
+        let (bytes, direct) = match observed {
+            // A checksum witness is only carried by a checked plain raw slot.
+            // The predecessor recovery route has no witness for the index slot.
+            Some((bytes, _, checksum)) => (Some(bytes), checksum.is_some()),
+            None => (None, false),
+        };
+        let layout = decode_content_layout_or_implicit_empty(inode, record, bytes)?;
+        if let ContentLayout::Chunked(manifest) = layout {
+            let data = read(&manifest)?;
+            let charge = manifest.chunks.capacity().checked_mul(std::mem::size_of::<ContentChunkRef>())
+                .and_then(|bytes| bytes.checked_add(std::mem::size_of::<(BufferedManifestKey, ContentManifestObject)>()));
+            if direct && charge.is_some_and(|bytes| bytes <= Self::MAX_ENTRY_BYTES) && selected() == Some(identity) {
+                self.entry = Some((key, manifest));
+            }
+            return Ok(Some(data));
+        }
+        reader.read_range(&layout, offset, len).map(Some)
+    }
+}
+
 pub(crate) struct MountedContentReadAuthority<'a> {
     pool: &'a Pool,
     keyspace: FilesystemObjectKeyspace,
