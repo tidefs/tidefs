@@ -17968,6 +17968,22 @@ reclaim failure, not which receipt is missing or why. Session two retains
 the rebuild lane. Check receipt identity and copy placement before changing
 reclaim eligibility, then repeat both arms through the second cut.
 
+A fresh default install of published `tidefs/tidefs@d6020596` repeated the
+failure after `5e4b2d6e` stopped older-roster receipts from acknowledging
+file cleanup. On stock Linux `7.0.0-44-generic`, the healthy pair again
+recovered the exact 8 MiB file total, 63 ublk blocks, and zero balance after
+the second VM cut. The rebuilt pair reopened with 4 MiB unspent and the
+same exact data as before the first cut, then returned `EIO` at byte
+4,587,520 with the same missing-target-copy message. This install predates
+the ordinary retry and queue-credit changes (`698a70a3`, `72f013dc`). It
+was not an empty offline receiver. Combined verification is separate.
+
+| Published `d6020596` run | SHA-256 |
+| --- | --- |
+| Installed CLI | `7576a377cb29f2976b294ca28cce3e6dca38921ddcf59488249ef737a53b6da6` |
+| Healthy arm | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
+| Rebuilt resume console | `ea4a9c3608cded934c49397de5f0dda92d967e3adda115da416f426a748331a4` |
+
 The nine checked statements in `MissingRebuildRead.v` constrain retirement
 under verified evidence. They do not prove that the installed rebuilt pair
 can supply each receipt copy or fulfil its advertised grants.
