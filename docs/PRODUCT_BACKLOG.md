@@ -10660,6 +10660,11 @@ Untouched damage still failed strict whole-record verification. Connect
 this reader to a selected mounted mapping before measuring throughput.
 Ordinary FUSE, scrub, and the write publisher are unchanged.
 
+**Taken — shared execution redesign:** bind plain-unit witnesses to a
+verified raw dependency before selecting the parent. Private singleton
+fixture only. No ordinary filesystem manifest, `KEEP_SIZE`, or FUSE
+read change in this slice.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
