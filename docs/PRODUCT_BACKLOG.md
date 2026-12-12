@@ -28210,6 +28210,18 @@ verify a full refill after owner loss, so the layout stays off `master`.
 Control and follow-up archive SHA-256: `00f9a066b0cbfc9b9602c5af2170987c3bcdeedea05dd74516902c1c1954bac0`
 and `9478f84f9d208f51c66e5231c5fded4df1135d7beb1a44aacc4b7115de7b9cad`.
 
+One combined private Pool selection replaced split publication for
+accepted dense buffers on the same initial fill. With retry permitted
+only before writes, both mounted profiles reached 256,507,904 bytes and
+59 full files on copy two. The last 128 KiB of each of the two short files
+was still refused before dirtying by the split body quote. Draining the
+accepted prefix also failed the gate: Strict still had two short files,
+and Writeback had a metadata mismatch. No six-pass or full cold check
+passed. Leave this off `master`; a publisher that can combine the work
+also needs an admission quote that covers that same exact work before
+accepting it. Evidence archive SHA-256:
+`8acf7d533b7da390d9b76206f333e4ad427ba9fff7e637e6191b3a3cb66a3feb`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
@@ -28220,6 +28232,19 @@ fresh capture. With the fix, the Pool reopened, selected a successor, and
 verified it again on a read-only reopen. The 47 raw checkpoint and 21
 replacement tests passed. This does not refresh a held Runtime capture or
 change the workspace budget for sustained refill.
+
+**Landed — clean volume flush after a relocated root is hidden.**
+An unselected append can hide the relocated canonical root. The clean
+volume check uses the exact birth immediately before the verified receipt,
+not its old physical offset. It still checks the selected frame and receipt
+and does not publish or repair. The old check failed on a 64 MiB Linux
+loop member; the new check passed without advancing the frontier. Read-only
+reopen returned the original root and receipt. After corrupting the selected
+body, the check rejected it and fenced writes rather than using the newer
+append. This exercised the Pool check used by clean volume flush, not a
+full ublk journey. The 48 checkpoint and 21 replacement tests passed.
+`ReceiptedCheckpoint.v` checks the exact-birth rule, not media behavior.
+Evidence archive SHA-256: `b54246ab1e68b26dcc625ed77281e974647223007447b6d9629620d102fbc7b7`.
 
 **Landed — an oversized raw grant does not suppress ordinary cleanup.**
 An exact grant that cannot reopen enough append space still consumes one

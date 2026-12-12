@@ -11452,7 +11452,7 @@ impl Pool {
     }
 
     /// Bind an already imported or just installed root to its exact settled
-    /// selector and adjacent indexed pair. No member I/O or history search.
+    /// selector and consecutive indexed births. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
         let key = Self::canonical_root_key();
         if !self.pending_deletions.is_empty()
@@ -36207,6 +36207,61 @@ mod tests {
         drop(pool);
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(selected));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_checkpoint_clean_flush_verifies_hidden_relocated_root() {
+        use std::os::unix::fs::{FileExt, FileTypeExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "hidden-relocated-root", 64 << 20);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CLEAN_HIDDEN_ROOT_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let predecessor = b"selected clean checkpoint";
+        pool.put(IoClass::Data, root, predecessor).unwrap();
+        pool.sync_all().unwrap();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let original = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(root);
+        assert_eq!(moved.sequence.checked_add(1), Some(selected.records.receipt.sequence));
+        assert_ne!(moved.record_offset, selected.records.payload.record_offset);
+        assert_ne!(moved.record_offset + LocalObjectStore::checked_record_total_len_u64(moved.payload_len),
+            selected.records.receipt.record_offset);
+        pool.verify_clean_raw_volume_receipts().unwrap();
+
+        // The raw append made its data durable, but never installed a receipt.
+        pool.raw_primary_store_mut().put(root, b"unselected newer checkpoint").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.raw_primary_store().location_of(root).unwrap().sequence > selected.records.receipt.sequence);
+        let frontier = pool.raw_member_next_records();
+        pool.verify_clean_raw_volume_receipts().expect("clean verification must find the relocated selected birth");
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(!pool.mutation_requires_reopen());
+        drop(pool);
+
+        let cold = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(original));
+        drop(cold);
+
+        let mut pool = Pool::open(config.clone(), properties, &options).unwrap();
+        assert!(pool.raw_primary_store().location_of(root).unwrap().sequence > selected.records.receipt.sequence);
+        let member = fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+        let mut byte = [0];
+        member.read_exact_at(&mut byte, moved.payload_offset).unwrap();
+        member.write_all_at(&[byte[0] ^ 1], moved.payload_offset).unwrap();
+        member.sync_data().unwrap();
+        assert!(matches!(pool.verify_clean_raw_volume_receipts(), Err(StoreError::ChecksumMismatch { .. })));
+        assert!(pool.mutation_requires_reopen());
     }
 
     #[test]
