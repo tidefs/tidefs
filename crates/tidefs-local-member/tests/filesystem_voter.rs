@@ -244,7 +244,7 @@ fn two_interrupted_attempts_leave_exact_fit_or_one_frame_short() {
     local.rename_file(FS, b"source", b"target").unwrap();
     drop(local);
     let after = verified(&reference);
-    for tail in [13, 14] {
+    for (tail, offer) in [(11, 4), (12, 5), (13, 5), (14, 6)] {
         let path = temp.path().join(format!("member-{tail}"));
         // Two files and enrollment, then a 32-frame warm reservation.
         drop(created_with_frames(&path, 22 + 32 + tail));
@@ -272,7 +272,10 @@ fn two_interrupted_attempts_leave_exact_fit_or_one_frame_short() {
         let apply = |mut voter: FilesystemVoterMember| {
             voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6)
         };
-        assert_eq!(open().enrollment_limit().unwrap().1, Some(32 + tail));
+        // Below 44 free frames not even a five-frame rename fits. Only
+        // the 46-frame case can promise this six-frame replacement. Replay
+        // must still check actual space for an older committed decision.
+        assert_eq!(open().enrollment_limit().unwrap().1, Some(offer));
         for _ in 0..2 {
             let before = fs::read(&path).unwrap();
             let published = apply(open()).unwrap();
@@ -297,7 +300,7 @@ fn two_interrupted_attempts_leave_exact_fit_or_one_frame_short() {
             voter.check_edit_space(remaining + 1),
             Err(Error::NoSpace)
         ));
-        if tail == 13 {
+        if tail < 14 {
             assert!(matches!(apply(voter), Err(Error::NoSpace)));
             assert_eq!(fs::read(&path).unwrap(), before);
         } else {

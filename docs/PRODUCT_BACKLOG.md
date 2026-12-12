@@ -755,12 +755,13 @@ evidence that it used combined file preparation.
      last synced bytes and make a successor edit. Compare cached decisions
      with a full walk before and after a topology change.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
-     Extend the [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
-     beyond the enrolled limit check. Cut twice at the same unselected
-     edit, then on separate edits. Repeat with a lost reply after selection.
-     Compare actual stranded frames and verified cursor with the reservation
-     on each restart. Check exact fit and refuse one frame short before
-     committing the edit. Preserve earlier synced data and grant return on
+     The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+     checks admission before commit at exact fit and one frame short. Fresh
+     append-only voters reserve two interruptions. VM tests cut the same
+     pending edit twice or two different edits on one voter. Combine these
+     cuts with a lost reply after selection. Compare stranded frames and
+     verified cursor with the reservation on each restart. Rotate the
+     interrupted voter. Preserve earlier synced data and grant return on
      every surviving pair. Measure usable capacity and admission time as
      the offline interval grows. Reusing an intact window is a control,
      not evidence about interruptions during publication.
@@ -38253,20 +38254,28 @@ ranged from 15.6 to 20.9 pairs/s before and 9.3 to 22.4 after. The 95th
 percentile ranged from 64 to 89 ms before and 54 to 186 ms after. The
 spread leaves the cost of more frequent refills unresolved.
 
-**Taken — session 6952, reserve two cuts before admitting clustered FUSE edits.**
-Back fresh append-only bootstrap offers with a two-interruption reserve,
-including a tighter single-edit bound. Test an offline follower at exact
-fit and one frame short, mixed bootstrap refusal and cut recovery. Scope:
-`tidefs-local-member` enrollment, `tidefs-pool-log` filesystem bootstrap,
-cluster proofs and protocol, clustered filesystem validation. Do not
-reinterpret prior journals or promise peak capacity on reclaimable voters.
+**Clustered FUSE admission with two interruptions.** On `408fc9f8c`, a
+voter with 107 frames after enrollment allowed seven synced overwrites,
+one frame short of covering two interrupted publications. Fresh append-only
+voters now withhold 66 frames, or price a single edit and its retries on
+smaller members. The [mounted test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+stopped the small voter through the writes and an election. With 107 frames
+the seventh write returned `ENOSPC`. With 108, seven synced and the eighth
+failed. Both runs resolved a lost refusal with `fsync`, caught up the
+returning voter and served the synced bytes after leader loss. Bootstrap
+with the old build in either role failed without changing any journal.
 
-**Open — clustered FUSE follower replay capacity.** Fund the cold path in
-[the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
-An interrupted publication or damaged seal can still force a voter to
-abandon space. Refusing startup before partial replay does not guarantee
-recovery. Before commit, reserve for the full pending suffix and repeated
-cuts. Bound peak live space before renewing credit on reclaimable members.
+[Raw VM cuts](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
+verified exact fits for one rename (44 frames), one overwrite (46) and
+seven overwrites (108). Each recovered after two interruptions before
+selection and another between root copies. These were VM stops, not
+physical power losses. Existing journals retain their recorded limits.
+
+**Open — clustered FUSE follower replay capacity.** The
+[reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
+is not renewed after a cut. Prove a peak live-space bound on reclaimable
+members, including both retained views. Before renewing any limit, bind
+its replacement to the verified prefix and cover all outstanding edits.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

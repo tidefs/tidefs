@@ -283,21 +283,16 @@ frame within the original voter’s reservation after the first cut. The
 second cut checks that replay placed the new catalog beyond that reservation
 and did not overwrite the abandoned frame.
 
-Add `--repair-full-window` to leave exactly one attempt beyond the first
-abandoned window. On these raw members, the takeover allocator and rename
-need six frames together. An overwrite or resize needs seven including the
-allocator. Stop the VM after the backup root is durable. The entire arena
-must be sealed. The next boot must repair only the missing primary sector,
-without allocating another generation. The test compares the full image.
-
-Add `--repeat-replay-cut` to that command to leave room for two attempts.
-The test kills the same voter twice before the edited backup root write:
-once on the original operation and once on its first retry. Both cuts must
-leave the same committed edit pending. The first retry must seal only its
-allocator and that edit. The final attempt must leave the interrupted
-retry’s frames intact, use the exact remaining space and pass the same
-backup-only cut and sector repair check. This tests VM loss, not physical
-power loss or a guarantee of space before the quorum commits.
+Add `--repair-full-window` to interrupt the same edit twice before the
+backup root is written. Both cuts must leave exactly the same committed
+edit pending. After the first 32-frame window, give the voter space for
+two attempts. Each needs one allocator and five rename frames or six byte
+edit frames. Verify the untouched abandoned frames, then cut between root
+copies on the last attempt. The entire arena must be sealed. The next boot
+must repair only the missing primary sector, without allocating another
+generation. The test compares the full image. Add `--repeat-replay-cut`
+to give the voter one more attempt and cut it once more before selection.
+The extra attempt tests the retry cost beyond the two-cut guarantee.
 
 To interrupt two different edits, run `machine.py` with `--raw-members
 --overwrite --replay-cut --repair-full-window --split-replay-cut`. After
@@ -309,7 +304,7 @@ the abandoned region. Cut the seventh overwrite on that voter at the same
 point. Check its journal against the first six edits, then run the exact-fit
 replay and root repair checks. Each member starts with 108 frames after
 enrollment: 42 for the seven edits and 33 for each of the two interruptions.
-This tests the cost of replay. Bootstrap does not yet withhold that reserve.
+Bootstrap withholds exactly the 66 frames needed for the two cuts here.
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
@@ -319,9 +314,20 @@ reply for a refused extension and resolve the exact result through
 `fsync`. The file size must stay unchanged, and the next write on the
 same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
 Admission checks the leader's current space and the append limits recorded
-at bootstrap. It doesn't account for later space loss on a follower.
+at bootstrap. For fresh append-only voters those limits exclude the
+[two-cut reserve](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
+Reopening an earlier journal does not add a reserve. To test against a
+prior build that offers gross capacity, pass `--prior-bootstrap-cli PATH`.
+The runner checks that mixed startup fails in both directions before any
+journal changes, then bootstraps the same members with the current build.
 
 ### Follower replay capacity
+
+The `--cold-takeover` controls use the real replay path to consume space
+before testing shortfalls beyond the two-cut reserve. Twice, the test stops
+voter 2, restores the exact pre-edit root sectors and replays the first
+overwrite from the committed journal. It never rewrites the enrollment
+limit. These are constructed images, not physical power cuts.
 
 Run `voter.py --mounted --cold-takeover overwrite` to leave six free
 frames beyond a stopped follower's sealed append window. The follower has
@@ -347,19 +353,23 @@ Takeover needs one frame, the overwrite six and the rename five. With
 With 12, both edits must replay and the full member must reopen again.
 
 Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
-voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
-first. Seven overwrites must sync. The eighth must return `ENOSPC` and
-leave every member unchanged. The test stops all voters and restarts only
-the small voter and the other large voter. The pair must read the last
-acknowledged bytes on the original descriptor and return the grant. After
-all voters restart, a new writer must read the same file.
+voter 2 an append-only member with 108 frames after enrollment. The two
+8 MiB voters elect a leader first. Seven overwrites must sync. The eighth
+must return `ENOSPC` and leave every member unchanged. The test stops all
+voters and restarts only the small voter and the other large voter. The
+pair must read the last acknowledged bytes on the original descriptor and
+return the grant. After all voters restart, a new writer must read the same
+file.
 
 Add `--exhaust-reply-cut` to that run to check bootstrap with a missing
 peer, then stop voter 2 for the entire write workload. The large pair
 must reelect after seven edits and still refuse the eighth. The test
 drops the first refusal reply, resolves it with `fsync`, and checks that
 the returning voter replays every successful edit before leader loss.
-This tests the initial append limit, not space lost to later crashes.
+Add `--one-short` to give the small voter 107 frames instead. The large
+pair must refuse the seventh overwrite, leaving the first six readable.
+With `--exhaust-reply-cut`, the election follows the sixth sync instead
+of the seventh. Neither the election nor a retry can renew credit.
 
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
 for voter 2. A fixed-size overwrite workload fills that voter's append

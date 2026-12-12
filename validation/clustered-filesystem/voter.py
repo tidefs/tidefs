@@ -66,11 +66,17 @@ def main():
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
                    help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
+    p.add_argument('--one-short', action='store_true',
+                   help='leave the small follower one frame short of seven protected overwrites')
+    p.add_argument('--prior-bootstrap-cli', type=lambda path: Path(path).resolve(strict=True),
+                   help='also check refusal of gross-limit bootstrap in both directions')
     p.add_argument('--cold-takeover', choices=('overwrite', 'rename', 'torn', 'suffix-short', 'suffix-fit'),
                    help='check restart credit, damaged seals or a full replay suffix on follower 2')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    if args.one_short and not args.small_follower:
+        p.error('--one-short requires --small-follower')
     if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
             or args.overwrite or args.resize or args.rename_preflight or args.shared_directories
             or args.reply_cut or args.observe_stream or args.exhaust_overwrite or args.measure_overwrite
@@ -125,15 +131,20 @@ def main():
     def certificate(name):
         return certs / name
 
-    # The first edit seals through block 53. Leave room for takeover,
-    # overwrite and rename (1 + 6 + 5), or one frame less.
+    # The first seal, two seven-frame retries and the next normal window.
+    # Leave room for takeover and the suffix, or one frame less.
     suffix = args.cold_takeover in ('suffix-short', 'suffix-fit')
     tail = {'suffix-short': 11, 'suffix-fit': 12}.get(args.cold_takeover, 6)
+
+    writes = 7 - args.one_short
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
             _, common = lab.member(i)
-            blocks = 53 + tail if args.cold_takeover else 64
+            # Seed consumes 21 frames. General admission withholds 2 * 33.
+            blocks = 21 + 7 * 6 + 2 * 33 - args.one_short
+            if args.cold_takeover:
+                blocks = 21 + 32 + 2 * 7 + 32 + tail
             lab.run('pool', 'create', POOL, *common, '--file-devices',
                     '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
@@ -207,10 +218,10 @@ def main():
 
     running = {}
 
-    def start(attempt, slot, **kwargs):
+    def start(attempt, slot, *, cli=args.cli, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
         with log.open('wb') as out:
-            proc = sp.Popen([args.cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out)
+            proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out)
         running[slot] = (proc, log)
 
     def reported(slot, text):
@@ -234,6 +245,20 @@ def main():
             and record['committed']['leader_id'] > earlier for i in slots)
 
     try:
+        if args.prior_bootstrap_cli:
+            before = [boundary(slot) for slot in SLOTS]
+            for leader, follower in ((args.cli, args.prior_bootstrap_cli),
+                                     (args.prior_bootstrap_cli, args.cli)):
+                start(f'mixed-{leader.name}', 2, cli=follower)
+                start(f'mixed-{leader.name}', 3, cli=leader)
+                wait_for(lambda: all(reported(i, 'listening on') for i in (2, 3)),
+                         'mixed bootstrap listeners failed')
+                result = sp.run([leader, *command(1, bootstrap=True)], capture_output=True, timeout=16)
+                require(result.returncode == 1 and b'listening on' not in result.stderr
+                        and b'cluster voter:' in result.stderr, f'mixed startup: {result.stderr!r}')
+                stop()
+                require([boundary(slot) for slot in SLOTS] == before, 'mixed genesis changed a journal')
+            print('mixed bootstrap refused in both directions, journals unchanged', flush=True)
         start('initial', 2)
         if args.small_follower and args.exhaust_reply_cut:
             # Even a reachable voting majority cannot establish the third
@@ -508,14 +533,39 @@ def main():
 
         if args.cold_takeover:
             member = seeded[2][1][0]
+            # Construct two interruptions of the first committed record by
+            # restoring only its predecessor roots. Replay itself advances
+            # both seals. This consumes the reserve before testing the old
+            # one-frame shortfall cases, without forging any offers.
+            def restore_roots(selected):
+                with member.open('r+b', buffering=0) as f:
+                    for n, sector in enumerate(selected):
+                        origin = 0 if n < 2 else member.stat().st_size - LABEL_AREA
+                        offset = origin + (1 + n % 2) * BLOCK
+                        require(os.pwrite(f.fileno(), sector, offset) == BLOCK, 'short test root write')
+                    os.fsync(f.fileno())
+                require(root_slots(member) == selected, 'wrong starting cursor for pending suffix')
+
+            original = root_slots(member)
             base = mirrored_generation(2)
             source = mount / 'source'
             expected = DATA[:7] + b'first' + DATA[12:]
             with source.open('r+b', buffering=0) as opened:
                 fd = opened.fileno()
+                require(os.pwrite(fd, b'stage', 7) == 5, 'short staged write')
+                os.fsync(fd)
+                for attempt in range(2):
+                    wait_for(lambda: mirrored_generation(2) == base + 2, 'missing replay preparation')
+                    kill(2)
+                    restore_roots(original)
+                    start(f'prepare-{attempt}', 2)
+                    wait_for(lambda: ready(0), 'staged prefix failed to reopen')
+                require(mirrored_generation(2) == base + 2 and os.pread(fd, 5, 7) == b'stage',
+                        'incorrect staged prefix')
+                base = mirrored_generation(2)
                 require(os.pwrite(fd, b'first', 7) == 5, 'short first write')
                 os.fsync(fd)
-                wait_for(lambda: mirrored_generation(2) == base + 2, 'first overwrite did not reach follower')
+                wait_for(lambda: mirrored_generation(2) == base + 1, 'first overwrite did not reach follower')
                 kill(2)
                 primary, backup = windows(member)
                 limit = int.from_bytes(primary[40:48], 'little')
@@ -548,19 +598,13 @@ def main():
                 start('catchup', 2)
                 wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')
                 if suffix:
-                    wait_for(lambda: mirrored_generation(2) == base + 5, 'both edits did not reach follower')
+                    wait_for(lambda: mirrored_generation(2) == base + 4, 'both edits did not reach follower')
                     kill(2)
                     require(windows(member) == [primary, backup], 'suffix escaped the first window')
                     # Construct the interrupted image offline: keep the exact
                     # journal, seals and staged dependencies but select only
                     # the original root pairs. This is not a power-cut test.
-                    with member.open('r+b', buffering=0) as f:
-                        for n, sector in enumerate(selected):
-                            origin = 0 if n < 2 else member.stat().st_size - LABEL_AREA
-                            offset = origin + (1 + n % 2) * BLOCK
-                            require(os.pwrite(f.fileno(), sector, offset) == BLOCK, 'short test root write')
-                        os.fsync(f.fileno())
-                    require(root_slots(member) == selected, 'wrong starting cursor for pending suffix')
+                    restore_roots(selected)
                     before = fingerprint(member)
                     if args.cold_takeover == 'suffix-short':
                         refusal(2, 'NoSpace', holders=True)
@@ -568,7 +612,7 @@ def main():
                     else:
                         start('suffix', 2)
                         wait_for(lambda: ready(0), 'exact-fit suffix did not reopen')
-                        require(mirrored_generation(2) == base + 5, 'incorrect exact-fit generation')
+                        require(mirrored_generation(2) == base + 4, 'incorrect exact-fit generation')
                         kill(2)
                         start('exact-fit', 2)
                         wait_for(lambda: ready(0), 'full member did not reopen after exact-fit suffix')
@@ -584,7 +628,7 @@ def main():
                     refusal(2, 'NoSpace', holders=True)
                     require(fingerprint(member) == before, 'replay spent potentially submitted credit')
                 else:
-                    wait_for(lambda: mirrored_generation(2) == base + 4, 'catch-up edit was not mirrored')
+                    wait_for(lambda: mirrored_generation(2) == base + 3, 'catch-up edit was not mirrored')
                     kill(2)
                     if args.cold_takeover == 'overwrite':
                         require(windows(member) == [primary, backup], 'catch-up replaced the completed window')
@@ -672,7 +716,7 @@ def main():
                 require(opened.read() == DATA, 'wrong low-space seed')
                 expected = DATA
                 for i in range(16):
-                    if offline and i == 7:
+                    if offline and i == writes:
                         stop()
                         # Starting both together lets the previous leader
                         # resume its durable vote without a new election.
@@ -685,13 +729,13 @@ def main():
                         leader = next(slot for slot in live if reported(slot, 'confirmed a fresh majority'))
                         term = boundary(leader)['committed']['leader_id']
                         survivors = (2, 4 - leader)
-                        print('large pair reopened after seven edits with the small voter still offline', flush=True)
+                        print(f'large pair reopened after {writes} edits with the small voter still offline', flush=True)
                     patch = (i + 1).to_bytes(4, 'little') + b'QA'
                     previous = max(boundary(slot)['committed']['index'] for slot in live)
                     wait_for(lambda: all(boundary(slot)['committed']['index'] == previous for slot in live),
                              'not all voters reached the last acknowledged edit')
                     images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
-                    if args.exhaust_reply_cut and i == 7:
+                    if args.exhaust_reply_cut and i == writes:
                         cutting.set()
                         # The lost reply could have advanced EOF. Once fsync
                         # proves refusal, the next edit needs a fresh decision.
@@ -715,13 +759,12 @@ def main():
                     except OSError as exc:
                         print(f'write {i + 1}: errno {exc.errno} ({exc.strerror})', flush=True)
                         require(i > 0 and exc.errno == errno.ENOSPC, 'full cluster failed without a definite ENOSPC')
-                        if args.small_follower:
-                            require(i == 7, 'small follower must admit exactly seven overwrites')
+                        require(i == writes, f'expected {writes} protected overwrites, got {i}')
                         break
                     require(written == len(patch), 'short write before space exhaustion')
                     os.fsync(opened.fileno())
                     expected = DATA[:7] + patch + DATA[13:]
-                    require(not args.small_follower or i < 7, 'large pair exceeded the enrolled append limit')
+                    require(i < writes, f'write {i + 1} exceeded the two-cut limit of {writes}')
                     # A durable commit index can be persisted before the
                     # follower applies the edit. Wait for its actual root.
                     wait_for(lambda: all(mirrored_generation(slot) == base[slot] + i + 2
@@ -740,8 +783,8 @@ def main():
                     require(boundary(2) == stopped, 'offline journal changed')
                     start('capacity-catchup', 2)
                     wait_for(lambda: boundary(2)['committed']['index'] == previous + 2
-                             and mirrored_generation(2) == base[2] + 8, 'offline voter failed to replay seven edits')
-                    print('small voter replayed seven edits and the refusals after missing the entire workload', flush=True)
+                             and mirrored_generation(2) == base[2] + writes + 1, 'offline voter failed to replay protected edits')
+                    print(f'small voter replayed {writes} edits and the refusals after missing the entire workload', flush=True)
                 if args.small_follower:
                     require(all(boundary(s)['committed']['leader_id'] == term for s in SLOTS),
                             'leadership changed during the capacity run')
