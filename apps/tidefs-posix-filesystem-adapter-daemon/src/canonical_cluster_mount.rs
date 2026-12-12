@@ -130,6 +130,8 @@ impl Filesystem for Adapter<'_, '_> {
         self.atomic_trunc = config
             .add_capabilities(fuser::consts::FUSE_ATOMIC_O_TRUNC)
             .is_ok();
+        // Without this opt-in Linux can complete syncfs without asking the quorum.
+        config.request_syncfs();
         Ok(())
     }
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {

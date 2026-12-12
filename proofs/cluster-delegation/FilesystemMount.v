@@ -51,6 +51,23 @@ Proof.
   - rewrite andb_false_r. discriminate.
 Qed.
 
+(* A forwarded SYNCFS has no handle. It runs the same queue barrier. A
+   kernel-only return, even zero, supplies no owner result (None). *)
+Definition mount_sync negotiated delivered s exact retry majority :=
+  if negotiated && delivered then Some (directory_sync true s exact retry majority)
+  else None.
+
+Theorem pending_mount_sync_exact negotiated delivered exact retry majority :
+  mount_sync negotiated delivered Pending exact retry majority = Some true <->
+  negotiated = true /\ delivered = true /\ exact = true /\ retry = true /\ majority = true.
+Proof.
+  destruct negotiated, delivered, exact, retry, majority; simpl; intuition discriminate.
+Qed.
+
+Theorem mount_sync_refuses_minority s exact retry :
+  mount_sync true true s exact retry false = Some false.
+Proof. unfold mount_sync, directory_sync. now rewrite andb_false_r. Qed.
+
 (* Linux did not receive a size change. Only resolution of the outstanding
    edit as a committed refusal can lift the fence. A later barrier alone
    cannot repair a stale kernel size, even if it succeeds. *)
