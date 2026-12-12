@@ -288,8 +288,16 @@ hits and reads that bypass this cache count as neither. `hit_bytes` counts
 bytes served, even for short reads. `fills` and `fill_bytes` count accepted
 whole-file copies; `refused_fills` counts rejected attempts, not partial
 reads that never attempted a fill. `evictions` and `evicted_bytes` measure
-capacity removals. `invalidations` counts retained entries discarded by
+capacity removals. `sibling_evictions` counts the subset displaced by
+another dataset in the same Pool. `invalidations` counts entries discarded by
 explicit invalidation or a cache clear. Byte counters exclude table overhead.
+
+When a managed mount cannot fund a whole-file copy, the first refused
+fill leaves all datasets untouched. A repeat for the same inode and
+generation can take one unreferenced entry from a larger sibling. The
+victim must cover all extra bytes and leave the donor at least as large
+as the recipient. Busy mounts and unsuitable victims are skipped. The
+read still returns the verified data even when no copy can be retained.
 
 Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,

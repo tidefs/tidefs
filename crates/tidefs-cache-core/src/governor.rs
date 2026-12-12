@@ -1171,6 +1171,39 @@ impl Governor {
         Ok(())
     }
 
+    /// Reassign already funded data bytes between two mounts of this Pool.
+    /// Both caches are locked by the caller. A single cold entry must fund
+    /// all growth and leave its donor at least as large as the recipient.
+    /// Surplus stays charged to the donor until the caller drops the copy.
+    pub fn exchange_cold_data(
+        &self,
+        donor: BudgetPartitionKey,
+        recipient: BudgetPartitionKey,
+        victim: u64,
+        growth: u64,
+    ) -> bool {
+        if donor == recipient || growth == 0 || growth > victim {
+            return false;
+        }
+        let Ok(mut inner) = self.inner.try_lock() else {
+            return false;
+        };
+        let idx = Self::category_index(BudgetCategory::DataCache);
+        let available = Self::partition_used_locked(&inner, donor, idx);
+        let current = Self::partition_used_locked(&inner, recipient, idx);
+        let Some(next) = current.checked_add(growth) else {
+            return false;
+        };
+        if next > Self::partition_limit_locked(&inner, recipient, idx).limit
+            || next > available.saturating_sub(victim)
+        {
+            return false;
+        }
+        inner.partitions.entry(recipient).or_default().categories[idx].used = next;
+        inner.partitions.get_mut(&donor).expect("funded donor").categories[idx].used -= growth;
+        true
+    }
+
     /// Move an already-admitted allocation between categories while preserving
     /// the partition identity attached to the allocation.
     pub fn transfer_for_partition(

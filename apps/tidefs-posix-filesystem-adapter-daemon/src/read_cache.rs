@@ -8,6 +8,7 @@
 //! It must not grow dirty-data ownership or page-level authority.
 //!
 use hashbrown::HashMap;
+use std::sync::{Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
@@ -37,6 +38,9 @@ pub struct ReadCache {
     bound: usize,
     max_bytes: usize,
     current_bytes: usize,
+    pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
+    denied: Option<(u64, u64)>,
+    next_candidate: usize,
     budget: Option<ReadCacheBudget>,
     pub(crate) stats: ReadCacheStats,
 }
@@ -53,6 +57,7 @@ pub(crate) struct ReadCacheStats {
     refused_fills: u64,
     evictions: u64,
     evicted_bytes: u64,
+    sibling_evictions: u64,
     invalidations: u64,
 }
 
@@ -67,6 +72,7 @@ impl ReadCacheStats {
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             evictions: self.evictions.saturating_add(other.evictions),
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
+            sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
             invalidations: self.invalidations.saturating_add(other.invalidations),
         }
     }
@@ -74,9 +80,9 @@ impl ReadCacheStats {
 
 impl fmt::Display for ReadCacheStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} invalidations={}",
+        write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
             self.hits, self.misses, self.hit_bytes, self.fills, self.fill_bytes,
-            self.refused_fills, self.evictions, self.evicted_bytes, self.invalidations)
+            self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)
     }
 }
 
@@ -90,6 +96,11 @@ struct TableRefill {
 }
 
 struct ReadCacheBudget(Governor, BudgetPartitionKey);
+
+/// The owner's live mount inventory. A miss may ask for credit, never data.
+pub(crate) trait PoolVictims {
+    fn try_fund(&mut self, recipient: BudgetPartitionKey, growth: usize) -> bool;
+}
 
 impl fmt::Debug for ReadCacheBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -121,6 +132,9 @@ impl ReadCache {
             bound,
             max_bytes,
             current_bytes: 0,
+            pressure: None,
+            denied: None,
+            next_candidate: 0,
             budget: None,
             stats: ReadCacheStats::default(),
         }
@@ -135,6 +149,45 @@ impl ReadCache {
             .min(usize::try_from(limit).unwrap_or(usize::MAX));
         self.budget = Some(ReadCacheBudget(governor, dataset));
         self.max_bytes != 0 && self.bound != 0
+    }
+
+    pub(crate) fn set_pressure(&mut self, pressure: Weak<Mutex<dyn PoolVictims + Send>>) {
+        self.pressure = Some(pressure);
+    }
+
+    // Called with both cache locks. Don't disturb referenced entries or
+    // grow this mount's tables. One cold victim must fund the entire fill.
+    pub(crate) fn donate(&mut self, recipient: BudgetPartitionKey, growth: usize) -> bool {
+        let Some(ReadCacheBudget(governor, donor)) = &self.budget else {
+            return false;
+        };
+        if *donor == recipient || self.data.len() < 2 {
+            return false;
+        }
+        // Continue past a hot or undersized prefix on later probes, without
+        // moving the local clock hand or consuming any second chances.
+        let len = self.order.len();
+        let Some(index) = (0..len.min(8)).find_map(|_| {
+            let index = self.next_candidate % len;
+            self.next_candidate = index + 1;
+            let entry = &self.data[&self.order[index]];
+            (!entry.referenced && entry.bytes.len() >= growth).then_some(index)
+        }) else {
+            return false;
+        };
+        let ino = self.order[index];
+        let bytes = self.data[&ino].bytes.len();
+        if !governor.exchange_cold_data(*donor, recipient, bytes as u64, growth as u64) {
+            return false;
+        }
+        self.order.remove(index);
+        self.next_candidate = index;
+        self.discard(ino).expect("queue tracks resident entries");
+        self.stats.sibling_evictions = self.stats.sibling_evictions.saturating_add(1);
+        self.stats.evictions = self.stats.evictions.saturating_add(1);
+        self.stats.evicted_bytes = self.stats.evicted_bytes.saturating_add(bytes as u64);
+        self.release(bytes - growth);
+        true
     }
 
     fn release(&self, bytes: usize) {
@@ -298,10 +351,27 @@ impl ReadCache {
                     .admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64)
                     .is_err()
                 {
-                    return false;
+                    // A scan of previously unseen files cannot displace a
+                    // sibling. Only a repeated, still-current whole-file
+                    // fill may consult this Pool's inventory. Never wait for
+                    // the mount lock: detach can be joining this callback.
+                    let key = (ino, generation);
+                    if self.denied.replace(key) != Some(key) {
+                        return false;
+                    }
+                    let Some(pool) = self.pressure.as_ref().and_then(Weak::upgrade) else {
+                        return false;
+                    };
+                    let Ok(mut mounts) = pool.try_lock() else {
+                        return false;
+                    };
+                    if !mounts.try_fund(*dataset, growth) {
+                        return false;
+                    }
                 }
             }
         }
+        self.denied = None;
 
         let mut removed = 0;
         if let Some(bytes) = self.discard(ino) {
@@ -392,6 +462,9 @@ impl ReadCache {
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
+        if self.denied.is_some_and(|(id, _)| id == ino) {
+            self.denied = None;
+        }
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             let tables = if self.data.is_empty() {
@@ -416,6 +489,8 @@ impl ReadCache {
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
+        self.denied = None;
+        self.next_candidate = 0;
         let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
         self.release(bytes + tables);

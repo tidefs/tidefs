@@ -914,6 +914,23 @@ impl KernelCacheInvalidator for fuser::Notifier {
 }
 
 impl DatasetReplacementHandle {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_pressure(
+        &self,
+        pool: std::sync::Weak<Mutex<dyn crate::read_cache::PoolVictims + Send>>,
+    ) {
+        if let Ok(mut cache) = self.page_cache.lock() {
+            cache.set_pressure(pool);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_donate(&self, recipient: BudgetPartitionKey, growth: usize) -> bool {
+        self.page_cache
+            .try_lock()
+            .is_ok_and(|mut cache| cache.donate(recipient, growth))
+    }
+
     pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheStats> {
         self.page_cache.try_lock().ok().map(|cache| cache.stats)
     }

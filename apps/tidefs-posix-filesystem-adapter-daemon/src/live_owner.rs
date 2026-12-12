@@ -281,7 +281,7 @@ struct PoolExportCompletionState {
     #[cfg(feature = "block-volume")]
     standalone_admin: StandaloneAdminActivity,
     #[cfg(target_os = "linux")]
-    secondary: Option<Mutex<SecondaryFilesystemMounts>>,
+    secondary: Option<Arc<Mutex<SecondaryFilesystemMounts>>>,
 }
 
 impl PoolExportCompletion {
@@ -314,15 +314,24 @@ impl PoolExportCompletion {
         #[cfg(target_os = "linux")]
         {
             let primary_mount = mountpoint.map(FuseExportUnmount::capture).transpose()?;
-            state.secondary = Some(Mutex::new(SecondaryFilesystemMounts {
-                primary: primary.clone(),
-                primary_mount,
-                root_profile,
-                exit_on_unmount,
-                mounts: initial.into_iter().collect(),
-                retired_reads: Some(ReadCacheStats::default()),
-                first_close_error: None,
-            }));
+            let registry = Arc::new_cyclic(|this| {
+                let mut mounts = SecondaryFilesystemMounts {
+                    primary: primary.clone(),
+                    primary_mount,
+                    root_profile,
+                    exit_on_unmount,
+                    mounts: Vec::new(),
+                    pressure: this.clone(),
+                    next_donor: 0,
+                    retired_reads: Some(ReadCacheStats::default()),
+                    first_close_error: None,
+                };
+                if let Some(mount) = initial {
+                    mounts.attach(mount);
+                }
+                Mutex::new(mounts)
+            });
+            state.secondary = Some(registry);
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (mountpoint, primary, root_profile, exit_on_unmount, initial);
@@ -789,9 +798,28 @@ struct SecondaryFilesystemMounts {
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
     retired_reads: Option<ReadCacheStats>,
+    pressure: std::sync::Weak<Mutex<Self>>,
+    next_donor: usize,
     // Once detached, the carrier can't retry its final close. Keep the error
     // in the Pool owner's custody until shutdown, even after closing siblings.
     first_close_error: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
+    fn try_fund(&mut self, recipient: tidefs_cache_core::BudgetPartitionKey, growth: usize) -> bool {
+        // Bound work even on an owner serving thousands of datasets. The
+        // requesting cache is locked, so its own slot is naturally skipped.
+        for _ in 0..self.mounts.len().min(4) {
+            let index = self.next_donor % self.mounts.len();
+            self.next_donor = index + 1;
+            let mount = &self.mounts[index];
+            if mount.dataset_replacement.try_donate(recipient, growth) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -807,6 +835,11 @@ impl SecondaryFilesystemMounts {
             total = total.plus(mount.dataset_replacement.read_cache_stats()?);
         }
         Some(total)
+    }
+
+    fn attach(&mut self, mount: SecondaryFilesystemMount) {
+        mount.dataset_replacement.set_pressure(self.pressure.clone());
+        self.mounts.push(mount);
     }
 
     fn visible_dataset_paths(&self) -> (Option<String>, BTreeMap<[u8; 16], String>) {
@@ -908,7 +941,7 @@ impl SecondaryFilesystemMounts {
                     eprintln!("filesystem '{}/{path}' not mounted: its parent is not mounted", manifest.pool_name);
                 }
 
-                Ok(Some(mount)) => self.mounts.push(mount),
+                Ok(Some(mount)) => self.attach(mount),
                 Err(error) => {
                     let unmount_result = self.unmount_all(None);
                     let cleanup = combine_completion_results(self.close_result(), unmount_result)
@@ -3754,7 +3787,7 @@ fn create_dataset_request(
         match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, None) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
-                mounts.mounts.push(mount);
+                mounts.attach(mount);
                 append_created_mountpoint(result, &path)
             }
             Err(error) => LivePoolAdminResponse::error(
@@ -3876,7 +3909,7 @@ fn mount_secondary_filesystem_request(
         ) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
-                mounts.mounts.push(mount);
+                mounts.attach(mount);
                 if request.output.wants_json() {
                     LivePoolAdminResponse::ok_machine_json(json!({"ok": true, "pool_name": manifest.pool_name, "dataset": dataset, "mountpoint": path}).to_string())
                 } else {
