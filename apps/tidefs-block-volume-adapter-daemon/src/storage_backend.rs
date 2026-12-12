@@ -1385,7 +1385,7 @@ fn flush_standalone_volume<'a>(
                 return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
             }
             guard = lock_pool_runtime(runtime)?;
-        } else if guard.can_protect_ordinary_root() && volume.can_prepare_bounded_local_flush() {
+        } else if volume.can_prepare_bounded_local_flush() && guard.can_protect_coupled_raw_root() {
             // Without a pin, the committed map remains guarded. Private
             // packing still needs neither the Pool owner nor append credit.
             drop(guard);
