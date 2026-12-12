@@ -240,7 +240,7 @@ impl Residents {
 #[derive(Debug)]
 struct Ghosts {
     entries: VecDeque<(InodeId, u64)>,
-    // Historical resident weight, not a governor charge.
+    // Historical weight tunes ARC. Only the buffer itself spends RAM credit.
     weight: u64,
 }
 
@@ -256,9 +256,35 @@ impl Ghosts {
         self.entries.len()
     }
 
-    fn remember(&mut self, inode: InodeId, weight: u64) {
+    fn buffer_bytes(&self) -> u64 {
+        (self.entries.capacity() * size_of::<(InodeId, u64)>()) as u64
+    }
+
+    fn remember(&mut self, inode: InodeId, weight: u64, admit: impl FnOnce(u64) -> bool) {
+        if self.len() == self.entries.capacity() {
+            let mut next = VecDeque::new();
+            // Measure the actual capacity before making the allocation resident.
+            if next.try_reserve_exact((2 * self.len()).max(4)).is_err() {
+                return;
+            }
+            let bytes = (next.capacity() * size_of::<(InodeId, u64)>()) as u64;
+            if !admit(bytes - self.buffer_bytes()) {
+                return;
+            }
+            next.append(&mut self.entries);
+            self.entries = next;
+        }
         self.entries.push_front((inode, weight));
         self.weight += weight;
+    }
+
+    fn release_if_empty(&mut self) -> u64 {
+        if !self.entries.is_empty() {
+            return 0;
+        }
+        let bytes = self.buffer_bytes();
+        self.entries = VecDeque::new();
+        bytes
     }
 
     fn pop_oldest(&mut self) {
@@ -285,9 +311,10 @@ impl Ghosts {
         });
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self) -> u64 {
         self.entries.clear();
         self.weight = 0;
+        self.release_if_empty()
     }
 }
 
@@ -491,6 +518,11 @@ impl InodeCache {
         self.adaptive_p = self.adaptive_p.saturating_sub(delta);
     }
 
+    fn release_empty_history(&mut self) {
+        let released = self.b1.release_if_empty() + self.b2.release_if_empty();
+        self.release_budget(released);
+    }
+
     fn enforce_ghost_cap(&mut self) {
         let limit = 2 * self.weight_capacity();
         while self.total_resident_weight() + self.total_ghost_weight() > limit {
@@ -575,20 +607,28 @@ impl InodeCache {
             let lane = entry.recency.lane;
             let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
             drop(cached);
-            match lane {
+            let ghosts = match lane {
                 ResidentLane::T1 => {
                     self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
-                    self.b1.remember(inode, len);
+                    &mut self.b1
                 }
                 ResidentLane::T2 => {
                     self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
-                    self.b2.remember(inode, len);
+                    &mut self.b2
                 }
-            }
+            };
+            // History may spend spare credit, never the incoming resident's
+            // charge. A denied history fill does not undo a funded replacement.
+            ghosts.remember(inode, len, |growth| {
+                self.budget.as_ref().is_none_or(|(governor, dataset)| {
+                    governor.admit_for_partition(*dataset, Self::budget_category(), growth).is_ok()
+                })
+            });
             self.resident_bytes = self.resident_bytes.saturating_sub(len);
             self.evictions = self.evictions.saturating_add(1);
             self.enforce_ghost_cap();
             self.enforce_ghost_entry_cap();
+            self.release_empty_history();
         }
     }
 
@@ -618,6 +658,7 @@ impl InodeCache {
             self.enforce_ghost_cap();
         }
 
+        self.release_empty_history();
         self.misses = self.misses.saturating_add(1);
         None
     }
@@ -679,6 +720,7 @@ impl InodeCache {
         self.insertions = self.insertions.saturating_add(1);
         self.enforce_ghost_cap();
         self.enforce_ghost_entry_cap();
+        self.release_empty_history();
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
@@ -690,6 +732,7 @@ impl InodeCache {
         }
         self.b1.forget(inode_id);
         self.b2.forget(inode_id);
+        self.release_empty_history();
     }
 
     pub(crate) fn invalidate(&mut self, inode_id: InodeId) {
@@ -703,6 +746,7 @@ impl InodeCache {
         let Some(slot) = self.resident.find(inode_id) else {
             self.b1.forget(inode_id);
             self.b2.forget(inode_id);
+            self.release_empty_history();
             return None;
         };
         let ArcEntry { cached, weight, .. } = self.resident.remove(slot);
@@ -713,11 +757,10 @@ impl InodeCache {
 
     pub(crate) fn clear(&mut self) {
         self.resident.clear();
-        self.b1.clear();
-        self.b2.clear();
+        let history = self.b1.clear() + self.b2.clear();
         self.adaptive_p = 0;
         let bytes = std::mem::take(&mut self.resident_bytes);
-        self.release_budget(bytes);
+        self.release_budget(bytes + history);
     }
 
     #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
@@ -881,7 +924,7 @@ mod tests {
             let weight = i + 128;
             match i % 7 {
                 0..=3 => {
-                    ghosts.remember(id, weight);
+                    ghosts.remember(id, weight, |_| true);
                     rows.insert(0, (id, weight));
                 }
                 4 => {
