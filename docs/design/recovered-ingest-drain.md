@@ -213,9 +213,24 @@ do not pair bytes from one read with a receipt looked up later. Do not
 persist `RawReceiptIdentity`: its offsets and index locations belong to
 one process. If the assigned workspace also binds a physical range or
 record birth, verify that separately. The existing digest-only dataset
-dependency stays unchanged. The next acceptance test must reject the
-identical-payload, wrong-receipt case before either cleanup queue spends
-space.
+dependency stays unchanged.
+
+A private Linux singleton probe exercised that comparison with both
+cleanup queues pending on the same closed owner. A fixture descriptor
+under the selected filesystem root named placement generation 1 and the
+exact receipt fingerprint. The comparison accepted generation 1 and
+rejected generation 15 with identical payload bytes. In both cases the
+member image stayed byte-for-byte unchanged, the committed deletion
+stayed hidden, and the guard remained readable. The ordinary writable
+open control finished both queues. The probe did not restore a persisted
+hold or grant write access on a match; the comparison ran in the fixture,
+not an installed opener. Linux log SHA-256:
+`5b4706825c4476f9c4c71b1dcd0884f57c326d743f508b4f37a6650e182a9916`.
+
+For the carrier gate, make a mismatched receipt fail writable admission
+with both queues still pending. On a match, restore the durable hold
+before enabling writes. At exact fit, leave both queues pending until
+the hold retires, then verify both can finish and reopen cleanly.
 
 | State in the selected root | What an unrelated edit may do |
 | --- | --- |

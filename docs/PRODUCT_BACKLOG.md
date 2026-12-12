@@ -13080,9 +13080,11 @@ fresh receipt. Keep the existing digest-only check for ordinary dataset
 dependencies, but require exact receipt identity for ingest. No runtime
 or wire change.
 
-**Taken — snajpagent, refuse wrong ingest receipt with both startup queues pending.**
-Exercise the closed singleton startup using a fixture descriptor under the
-selected root. No product format, selector, or writable admission change.
+**Private probe — distinguish exact ingest receipts with both queues pending.**
+The [Linux probe](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+matched the expected receipt and rejected a newer receipt for identical
+bytes without changing the member. The comparison did not activate a
+writer or restore a persisted hold. No product format or runtime change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
