@@ -6116,6 +6116,18 @@ Evidence: authorized Proxmox guest `tidefs-dev-b851`,
 verified manifest SHA-256
 `58e3a3d9ff9fa38cb3f6b28ecf489ffc086250d39a2633dadd3325210307e94c`.
 
+**Taken — session b851, M3/M7 ordinary native VFS durable overwrite comparison.**
+Compare the ordinary named native mount and OpenZFS on the same guest kernel
+and disposable whole block device. One already allocated 4 KiB file receives
+512-byte synchronous overwrites in both arms. Run `O_DSYNC` plus `fdatasync`
+through multiple native rollovers without remounting. Alternate at least
+three fresh trials per arm, include all foreground rollover cost, and report
+throughput and p95. Kill the guest after acknowledgment and verify exact bytes
+and unchanged size after cold reattachment. This is a carrier performance
+baseline, not a feature claim or a substitute for xfstests or sustained reclaim.
+Scope: an ordinary native VFS comparison fixture and recorded evidence; no
+runtime change or modification of the existing canonical comparison.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
