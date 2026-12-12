@@ -972,3 +972,38 @@ existing handle, reclaim overlap, or throughput.
 | Fixture bytes | `8bcfc4403e9aa55d48582437c94d1b03b61dba1acdea3af87f0a4af36b9bf93c` |
 | Three truncate trials | `3d895a1762f59918088a860e305c19e38192f82a559b6f02885110ea31d05aa9` |
 | Five custody and progress controls | `51871b272b92574c4a5ae5b5a900009072a7fa5d388c065b5a859c10bd7b24d6` |
+
+## Renewing unchanged descriptors after truncate
+
+With renewal enabled, the unchanged file's original handle returned
+exact bytes through the host worker before and after the writer's
+`fsync`. The truncated file's in-flight reply still returned `EAGAIN`,
+and a fresh read on its old handle did not reach the worker. With
+renewal disabled on the same binary, the unchanged file's old handle
+still returned `EAGAIN`. All six disposable Pools reopened byte-exact.
+
+The first candidate renewed descriptors after the shrink only. Mounted
+`SETATTR` also applies the effective attributes in a second engine call
+at the new size. The second call withdrew the renewed descriptors.
+The tested candidate renews after each successful size-bearing pass
+that does not grow the file. It keeps both broad withdrawals.
+
+The live owner captures only the bounded published descriptors for
+other inodes. After each mutation pass, it compares the exact clean
+inode record, validates the live handle and generation, and captures
+an eligible raw read source on the same mount. It renews descriptors,
+not the old request registrations or their replies. Two additional
+Rocq lemmas checked these distinctions in the abstract model.
+
+The mounted trial isolated the truncate from scheduled reclaim. It did
+not measure the cost of checking descriptors under the owner or
+qualify other mutation classes and failure paths. The runtime remains
+experimental.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `58a5ba8eddc07fedee3ffebcb4a66b0fcc646531` |
+| Fixture and model | `86f806dad415d43a8d65e5e12c958375ef105e09` |
+| Diagnostic CLI | `cebbca83a8696deca68d9b6c4c26c1beb402ae89a7379a97cf56b0735e11605f` |
+| First candidate failure | `3eac579f64329656862ebc7897dd8de132a23aaed501776a63b3fac6952217d6` |
+| Three paired runs | `48c88753b11568e193ce4c51124699a2dc71fe7cbd934fe798077541b70ebb52` |

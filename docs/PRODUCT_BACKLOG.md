@@ -11472,10 +11472,11 @@ rejected an in-flight stale reply and also withdrew the unchanged
 file's open descriptor before `fsync`. A fresh open restored hosted
 reads for the unchanged file. The old handle stayed refused.
 
-**Taken — shared execution redesign:** keep broad read withdrawal during a
-private mounted truncate, then republish exact unchanged descriptors under
-the live owner. Require the old peer handle to work without reviving the
-stale in-flight reply. This does not claim general mutation renewal.
+**Private mounted trial — descriptor renewal after truncate.** The
+[paired renewal trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#renewing-unchanged-descriptors-after-truncate)
+restored hosted reads on an unchanged file's original handle before
+and after `fsync`. The stale reply stayed refused. General mutation
+renewal and matched performance remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
