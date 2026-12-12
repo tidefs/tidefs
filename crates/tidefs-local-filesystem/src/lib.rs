@@ -3621,7 +3621,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn capture_file_flush_after_manifest(
-        &self, mut owner: MutexGuard<'_, PoolDatasetOwner>, inode: InodeId,
+        &self, mut owner: PoolOwnerTurn<'_>, inode: InodeId,
         initial: Option<(RetainedPatchManifest, PlacementReceipt)>, permit: PreparationPermit,
     ) -> Result<FileFlush> {
         let image = match owner.pin_detached_file(inode, initial) {
