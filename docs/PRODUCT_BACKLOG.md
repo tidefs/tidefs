@@ -18845,10 +18845,11 @@ replies to the mounted inode allowance. Verify on Linux FUSE that sparse
 invalidation releases only freed capacity and leaves a sibling's charge
 intact. This does not change inode ARC replacement.
 
-**Taken — session 1550, current inode ARC contents per Pool.** Report
-recent and frequent record counts, history counts and charged ARC bytes
-in live FUSE `pool status`. Sample only attached engines and leave
-attribute reply tables, limits, lookup and replacement policy alone.
+**Pool status shows current inode ARC contents.** The mounted sibling
+check saw 87 frequent records and 10 history entries. Unmounting the
+child dropped two records and 49,421 bytes of record weight without
+losing the child's activity counters. Text and JSON agreed. The ARC
+charge excludes other users of the inode allowance and is not RSS.
 
 **Inode ARC activity is visible per Pool.** `pool status` now separates
 recent and frequent hits from misses that found only eviction history.

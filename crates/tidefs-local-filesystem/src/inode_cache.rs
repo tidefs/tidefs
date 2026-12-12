@@ -376,6 +376,42 @@ impl Ghosts {
     }
 }
 
+/// Current inode ARC contents. Ghosts keep keys and weights, not records.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct InodeArcResidency {
+    t1_entries: usize,
+    t2_entries: usize,
+    b1_entries: usize,
+    b2_entries: usize,
+    record_bytes: u64,
+    table_bytes: u64,
+    history_bytes: u64,
+}
+
+impl InodeArcResidency {
+    pub(crate) fn include(&mut self, cache: &InodeCache) {
+        self.t1_entries += cache.resident.ends(ResidentLane::T1).len;
+        self.t2_entries += cache.resident.ends(ResidentLane::T2).len;
+        self.b1_entries += cache.b1.len();
+        self.b2_entries += cache.b2.len();
+        self.record_bytes += cache.resident_bytes;
+        self.table_bytes += cache.resident.bytes();
+        self.history_bytes += cache.b1.buffer_bytes() + cache.b2.buffer_bytes();
+    }
+}
+
+impl std::fmt::Display for InodeArcResidency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "t1_entries={} t2_entries={} b1_entries={} b2_entries={} \
+             record_bytes={} table_bytes={} history_bytes={}",
+            self.t1_entries, self.t2_entries, self.b1_entries, self.b2_entries,
+            self.record_bytes, self.table_bytes, self.history_bytes
+        )
+    }
+}
+
 /// Pool-wide inode ARC probes. History signals are misses, not hits.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct InodeArcActivity {

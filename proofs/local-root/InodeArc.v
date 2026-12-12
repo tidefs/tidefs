@@ -208,3 +208,21 @@ End AttributeProjection.
 
 Print Assumptions project_attributes_before_size_adjustment.
 Print Assumptions missing_record_produces_no_reply.
+
+(* Pool status samples ARC residency from attached engines only. For each
+   gauge the contribution is a present count or capacity, not an eviction
+   count or the remembered weight of a discarded inode. *)
+Definition live_gauge (active : list nat) := fold_right Nat.add 0 active.
+
+Theorem detach_drops_only_live_gauge : forall left right removed,
+  live_gauge (left ++ removed :: right) = live_gauge (left ++ right) + removed.
+Proof.
+  unfold live_gauge. induction left; intros; simpl; [lia | rewrite IHleft; lia].
+Qed.
+
+Theorem selecting_another_engine_preserves_gauge : forall old next others,
+  live_gauge (old :: next :: others) = live_gauge (next :: old :: others).
+Proof. unfold live_gauge. intros. simpl. lia. Qed.
+
+Print Assumptions detach_drops_only_live_gauge.
+Print Assumptions selecting_another_engine_preserves_gauge.

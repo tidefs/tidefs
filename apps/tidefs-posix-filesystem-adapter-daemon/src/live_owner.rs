@@ -3342,7 +3342,7 @@ fn pool_status(
         return live_admin_typed_error(err);
     }
 
-    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_activity, release_debt) = match admin {
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -3360,7 +3360,7 @@ fn pool_status(
                 statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
-                Some(owner.inode_arc_activity()),
+                Some(owner.inode_arc_stats()),
                 owner.pool_runtime().volume_reclaim_debt(),
             )
         }
@@ -3437,11 +3437,12 @@ fn pool_status(
                 "retained_bytes": used, "limit_bytes": limit,
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets,
             });
-            status[name]["activity"] = if category == DataCache {
-                json!(read_stats)
-            } else {
-                json!(inode_activity)
-            };
+            if category == DataCache {
+                status[name]["activity"] = json!(read_stats);
+            } else if let Some((activity, residency)) = inode_stats {
+                status[name]["activity"] = json!(activity);
+                status[name]["residency"] = json!(residency);
+            }
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
@@ -3478,8 +3479,9 @@ fn pool_status(
                 } else {
                     text.push_str("\n    activity since import: unavailable");
                 }
-            } else if let Some(stats) = inode_activity {
-                let _ = write!(text, "\n    inode ARC since import: {stats}");
+            } else if let Some((activity, residency)) = inode_stats {
+                let _ = write!(text, "\n    inode ARC since import: {activity}");
+                let _ = write!(text, "\n    inode ARC now: {residency}");
             }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);

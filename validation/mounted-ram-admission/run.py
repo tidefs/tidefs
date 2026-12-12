@@ -78,17 +78,23 @@ class Pool:
             os.fsync(f.fileno())
         self.export()
 
-    def status(self):
-        # Retry only a typed refusal from a concurrent owner turn.
+    def status(self, *, text=False):
+        # Only the JSON form carries the structured owner_busy refusal.
+        args = [self.cli, 'pool', 'status', self.name]
+        if not text:
+            args.append('--json')
         for _ in range(40):
-            reply = sp.run([self.cli, 'pool', 'status', self.name, '--json'],
-                           env=self.env, text=True, capture_output=True, timeout=5)
-            status = json.loads(reply.stdout)
+            reply = sp.run(args, env=self.env, text=True, capture_output=True, timeout=5)
             if reply.returncode == 0:
-                return status
-            assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
+                return reply.stdout if text else json.loads(reply.stdout)
+            if text:
+                busy = 'live Pool owner busy or unavailable; retry pool status'
+                assert busy in reply.stderr and self.owner.poll() is None, reply.stderr
+            else:
+                status = json.loads(reply.stdout)
+                assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
             time.sleep(.025)
-        raise AssertionError(('status remained busy', status))
+        raise AssertionError(('status remained busy', reply.stdout, reply.stderr))
 
     def activity(self, **expected):
         status = self.status()
@@ -255,7 +261,7 @@ def replacement(cli, scratch, expected):
                 counters = pool.activity(hits=1, misses=bound + 1, hit_bytes=short,
                                          fills=bound + 1, fill_bytes=before + regular,
                                          evictions=1, evicted_bytes=regular, invalidations=0)
-                text = pool.ctl('pool', 'status', pool.name)
+                text = pool.status(text=True)
                 assert all(f'{key}={value}' in text.split() for key, value in counters.items()), text
             with paths[0].open('r+b', buffering=0) as writer:
                 changed = b'z' * short
@@ -855,6 +861,16 @@ def sibling_inode_budget(cli, scratch, control):
         assert max(arc['b1_hits'], arc['b2_hits']) <= arc['misses'], arc
         return arc
 
+    def residency():
+        inode = pool.status()['mounted_inode_cache']
+        now = inode['residency']
+        charge = now['record_bytes'] + now['table_bytes'] + now['history_bytes']
+        assert 0 < charge <= inode['retained_bytes'], inode
+        assert now['table_bytes'] > 0 and now['t1_entries'] + now['t2_entries'] > 0, now
+        if now['b1_entries'] + now['b2_entries']:
+            assert now['history_bytes'] > 0, now
+        return now
+
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
         policy = configure('one')
@@ -927,15 +943,24 @@ def sibling_inode_budget(cli, scratch, control):
             reused = activity()
             assert reused['t2_hits'] > warm['t2_hits'] and reused['misses'] == warm['misses'], (warm, reused)
         before_unmount = inode_weights()
+        if not control:
+            both = residency()
         pool.ctl('fs', 'umount', target)
         assert not mounted(quiet) and mounted(pool.mnt)
         assert_locked(policy / 'slot-0', True)
         assert inode_weights() == {ROOT: before_unmount[ROOT]}
         detached = activity()
         assert all(detached[k] >= v for k, v in reused.items()), (reused, detached)
-        text = pool.ctl('pool', 'status', pool.name)
+        text = pool.status(text=True)
         fields = text.split('inode ARC since import: ', 1)[1].splitlines()[0].split()
         assert all(f'{key}={value}' in fields for key, value in detached.items()), (text, detached)
+        if not control:
+            root_only = residency()
+            assert root_only['record_bytes'] + size <= both['record_bytes'], (both, root_only)
+            assert root_only['t2_entries'] < both['t2_entries'], (both, root_only)
+            fields = text.split('inode ARC now: ', 1)[1].splitlines()[0].split()
+            assert all(f'{k}={v}' in fields for k, v in root_only.items()), (text, root_only)
+            print('inode ARC residency:', json.dumps([both, root_only]), flush=True)
         pool.ctl('fs', 'mount', target, quiet, '--read-only')
         assert mounted(quiet)
         # Resolve the mountpoint before sampling the child refill. Read its
@@ -947,6 +972,8 @@ def sibling_inode_budget(cli, scratch, control):
         assert after_mount[ROOT] > cap - 2 * size, (before_unmount, after_mount)
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
         assert activity()['misses'] > detached['misses']
+        if not control:
+            assert residency()['record_bytes'] >= root_only['record_bytes'] + size
         print('inode ARC before child detach:', json.dumps(reused), flush=True)
         # Keep a large value alongside a small one while replacing and
         # removing the latter. A hit must not return a previous value or list.

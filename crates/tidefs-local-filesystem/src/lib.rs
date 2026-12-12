@@ -312,7 +312,7 @@ mod fuse_statfs;
 mod helpers;
 mod inode_authority;
 mod inode_cache;
-pub use inode_cache::InodeArcActivity;
+pub use inode_cache::{InodeArcActivity, InodeArcResidency};
 mod transaction_inodes;
 mod intent_log;
 mod namespace;
@@ -4498,15 +4498,17 @@ impl PoolDatasetOwner {
             .insert(previous.mounted_dataset_id, previous);
     }
 
-    /// Sample every attached ARC once, without changing the selected dataset.
+    /// Sample each attached ARC once. Only activity survives detach.
     #[must_use]
-    pub fn inode_arc_activity(&self) -> InodeArcActivity {
-        let mut total = self.retired_inode_activity;
-        total.include(&self.filesystem.inode_cache.borrow());
-        for engine in self.parked_filesystems.values() {
-            total.include(&engine.inode_cache.borrow());
+    pub fn inode_arc_stats(&self) -> (InodeArcActivity, InodeArcResidency) {
+        let mut activity = self.retired_inode_activity;
+        let mut residency = InodeArcResidency::default();
+        for engine in std::iter::once(&self.filesystem).chain(self.parked_filesystems.values()) {
+            let cache = engine.inode_cache.borrow();
+            activity.include(&cache);
+            residency.include(&cache);
         }
-        total
+        (activity, residency)
     }
 
     /// Whether this stable dataset has an attached filesystem engine.

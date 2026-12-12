@@ -307,6 +307,14 @@ previous eviction remained. These lookups count as `misses`, **not**
 not failed filesystem operations. The memory totals also cover other
 inode-related caches; the lookup counters cover only the inode ARC.
 
+Use `mounted_inode_cache.residency` to see what the ARC holds now.
+`t1_entries` and `t2_entries` count recent and frequent records.
+`b1_entries` and `b2_entries` count eviction records, which contain no
+inode data. Add `record_bytes` (estimated record weight), `table_bytes`
+(resident storage and index) and `history_bytes` (eviction buffers) to
+get the ARC charge. Other caches share the inode allowance. Unmounting
+a child removes its records from this snapshot but keeps its activity.
+
 Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,
 and reset on a new owner. The inode counters are sampled under the
