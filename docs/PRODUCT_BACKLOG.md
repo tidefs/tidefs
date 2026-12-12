@@ -19183,6 +19183,12 @@ the clean Linux page before each read. The [mounted check](../validation/mounted
 also verified changed bytes and read-only reopen. Each inode holds at
 most one window. Interleaved ranges may not see the same benefit.
 
+**Taken — session 1550, project live inode attributes from the ARC.**
+Avoid cloning unrelated extended attributes on read-only `getattr` and
+`lookup` paths in `tidefs-local-filesystem`. Preserve buffered size,
+allocated block counts and name resolution. Leave allocation-map lifetime
+and FUSE reply caching alone.
+
 **The inode ARC balances recent and frequent records by byte weight.**
 After a strict mounted `stat` scan, the second pass over eight names
 had 14 and 16 misses in two control runs and zero with the change.
