@@ -57,6 +57,10 @@ pub use reply::{
 };
 pub use request::Request;
 pub use session::{BackgroundSession, Session};
+#[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+mod guest_session;
+#[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+pub use guest_session::GuestSession;
 #[cfg(feature = "abi-7-28")]
 use std::cmp::max;
 #[cfg(feature = "abi-7-13")]

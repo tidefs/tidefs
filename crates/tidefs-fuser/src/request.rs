@@ -23,18 +23,34 @@ use crate::ll::Request as _;
 #[cfg(feature = "abi-7-21")]
 use crate::reply::ReplyDirectoryPlus;
 use crate::reply::{Reply, ReplyDirectory, ReplySender};
-use crate::session::{Session, SessionACL};
+use crate::session::{DispatchState, SessionACL};
 use crate::Filesystem;
 use crate::{ll, KernelConfig};
 
+#[derive(Clone, Debug)]
+pub(crate) enum RequestSender {
+    Host(ChannelSender),
+    #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+    Guest(crate::CapturingSender),
+}
+impl ReplySender for RequestSender {
+    fn send(&self, data: &[IoSlice<'_>]) -> io::Result<()> {
+        match self {
+            Self::Host(sender) => sender.send(data),
+            #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+            Self::Guest(sender) => sender.send(data),
+        }
+    }
+}
+
 struct AbortClearingReplySender {
-    inner: ChannelSender,
+    inner: RequestSender,
     abort_registry: AbortRegistry,
     unique: u64,
 }
 
 impl AbortClearingReplySender {
-    fn new(inner: ChannelSender, abort_registry: AbortRegistry, unique: u64) -> Self {
+    fn new(inner: RequestSender, abort_registry: AbortRegistry, unique: u64) -> Self {
         Self {
             inner,
             abort_registry,
@@ -298,7 +314,7 @@ fn slow_request_detail(op: &ll::Operation<'_>) -> Option<String> {
 /// Request data structure
 pub struct Request<'a> {
     /// Channel sender for sending the reply
-    ch: ChannelSender,
+    ch: RequestSender,
     /// Request raw data
     #[allow(unused)]
     data: &'a [u8],
@@ -322,6 +338,10 @@ impl<'a> std::fmt::Debug for Request<'a> {
 impl<'a> Request<'a> {
     /// Create a new request from the given data
     pub(crate) fn new(ch: ChannelSender, data: &'a [u8]) -> Option<Request<'a>> {
+        Self::with_sender(RequestSender::Host(ch), data)
+    }
+
+    pub(crate) fn with_sender(ch: RequestSender, data: &'a [u8]) -> Option<Self> {
         let request = match ll::AnyRequest::try_from(data) {
             Ok(request) => request,
             Err(err) => {
@@ -342,7 +362,7 @@ impl<'a> Request<'a> {
     /// Dispatch request to the given filesystem.
     /// This calls the appropriate filesystem operation method for the
     /// request and sends back the returned reply to the kernel
-    pub(crate) fn dispatch<FS: Filesystem>(&self, se: &mut Session<FS>) {
+    pub(crate) fn dispatch<FS: Filesystem>(&self, se: &mut DispatchState<FS>) {
         debug!("{}", self.request);
         let unique = self.request.unique();
         let opcode = self.request.opcode();
@@ -400,9 +420,42 @@ impl<'a> Request<'a> {
 
     fn dispatch_req<FS: Filesystem>(
         &self,
-        se: &mut Session<FS>,
+        se: &mut DispatchState<FS>,
     ) -> Result<Option<Response<'_>>, Errno> {
         let op = self.request.operation().map_err(|_| Errno::ENOSYS)?;
+        if let Some((uid, gid, max)) = se.guest {
+            let transport = match op {
+                ll::Operation::Init(_) | ll::Operation::Destroy(_) | ll::Operation::Forget(_) => {
+                    true
+                }
+                #[cfg(feature = "abi-7-16")]
+                ll::Operation::BatchForget(_) => true,
+                _ => false,
+            };
+            // Forget has no reply; a session already owns the references it may drop.
+            if !transport && (self.uid(), self.gid()) != (uid, gid) {
+                return Err(Errno::EACCES);
+            }
+            // Stop bounded requests before dispatch. Neither an untrusted size
+            // nor an uncancellable wait can reserve backend work on this lane.
+            match op {
+                ll::Operation::Write(ref x) if x.data().len() > max as usize => {
+                    return Err(Errno::EINVAL);
+                }
+                ll::Operation::Read(ref x) if x.size() > max => return Err(Errno::EINVAL),
+                ll::Operation::ReadDir(ref x) if x.size() > max => return Err(Errno::EINVAL),
+                #[cfg(feature = "abi-7-21")]
+                ll::Operation::ReadDirPlus(ref x) if x.size() > max => return Err(Errno::EINVAL),
+                ll::Operation::GetXAttr(ref x) if x.size_u32() > max => return Err(Errno::EINVAL),
+                ll::Operation::ListXAttr(ref x) if x.size() > max => return Err(Errno::EINVAL),
+                ll::Operation::SetLkW(_) | ll::Operation::BMap(_) => return Err(Errno::ENOSYS),
+                #[cfg(feature = "abi-7-11")]
+                ll::Operation::IoCtl(_) => return Err(Errno::ENOSYS),
+                #[cfg(feature = "abi-7-11")]
+                ll::Operation::Poll(_) => return Err(Errno::ENOSYS),
+                _ => {}
+            }
+        }
         // Implement allow_root & access check for auto_unmount
         if (se.allowed == SessionACL::RootAndOwner
             && self.request.uid() != se.session_owner
@@ -496,6 +549,9 @@ impl<'a> Request<'a> {
                 #[cfg(feature = "abi-7-23")]
                 if se.wants_writeback_cache {
                     config.add_writeback_cache();
+                }
+                if let Some((_, _, max)) = se.guest {
+                    config.set_max_write(max).map_err(|_| Errno::EINVAL)?;
                 }
                 // Call filesystem init method and give it a chance to return an error
                 se.filesystem
@@ -1052,7 +1108,12 @@ impl<'a> Request<'a> {
     /// Returns the pid of this request
     #[inline]
     pub fn pid(&self) -> u32 {
-        self.request.pid()
+        // Never allow a guest PID to designate a process in host /proc.
+        match self.ch {
+            RequestSender::Host(_) => self.request.pid(),
+            #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+            RequestSender::Guest(_) => 0,
+        }
     }
 
     /// Return a clone of the abort handle for this request, if one was

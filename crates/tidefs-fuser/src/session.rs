@@ -87,17 +87,10 @@ impl SessionReadiness {
     }
 }
 
-/// The session data structure
 #[derive(Debug)]
-pub struct Session<FS: Filesystem> {
+pub(crate) struct DispatchState<FS: Filesystem> {
     /// Filesystem operation implementations
     pub(crate) filesystem: FS,
-    /// Communication channel to the kernel driver
-    ch: Channel,
-    /// Handle to the mount.  Dropping this unmounts.
-    mount: Arc<Mutex<Option<Mount>>>,
-    /// Mount point
-    mountpoint: PathBuf,
     /// Whether to restrict access to owner, root + owner, or unrestricted
     /// Used to implement allow_root and auto_unmount
     pub(crate) allowed: SessionACL,
@@ -118,8 +111,94 @@ pub struct Session<FS: Filesystem> {
     /// Whether the WritebackCache mount option was set
     #[cfg(feature = "abi-7-23")]
     pub(crate) wants_writeback_cache: bool,
+    /// An exact guest persona and the maximum transfer size for that carrier.
+    pub(crate) guest: Option<(u32, u32, u32)>,
     /// Registry of in-flight abort handles keyed by request unique
     abort_registry: AbortRegistry,
+}
+
+impl<FS: Filesystem> DispatchState<FS> {
+    pub(crate) fn new(
+        filesystem: FS,
+        allowed: SessionACL,
+        session_owner: u32,
+        _wants_writeback_cache: bool,
+        guest: Option<(u32, u32, u32)>,
+    ) -> Self {
+        Self {
+            filesystem,
+            allowed,
+            session_owner,
+            guest,
+            abort_registry: AbortRegistry::default(),
+            proto_major: 0,
+            proto_minor: 0,
+            initialized: false,
+            #[cfg(feature = "abi-7-23")]
+            wants_writeback_cache: _wants_writeback_cache,
+            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
+            syncfs_requested: false,
+            readiness: Arc::new(SessionReadiness::default()),
+            destroy_result: None,
+        }
+    }
+
+    pub(crate) fn destroy_once(&mut self) {
+        if self.destroy_result.is_none() {
+            // If the callback unwinds, Drop must neither retry it nor mark
+            // it successful. The background guard reports the panic.
+            self.destroy_result = Some(Err(libc::EIO));
+            self.destroy_result = Some(self.filesystem.destroy());
+        }
+    }
+
+    /// Register a blocking operation and obtain an [`AbortHandle`].
+    ///
+    /// The caller should poll `handle.is_aborted()` inside any wait/retry
+    /// loop and return `EINTR` when signalled.
+    pub fn register_abort(&mut self, unique: u64) -> AbortHandle {
+        self.abort_registry.register(unique)
+    }
+
+    /// Return a shared handle for clearing an abort registration when a
+    /// deferred reply is sent.
+    pub(crate) fn abort_registry(&self) -> AbortRegistry {
+        self.abort_registry.clone()
+    }
+
+    /// Signal and remove the abort handle for `unique`.
+    ///
+    /// Called when the kernel delivers FUSE_INTERRUPT for the given
+    /// request.  Returns `true` when a handle was found and signalled.
+    pub(crate) fn signal_abort(&mut self, unique: u64) -> bool {
+        self.abort_registry.signal(unique)
+    }
+
+    pub(crate) fn mark_initialized(&self) {
+        self.readiness.mark_initialized();
+    }
+}
+
+impl<FS: Filesystem> Drop for DispatchState<FS> {
+    fn drop(&mut self) {
+        // The host Session reports its own outcome, while a generic guest
+        // dispatcher also needs to retire its in-memory state when dropped.
+        if self.guest.is_some() {
+            self.destroy_once();
+        }
+    }
+}
+
+/// A mounted host kernel session.
+#[derive(Debug)]
+pub struct Session<FS: Filesystem> {
+    dispatch: DispatchState<FS>,
+    /// Communication channel to the kernel driver
+    ch: Channel,
+    /// Handle to the mount.  Dropping this unmounts.
+    mount: Arc<Mutex<Option<Mount>>>,
+    /// Mount point
+    mountpoint: PathBuf,
 }
 
 impl<FS: Filesystem> Session<FS> {
@@ -156,27 +235,19 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(feature = "abi-7-23")]
         let wants_writeback_cache = options.contains(&MountOption::WritebackCache);
         #[cfg(not(feature = "abi-7-23"))]
-        let _ = options; // suppress unused warning
+        let wants_writeback_cache = false; // suppress unused warning
 
         Ok(Session {
-            filesystem,
+            dispatch: DispatchState::new(
+                filesystem,
+                allowed,
+                unsafe { libc::geteuid() },
+                wants_writeback_cache,
+                None,
+            ),
             ch,
             mount: Arc::new(Mutex::new(Some(mount))),
             mountpoint: mountpoint.to_owned(),
-            allowed,
-            // SAFETY: geteuid() is always safe to call; it returns the effective UID of
-            // the calling process with no side effects and no preconditions.
-            session_owner: unsafe { libc::geteuid() },
-            #[cfg(feature = "abi-7-23")]
-            wants_writeback_cache,
-            abort_registry: AbortRegistry::default(),
-            proto_major: 0,
-            proto_minor: 0,
-            initialized: false,
-            #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
-            syncfs_requested: false,
-            readiness: Arc::new(SessionReadiness::default()),
-            destroy_result: None,
         })
     }
 
@@ -191,8 +262,11 @@ impl<FS: Filesystem> Session<FS> {
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
         let run = self.run_loop();
-        self.destroy_once();
-        let destroy = self.destroy_result.expect("FUSE teardown completed");
+        self.dispatch.destroy_once();
+        let destroy = self
+            .dispatch
+            .destroy_result
+            .expect("FUSE teardown completed");
         let destroy = destroy.map_err(|errno| {
             io::Error::other(format!(
                 "FUSE filesystem teardown: {}",
@@ -208,17 +282,8 @@ impl<FS: Filesystem> Session<FS> {
         }
     }
 
-    pub(crate) fn destroy_once(&mut self) {
-        if self.destroy_result.is_none() {
-            // If the callback unwinds, Drop must neither retry it nor mark
-            // it successful. The background guard reports the panic.
-            self.destroy_result = Some(Err(libc::EIO));
-            self.destroy_result = Some(self.filesystem.destroy());
-        }
-    }
-
     fn run_loop(&mut self) -> io::Result<()> {
-        let demand = self.filesystem.request_demand();
+        let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.
         let mut buffer = vec![0; BUFFER_SIZE];
@@ -230,14 +295,24 @@ impl<FS: Filesystem> Session<FS> {
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "FUSE device closed")),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "FUSE device closed",
+                    ))
+                }
                 Ok(size) => match Request::new(self.ch.sender(), &buf[..size]) {
                     // Dispatch request
                     Some(req) => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
-                        req.dispatch(self);
+                        req.dispatch(&mut self.dispatch);
                     }
-                    None => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request")),
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid FUSE request",
+                        ))
+                    }
                 },
                 Err(err) => match err.raw_os_error() {
                     // Operation interrupted. Accordingly to FUSE, this is safe to retry
@@ -268,25 +343,7 @@ impl<FS: Filesystem> Session<FS> {
     /// The caller should poll `handle.is_aborted()` inside any wait/retry
     /// loop and return `EINTR` when signalled.
     pub fn register_abort(&mut self, unique: u64) -> AbortHandle {
-        self.abort_registry.register(unique)
-    }
-
-    /// Return a shared handle for clearing an abort registration when a
-    /// deferred reply is sent.
-    pub(crate) fn abort_registry(&self) -> AbortRegistry {
-        self.abort_registry.clone()
-    }
-
-    /// Signal and remove the abort handle for `unique`.
-    ///
-    /// Called when the kernel delivers FUSE_INTERRUPT for the given
-    /// request.  Returns `true` when a handle was found and signalled.
-    pub(crate) fn signal_abort(&mut self, unique: u64) -> bool {
-        self.abort_registry.signal(unique)
-    }
-
-    pub(crate) fn mark_initialized(&self) {
-        self.readiness.mark_initialized();
+        self.dispatch.register_abort(unique)
     }
 
     /// Unmount the filesystem
@@ -300,7 +357,7 @@ impl<FS: Filesystem> Session<FS> {
     /// Returns an object that can be used to send notifications to the kernel
     #[cfg(feature = "abi-7-11")]
     pub fn notifier(&self) -> Notifier {
-        Notifier::new(self.ch.sender(), Arc::clone(&self.readiness))
+        Notifier::new(self.ch.sender(), Arc::clone(&self.dispatch.readiness))
     }
 }
 
@@ -322,9 +379,9 @@ impl<FS: 'static + Filesystem + Send> Session<FS> {
 
 impl<FS: Filesystem> Drop for Session<FS> {
     fn drop(&mut self) {
-        if self.destroy_result.is_none() {
-            self.destroy_once();
-            if let Some(Err(errno)) = self.destroy_result {
+        if self.dispatch.destroy_result.is_none() {
+            self.dispatch.destroy_once();
+            if let Some(Err(errno)) = self.dispatch.destroy_result {
                 warn!(
                     "FUSE filesystem teardown at {}: {}",
                     self.mountpoint().display(),
@@ -359,7 +416,7 @@ impl BackgroundSession {
         let mountpoint = se.mountpoint().to_path_buf();
         #[cfg(feature = "abi-7-11")]
         let sender = se.ch.sender();
-        let readiness = Arc::clone(&se.readiness);
+        let readiness = Arc::clone(&se.dispatch.readiness);
         // Take the fuse_session, so that we can unmount it
         // Safety: Mutex lock is infallible unless the lock is poisoned by a panic
         // in another thread. Since this is the initialization path, no other
@@ -376,7 +433,9 @@ impl BackgroundSession {
             }))
             .unwrap_or_else(|_| Err(io::Error::other("FUSE session thread panicked")));
             if result.is_err() {
-                thread_readiness.carrier_failed.store(true, Ordering::Release);
+                thread_readiness
+                    .carrier_failed
+                    .store(true, Ordering::Release);
             }
             result
         });
@@ -411,13 +470,18 @@ impl BackgroundSession {
             guard,
             readiness: _,
             #[cfg(feature = "abi-7-11")]
-            sender: _,
+                sender: _,
             _mount,
         } = self;
         drop(_mount);
-        let result = guard.join().unwrap_or_else(|_| Err(io::Error::other("FUSE session thread panicked")));
+        let result = guard
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("FUSE session thread panicked")));
         if let Err(error) = &result {
-            eprintln!("FUSE background session on {} exited with error: {error}", mountpoint.display());
+            eprintln!(
+                "FUSE background session on {} exited with error: {error}",
+                mountpoint.display()
+            );
         }
         result
     }

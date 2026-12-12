@@ -36,14 +36,7 @@ impl<'a> ArgumentIterator<'a> {
                 self.data = rest;
                 Some(x.into_ref())
             }
-            None if self.data.len() < core::mem::size_of::<T>() => {
-                // Not enough data for T — expected for short/malformed requests.
-                None
-            }
-            None => {
-                // Enough bytes exist but alignment is wrong — programmer error.
-                panic!("Data unaligned");
-            }
+            None => None,
         }
     }
 
@@ -55,14 +48,7 @@ impl<'a> ArgumentIterator<'a> {
                 self.data = rest;
                 Some(x.into_slice())
             }
-            None if self.data.len() < core::mem::size_of::<T>() * count => {
-                // Not enough data for T * count — expected for short/malformed requests.
-                None
-            }
-            None => {
-                // Enough bytes exist but alignment is wrong — programmer error.
-                panic!("Data unaligned");
-            }
+            None => None,
         }
     }
 
