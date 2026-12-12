@@ -6181,6 +6181,16 @@ outputs but timed the same-source module on the comparison kernel, not the
 pinned Nix Linux image. Evidence manifest SHA-256:
 `c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
 
+**Taken — session b851, M3 ordinary native VFS metadata `fsync`.**
+Reproduce a regular file `fsync` after a native in-place write on a seeded
+ordinary Pool. Establish what existing range-intent recovery and checkpoint
+publication preserve for mtime and ctime in both native and FUSE. Only
+acknowledge full sync once metadata and data survive cold reopen, including
+checkpoint rollover and failed-publication fencing. Scope: existing plain
+single-chunk, singly linked regular file on the singleton native mount;
+not directory sync, timestamp-setting syscalls, namespace changes, or
+features that need a wider performance gate.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
