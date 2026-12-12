@@ -5275,6 +5275,13 @@ durable file metadata. Still open: injected append-barrier failure, native
 fold and replay, repeated writes, full POSIX mutation and parity. QEMU kill
 is not a physical power cut.
 
+**Taken — session b851, M3 native VFS intent publication failure.**
+Use an actual backing block I/O error on the disposable member to verify
+that native VFS fails the write, fences the mounted writer, and hands
+back the correct ordinary file image after a VM cut. Scope: the ordinary
+VFS singleton intent publication, its FUSE recovery and its installed
+validation; not the native block writer or new intent formats.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
