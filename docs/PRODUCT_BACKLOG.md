@@ -10920,6 +10920,11 @@ versus 1,051,132 for the strict path. Covered corruption returned `EIO`.
 The trial format and synchronous owner path remain off master; write
 cost, scrub, crash recovery, and throughput gates are open.
 
+**Taken — shared execution redesign:** measure the private authenticated
+content trial's write cost and cut the owner before and after the
+content mapping seal. Disposable Linux only; no changes to common
+publication or recovery policy.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
