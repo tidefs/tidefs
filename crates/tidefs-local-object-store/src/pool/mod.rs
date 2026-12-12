@@ -35882,6 +35882,61 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_relocated_root_allows_fresh_replacement_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "relocated-root", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_RELOCATED_ROOT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let before = pool.raw_canonical_selection().expect("fresh canonical selection");
+        let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(root);
+        assert_ne!(before.records.payload.record_offset, moved.record_offset);
+        assert_eq!(before.records.payload.sequence, moved.sequence);
+        let mut budget = ReplacementReadCredit { reads: 128, bytes: 1 << 20 };
+        let unused = budget;
+        assert!(pool.verify_replacement_selection(before, &mut budget).unwrap().is_none());
+        assert_eq!(budget, unused);
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let (payload, receipt) = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        assert_eq!(payload, b"predecessor");
+        let fresh = pool.raw_canonical_selection().expect("fresh capture can name the moved root");
+        assert_eq!(fresh.records.payload, moved);
+        assert_eq!(fresh.records.receipt, before.records.receipt);
+        assert_eq!(fresh.selection_digest, before.selection_digest);
+        assert_eq!(pool.verify_replacement_selection(fresh, &mut budget).unwrap(), Some(receipt.clone()));
+        // Reopening burns unused receipt generations. Replenish the ordinary
+        // reservation before testing the separately bounded replacement.
+        pool.reserve_placement_receipt_generations(1).unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(fresh));
+        let mut started = false;
+        let result = pool.replace_canonical_root_if_current(&receipt, 9, 0, &mut started,
+            |_| b"successor".to_vec()).unwrap();
+        assert!(started);
+        assert!(matches!(result, CanonicalRootReplacement::Selected { .. }));
+        pool.sync_all().unwrap();
+        let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        assert_eq!(selected.0, b"successor");
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(selected));
+    }
+
+    #[test]
     fn replacement_staging_refuses_authority_renewal() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = regular_file_pool_config(dir.path(), "replacement-window", 64 << 20);

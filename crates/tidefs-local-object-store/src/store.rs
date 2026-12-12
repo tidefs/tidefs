@@ -12589,6 +12589,44 @@ impl LocalObjectStore {
             .then_some((payload, receipt))
     }
 
+    #[cfg(test)]
+    pub(crate) fn relocate_indexed_root_for_test(&mut self, root: ObjectKey) -> ObjectLocation {
+        // Force one legal copy geometry, then exercise the actual install,
+        // readback, selector and inventory replay rather than editing the index.
+        let active = self.raw_span.unwrap();
+        let from = self.index_location(&root).unwrap();
+        let frame = Self::checked_record_total_len_u64(from.payload_len).next_multiple_of(raw_span::ALIGN);
+        let limit = self.capacity_bytes();
+        let gaps = active.checkpoint_staging_gaps(self.current_offset, limit,
+            self.raw_checkpoint_locations(&self.history).unwrap()).unwrap();
+        let gap = gaps.last().unwrap();
+        let at = gap.end - frame;
+        let to = ObjectLocation { record_offset: at, payload_offset: at + RECORD_HEADER_LEN_U64, ..from };
+        let mut projected = self.history.clone();
+        let versions = projected.get_mut(&root).unwrap();
+        assert_eq!(versions.last(), Some(&from));
+        *versions.last_mut().unwrap() = to;
+        let mut index = self.index.read().unwrap().clone();
+        assert_eq!(index.insert(root, to), Some(from));
+        let retained_retirements = self.retired_raw_births.clone();
+        let mirror_omissions = self.raw_mirror_omissions.clone();
+        let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index,
+            &projected, &retained_retirements, self.next_sequence, &mirror_omissions).unwrap().unwrap();
+        let descriptor = at - raw_span::Active::checkpoint_metadata_bytes(payload.len() as u64).unwrap();
+        assert!(descriptor >= gap.start);
+        let window = raw_span::Active::checkpoint_window(limit, payload.len() as u64, descriptor,
+            self.raw_checkpoint_locations(&projected).unwrap()).unwrap();
+        let transition = active.checkpoint_transition(descriptor, window, payload).unwrap();
+        let plan = RawCheckpointPlan {
+            transition, projected, index, retained_retirements, mirror_omissions,
+            completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
+            copies: vec![(from, to)], online: true, epoch: active.epoch(),
+            frontier: (self.current_offset, self.next_sequence),
+        };
+        assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
+        to
+    }
+
     pub(crate) fn raw_replacement_selection_digest(&self) -> Option<[u8; 32]> {
         self.raw_receipt_selection?.receipt().map(|birth| birth.digest)
     }

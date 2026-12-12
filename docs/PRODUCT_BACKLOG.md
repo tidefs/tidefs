@@ -27970,6 +27970,17 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Landed — exact raw root replacement after an inventory move.**
+An inventory can move the selected canonical body independently of its
+receipt. A fresh capture can now use their exact indexed locations and
+consecutive births; the Pool still checks both frames, the receipt selector,
+and the receipt generation. A capture from before the move remains stale.
+On a 64 MiB Linux loop member the old physical-adjacency rule rejected the
+fresh capture. With the fix, the Pool reopened, selected a successor, and
+verified it again on a read-only reopen. The 47 raw checkpoint and 21
+replacement tests passed. This does not refresh a held Runtime capture or
+change the workspace budget for sustained refill.
+
 **Landed — an oversized raw grant does not suppress ordinary cleanup.**
 An exact grant that cannot reopen enough append space still consumes one
 of the bounded request slots, but no longer spends the ordinary checkpoint
