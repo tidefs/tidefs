@@ -32133,6 +32133,13 @@ before appending any new receipt, and fence an uncertain reserve. Check the
 first ordinary dirty FLUSH after a clean reopen against the serial control.
 Keep mirrored, mounted-FUSE and grouped publication out of this slice.
 
+**Taken — session four, whole-VM cut after both grouped ublk FLUSH replies.**
+Extend the installed three-volume gate with a cut before owner shutdown.
+Prove that the two staged edits use one selected Pool root and that they
+and the untouched third volume recover through ordinary Linux ublk. Keep
+the scope to validation; session six retains the publisher and receipt
+reservation work. This does not claim mirrored grouping or QD1 parity.
+
 **Installed — two ready standalone ublk FLUSHes share one Pool publication.**
 `tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
 volumes on a raw singleton. The first can admit a peer only while waiting for
