@@ -33638,11 +33638,19 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, read-only named ublk after a proven split reservation.**
-An explicit read-only attach should serve the exact prior root on both complete
-raw mirror members without repairing either marker or admitting writes. Compare
-the installed old refusal and the exact read-only image, including cleanup and
-no media writes. Do not change mounted import or incomplete-roster recovery.
+**Installed — a read-only named ublk volume opens after a proven split reservation.**
+The default Nix install from `tidefs/tidefs@a82246bcf` served all 8 MiB of
+the persisted `access.readonly=on` volume on Linux `7.0.0-44-generic`.
+The [guest-cut test](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+checked Linux write refusal, clean export, and unchanged bytes on both
+members. The installed `tidefs/tidefs@b5e0b8bdf` control refused the same
+split before serving a disk. A subsequent writable attach recovered the
+prior root after a second guest cut during repair, acknowledged a new
+write, and reopened the successor. This does not change mounted import
+or admit incomplete rosters.
+
+CLI SHA-256: `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a`.
+NAR: `sha256-JOT0zn1d83N+uoovu7PocvS1HWRc33x1PYzJ0w7BezY=`.
 
 **Installed — a named ublk mirror reopens after a split receipt reservation.**
 On a complete, ordinary raw two-member mirror, the admitted import claim
