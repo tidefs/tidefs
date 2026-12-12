@@ -19213,6 +19213,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show read-window activity within each Pool.**
+Split partial hits, fills and refusals out of the existing totals in
+`pool status`. Exercise different payloads on two live owners and check
+that charges, counters and reset boundaries stay separate.
+
 **A repeated read window can use cold sibling space within one Pool.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)
 saw 17 further refusals on `tidefs/tidefs@740f3fe61`. The new owner
