@@ -11764,8 +11764,8 @@ first freed worker. General fairness and scaling remain open.
 **Private trial — four hosted reads per mount.** The [four-request
 trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#four-hosted-reads-per-mount)
 reached four shared workers from one mount, refused a fifth local
-request, and let another Pool use the freed worker. Performance and
-failure tests at depth four remain open.
+request, and let another Pool use the freed worker. Follow-up trials
+below cover failures, reclaim, and matched throughput.
 
 **Private trial — four-request deadline and worker loss.** The
 [failure trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-and-worker-loss-at-depth-four)
@@ -11780,9 +11780,13 @@ read was refused. The original handles returned exact bytes after
 reclaim settled. Matched performance and checkpoint interference at
 this depth remain open.
 
-**Taken — shared execution redesign:** measure the clean hosted read
-candidate and OpenZFS at read depths one, two, and four. Verify exact
-outputs and run worker traces separately on disposable Linux pools.
+**Private trial — four-worker read scaling missed OpenZFS parity.** The
+[matched trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#matched-read-scaling-at-four-workers)
+verified exact worker routing and measured modest gains from two to
+four clients. At four clients, TideFS trailed OpenZFS by about 40% in
+both open/close and preopened runs. Keep the candidate off master.
+Measure the cost of the per-request dispatch and transfer before adding
+more workers.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

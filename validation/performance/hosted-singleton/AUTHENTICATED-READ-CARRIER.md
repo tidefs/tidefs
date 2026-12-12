@@ -1335,9 +1335,9 @@ reopened byte-for-byte. The existing two-request lifetime suite also
 passed on this build. Four Rocq lemmas checked the abstract pin bound
 and exclusion rules; they do not prove the FUSE loop or raw CAS.
 
-These runs do not establish throughput, fairness under sustained load,
-or timeout, reclaim, and worker-loss behavior with four requests in
-flight. Keep the candidate off master pending those checks.
+These admission runs did not time throughput or verify fairness under
+sustained load. See the follow-up trials for timeout, worker loss,
+protected reclaim, and matched throughput.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -1403,3 +1403,59 @@ Runtime source did not change.
 | Diagnostic CLI | `63d6b5678f8b432d8f1ac3df3ca5c3d9d819a19138b947a2e1f777b8fdc41604` |
 | Diagnostic worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
 | Six protected-reclaim trials | `1cbefa333c92d49439d13bdd5ad45ff91b02bb2c3ebcf9918d65c24963acd7ba` |
+
+## Matched read scaling at four workers
+
+Four clients increased TideFS throughput, but OpenZFS scaled faster.
+At four clients, TideFS lost all six paired rounds to OpenZFS in both
+open/close and preopened runs. The median paired gaps were 40.7% and
+40.4%. Median p95 file latency was also higher: 2.720 vs. 2.200 ms
+with open/close, and 2.085 vs. 1.704 ms with preopened handles.
+The prototype does not meet the repository's performance target.
+
+| Client count | Read slots and workers | Open/close MiB/s | Preopened MiB/s |
+| ---: | --- | ---: | ---: |
+| 1 | TideFS 2 | 129.1 | 201.1 |
+| 1 | TideFS 4 | 135.5 | 197.9 |
+| 1 | OpenZFS | 211.8 | 245.6 |
+| 2 | TideFS 2 | 183.4 | 293.6 |
+| 2 | TideFS 4 | 208.2 | 295.8 |
+| 2 | OpenZFS | 312.7 | 417.7 |
+| 4 | TideFS 4 | 227.6 | 315.3 |
+| 4 | OpenZFS | 377.6 | 541.5 |
+
+Each cell is the median of six batches on the same nine-vCPU Linux
+guest. The four-worker TideFS configuration gained a median paired
+8.1% with open/close and 9.7% with preopened handles from two to four
+clients. OpenZFS gained 23.3% and 30.6%. At fixed two-client demand,
+increasing the configured TideFS width yielded median paired gains of
+0.9% and 1.0%. These small changes do not establish a fixed-load win.
+The four-client TideFS ranges were 158.7–260.4 and 287.4–349.7 MiB/s;
+OpenZFS ranged from 325.8–440.6 and 523.1–584.4 MiB/s. Coarse guest CPU
+steal peaked at 13.3%; no samples were removed for steal.
+
+Each batch reopened a disposable file-backed singleton and read the
+first aligned 128 KiB from each of sixteen deterministic 1 MiB files
+with `O_DIRECT`. TideFS used published views and mapped sealed worker
+output. OpenZFS used 128 KiB records, BLAKE3, and no compression or
+deduplication. Its direct-I/O counters matched the requested operations
+and bytes. The harness compared every read and verified all files after
+read-only reopen. It ran 96 complete timing batches with zero `EAGAIN`.
+Ten separate trace batches counted exactly sixteen first-unit worker
+requests and sixteen seals each. Those traces did not contribute to
+throughput. The workload covers aligned first reads, not buffered
+reads, burst fairness across Pools, or a full filesystem benchmark.
+
+Keep the runtime on the experiment branch. Before increasing width
+again, isolate dispatch and per-request transfer costs at depth four.
+Require any replacement to reduce the paired throughput and p95 gaps
+without losing the request-custody, failure, and exact-recovery checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `132901f3e0f574cb76093c9aec542b9b8106d13a` |
+| Mounted benchmark fixture | `8007acd38c9c6a68f4dea266cdf1926f17a6033f` |
+| Clean TideFS CLI | `7b5733b9a0dbbb06f838130559f2b3c71160f8881a9eb3490c021f420a98f5ac` |
+| Clean TideFS worker | `929eef9e61272b4b601b4d9ec2a1e28cfb3fc4b7705801ea8095dec33d256109` |
+| Timing and routing rows | `ddceadc2fc5893f5bfd74232809361c8a292fe1d8bd22073ee3dac57b0311e24` |
+| Validated summary | `497ec24a04eabbab519513d728e749af6b54216d8d4324e0c02f39ac02125b93` |
