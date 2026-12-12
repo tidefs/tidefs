@@ -7604,6 +7604,11 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Taken — mounted ublk deeper FLUSH read-hold evidence (snajpagent):**
+exercise the shared five-object verifier on mounted three-, four-, and
+five-level maps. Check unrelated FUSE sync, a guarded same-depth pair,
+and exact reopen. No runtime change.
+
 **Mounted ublk FLUSH verifies up to two branches of a two-level map outside
 the Pool lock.** An unrelated FUSE file synced while the second child read
 was held. The baseline and three-branch control waited. Reopen verified the
