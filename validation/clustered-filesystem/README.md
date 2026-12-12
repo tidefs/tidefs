@@ -48,8 +48,14 @@ exercises process restart, not a VM or physical power cut.
 
 For an enrolled filesystem, invoke `cluster voter` with
 `--filesystem-member PATH --filesystem-member-id ID` instead of a volume.
-Use `--bootstrap-filesystem` on pristine slot 1 only. Resume all other
-starts without that option. With dedicated holder listeners and an enrolled
+Start slots 2 and 3 first. Use `--bootstrap-filesystem` on pristine slot 1
+only. It needs both peers to record all three journal identities and append
+limits. If either is unavailable, bootstrap fails before initialization.
+Resume without that option. A majority suffices after genesis. Use fresh
+disposable enrollments for this test: filesystem journals without these
+limits cannot reopen, and there is no migration or mixed-version support.
+
+With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
@@ -304,13 +310,18 @@ the first edit on an append-only follower, not the full pending suffix.
 
 Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
 voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
-first. After a definite refusal or eight synced writes, the test stops
-all voters and restarts only the small voter and the other large voter.
-The pair must read the last acknowledged bytes on the original descriptor
-and return the grant. After all voters restart, a new writer must read
-the same file. **Known failure:** the leader can acknowledge write eight
-and all three journals can commit it, but the small voter exits with
-`NoSpace` during replay. The test reports this as a failure, not a pass.
+first. Seven overwrites must sync. The eighth must return `ENOSPC` and
+leave every member unchanged. The test stops all voters and restarts only
+the small voter and the other large voter. The pair must read the last
+acknowledged bytes on the original descriptor and return the grant. After
+all voters restart, a new writer must read the same file.
+
+Add `--exhaust-reply-cut` to that run to check bootstrap with a missing
+peer, then stop voter 2 for the entire write workload. The large pair
+must reelect after seven edits and still refuse the eighth. The test
+drops the first refusal reply, resolves it with `fsync`, and checks that
+the returning voter replays every successful edit before leader loss.
+This tests the initial append limit, not space lost to later crashes.
 
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
 for voter 2. A fixed-size overwrite workload fills that voter's append

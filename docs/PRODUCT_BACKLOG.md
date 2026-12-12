@@ -37652,25 +37652,23 @@ fits after the one-frame takeover and reopens. The reclaimable follower
 still completed 96 writes through catch-up and leader loss. These were
 process cuts on one Linux host, not a reservation for later edits.
 
-**Taken — session 6952, clustered FUSE enrolled append ceiling.** Bind
-each append-only voter's initial frame limit to filesystem genesis and
-enforce it across election and offline catch-up. Require a definite
-refusal and surviving-pair readback in the skewed capacity run. Scope:
-`tidefs-local-member` enrollment, `tidefs-pool-log` filesystem bootstrap,
-transport and projection, cluster proofs and filesystem validation. This
-does not fund space abandoned in later crashes or change block membership.
+**Clustered FUSE enrolled append limit.** The [skewed capacity test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+on `8afa22444` synced write eight at index 12, but the small voter failed
+replay with `NoSpace`. Filesystem bootstrap now records all three journal
+identities and initial limits. The eighth write returned `ENOSPC` without
+changing the members, even after a new election with the small voter
+offline. The returning voter replayed seven edits, and the surviving pair
+read the last synced bytes and returned the grant. The reclaimable voter
+still completed 96 writes through failover. These were process cuts on
+one Linux host. Bootstrap needs all three voters and fresh enrollments.
 
-**Open — clustered FUSE follower replay capacity.** The [skewed capacity
-test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
-reproduced the failure twice on `54500f85d`. Write eight and `fsync`
-succeeded. All three journals committed index 12, but after stopping the
-voters and reopening only slots 2 and 3, slot 2 failed replay with
-`NoSpace`. This prevented majority service. With all three members small,
-the eighth write returned `ENOSPC` and handback passed. The reclaimable
-follower completed 96 writes including catch-up and leader loss. These are
-process cuts on one Linux host. The [admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
-and `FilesystemApply.v` cover cumulative charges against fixed limits.
-Durable reservations, renewal and enforcement are not implemented.
+**Open — clustered FUSE follower replay capacity.** Fund the cold path in
+[the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
+The initial limit cannot cover space abandoned after a crash. In
+`--cold-takeover overwrite` the large pair can still sync the second edit,
+but the small member cannot pay for takeover and the edit together.
+Protect the full pending suffix, account for repeated cuts, and bound
+peak live space before renewing credit on reclaimable members.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
