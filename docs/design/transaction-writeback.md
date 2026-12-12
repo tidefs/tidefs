@@ -197,15 +197,48 @@ survive or disappear. The earlier real member `fdatasync` failure still
 returned `EIO` for all 16 closes.
 
 With the checkpoint hook unset, three matched waves per mode still
-issued 32 member sync calls with grouping off and two with it on. The
-default is unchanged. Before release, test the normal receive path
-under mixed requests and contention without stopping the daemon. This
+issued 32 member sync calls with grouping off and two with it on. This
 trial did not test lost replies or physical power loss.
 
 Ordered checkpoint/fault log SHA-256:
 `48d75a6bf73ac3ea70dd9c0315733a56fb069d97a42481d6dd9e0a0d8196731a`.
 Ordered barrier-count log SHA-256:
 `0d8464fa655ecf7821bed4db013d553ad5ea9afaf7bf3b77da40ba6bab2c69a4`.
+
+#### Unpaused workloads
+
+Keep grouping off by default. The private build `tidefs/tidefs@02611c033`
+showed a repeatable gain for concurrent small-file creation, but not a
+consistent gain for mixed traffic. The same binary ran both modes on a
+Linux FUSE mirror with two disposable file-backed members. Clients
+started together, but the daemon ran without pauses, artificial queues,
+or the checkpoint fault hook. Five alternating pairs measured timing
+without the syscall counter. Two additional pairs per workload counted
+successful member `fsync` and `fdatasync` calls.
+
+| Workload | Paired elapsed change with grouping on | Member sync calls per run, off → on |
+| --- | --- | --- |
+| One client, 128 × 4 KiB create/write/close | 1.7% faster to 3.7% slower; no groups formed | 256 → 256 |
+| 12 writers, 288 × 4 KiB create/write/close | 16.7–27.5% faster in all five pairs | 576 → 366–482 |
+| Same writers with reads and renames, plus two clients issuing file and directory `fsync` | 15.9% faster to 3.6% slower | 2,752–2,839 → 2,737–2,834; the paired changes disagree |
+
+In mixed traffic, directory-sync p95 was higher in four of five timing
+pairs. Each run had only 16 directory-sync samples, so this is a reason
+to investigate, not an estimate of a production tail. All 42 runs
+matched the expected names and bytes twice after explicit file and
+directory sync, daemon kill, and remount. These are local results, not
+comparisons against another filesystem or tests of physical power loss.
+
+Do not add a gather delay or choose grouping from client count alone.
+The serial path has nothing to combine, and mixed traffic can have
+ready closes without saving total barriers. Before enabling grouping,
+attribute close-seal and checkpoint barriers separately and identify
+a cheap bypass for prefixes that cannot pay for the seal without
+delaying other operations. Judge any change against the same three
+workloads and acknowledgment floors.
+
+Unpaused run log SHA-256:
+`adcaad648a008f50b85204c72721c5151f546e0f5ed08150717e92ef94f98eba`.
 
 ## Reserve a persistent intent log per dataset
 
