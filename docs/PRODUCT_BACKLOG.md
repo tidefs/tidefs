@@ -23250,6 +23250,19 @@ The two log archives are `linux-abf2376e2-six-copy.tar.gz` and
 `linux-abf2376e2-first-refusal.tar.gz` in the December 11 raw-release
 handoff. This is not power-loss evidence or a runtime fix.
 
+Syncing the first fill explicitly did not move the first refusal. The
+synced predecessor had the complete 4 MiB file; at the refusal, cold
+recovery had EOF zero. All 32 exact predecessor chunk keys were already
+absent from verified current Pool receipts and from retained filesystem
+roots. The selected queue held 15 metadata entries and no data extents.
+This rules out missing old-chunk nominations as the cause at this cut:
+first inspect the released physical layout and the new live staging,
+which the writer still owns even though a cold mount cannot see it.
+Do not reclaim the staging or infer that the old framing can be erased
+from receipt absence. Paired capture and exact read logs:
+`linux-abf2376e2-synced-queue.tar.gz` and
+`linux-abf2376e2-receipt-cross.tar.gz` in the same handoff.
+
 **Session three — reuse retired PUT payloads without changing replay framing.**
 The selected control stream still needs each retired PUT's header and footer.
 Test whether its payload interval can carry a new receipt-bound body after
