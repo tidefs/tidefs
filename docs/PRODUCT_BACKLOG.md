@@ -15122,10 +15122,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, locate the canonical span CPU placement gain.**
-Compare same-vCPU and split-vCPU client/carrier placement on the saved
-span build. Keep workload and backend fixed, and trace the queue tag
-in a separate bracketing batch. No runtime or affinity default change.
+**Serial span reads were faster with the client and carrier on one guest vCPU.**
+The [pinned comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-for-the-serial-span-handoff)
+improved untraced 128 KiB throughput by 11–28% in eight matched pairs.
+The paired traces saved 33–57 µs outside the backend, mostly before
+the fetch and after commit submission. This does not qualify pinning
+under contention or establish OpenZFS parity. No runtime change.
 
 **The kernel-slot write was a small part of the remaining ublk handoff.**
 The [tag-matched carrier trace](../validation/auxiliary-pack-zvol/README.md#split-the-carrier-time-around-the-backend)

@@ -350,6 +350,57 @@ mechanism. The evidence does not justify removing verification or
 increasing the span. No runtime or cache policy changed. The summary
 SHA-256 is `0c8d7cc28ad9d0e55eebf5f0a1e49e10672541715ad5fd03ac724bf51a03fe0b`.
 
+#### Share one guest CPU for the serial span handoff
+
+Sharing a guest vCPU improved untraced throughput by 11–28% across eight
+matched pairs on the saved span build. Most of the time saved in the
+separate trace fell outside the backend. This is a serial, warm read
+result, not a default affinity policy.
+
+Use the [saved span binary](#compare-bounded-member-body-reads) and the
+same isolated tracefs setup as the [carrier trace](#split-the-carrier-time-around-the-backend).
+Pass two allowed CPUs on different guest cores:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-affinity.py \
+  /absolute/path/to/candidate \
+  c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1 \
+  /absolute/path/to/new-scratch --cpus 2 4 --samples 2048
+```
+
+The runner keeps the carrier CPU fixed within each pair. It switches
+only the client's affinity and alternates both the carrier CPU and the
+order of the placements. A separate traced batch sits between two
+untraced batches at each placement. The runner checks the client and
+carrier task masks and verifies exact bytes. It does not set kernel-worker
+or host affinity.
+
+On Linux `7.0.0-44-generic`, the two CPU pairs completed 98,304 exact
+warm 128 KiB reads, of which 32,768 were traced. Untraced columns show
+medians of batch IOPS and p95. Trace columns show medians of batch mean
+intervals, in µs per request.
+
+| Guest vCPUs | Placement | Untraced IOPS | Untraced p95 (ms) | Entry to fetch | Backend | Commit to return | Total outside backend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2/4 | Same | 3,151 | 0.315 | 22.4 | 209.0 | 16.6 | 81.4 |
+| 2/4 | Split | 2,606 | 0.508 | 47.0 | 228.8 | 47.1 | 134.5 |
+| 1/3 | Same | 3,155 | 0.319 | 22.4 | 210.1 | 16.6 | 82.5 |
+| 1/3 | Split | 2,650 | 0.379 | 46.6 | 210.3 | 43.4 | 128.9 |
+
+Same-vCPU placement saved 33–57 µs outside the backend in each traced
+pair. Backend time ranged from 8 µs slower to 33 µs faster; the other
+intervals explain most of the measured difference in every pair. The
+probe changed throughput by −13% to +4% versus the mean of its untraced
+neighbors. The guest-wide steal counter reached 0.3%; neither it nor the
+trace distinguishes wakeups, locality, and hypervisor effects.
+
+Do not adopt pinning from this measurement alone. It does not test
+competing ready requests, aggregate worker capacity, physical CPU
+topology, or a matched OpenZFS zvol. No runtime, authority, or cache
+policy changed. The summary SHA-256 is
+`a35bfae64b657afe975af09371e679c9d1bc85b36cee648f818b7d4cfe1c94be`.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
