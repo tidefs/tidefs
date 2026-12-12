@@ -1818,6 +1818,8 @@ same mount and after reimport.
   ratio was **7.02×**, against the **1.25×** limit. Even the slowest ext4
   run and the fastest TideFS run miss the limit. The earlier series on
   `eef9c5fc` was a separate run, not a simultaneous regression control.
+  The [offline-verified `9def3e67` repeat](#offline-verified-mirror-row-timing)
+  also failed: **7.31×** at the same **1.25×** limit.
 - **The separate stock-kernel trace locates costs.** In a diagnostic run, 200 rename calls took 24.94 seconds, including 13.56
   seconds in 171 reclaim drains. The 1,807 copy calls took 10.28 seconds,
   including 5.70 seconds sealing mirrored batches. These nested times are
@@ -2610,6 +2612,31 @@ release, physical power loss, or physical RNIC validation.
 | Installed CLI | `83071b654d5e83091bd0bc0a75dd2e824dce9ea764cd51c825ca7be5310ebd0e` |
 | Empty receiver gate | `737439d42c5cf4771a0062635f2db20922b5079102eae6cd8b8c7dc0fe259945` |
 | Combined run | `f7c0715200d74f1c2d70dc3c393faab7b6cbe80445974fba0c0c4ce072d95638` |
+
+<a id="offline-verified-mirror-row-timing"></a>
+
+### Mirrored filesystem timing on the offline-verified build
+
+The installed `tidefs/tidefs@9def3e67` CLI matched the empty receiver's
+binary. On Linux `7.4.0-070400rc6-generic`, a separate probe recorded a
+successful FUSE `syncfs` reply and recovered all 786,470 acknowledged bytes
+with exact inode numbers after killing the owner with writers still open.
+This was an owner cut, not a physical power-loss check.
+
+Three alternating runs on fresh two-member, 1 GiB loop mirrors passed
+`generic/001` and its copy witness on both filesystems. Including the drain
+and excluding clean close, ext4 RAID1 took 6.581, 5.943, and 5.871 seconds;
+TideFS Writeback took 41.352, 43.589, and 43.417 seconds. The median ratio
+was **7.31×**, against the **1.25×** limit. Even the fastest TideFS run missed
+the limit against the slowest ext4 run. This was not a simultaneous comparison
+against a previous TideFS build, and the ext4 comparison does not establish
+OpenZFS parity.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Paired timing log | `682edca4ddcd58cef8c561fb426deb25d4ed166c1776fa14ef71ea23e1f9d534` |
+| Forwarding and owner-cut log | `b554a6632bf19565042094f938a0ea719df3730fae1f0008541df55ff050fd6d` |
+| FUSE request and reply trace | `07fd2f4baeb01b3129b76f8e47a8ccb40a26d96aeee796e0b906b268d3e867cc` |
 
 <a id="installed-selector-reader-and-capacity-cases"></a>
 
