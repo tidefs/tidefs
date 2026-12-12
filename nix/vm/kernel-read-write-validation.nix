@@ -1,6 +1,6 @@
 # TideFS: kernel read/write remount-persistence validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against a Linux 7.0 kernel,
+# Builds the kmod-posix-vfs kernel module against a pinned stable Linux kernel,
 # boots a QEMU VM, loads the module, mounts the TideFS filesystem,
 # exercises mounted file read/write plus offset read/write through busybox/dd,
 # and validates data persistence across unmount/remount cycles with
@@ -11,12 +11,12 @@
 # does not claim literal pread(2)/pwrite(2) helper coverage.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, the .ko, and basic file I/O tools
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -25,9 +25,9 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_RW_TMPDIR:-/tmp/tidefs-kmod-read-write-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_RW_TIMEOUT:-300}"
@@ -37,7 +37,7 @@ let
 Usage: tidefs-kmod-read-write-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate mounted kernel read/write remount persistence in a reproducible
-Nix/QEMU Linux 7.0 environment. Offset rows use busybox/dd seek/skip, not
+Nix/QEMU the pinned stable Linux environment. Offset rows use busybox/dd seek/skip, not
 literal pread(2)/pwrite(2) syscall helpers.
 Produces tier-classified validation for kernel read/write behavior.
 
@@ -65,7 +65,7 @@ USAGE
 
     echo "=== TideFS Kernel Read/Write Remount-Persistence Validation ==="
     echo "commit: $(git -C ${./.} rev-parse HEAD 2>/dev/null || echo 'unknown')"
-    echo "kernel: $(${linuxKernel_7_0}/bin/kernel-release 2>/dev/null || echo 'Linux 7.0')"
+    echo "kernel: $(${linuxKernelStable}/bin/kernel-release 2>/dev/null || echo 'the pinned stable Linux')"
     echo "timestamp: $(date --utc +%Y-%m-%dT%H:%M:%SZ)"
 
     # ── Prepare initramfs with test workload ───────────────────────────
@@ -85,8 +85,8 @@ USAGE
 
     # Copy kernel modules
     if [ -d "$MODULE_DIR" ]; then
-      mkdir -p "$TMPDIR"/initramfs/lib/modules/"${linuxKernel_7_0.version}"
-      cp -r "$MODULE_DIR"/* "$TMPDIR"/initramfs/lib/modules/"${linuxKernel_7_0.version}"/ 2>/dev/null || true
+      mkdir -p "$TMPDIR"/initramfs/lib/modules/"${linuxKernelStable.version}"
+      cp -r "$MODULE_DIR"/* "$TMPDIR"/initramfs/lib/modules/"${linuxKernelStable.version}"/ 2>/dev/null || true
     fi
 
     # Copy kmod-posix-vfs .ko if available
@@ -114,7 +114,7 @@ mount -t devtmpfs devtmpfs /dev
 echo "--- Loading kmod-posix-vfs ---"
 modprobe tidefs-kmod-posix-vfs 2>/dev/null || insmod /lib/modules/tidefs-kmod-posix-vfs.ko 2>/dev/null || {
     echo "WARNING: could not load kmod-posix-vfs.ko (expected in QEMU; placeholder for Nix sandbox)"
-    echo "REFUSAL: kernel module not available in sandbox; QEMU guest tier requires Linux 7.0 QEMU boot"
+    echo "REFUSAL: kernel module not available in sandbox; QEMU guest tier requires the pinned stable Linux QEMU boot"
     exit 0
 }
 

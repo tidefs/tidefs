@@ -1,6 +1,6 @@
 # TideFS: ublk block-volume sector-pattern data integrity validation refusal.
 #
-# This entry point records the intended Linux 7.0 QEMU guest row shape, but the
+# This entry point records the intended the pinned stable Linux QEMU guest row shape, but the
 # prepared guest image/test runner for that workload is not wired yet. Until
 # that substrate exists, the harness must fail closed as missing-evidence
 # refusal output and must not be counted as product validation coverage.
@@ -12,7 +12,7 @@
 # overlapped, full-volume sweep) with committed-root consistency verification.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with ublk driver support
+#   - the pinned stable Linux kernel with ublk driver support
 #   - tidefs-block-volume-adapter-daemon compiled for the guest
 #   - QEMU with QMP monitor support
 #   - Persistently-backed block volume image
@@ -22,16 +22,16 @@
 # available in this derivation. It exits non-success with explicit refusal
 # output instead of emitting PASS rows or qemu-guest validation evidence.
 
-{ pkgs, linuxKernel_7_0 }:
+{ pkgs, linuxKernelStable }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   ublkIntegrityScript = pkgs.writeShellScriptBin "tidefs-ublk-integrity-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
 
     TMPDIR="''${TIDEFS_UBLK_INTEGRITY_TMPDIR:-/tmp/tidefs-ublk-integrity-validation}"
     TIMEOUT_SEC="''${TIDEFS_UBLK_INTEGRITY_TIMEOUT:-300}"
@@ -46,7 +46,7 @@ Fail closed for the not-yet-wired ublk block-volume sector-pattern data
 integrity workload. The intended workload covers 4 patterns (LBA-indexed,
 all-zeros, all-ones, counter-fill) and 4 validation tiers (single-sector
 round-trip, multi-sector sequential, staggered-offset overlapped,
-full-volume sweep) with committed-root verification in a Linux 7.0 QEMU guest.
+full-volume sweep) with committed-root verification in a pinned stable Linux QEMU guest.
 
 Until a prepared guest image/test runner is available, this command emits only
 missing-evidence/refusal output and provides no product validation coverage.
@@ -86,7 +86,7 @@ EOF
     fi
 
     if [ ! -e "$KERNEL_IMG" ]; then
-      echo "ENVIRONMENT REFUSAL: Linux 7.0 kernel image not found at $KERNEL_IMG"
+      echo "ENVIRONMENT REFUSAL: the pinned stable Linux kernel image not found at $KERNEL_IMG"
       echo "validation_coverage: none"
       echo "pass_rows: 0"
       exit 2
@@ -117,7 +117,7 @@ EOF
     # edge) must be emitted as tier-classified JSON to stdout.
 
     echo "MISSING-EVIDENCE REFUSAL: ublk integrity QEMU validation is not wired"
-    echo "reason: no prepared Linux 7.0 guest image/test runner for the sector-pattern workload"
+    echo "reason: no prepared the pinned stable Linux guest image/test runner for the sector-pattern workload"
     echo "validation_coverage: none"
     echo "pass_rows: 0"
     echo "See crates/tidefs-block-volume-adapter-ublk-control-runtime/src/integrity_validation.rs"

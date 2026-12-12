@@ -1,4 +1,4 @@
-# TideFS K7-02 Linux 7.0 QEMU validation kernel config
+# TideFS K7-02 the pinned stable Linux QEMU validation kernel config
 # Base: x86_64, QEMU virtio, FUSE, ublk, RDMA (SoftRoCE), ext4, tmpfs
 # Format: nixpkgs generate-config.pl (OPTION value, no CONFIG_ prefix, no =)
 
@@ -172,7 +172,7 @@ RUST y
 # Let kernel build system auto-detect tool versions
 # RUSTC_VERSION and BINDGEN_VERSION are set by the Makefile
 
-# Override nixpkgs common config mismatches (Linux 7.0 selects these as =y
+# Override nixpkgs common config mismatches (the pinned stable Linux selects these as =y
 # but common config wants =m; mark optional to avoid hard errors)
 IPV6_FOU_TUNNEL? y
 NVME_AUTH? y

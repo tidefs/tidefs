@@ -8,7 +8,7 @@
 # Tier 5: mounted kernel VFS validation.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -131,10 +131,10 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     TEST_HELPER="${copySpliceTest}/bin/tidefs-copy-splice-test"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_COPYSPLICE_TMPDIR:-/tmp/tidefs-kmod-copy-splice}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_COPYSPLICE_TIMEOUT:-300}"
@@ -163,8 +163,8 @@ let
     cp "$TEST_HELPER" "$TMPDIR"/initramfs/bin/tidefs-copy-splice-test
 
     if [ -d "$MODULE_DIR" ]; then
-      mkdir -p "$TMPDIR"/initramfs/lib/modules/"${linuxKernel_7_0.version}"
-      cp -r "$MODULE_DIR"/* "$TMPDIR"/initramfs/lib/modules/"${linuxKernel_7_0.version}"/ 2>/dev/null || true
+      mkdir -p "$TMPDIR"/initramfs/lib/modules/"${linuxKernelStable.version}"
+      cp -r "$MODULE_DIR"/* "$TMPDIR"/initramfs/lib/modules/"${linuxKernelStable.version}"/ 2>/dev/null || true
     fi
     if [ -n "''${TIDEFS_KMOD_POSIX_TFS_KO:-}" ] && [ -f "''${TIDEFS_KMOD_POSIX_TFS_KO:-}" ]; then
       cp "''${TIDEFS_KMOD_POSIX_TFS_KO:-}" "$TMPDIR"/initramfs/lib/modules/tidefs_posix_vfs.ko

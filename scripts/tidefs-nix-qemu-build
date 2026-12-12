@@ -30,7 +30,7 @@ Options:
   --root-dir DIR       Out-link/GC-root directory, default XDG state dir.
   --build-dir DIR      Nix build scratch directory, default ~/ai/tmp/nix-build-tidefs.
   --nofile-limit N     Clamp soft open-file limit before Nix builds, default 65536.
-  --no-warm-kernel     Do not prebuild/pin linuxKernel_7_0 first.
+  --no-warm-kernel     Do not prebuild/pin linuxKernelStable first.
   --no-link            Do not create/update an out-link for the target.
   --dry-run            Print the commands that would run, then exit.
   -h, --help           Show this help.
@@ -200,7 +200,7 @@ done
 [[ "$nofile_limit" =~ ^[0-9]+$ ]] || die "--nofile-limit must be numeric"
 
 case "$target" in
-  qemuSmoke|tidefsFuseFioBenchmark|tidefsFuseFioBenchmarkNixOSTestDeprecated|qemuXfstestsLockSymlinkFallocate|tidefsXfstestsLockGroup|qemuUblkSmoke|qemuUblkExt4Smoke|qemuUblkMultiDevicePlacement|qemuUblkCrashConsistency|qemuUblkFsMatrix|rdmaCarrierTwoNodeTest|multiNodeCluster|kernel7Validation|rdmaTwoNodeValidation)
+  qemuSmoke|tidefsFuseFioBenchmark|tidefsFuseFioBenchmarkNixOSTestDeprecated|qemuXfstestsLockSymlinkFallocate|tidefsXfstestsLockGroup|qemuUblkSmoke|qemuUblkExt4Smoke|qemuUblkMultiDevicePlacement|qemuUblkCrashConsistency|qemuUblkFsMatrix|rdmaCarrierTwoNodeTest|multiNodeCluster|kernelStableValidation|rdmaTwoNodeValidation)
     die "target $target is a legacy runNixOSTest/sandbox-runtime target; port it to a Nix-built outside-sandbox QEMU runner before using it for autonomous validation"
     ;;
 esac
@@ -217,9 +217,9 @@ safe_name="$(sanitize_name "$name")"
 mkdir -p "$root_dir"
 mkdir -p "$build_dir"
 
-kernel_ref="$repo#packages.$system.linuxKernel_7_0"
+kernel_ref="$repo#packages.$system.linuxKernelStable"
 target_ref="$repo#packages.$system.$target"
-kernel_link="$root_dir/linuxKernel_7_0"
+kernel_link="$root_dir/linuxKernelStable"
 target_link="$root_dir/$safe_name"
 
 common_args=(

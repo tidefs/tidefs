@@ -1,7 +1,7 @@
 # TideFS: FUSE+ublk+storage integrated userspace workflow validation.
 #
 # Mounts a canonical TideFS device pool and separately attaches the retained
-# ublk development carrier in a Linux 7.0 QEMU guest.
+# ublk development carrier in a pinned stable Linux QEMU guest.
 #
 # Integrated workflow operations (sequential daemon access):
 #   1. ublkWritePlusRead — ublk writes block data, reads back, stops
@@ -13,15 +13,15 @@
 #
 # Validation tiers:
 #   mounted-userspace - live FUSE mount plus live ublk device
-#   qemu-guest        - Nix/QEMU Linux 7.0 guest
+#   qemu-guest        - Nix/QEMU the pinned stable Linux guest
 #
 # This harness produces mounted-userspace/qemu-guest runtime evidence. It
-# boots a Linux 7.0 QEMU guest and verifies each carrier's own persistence
+# boots a pinned stable Linux QEMU guest and verifies each carrier's own persistence
 # through remount and crash-recovery cycles. It does not claim a shared pool
 # between the filesystem and block-development carriers.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with FUSE and ublk built-in (CONFIG_FUSE_FS=y,
+#   - the pinned stable Linux kernel with FUSE and ublk built-in (CONFIG_FUSE_FS=y,
 #     CONFIG_BLK_DEV_UBLK=y)
 #   - tidefsctl canonical pool lifecycle binary
 #   - tidefs-block-volume-adapter-daemon binary
@@ -33,7 +33,7 @@
 # environment facts.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -43,7 +43,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MKFS_EXT4="${pkgs.e2fsprogs}/bin/mkfs.ext4"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
@@ -57,7 +57,7 @@ let
 Usage: tidefs-fuse-ublk-integrated-workflow [--timeout SECONDS] [--keep-tmp]
 
 Produce FUSE+ublk+storage integrated workflow runtime evidence in a
-reproducible Nix/QEMU Linux 7.0 environment. The filesystem and retained ublk
+reproducible Nix/QEMU the pinned stable Linux environment. The filesystem and retained ublk
 development carrier use separate storage authorities.
 
 Validation operations:

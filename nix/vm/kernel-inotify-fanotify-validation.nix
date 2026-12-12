@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs inotify/fanotify event correctness validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against a Linux 7.0 kernel,
+# Builds the kmod-posix-vfs kernel module against a pinned stable Linux kernel,
 # boots a QEMU VM, loads the module, mounts a TideFS filesystem through
 # the kernel module, and runs an inotify watcher that verifies kernel
 # fsnotify events fire correctly for create, delete, rename, setattr,
@@ -13,12 +13,12 @@
 # This test proves that contract end-to-end.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, the .ko, and the inotify watcher
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -140,9 +140,9 @@ CEOF
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     INOTIFY_WATCHER="${inotifyWatcher}/bin/tidefs-inotify-watcher"
 
     TMPDIR="''${TIDEFS_KMOD_INOTIFY_TMPDIR:-/tmp/tidefs-kmod-inotify-fanotify}"
@@ -153,7 +153,7 @@ CEOF
 Usage: tidefs-kmod-inotify-fanotify-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs inotify/fanotify event correctness for create,
-delete, rename, setattr, and write operations in a Linux 7.0 QEMU
+delete, rename, setattr, and write operations in a pinned stable Linux QEMU
 environment. Produces tier-classified validation for kernel inotify/fanotify
 behavior.
 
@@ -436,7 +436,7 @@ INITSCRIPT
     echo ""
     echo "Summary: $SP passed, $SF failed, $SB blocked"
     echo "Validation log: $VAL_LOG"
-    echo "Tier: mounted Linux 7.0 kernel VFS inotify/fanotify"
+    echo "Tier: mounted the pinned stable Linux kernel VFS inotify/fanotify"
     echo "Gate: kernel inotify/fanotify event correctness"
 
     if [ "$SF" -gt 0 ]; then

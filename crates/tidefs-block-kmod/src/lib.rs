@@ -63,10 +63,10 @@ pub fn zeroed_vec_u8(len: usize) -> Vec<u8> {
 
 #[cfg(CONFIG_RUST)]
 use crate::tidefs_kmod_bridge::{
-    BioQueue, BridgeError, BridgeResult, OpaqueBio, OpaqueRequestQueue,
+    BioQueue, BridgeError, BridgeResult, OpaqueBio,
 };
 #[cfg(not(CONFIG_RUST))]
-use tidefs_kmod_bridge::{BioQueue, BridgeError, BridgeResult, OpaqueBio, OpaqueRequestQueue};
+use tidefs_kmod_bridge::{BioQueue, BridgeError, BridgeResult, OpaqueBio};
 
 pub mod backend_mode;
 pub mod device;
@@ -946,11 +946,8 @@ impl fmt::Debug for BlockExportQueue {
 ///
 /// This is the top-level block-volume kernel export — a single block device
 /// with a fixed capacity, stable queue limits, and read/write dispatch against
-/// a backing buffer. In the kernel build environment, the `request_queue` field
-/// would hold a real `struct request_queue *`.
+/// a backing buffer. The registered gendisk owns the actual Linux request queue.
 pub struct BlockExport {
-    /// Opaque request queue handle (kernel facade).
-    pub request_queue: OpaqueRequestQueue,
     /// The typed queue implementation.
     pub queue: BlockExportQueue,
 }
@@ -963,13 +960,7 @@ impl BlockExport {
     pub fn new_fixed_capacity(capacity_sectors: u64) -> BridgeResult<Self> {
         let limits = BlockQueueLimits::fixed_capacity(capacity_sectors);
         let queue = BlockExportQueue::new(limits)?;
-        let sentinel = core::ptr::null();
-        // SAFETY: cargo-side exports use a null request_queue sentinel only as
-        // an opaque handle; the pure-Rust queue owns the model behavior.
-        Ok(Self {
-            request_queue: unsafe { OpaqueRequestQueue::from_ptr(sentinel) },
-            queue,
-        })
+        Ok(Self { queue })
     }
 
     /// Create a new fixed-capacity block export with custom limits.
@@ -978,13 +969,7 @@ impl BlockExport {
     /// Returns `BioQueueFailed` if the capacity is zero.
     pub fn with_limits(limits: BlockQueueLimits) -> BridgeResult<Self> {
         let queue = BlockExportQueue::new(limits)?;
-        let sentinel = core::ptr::null();
-        // SAFETY: cargo-side exports use a null request_queue sentinel only as
-        // an opaque handle; the pure-Rust queue owns the model behavior.
-        Ok(Self {
-            request_queue: unsafe { OpaqueRequestQueue::from_ptr(sentinel) },
-            queue,
-        })
+        Ok(Self { queue })
     }
 
     /// Return the queue limits for this export.

@@ -584,6 +584,12 @@ reimport commands above. To test a different revision, use a separate profile.
 For a disconnected receiver, see the
 [offline transfer gate](validation/offline-transfer/README.md).
 
+
+The Linux development and QEMU validation baseline is pinned in
+[`nix/kernel-pin.json`](nix/kernel-pin.json). Build it with
+`nix build .#linuxKernelStable`; the packaged native modules use that same
+kernel. Run `nix run .#kernel-stable-validation` for the guest baseline.
+
 ## Build
 
 Keep Cargo output outside the repository:

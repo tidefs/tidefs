@@ -1,7 +1,7 @@
 # TideFS K7-VAL: kmod-posix-vfs runtime validation in QEMU.
 #
 # This NixOS test builds the kmod-posix-vfs kernel module against a
-# Linux 7.0 kernel, boots a QEMU VM, loads the module, mounts a TideFS
+# the pinned stable Linux kernel, boots a QEMU VM, loads the module, mounts a TideFS
 # filesystem through the kernel module (not FUSE), and exercises the
 # implemented POSIX operations: mount, statfs, open, read, write, close,
 # mkdir, rmdir, unmount.
@@ -16,16 +16,16 @@
 # Integration point for mounted-kernel validation rows.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support (K7-02)
+#   - the pinned stable Linux kernel with Rust-for-Linux support (K7-02)
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, the .ko, and TideFS tools
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   # The kmod validation runner: builds initramfs, boots QEMU, exercises
   # kernel module operations, and records structured validation.
@@ -34,9 +34,9 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_VAL_TMPDIR:-/tmp/tidefs-kmod-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_VAL_TIMEOUT:-300}"
@@ -47,7 +47,7 @@ let
 Usage: tidefs-kmod-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs runtime mount and POSIX operations in a
-reproducible Nix/QEMU Linux 7.0 environment. Produces structured
+reproducible Nix/QEMU the pinned stable Linux environment. Produces structured
 pass/fail/blocker validation rows for the current run.
 
 Options:

@@ -15,25 +15,25 @@
 # Does not cover T6 full-kernel/no-daemon rows.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   tidefsXtaskRuntime,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodTeardownScript = pkgs.writeShellScriptBin "tidefs-kmod-teardown-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
-    KERNEL_RELEASE="${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
+    KERNEL_RELEASE="${linuxKernelStable.version}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     B3SUM="${pkgs.b3sum}/bin/b3sum"
@@ -48,7 +48,7 @@ let
       cat <<EOF
 Usage: tidefs-kmod-teardown-validation [--timeout SECONDS] [--output-dir DIR] [--keep-tmp]
 
-Run T5 mounted-kernel-vfs teardown runtime evidence validation in a Linux 7.0
+Run T5 mounted-kernel-vfs teardown runtime evidence validation in a pinned stable Linux
 QEMU guest. Creates a configured TideFS pool member, exercises
 mount/write/sync/teardown/unmount/module-unload lifecycle with kernel-owned
 trace evidence and post-final refusal probes.

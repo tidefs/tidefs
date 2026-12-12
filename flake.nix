@@ -3,12 +3,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    nixpkgs-bindgen-0_69.url = "github:NixOS/nixpkgs/nixos-24.05";
     rust-overlay.url = "github:oxalica/rust-overlay";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-bindgen-0_69, rust-overlay }:
+  outputs = { self, nixpkgs, rust-overlay }:
     let
       systems = [ "x86_64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
@@ -22,9 +21,6 @@
       packages = forAllSystems (system:
         let
           pkgs = pkgsFor system;
-          bindgen069Pkgs = import nixpkgs-bindgen-0_69 {
-            inherit system;
-          };
           rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
@@ -208,10 +204,7 @@
           };
         in
         rec {
-          rustBindgenLinuxKbuild = import ./nix/packages/rust-bindgen-linux-kbuild.nix {
-            inherit pkgs;
-            bindgen_0_69 = bindgen069Pkgs.rust-bindgen;
-          };
+          rustBindgenLinuxKbuild = pkgs.rust-bindgen;
 
           default = import ./nix/packages/tidefs.nix {
             inherit (pkgs) lib pkg-config;
@@ -418,7 +411,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "fuse" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -463,15 +456,15 @@
               kernel_ver = machine.succeed("uname -r").strip()
               record("kernel_version", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
-              validation["kernel_package"] = "linuxKernel_7_0"
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
+              validation["kernel_package"] = "linuxKernelStable"
               validation["tier"] = "qemu-guest"
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
-                  raise Exception(f"FAIL: qemu-fuse-vm-test validation requires Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
+                  raise Exception(f"FAIL: qemu-fuse-vm-test validation requires the pinned stable Linux guest kernel, got {kernel_ver}")
               else:
-                  record("linux_7_0_kernel", "pass", kernel_ver)
+                  record("pinned_linux_kernel", "pass", kernel_ver)
 
               machine.succeed("modprobe fuse || true")
               machine.succeed("test -e /dev/fuse")
@@ -545,7 +538,7 @@
 
           tidefsFuseVmTest = import ./nix/vm/fuse-vm-test.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
             ackValidationPackage = tidefsStorageIntentAckRuntime;
             dataShapeValidationPackage = tidefsStorageIntentDataShapeRuntime;
@@ -557,7 +550,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "fuse" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -599,11 +592,11 @@
               kernel_ver = machine.succeed("uname -r").strip()
               record("kernel_version", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
-              validation["kernel_package"] = "linuxKernel_7_0"
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
+              validation["kernel_package"] = "linuxKernelStable"
               validation["tier"] = "qemu-guest"
 
-              assert kernel_ver.startswith("7."), f"FAIL: qemu-smoke validation requires Linux 7.0 guest kernel, got {kernel_ver}"
+              assert kernel_ver == "${linuxKernelStable.modDirVersion}", f"FAIL: qemu-smoke validation requires the pinned stable Linux guest kernel, got {kernel_ver}"
 
               machine.succeed("modprobe fuse || true")
               machine.succeed("test -e /dev/fuse")
@@ -666,7 +659,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "fuse" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -721,11 +714,11 @@
               kernel_ver = machine.succeed("uname -r").strip()
               record("kernel_version", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
-              validation["kernel_package"] = "linuxKernel_7_0"
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
+              validation["kernel_package"] = "linuxKernelStable"
               validation["tier"] = "qemu-guest"
 
-              assert kernel_ver.startswith("7."), f"FAIL: qemu-smoke validation requires Linux 7.0 guest kernel, got {kernel_ver}"
+              assert kernel_ver == "${linuxKernelStable.modDirVersion}", f"FAIL: qemu-smoke validation requires the pinned stable Linux guest kernel, got {kernel_ver}"
 
               machine.succeed("modprobe fuse || true")
               machine.succeed("test -e /dev/fuse")
@@ -885,17 +878,17 @@
           };
 
 
-          linuxKernel_7_0 = pkgs.callPackage ./nix/packages/linux-7.0-kernel.nix {
-            kernelConfig = ./nix/vm/kernel-7.0-config;
+          linuxKernelStable = pkgs.callPackage ./nix/packages/linux-stable-kernel.nix {
             llvmPackages = pkgs.llvmPackages_19;
             rustc = rustToolchain;
             bindgen = rustBindgenLinuxKbuild;
           };
 
-          linuxKernel_7_0_instrumented = pkgs.callPackage ./nix/packages/linux-7.0-kernel-instrumented.nix {
-            kernelConfig = ./nix/vm/kernel-7.0-config-instrumented;
+          linuxKernelStable_instrumented = pkgs.callPackage ./nix/packages/linux-stable-kernel.nix {
+            configFile = ./nix/vm/kernel-stable-config-instrumented;
+            llvmPackages = pkgs.llvmPackages_19;
             rustc = rustToolchain;
-            bindgen = pkgs.rust-bindgen;
+            bindgen = rustBindgenLinuxKbuild;
           };
 
 
@@ -907,7 +900,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "ublk_drv" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -950,16 +943,16 @@
 
               # Record kernel version for release validation
               kernel_ver = machine.succeed("uname -r").strip()
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
-                  raise Exception(f"FAIL: qemu-ublk-smoke validation requires Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
+                  raise Exception(f"FAIL: qemu-ublk-smoke validation requires the pinned stable Linux guest kernel, got {kernel_ver}")
               else:
-                  record("linux_7_0_kernel", "pass", kernel_ver)
+                  record("pinned_linux_kernel", "pass", kernel_ver)
               record("kernel_version", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
-              validation["kernel_package"] = "linuxKernel_7_0"
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
+              validation["kernel_package"] = "linuxKernelStable"
               validation["tier"] = "qemu-guest"
               cpu_model = machine.succeed(
                   "sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n1"
@@ -1527,7 +1520,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "ublk_drv" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -1566,16 +1559,16 @@
 
               # Record kernel version for release validation
               kernel_ver = machine.succeed("uname -r").strip()
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
-                  raise Exception(f"FAIL: qemu-ublk-ext4-smoke validation requires Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
+                  raise Exception(f"FAIL: qemu-ublk-ext4-smoke validation requires the pinned stable Linux guest kernel, got {kernel_ver}")
               else:
-                  record("linux_7_0_kernel", "pass", kernel_ver)
+                  record("pinned_linux_kernel", "pass", kernel_ver)
               record("kernel_version", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
-              validation["kernel_package"] = "linuxKernel_7_0"
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
+              validation["kernel_package"] = "linuxKernelStable"
               validation["tier"] = "qemu-guest"
 
               # Load ublk_drv kernel module
@@ -1854,7 +1847,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "ublk_drv" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -1895,12 +1888,12 @@
               machine.wait_for_unit("multi-user.target")
 
               kernel_ver = machine.succeed("uname -r").strip()
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
-                  raise Exception(f"FAIL: qemu-ublk-multi-device-placement validation requires Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
+                  raise Exception(f"FAIL: qemu-ublk-multi-device-placement validation requires the pinned stable Linux guest kernel, got {kernel_ver}")
               else:
-                  record("linux_7_0_kernel", "pass", kernel_ver)
+                  record("pinned_linux_kernel", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
               validation["tier"] = "qemu-guest"
 
@@ -2010,7 +2003,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "ublk_drv" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -2046,13 +2039,13 @@
               machine.start()
               machine.wait_for_unit("multi-user.target")
 
-              # Verify Linux 7.0 guest
+              # Verify the pinned stable Linux guest
               kernel_ver = machine.succeed("uname -r").strip()
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
                   raise Exception("non-7.0 kernel")
-              record("linux_7_0_kernel", "pass", kernel_ver)
+              record("pinned_linux_kernel", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
               validation["tier"] = "qemu-guest"
 
@@ -2229,7 +2222,7 @@
               boot.initrd.availableKernelModules = lib.mkForce [ "virtio_pci" "virtio_blk" "virtio_console" ];
               boot.initrd.kernelModules = lib.mkForce [ "virtio_balloon" "virtio_console" ];
               boot.kernelModules = [ "ublk_drv" "virtio_console" ];
-              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+              boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
               boot.kernelParams = [
                 "systemd.default_device_timeout_sec=600s"
                 "rd.systemd.default_device_timeout_sec=600s"
@@ -2272,13 +2265,13 @@
               machine.wait_for_unit("multi-user.target")
 
               kernel_ver = machine.succeed("uname -r").strip()
-              if not kernel_ver.startswith("7."):
-                  record("linux_7_0_kernel", "environment-refusal",
-                         f"expected Linux 7.0 guest kernel, got {kernel_ver}")
+              if kernel_ver != "${linuxKernelStable.modDirVersion}":
+                  record("pinned_linux_kernel", "environment-refusal",
+                         f"expected the pinned stable Linux guest kernel, got {kernel_ver}")
                   raise Exception("non-7.0 kernel")
-              record("linux_7_0_kernel", "pass", kernel_ver)
+              record("pinned_linux_kernel", "pass", kernel_ver)
               validation["kernel_version"] = kernel_ver
-              validation["linux_7_0"] = True
+              validation["pinned_linux"] = kernel_ver == "${linuxKernelStable.modDirVersion}"
               validation["tier"] = "Tier 3 QEMU guest ublk/block-volume runtime"
 
               machine.succeed("modprobe ublk_drv || true")
@@ -2719,28 +2712,28 @@
             tidefsPackage = default;
           };
 
-          kernel7Validation = import ./nix/vm/kernel-7_0-validation.nix {
+          kernelStableValidation = import ./nix/vm/kernel-stable-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
           twoNodeCarrierValidation = (import ./nix/vm/two-node-carrier-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsTwoNodeCarrierRuntime;
           }).twoNodeCarrierValidation;
           storageIntentAckFaultMatrix = (import ./nix/vm/storage-intent-ack-fault-matrix.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsStorageIntentAckFaultRuntime;
           }).storageIntentAckFaultMatrix;
           kernelNoDaemonValidation = import ./nix/vm/kernel-no-daemon-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelNoDaemonTeardownValidation = import ./nix/vm/kernel-no-daemon-teardown-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
             tidefsXtaskRuntime = tidefsXtaskRuntime;
           };
@@ -2749,32 +2742,32 @@
 
           kernelLockdepKcsanKasanValidation = import ./nix/vm/kernel-lockdep-kcsan-kasan-validation.nix {
             inherit pkgs;
-            inherit linuxKernel_7_0_instrumented;
+            inherit linuxKernelStable_instrumented;
           };
 
           kmodAcceptance = import ./nix/vm/kmod-acceptance.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kmodValidation = import ./nix/vm/kmod-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelDirNamespaceValidation = import ./nix/vm/kernel-dir-namespace-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelWritebackValidation = import ./nix/vm/kernel-writeback-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelMmapValidation = import ./nix/vm/kernel-mmap-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
           };
 
@@ -2789,7 +2782,7 @@
 
           fuseInodeMetadataValidation = import ./nix/vm/fuse-inode-metadata-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
@@ -2807,19 +2800,19 @@
 
           kmodXfstestsSmoke = import ./nix/vm/kmod-xfstests-smoke.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
           };
 
           fuseWritebackCacheValidation = import ./nix/vm/fuse-writeback-cache-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           fuseWritebackCacheValidationFast = import ./nix/vm/fuse-writeback-cache-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = null;
+            linuxKernelStable = null;
             tidefsPackage = null;
             useHostTools = true;
           };
@@ -2827,7 +2820,7 @@
 
           fuseXfstestsValidation = import ./nix/vm/fuse-xfstests-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
             xfstests = xfstests;
           };
@@ -2837,7 +2830,7 @@
             patchelf = pkgs.patchelf;
             glibc = pkgs.glibc;
             bash = pkgs.bash;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
             tidefsFsx = tidefsFsx;
             tidefsMmapWorkload = tidefsMmapWorkload;
@@ -2846,20 +2839,20 @@
 
           fuseOpenUnlinkRenameSoak = import ./nix/vm/fuse-open-unlink-rename-soak.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
 
           fuseProductDemoSoak = import ./nix/vm/fuse-product-demo-soak.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           fuseNamespaceScaleStress = import ./nix/vm/fuse-namespace-scale-stress.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
@@ -2868,27 +2861,27 @@
           };
 
           kernelLongHaulSoakValidation = import ./nix/vm/kernel-long-haul-soak-validation.nix {
-            inherit pkgs;
+            inherit pkgs linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
           };
 
           tidefsPosixVfsKmod = import ./nix/packages/tidefs-kmod-posix-vfs.nix {
             inherit pkgs rustToolchain;
             lib = pkgs.lib;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             bindgen = rustBindgenLinuxKbuild;
           };
 
           tidefsBlockKmod = import ./nix/packages/tidefs-kmod-block.nix {
             inherit pkgs rustToolchain;
             lib = pkgs.lib;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             bindgen = rustBindgenLinuxKbuild;
           };
 
           k7VfsXfstestsValidation = import ./nix/vm/k7-vfs-xfstests-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
             xfstests = xfstests;
             tidefsPosixVfsKmod = tidefsPosixVfsKmod;
@@ -2896,42 +2889,42 @@
 
           kernelBlockValidation = import ./nix/vm/kernel-block-kmod-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelBlockQueueDepthValidation = import ./nix/vm/kernel-block-queue-depth-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelReadWriteValidation = import ./nix/vm/kernel-read-write-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelCopySpliceValidation = import ./nix/vm/kernel-copy-splice-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelBlockCrashConsistency = import ./nix/vm/kernel-block-crash-consistency.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelBlockNoDaemonAudit = import ./nix/vm/kernel-block-no-daemon-audit.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelBlockFioPowercutCampaign = import ./nix/vm/kernel-block-fio-powercut-campaign.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelBlockGuestFilesystemMatrix = import ./nix/vm/kernel-block-guest-filesystem-matrix.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           k7KbuildToolchain = import ./nix/vm/k7-kbuild-toolchain.nix {
@@ -2941,93 +2934,93 @@
           };
           kernelFallocateValidation = import ./nix/vm/kernel-fallocate-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelConcurrentValidation = import ./nix/vm/kernel-concurrent-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelFsyncValidation = import ./nix/vm/kernel-fsync-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
           };
           kernelInotifyFanotifyValidation = import ./nix/vm/kernel-inotify-fanotify-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelMountCycleStressValidation = import ./nix/vm/kernel-mount-cycle-stress-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
           kernelMountNamespaceValidation = import ./nix/vm/kernel-mount-namespace-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
           };
 
 
           kernelTeardownValidation = import ./nix/vm/kernel-teardown-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsCtlRuntime;
             tidefsXtaskRuntime = tidefsXtaskRuntime;
           };
 
           fuseUblkStorageIntegratedWorkflow = import ./nix/vm/fuse-ublk-storage-integrated-workflow.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           poolCreateBlockdevValidation = import ./nix/vm/pool-create-blockdev-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           poolE2EBlockdevValidation = import ./nix/vm/pool-e2e-blockdev-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
           poolRemountLifecycleValidation = import ./nix/vm/pool-remount-lifecycle-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsFuseRuntime;
           };
 
 
           ublkProductDemoWorkflow = import ./nix/vm/ublk-product-demo-workflow.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           ublkDiscardValidation = import ./nix/vm/ublk-discard-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = default;
           };
 
           ublkPerformanceBaseline = (import ./nix/vm/ublk-performance-baseline-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsUblkRuntime;
           }).ublkPerfBaseline;
 
           ublkCompletionArtifactValidation = (import ./nix/vm/ublk-completion-artifact-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsUblkCompletionRuntime;
           }).ublkCompletionArtifactValidation;
 
           fuseFioBaselineValidation = (import ./nix/vm/fuse-fio-baseline-validation.nix {
             inherit pkgs;
-            linuxKernel_7_0 = linuxKernel_7_0;
+            inherit linuxKernelStable;
             tidefsPackage = tidefsFuseRuntime;
           }).fuseFioBaseline;
           rdmaTwoNodeValidation = import ./nix/vm/rdma-two-node-validation.nix {
@@ -3145,7 +3138,7 @@
               echo "QEMU runtime policy: Nix builds artifacts only; qemu-system-* must launch outside the Nix build sandbox."
               echo "Kernel xfstests: run 'nix run .#k7-vfs-xfstests-validation' for the outside-sandbox NixOS VM runner."
               echo "Legacy runNixOSTest QEMU apps are refused until ported to outside-sandbox runners."
-              echo "Kernel validation: run 'nix run .#kernel-validation-matrix' for the Linux 7.0 validation matrix."
+              echo "Kernel validation: run 'nix run .#kernel-validation-matrix' for the pinned stable Linux validation matrix."
               echo "Kernel no-daemon: run 'nix run .#\"kernel-no-daemon-validation\"' for the kmod-posix-vfs no-daemon residency validation."
               echo "Kernel dev loop: run 'nix run .#kmod-hot-loop -- help' for the Rust-for-Linux out-of-tree kmod hot loop."
               echo "RDMA: run 'nix run .#rdma-probe' for a non-mutating host probe."
@@ -3503,14 +3496,14 @@
             echo "rdma_two_node_validation.result=${self.packages.${system}.rdmaTwoNodeValidation}"
           '';
 
-          "kernel-7.0-validation" = script "tidefs-kernel-7_0-validation" [
-              self.packages.${system}.kernel7Validation
+          "kernel-stable-validation" = script "tidefs-kernel-stable-validation" [
+              self.packages.${system}.kernelStableValidation
           ] ''
             if [ "$#" -ne 0 ]; then
-              echo "tidefs-kernel-7_0-validation takes no arguments; use nix build .#packages.${system}.kernel7Validation -L for direct Nix options" >&2
+              echo "tidefs-kernel-stable-validation takes no arguments; use nix build .#packages.${system}.kernelStableValidation -L for direct Nix options" >&2
               exit 2
             fi
-            echo "kernel_7.0_validation.result=${self.packages.${system}.kernel7Validation}"
+            echo "kernel_stable_validation.result=${self.packages.${system}.kernelStableValidation}"
           '';
 
           "kernel-no-daemon-validation" = script "tidefs-kmod-no-daemon-validation" [
@@ -3553,7 +3546,7 @@
             pkgs.bash
             pkgs.coreutils
           ] ''
-            echo "TideFS Linux 7.0 kernel validation matrix"
+            echo "TideFS pinned Linux kernel validation matrix"
             echo "Matrix family: matrix.kernel_validation.k7_10"
             echo "Dependencies: K7-02 K7-05 K7-08"
             echo "Status: rows defined awaiting kernel module dependencies"

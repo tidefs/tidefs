@@ -19,7 +19,7 @@ usage() {
   cat <<EOF
 Usage: scripts/run-fuse-qemu-fio-baseline.sh [--keep-tmp] [--timeout SECONDS]
 
-Build and run the FUSE fio performance baseline in a direct Linux 7.0 QEMU
+Build and run the FUSE fio performance baseline in a direct the pinned stable Linux QEMU
 guest. Validation output directory:
   $VALIDATION_DIR
 
@@ -88,7 +88,7 @@ mkdir -p "$VALIDATION_DIR"
   echo "validation_id=$VALIDATION_ID"
   echo "commit=$(git -C "$REPO_ROOT" rev-parse HEAD)"
   echo "dirty=true"
-  echo "kernel_package=linuxKernel_7_0"
+  echo "kernel_package=linuxKernelStable"
   echo "harness_bin=$HARNESS_BIN"
   echo "qemu_accel=$(test -e /dev/kvm && echo kvm || echo tcg)"
 } > "$VALIDATION_DIR/environment.txt"

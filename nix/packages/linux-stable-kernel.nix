@@ -1,4 +1,4 @@
-# TideFS K7-02: Linux 7.0 kernel build for QEMU validation.
+# Pinned TideFS Linux kernel for development and QEMU validation.
 #
 # Uses nixpkgs buildLinux infrastructure to produce a kernel derivation
 # compatible with linuxPackagesFor and NixOS boot.kernelPackages.
@@ -7,14 +7,16 @@
   buildLinux,
   fetchurl,
   llvmPackages,
+  elfutils,
   rustc,
   bindgen,
+  configFile ? ../vm/kernel-stable-config,
   ...
 }:
 
 let
-  version = "7.0";
-  configFile = ./../vm/kernel-7.0-config;
+  pin = builtins.fromJSON (builtins.readFile ../kernel-pin.json);
+  inherit (pin) version;
   rustLibSrc = "${rustc}/lib/rustlib/src/rust/library";
 in
 (buildLinux {
@@ -23,11 +25,10 @@ in
   stdenv = llvmPackages.stdenv;
 
   src = fetchurl {
-    url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${version}.tar.xz";
-    hash = "sha256-u39tgLOHx1e30Uu5MCj8uQ95PFwNNnc27oFaEAs4kfA=";
+    inherit (pin) url sha256;
   };
 
-  modDirVersion = "7.0.0";
+  modDirVersion = version;
 
   # Merge our QEMU config fragment via extraConfig string
   extraConfig = builtins.readFile configFile;
@@ -57,6 +58,9 @@ in
   # NIX_BUILD_CORES gives Kbuild real parallelism without overlapping kernels.
   extraMakeFlags = [
     "LLVM=1"
+    "HOSTCC=${llvmPackages.clang}/bin/clang"
+    "HOSTCXX=${llvmPackages.clang}/bin/clang++"
+    "HOSTLDFLAGS=-fuse-ld=${llvmPackages.lld}/bin/ld.lld"
     "RUSTC=${rustc}/bin/rustc"
     "BINDGEN=${bindgen}/bin/bindgen"
     "RUST_LIB_SRC=${rustLibSrc}"
@@ -80,7 +84,7 @@ in
   RUST_LIB_SRC = rustLibSrc;
 
   meta = {
-    description = "Linux 7.0 kernel for TideFS QEMU validation";
+    description = "Pinned stable Linux kernel for TideFS QEMU validation";
     homepage = "https://www.kernel.org";
     license = lib.licenses.gpl2;
     platforms = [ "x86_64-linux" ];
@@ -89,5 +93,7 @@ in
   env = (previousAttrs.env or { }) // {
     RUST_LIB_SRC = rustLibSrc;
     KRUSTFLAGS = "--remap-path-prefix ${rustLibSrc}=/";
+    NIX_LDFLAGS = "-rpath ${lib.getLib elfutils}/lib";
+    BINDGEN_EXTRA_CLANG_ARGS = "-Wno-unused-command-line-argument";
   };
 })

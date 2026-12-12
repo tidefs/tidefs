@@ -1,6 +1,6 @@
 # TideFS: kernel block-kmod guest filesystem matrix validation.
 #
-# Builds tidefs_block_kmod.ko against Linux 7.0, boots a QEMU guest with
+# Builds tidefs_block_kmod.ko against the pinned stable Linux, boots a QEMU guest with
 # a persistent virtio-blk data disk.  The guest init script:
 #  1) mounts the data disk, creates a large backing file, and loads
 #     the block kmod so it opens the file-backed persistent path;
@@ -12,11 +12,11 @@
 # execute inside the QEMU guest.  Tools that fail to resolve at
 # runtime are recorded as BLOCKED rather than false-fail.
 #
-# Validation tier: Tier 5 Linux 7.0 kernel block I/O.
+# Validation tier: Tier 5 the pinned stable Linux kernel block I/O.
 # Kernel block ext4 xfs btrfs guest filesystem matrix.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -45,7 +45,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     QEMU_IMG="${pkgs.qemu}/bin/qemu-img"
     GLIBC_LIB="${glibcLib}"
@@ -344,7 +344,7 @@ INITSCRIPT
     fi
 
     cat > "$OUTPUT_DIR/manifest.json" << ENDMANIFEST
-{"test":"kernel-block-guest-filesystem-matrix","date":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","validation_tier":"Tier 5 Linux 7.0 kernel block I/O","filesystems_tested":["ext4"],"total_pass":$PASS_COUNT,"total_fail":$FAIL_COUNT,"commit":"$COMMIT","worktree_dirty":$DIRTY,"kernel":"Linux 7.0","module":"tidefs_block_kmod.ko","backend":"persistent file-backed (RawBlockFile) via virtio-blk data disk","xfsprogs_bundled":$HAS_MKFS_XFS,"btrfs_progs_bundled":$HAS_MKFS_BTRFS,"fio_bundled":$HAS_FIO,"result":"Guest filesystem matrix (ext4). PASS=$PASS_COUNT FAIL=$FAIL_COUNT"}
+{"test":"kernel-block-guest-filesystem-matrix","date":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","validation_tier":"Tier 5 the pinned stable Linux kernel block I/O","filesystems_tested":["ext4"],"total_pass":$PASS_COUNT,"total_fail":$FAIL_COUNT,"commit":"$COMMIT","worktree_dirty":$DIRTY,"kernel":"the pinned stable Linux","module":"tidefs_block_kmod.ko","backend":"persistent file-backed (RawBlockFile) via virtio-blk data disk","xfsprogs_bundled":$HAS_MKFS_XFS,"btrfs_progs_bundled":$HAS_MKFS_BTRFS,"fio_bundled":$HAS_FIO,"result":"Guest filesystem matrix (ext4). PASS=$PASS_COUNT FAIL=$FAIL_COUNT"}
 ENDMANIFEST
 
     echo "Validation output directory: $OUTPUT_DIR"

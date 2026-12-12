@@ -30,7 +30,7 @@ if [[ -z "${TIDEFS_QEMU_KERNEL:-}" ]]; then
 TIDEFS_QEMU_KERNEL is not set.
 
 Use this direct-boot helper only when a specific kernel/initrd pair is part of
-an outside-sandbox QEMU validation run. For the current Linux 7.0 kmod
+an outside-sandbox QEMU validation run. For the current the pinned stable Linux kmod
 xfstests NixOS guest runner, use:
 
   nix run .#k7-vfs-xfstests-validation -- --module /path/to/tidefs_posix_vfs.ko

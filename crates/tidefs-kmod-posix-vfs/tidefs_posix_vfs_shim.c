@@ -1985,7 +1985,7 @@ static void tidefs_posix_vfs_persist_inode_times_best_effort(struct inode *inode
 	int ret = tidefs_posix_vfs_engine_persist_inode_times(inode, valid);
 
 	if (ret < 0)
-		pr_debug("tidefs_posix_vfs: persist inode times ino=%lu valid=0x%x ret=%d\n",
+		pr_debug("tidefs_posix_vfs: persist inode times ino=%llu valid=0x%x ret=%d\n",
 			 inode ? inode->i_ino : 0, valid, ret);
 }
 
@@ -2347,7 +2347,7 @@ static int tidefs_posix_vfs_init_new_inode_acl(
 
 static int tidefs_posix_vfs_create(struct mnt_idmap *idmap,
 				   struct inode *dir, struct dentry *dentry,
-				   umode_t mode, bool excl)
+				   umode_t mode)
 {
 	struct tidefs_posix_vfs_kernel_pool_core *pool;
 	struct tidefs_posix_vfs_mount *ctx = dir->i_sb->s_fs_info;
@@ -2397,7 +2397,7 @@ static int tidefs_posix_vfs_create(struct mnt_idmap *idmap,
 				dir->i_ino,
 				dentry->d_name.name,
 				dentry->d_name.len,
-				mode, excl ? 1 : 0,
+				mode, 0,
 				&out_ino, &out_mode, &out_generation);
 			if (ret < 0)
 				goto out_release_acl;
@@ -2455,7 +2455,6 @@ out_release_acl:
 			return ret;
 		}
 	}
-	(void)excl;
 
 	/* Reject exclusive creation if the name already exists. */
 	if (tidefs_kernel_pool_find_ino(pool, dir->i_ino, dentry->d_name.name,
@@ -3022,8 +3021,7 @@ static int tidefs_posix_vfs_rename(struct mnt_idmap *idmap,
 
 	/* Update source entry: change parent and name */
 	pool->inode_table[idx].parent_ino = new_dir->i_ino;
-	strncpy((char *)pool->inode_table[idx].name,
-		(const char *)new_dentry->d_name.name,
+	memcpy(pool->inode_table[idx].name, new_dentry->d_name.name,
 		new_dentry->d_name.len);
 	pool->inode_table[idx].name[new_dentry->d_name.len] = '\0';
 	pool->inode_table[idx].name_len = new_dentry->d_name.len;
@@ -3221,7 +3219,7 @@ static int tidefs_posix_vfs_link(struct dentry *old_dentry,
 			tidefs_posix_vfs_touch_dirent_parent(dir);
 			ihold(inode);
 			d_instantiate(new_dentry, inode);
-			pr_debug("tidefs_posix_vfs: link (engine-backed) name='%.*s' target_ino=%lu\n",
+			pr_debug("tidefs_posix_vfs: link (engine-backed) name='%.*s' target_ino=%llu\n",
 				 (unsigned int)new_dentry->d_name.len,
 				 new_dentry->d_name.name,
 				 inode->i_ino);
@@ -3356,7 +3354,7 @@ static const char *tidefs_posix_vfs_get_link(struct dentry *dentry,
 				return ERR_PTR(-ENOENT);
 			}
 			set_delayed_call(done, kfree_link, link_target);
-			pr_debug("tidefs_posix_vfs: get_link (engine-backed) ino=%lu target='%s'\n",
+			pr_debug("tidefs_posix_vfs: get_link (engine-backed) ino=%llu target='%s'\n",
 				 inode->i_ino, link_target);
 			return link_target;
 		}
@@ -3756,7 +3754,7 @@ static int tidefs_posix_vfs_getattr(struct mnt_idmap *idmap,
 				btime_nsec_saved = ga.btime_nsec;
 			}
 
-			pr_debug("tidefs_posix_vfs: getattr ino=%lu replay ok kind=%u size=%llu\n",
+			pr_debug("tidefs_posix_vfs: getattr ino=%llu replay ok kind=%u size=%llu\n",
 				 inode->i_ino, ga.kind, ga.size);
 			goto fill;
 		}
@@ -3766,7 +3764,7 @@ static int tidefs_posix_vfs_getattr(struct mnt_idmap *idmap,
 		 * than real VINO 100-byte records. Fall through to the
 		 * fixed-table path.
 		 */
-		pr_debug("tidefs_posix_vfs: getattr ino=%lu replay returned %d; falling back to fixed table\n",
+		pr_debug("tidefs_posix_vfs: getattr ino=%llu replay returned %d; falling back to fixed table\n",
 			 inode->i_ino, ret);
 	}
 
@@ -3792,7 +3790,7 @@ fill:
 	if (inode->i_flags & FS_NODUMP_FL)
 		stat->attributes |= STATX_ATTR_NODUMP;
 
-	pr_debug("tidefs_posix_vfs: getattr ino=%lu txg=%llu mode=0%o\n",
+	pr_debug("tidefs_posix_vfs: getattr ino=%llu txg=%llu mode=0%o\n",
 		 inode->i_ino, pool->committed_txg, stat->mode);
 	return 0;
 }
@@ -3966,7 +3964,7 @@ static ssize_t tidefs_posix_vfs_file_read_into(struct file *file,
 					 * by the block allocator (#6274).
 					 * For now, record success and fall
 					 * through to the fixed-table read. */
-					pr_debug("tidefs_posix_vfs: file_read ino=%lu off=%lld extent found locator=%llu len=%llu\n",
+					pr_debug("tidefs_posix_vfs: file_read ino=%llu off=%lld extent found locator=%llu len=%llu\n",
 						 inode->i_ino, *ppos,
 						 eo.locator_id,
 						 eo.extent_length);
@@ -4247,7 +4245,7 @@ static u64 tidefs_posix_vfs_pagecache_raise_fence(struct inode *inode,
 	fence->generation = generation;
 	spin_unlock_irqrestore(&ctx->pagecache_fence_lock, flags);
 
-	pr_debug("tidefs_posix_vfs: pagecache fence ino=%lu start=%lld end=%lld gen=%llu reason=%s\n",
+	pr_debug("tidefs_posix_vfs: pagecache fence ino=%llu start=%lld end=%lld gen=%llu reason=%s\n",
 		 inode->i_ino, start, end, generation, reason ? reason : "unknown");
 	return generation;
 }
@@ -5937,7 +5935,7 @@ static int tidefs_posix_vfs_d_delete(const struct dentry *dentry)
 	ctx = dentry->d_sb ? dentry->d_sb->s_fs_info : NULL;
 	if (ctx)
 		ctx->dentry_delete_calls++;
-	pr_debug("tidefs_posix_vfs: d_delete ino=%lu name=%.*s count=%u\n",
+	pr_debug("tidefs_posix_vfs: d_delete ino=%llu name=%.*s count=%u\n",
 		 dentry->d_inode ? dentry->d_inode->i_ino : 0,
 		 dentry->d_name.len, dentry->d_name.name,
 		 ctx ? ctx->dentry_delete_calls : 0);
@@ -5952,7 +5950,7 @@ static void tidefs_posix_vfs_d_release(struct dentry *dentry)
 	ctx = dentry->d_sb ? dentry->d_sb->s_fs_info : NULL;
 	if (ctx)
 		ctx->dentry_release_calls++;
-	pr_debug("tidefs_posix_vfs: d_release ino=%lu name=%.*s count=%u\n",
+	pr_debug("tidefs_posix_vfs: d_release ino=%llu name=%.*s count=%u\n",
 		 dentry->d_inode ? dentry->d_inode->i_ino : 0,
 		 dentry->d_name.len, dentry->d_name.name,
 		 ctx ? ctx->dentry_release_calls : 0);
@@ -5968,7 +5966,7 @@ static void tidefs_posix_vfs_d_iput(struct dentry *dentry, struct inode *inode)
 		if (inode->i_nlink == 0)
 			ctx->dentry_iput_orphan_calls++;
 	}
-	pr_debug("tidefs_posix_vfs: d_iput ino=%lu nlink=%u name=%.*s iput_total=%u orphan=%u\n",
+	pr_debug("tidefs_posix_vfs: d_iput ino=%llu nlink=%u name=%.*s iput_total=%u orphan=%u\n",
 		 inode->i_ino, inode->i_nlink,
 		 dentry->d_name.len, dentry->d_name.name,
 		 ctx ? ctx->dentry_iput_calls : 0,
@@ -6416,13 +6414,13 @@ static int tidefs_posix_vfs_writepages(struct address_space *mapping,
 		kfree(kbuf);
 
 		if (ret < 0) {
-			pr_err("tidefs_posix_vfs: writepages engine_write failed ino=%lu pos=%lld len=%zu ret=%d\n",
+			pr_err("tidefs_posix_vfs: writepages engine_write failed ino=%llu pos=%lld len=%zu ret=%d\n",
 			       inode->i_ino, pos, len, ret);
 			mapping_set_error(mapping, ret);
 			folio_redirty_for_writepage(wbc, folio);
 			error = ret;
 		} else if ((size_t)ret != len) {
-			pr_err("tidefs_posix_vfs: writepages short engine_write ino=%lu pos=%lld len=%zu ret=%d\n",
+			pr_err("tidefs_posix_vfs: writepages short engine_write ino=%llu pos=%lld len=%zu ret=%d\n",
 			       inode->i_ino, pos, len, ret);
 			mapping_set_error(mapping, -EIO);
 			folio_redirty_for_writepage(wbc, folio);
@@ -6434,7 +6432,7 @@ static int tidefs_posix_vfs_writepages(struct address_space *mapping,
 		if (ret >= 0 &&
 		    !tidefs_posix_vfs_pagecache_fence_still_current(
 			    inode, pos, len, fence_generation)) {
-			pr_err("tidefs_posix_vfs: writepages stale generation ino=%lu pos=%lld len=%zu\n",
+			pr_err("tidefs_posix_vfs: writepages stale generation ino=%llu pos=%lld len=%zu\n",
 			       inode->i_ino, pos, len);
 			mapping_set_error(mapping, -EIO);
 			folio_redirty_for_writepage(wbc, folio);
@@ -6448,7 +6446,7 @@ static int tidefs_posix_vfs_writepages(struct address_space *mapping,
 		int ts_ret = tidefs_posix_vfs_engine_persist_inode_times(
 			inode, TIDEFS_POSIX_VFS_FATTR_MTIME_CTIME);
 		if (ts_ret < 0) {
-			pr_err("tidefs_posix_vfs: writepages persist times failed ino=%lu ret=%d\n",
+			pr_err("tidefs_posix_vfs: writepages persist times failed ino=%llu ret=%d\n",
 			       inode->i_ino, ts_ret);
 			error = ts_ret;
 		}
@@ -6458,7 +6456,7 @@ static int tidefs_posix_vfs_writepages(struct address_space *mapping,
 		int release_ret = tidefs_posix_vfs_engine_release(
 			fh_ino, fh_id);
 		if (release_ret < 0 && !error) {
-			pr_err("tidefs_posix_vfs: writepages release failed ino=%lu fh=%llu ret=%d\n",
+			pr_err("tidefs_posix_vfs: writepages release failed ino=%llu fh=%llu ret=%d\n",
 			       inode->i_ino, fh_id, release_ret);
 			error = release_ret;
 		}
@@ -6929,7 +6927,7 @@ static int tidefs_posix_vfs_write_inode(struct inode *inode,
 	ret = tidefs_posix_vfs_engine_persist_inode_times(
 		inode, TIDEFS_POSIX_VFS_FATTR_TIMES);
 	if (ret < 0)
-		pr_debug("tidefs_posix_vfs: write_inode persist failed ino=%lu ret=%d\n",
+		pr_debug("tidefs_posix_vfs: write_inode persist failed ino=%llu ret=%d\n",
 			 inode->i_ino, ret);
 	return ret;
 }
@@ -6965,7 +6963,7 @@ static void tidefs_posix_vfs_evict_inode(struct inode *inode)
 			ctx->evict_orphan_calls++;
 	}
 
-	pr_debug("tidefs_posix_vfs: evict_inode ino=%lu nlink=%u mode=0%o orphan=%d evict_total=%u evict_orphans=%u\n",
+	pr_debug("tidefs_posix_vfs: evict_inode ino=%llu nlink=%u mode=0%o orphan=%d evict_total=%u evict_orphans=%u\n",
 		 inode->i_ino, inode->i_nlink, inode->i_mode,
 		 orphan ? 1 : 0,
 		 ctx ? ctx->evict_inode_calls : 0,
@@ -7603,7 +7601,8 @@ static int tidefs_ordinary_key_read(struct file *file, u8 *key)
 	unsigned int seals;
 
 	if (!(file->f_mode & FMODE_READ) || !S_ISREG(inode->i_mode) ||
-	    !shmem_file(file) || inode->i_nlink)
+	    file->f_mapping != &inode->i_data ||
+	    !shmem_mapping(&inode->i_data) || inode->i_nlink)
 		return -EINVAL;
 	inode_lock_shared(inode);
 	seals = SHMEM_I(inode)->seals;

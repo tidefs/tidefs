@@ -1,4 +1,4 @@
-# TideFS storage-intent acknowledgment fault matrix inside Linux 7.0 QEMU.
+# TideFS storage-intent acknowledgment fault matrix inside the pinned stable Linux QEMU.
 #
 # The host runner boots three guests against one raw virtio-blk image.  It
 # sends SIGKILL only to the exact QEMU PIDs launched by this script, after the
@@ -7,7 +7,7 @@
 
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -18,7 +18,7 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     TRUNCATE="${pkgs.coreutils}/bin/truncate"
@@ -38,7 +38,7 @@ let
       cat <<USAGE
 Usage: tidefs-storage-intent-ack-fault-matrix [--timeout SECONDS] [--validation-dir DIR] [--keep-tmp]
 
-Boot Linux 7.0 three times against one raw virtio-blk image, inject owned-QEMU
+Boot the pinned stable Linux three times against one raw virtio-blk image, inject owned-QEMU
 crashes before and after acknowledgment publication, verify the five issue
 #2224 fault rows, and emit a v2 evidence manifest.
 
@@ -139,7 +139,7 @@ USAGE
       echo "generated_at=$GENERATED_AT"
       echo "source_ref=$SOURCE_REF"
       echo "run_id=$RUN_ID"
-      echo "kernel_package=linuxKernel_7_0"
+      echo "kernel_package=linuxKernelStable"
       echo "qemu_accel=$QEMU_ACCEL_LABEL"
       echo "crash_injection=host-sigkill-owned-qemu-process"
       echo "fault_media=raw-virtio-blk-cache-none"
@@ -192,8 +192,8 @@ echo "kernel=$(uname -r 2>/dev/null || echo unavailable)"
 
 KVER=$(uname -r 2>/dev/null || echo unavailable)
 case "$KVER" in
-  7.*) ;;
-  *) echo "ENVIRONMENT REFUSAL: expected Linux 7.0 guest kernel, found $KVER"; poweroff -f ;;
+  ${linuxKernelStable.modDirVersion}) ;;
+  *) echo "ENVIRONMENT REFUSAL: expected the pinned stable Linux guest kernel, found $KVER"; poweroff -f ;;
 esac
 
 attempt=0

@@ -383,7 +383,7 @@ static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
 
 static int tidefs_ordinary_create_file(struct mnt_idmap *idmap,
 				       struct inode *parent, struct dentry *dentry,
-				       umode_t mode, bool excl)
+				       umode_t mode)
 {
 	return tidefs_ordinary_create_inode(idmap, parent, dentry, mode, false);
 }

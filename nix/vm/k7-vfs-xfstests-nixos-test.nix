@@ -14,7 +14,7 @@ let
     inherit system;
     overlays = [ (import flake.inputs."rust-overlay") ];
   };
-  linuxKernel_7_0 = flake.packages.${system}.linuxKernel_7_0;
+  linuxKernelStable = flake.packages.${system}.linuxKernelStable;
   tidefsPackage = flake.packages.${system}.tidefsCtlRuntime;
   xfstests = flake.packages.${system}.xfstests;
   requestedTests = builtins.fromJSON (builtins.readFile testsJson);
@@ -59,7 +59,7 @@ let
         "test": "tidefs-k7-vfs-xfstests-validation",
         "version": 4,
         "harness": "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-        "scope": "kernel-vfs-linux-7.0",
+        "scope": "kernel-vfs-pinned-linux",
         "requested_tests": requested_tests,
         "per_test_timeout_secs": per_test_timeout,
         "overall_timeout_secs": overall_timeout,
@@ -443,13 +443,13 @@ let
         kernel_ver = kernel_ver.strip()
         validation["kernel_version"] = kernel_ver
         record("qemu_boot", "pass", kernel_ver, tier="QemuGuest")
-        if not kernel_ver.startswith("7."):
-            reason = f"expected Linux 7.0 guest kernel, got {kernel_ver}"
-            record("linux_7_0_kernel", "environment-refusal", reason, tier="QemuGuest")
+        if kernel_ver != "${linuxKernelStable.modDirVersion}":
+            reason = f"expected the pinned stable Linux guest kernel, got {kernel_ver}"
+            record("pinned_linux_kernel", "environment-refusal", reason, tier="QemuGuest")
             record_remaining("environment-refusal", reason, tier="QemuGuest")
             write_artifacts()
             sys.exit(0)
-        record("linux_7_0_kernel", "pass", kernel_ver, tier="QemuGuest")
+        record("pinned_linux_kernel", "pass", kernel_ver, tier="QemuGuest")
 
         rc, xfstests_path = shell("command -v xfstests-check || true")
         xfstests_path = xfstests_path.strip()
@@ -864,7 +864,7 @@ let
     ];
 
     system.stateVersion = "25.11";
-    boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernel_7_0);
+    boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor linuxKernelStable);
     boot.initrd.availableKernelModules = lib.mkForce [
       "9p"
       "9pnet"
@@ -942,7 +942,7 @@ let
     virtualisation.mountHostNixStore = true;
 
     systemd.services.tidefs-k7-vfs-xfstests = {
-      description = "TideFS Linux 7.0 kernel VFS xfstests validation";
+      description = "TideFS pinned Linux kernel VFS xfstests validation";
       wantedBy = [ "multi-user.target" ];
       after = [ "local-fs.target" ];
       serviceConfig = {
@@ -1083,7 +1083,7 @@ EOF
         test: "tidefs-k7-vfs-xfstests-validation",
         version: 4,
         harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-        scope: "kernel-vfs-linux-7.0",
+        scope: "kernel-vfs-pinned-linux",
         execution_boundary: "qemu-launched-outside-nix-build-sandbox",
         local_host_kernel_used: false,
         requested_tests: $requested,
@@ -1172,7 +1172,7 @@ EOF
           test: "tidefs-k7-vfs-xfstests-validation",
           version: 4,
           harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
+          scope: "kernel-vfs-pinned-linux",
           execution_boundary: "qemu-launched-outside-nix-build-sandbox",
           local_host_kernel_used: false,
           requested_tests: $requested,
@@ -1217,7 +1217,7 @@ EOF
           test: "tidefs-k7-vfs-xfstests-validation",
           version: 4,
           harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
+          scope: "kernel-vfs-pinned-linux",
           execution_boundary: "qemu-launched-outside-nix-build-sandbox",
           local_host_kernel_used: false,
           requested_tests: $requested,

@@ -26,7 +26,7 @@ nx() {
 }
 mapfile -t roots < <(awk '{print $2}' "$evidence/output-paths.txt")
 [ "${#roots[@]}" = 4 ]
-[ "$(awk '{printf "%s ",$1}' "$evidence/output-paths.txt")" = 'default tidefsPosixVfsKmod tidefsBlockKmod linuxKernel_7_0 ' ]
+[ "$(awk '{printf "%s ",$1}' "$evidence/output-paths.txt")" = 'default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable ' ]
 for p in "${roots[@]}"; do [[ "$p" =~ ^/nix/store/[a-z0-9]{32}-[^/[:space:]]+$ ]] && [ -d "$p" ]; done
 mkdir "$scratch/receiver" "$scratch/transfer-cases"
 manifest() {

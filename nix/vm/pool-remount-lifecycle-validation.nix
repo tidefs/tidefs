@@ -1,6 +1,6 @@
 # TideFS: pool remount-lifecycle validation (#6136).
 #
-# Boots a Linux 7.0 qemu guest with three raw virtio-blk disks and exercises
+# Boots a pinned stable Linux qemu guest with three raw virtio-blk disks and exercises
 # the full remount lifecycle with committed-root advancement and intent-log
 # replay consistency verification:
 #   pool create -> import -> FUSE mount -> write/fsync/read ->
@@ -13,7 +13,7 @@
 # Validation tier: qemu guest.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -23,12 +23,12 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     BYTE_GREP="${pkgs.gnugrep}/bin/grep"
     JQ="${pkgs.jq}/bin/jq"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
     TMPDIR="''${TIDEFS_POOL_REMOUNT_TMPDIR:-/tmp/tidefs-pool-remount-lifecycle-validation}"
@@ -40,7 +40,7 @@ let
       cat <<USAGE
 Usage: tidefs-pool-remount-lifecycle-validation [--timeout SECONDS] [--disk-size-mb MB] [--keep-tmp]
 
-Full remount lifecycle on three virtio-blk disks in a Linux 7.0 qemu guest:
+Full remount lifecycle on three virtio-blk disks in a pinned stable Linux qemu guest:
   pool create -> import -> FUSE mount -> write/fsync/read ->
   unmount -> pool export -> reimport -> remount -> persist verify ->
   committed-root advance verify -> intent-log consistency verify.

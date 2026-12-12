@@ -1,6 +1,6 @@
 # TideFS: FUSE fsx (with mmap) validation in QEMU.
 #
-# Mounts a TideFS FUSE filesystem inside a Linux 7.0 QEMU VM,
+# Mounts a TideFS FUSE filesystem inside a pinned stable Linux QEMU VM,
 # runs the TideFS fsx exerciser with mmap operations, and produces
 # tier-classified validation rows.
 #
@@ -15,7 +15,7 @@
   patchelf,
   glibc,
   bash,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   tidefsFsx,
   tidefsMmapWorkload ? null,
@@ -28,10 +28,10 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     PATCHELF="${patchelf}/bin/patchelf"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     GLIBC_LIB="${glibc}/lib"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     FSX_BIN="${tidefsFsx}/bin/fsx"

@@ -1,7 +1,7 @@
 # TideFS: kernel fallocate + SEEK_DATA/SEEK_HOLE sparse validation.
 #
 # Replaces the retired blocker script with a real QEMU guest workload.
-# Builds the kmod-posix-vfs module against Linux 7.0, boots a QEMU guest,
+# Builds the kmod-posix-vfs module against the pinned stable Linux, boots a QEMU guest,
 # loads the module, mounts TideFS through the kernel module, and exercises
 # fallocate(2) allocate/PUNCH_HOLE/ZERO_RANGE/KEEP_SIZE modes plus
 # indirect SEEK_DATA/SEEK_HOLE sparse-file extent resolution via dd/od.
@@ -12,11 +12,11 @@
 # adds a static binary to the initramfs.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodFallocateScript = pkgs.writeShellScriptBin "tidefs-kmod-fallocate-validation" ''
     set -euo pipefail
@@ -25,9 +25,9 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.pkgsStatic.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_FALLOC_TMPDIR:-/tmp/tidefs-kmod-fallocate-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_FALLOC_TIMEOUT:-300}"
@@ -38,7 +38,7 @@ Usage: tidefs-kmod-fallocate-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs fallocate (allocate, PUNCH_HOLE, ZERO_RANGE,
 KEEP_SIZE) and sparse-file extent resolution in a reproducible
-Nix/QEMU Linux 7.0 environment. Uses dd/od to verify hole vs data
+Nix/QEMU the pinned stable Linux environment. Uses dd/od to verify hole vs data
 regions indirectly (direct lseek(SEEK_DATA/SEEK_HOLE) helper deferred).
 
 Options:

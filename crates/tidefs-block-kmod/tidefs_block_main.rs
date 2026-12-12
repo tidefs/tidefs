@@ -331,15 +331,15 @@ unsafe extern "C" fn tidefs_block_ioctl(
 
 impl kernel::Module for TidefsBlockModule {
     fn init(_module: &'static ThisModule) -> Result<Self> {
-        let ordinary_fd = *module_parameters::ordinary_member_fd.value();
+        let ordinary_fd = module_parameters::ordinary_member_fd.value();
         if ordinary_fd != -1 || !ordinary_member::target().is_empty() || ordinary_member::write_requested() {
             // SAFETY: module configuration is immutable after parameter parsing.
             let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
             if ordinary_fd < 0 || cluster || canonical_volume::writable::requested()
-                || *module_parameters::canonical_member_fd.value() != -1 || !canonical_volume::spec().is_empty()
-                || *module_parameters::pack_fd.value() != -1 || *module_parameters::pack_sectors.value() != 0
-                || [*module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
-                    *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value()] != [0; 4]
+                || module_parameters::canonical_member_fd.value() != -1 || !canonical_volume::spec().is_empty()
+                || module_parameters::pack_fd.value() != -1 || module_parameters::pack_sectors.value() != 0
+                || [module_parameters::pack_id0.value(), module_parameters::pack_id1.value(),
+                    module_parameters::pack_id2.value(), module_parameters::pack_id3.value()] != [0; 4]
             {
                 return Err(code::EINVAL);
             }
@@ -353,15 +353,15 @@ impl kernel::Module for TidefsBlockModule {
             });
         }
         if canonical_volume::writable::requested() {
-            let fd = *module_parameters::canonical_member_fd.value();
+            let fd = module_parameters::canonical_member_fd.value();
             let spec = canonical_volume::spec();
             // SAFETY: immutable module configuration after parameter parsing.
             let cluster = unsafe { matches!(BLOCK_CLUSTER_NODE_ID, Some(_)) || matches!(BLOCK_TRANSPORT_CARRIER, Some(_)) };
             if fd < 0 || spec.is_empty() || cluster
-                || *module_parameters::pack_fd.value() != -1
-                || *module_parameters::pack_sectors.value() != 0
-                || [*module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
-                    *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value()] != [0; 4]
+                || module_parameters::pack_fd.value() != -1
+                || module_parameters::pack_sectors.value() != 0
+                || [module_parameters::pack_id0.value(), module_parameters::pack_id1.value(),
+                    module_parameters::pack_id2.value(), module_parameters::pack_id3.value()] != [0; 4]
             {
                 return Err(code::EINVAL);
             }
@@ -436,12 +436,12 @@ impl TidefsBlockModule {
         // absent. Kbuild smoke tests may opt into the in-memory bring-up
         // buffer with --cfg tidefs_block_kmod_bringup_backend.
         let words = [
-            *module_parameters::pack_id0.value(), *module_parameters::pack_id1.value(),
-            *module_parameters::pack_id2.value(), *module_parameters::pack_id3.value(),
+            module_parameters::pack_id0.value(), module_parameters::pack_id1.value(),
+            module_parameters::pack_id2.value(), module_parameters::pack_id3.value(),
         ];
-        let sectors = *module_parameters::pack_sectors.value();
-        let fd = *module_parameters::pack_fd.value();
-        let member_fd = *module_parameters::canonical_member_fd.value();
+        let sectors = module_parameters::pack_sectors.value();
+        let fd = module_parameters::pack_fd.value();
+        let member_fd = module_parameters::canonical_member_fd.value();
         let spec = canonical_volume::spec();
         if member_fd != -1 || !spec.is_empty() {
             if member_fd < 0 || spec.is_empty() || fd != -1 || sectors != 0 || words != [0; 4] || cluster_active {
@@ -707,6 +707,12 @@ impl<T: Operations> TidefsDisk<T> {
         // Setting disk->minors is not needed — and triggers a WARN_ON
         // in the extended-minor path (block/genhd.c:476).
 
+        // Kbuild supplies this symbol for a loadable module. A static table
+        // keeps the module owner valid for the lifetime of the gendisk.
+        extern "C" {
+            static mut __this_module: core::ffi::c_void;
+        }
+
         const TABLE: bindings::block_device_operations = bindings::block_device_operations {
             submit_bio: None,
             open: None,
@@ -727,7 +733,7 @@ impl<T: Operations> TidefsDisk<T> {
             alternative_gpt_sector: None,
             get_unique_id: None,
             // Pin this loadable module across every open block description.
-            owner: THIS_MODULE.as_ptr(),
+            owner: (&raw mut __this_module).cast(),
             pr_ops: core::ptr::null_mut(),
             free_disk: None,
             poll_bio: None,
@@ -996,7 +1002,7 @@ fn request_ptr(rq: &ARef<mq::Request<TidefsBlockDriver>>) -> *mut bindings::requ
 ///
 /// Walks the bio chain via `bi_next`, maps each page via `kmap_local_page`,
 /// copies segment data at `bv_offset` accounting for partial-completion
-/// (`bi_bvec_done`), and validates that the total copied bytes match the
+/// (`bi_offset`), and validates that the total copied bytes match the
 /// expected buffer length.
 ///
 /// # Safety
@@ -1024,7 +1030,7 @@ unsafe fn copy_request_payload(
         let mut index =
             unsafe { core::ptr::addr_of!((*bio).bi_iter.bi_idx).read_unaligned() as usize };
         let mut done =
-            unsafe { core::ptr::addr_of!((*bio).bi_iter.bi_bvec_done).read_unaligned() as usize };
+            unsafe { core::ptr::addr_of!((*bio).bi_iter.bi_offset).read_unaligned() as usize };
         // SAFETY: bio is live and owns its bio_vec array.  We check for
         // null (inconsistent state) and return EIO if found.
         let vecs = unsafe { (*bio).bi_io_vec };

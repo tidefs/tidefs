@@ -1,6 +1,6 @@
 # TideFS: ublk integrated block runtime evidence workflow (#6443).
 #
-# Boots a Linux 7.0 QEMU guest with two raw virtio-blk disks and exercises:
+# Boots a pinned stable Linux QEMU guest with two raw virtio-blk disks and exercises:
 # pool create -> ublk block-device export -> mkfs.ext4 -> mount ->
 # file I/O -> unmount -> ublk stop -> ublk re-export -> remount ext4 ->
 # data persistence verification.
@@ -8,7 +8,7 @@
 # Evidence class: qemu-guest ublk/block-volume runtime evidence.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -18,10 +18,10 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     UBLK_DAEMON="${tidefsPackage}/bin/tidefs-block-volume-adapter-daemon"
     MKFS="${pkgs.e2fsprogs}/bin/mkfs.ext4"
@@ -35,7 +35,7 @@ let
       cat <<USAGE
 Usage: tidefs-ublk-product-demo [--timeout SECONDS] [--disk-size-mb MB] [--keep-tmp]
 
-Full ublk block runtime evidence workflow in a Linux 7.0 QEMU guest:
+Full ublk block runtime evidence workflow in a pinned stable Linux QEMU guest:
   pool create -> ublk export -> mkfs.ext4 -> mount -> file I/O ->
   unmount -> ublk stop -> ublk re-export -> remount -> verify.
 
@@ -170,8 +170,8 @@ echo ""
 # Kernel 7.x refusal guard (non-7.x guests cannot produce ublk validation)
 KVER=$(uname -r 2>/dev/null || echo unknown)
 case "$KVER" in
-  7.*) echo "linux_7_0_kernel: pass ($KVER)" ;;
-  *)   echo "BLOCKED: linux_7_0_kernel -- expected Linux 7.0 guest kernel, got $KVER"; exit 1 ;;
+  ${linuxKernelStable.modDirVersion}) echo "pinned_linux_kernel: pass ($KVER)" ;;
+  *)   echo "BLOCKED: pinned_linux_kernel -- expected the pinned stable Linux guest kernel, got $KVER"; exit 1 ;;
 esac
 
 PASSED=0; FAILED=0; BLOCKED=0

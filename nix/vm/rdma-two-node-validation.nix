@@ -1,7 +1,7 @@
 # TideFS: multi-node storage fan-out, node-loss recovery, scrub/repair, and
 # RDMA data-integrity stress validation.
 #
-# Boots two Linux 7.0 QEMU guests with virtual networking, enables
+# Boots two the pinned stable Linux QEMU guests with virtual networking, enables
 # software RDMA (rxe) on each, starts storage-node servers with --rdma,
 # and exercises PUT/GET data-integrity verification with SHA-256
 # checksummed payloads including cross-node transfers.

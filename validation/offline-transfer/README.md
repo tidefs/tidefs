@@ -18,7 +18,7 @@ profile, or member as scratch.
 From the exact candidate checkout, build with the locked inputs:
 
 ```sh
-outputs=(default tidefsPosixVfsKmod tidefsBlockKmod linuxKernel_7_0)
+outputs=(default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable)
 nix build --offline --no-link --no-update-lock-file "${outputs[@]/#/.#}"
 ```
 

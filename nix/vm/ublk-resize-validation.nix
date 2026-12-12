@@ -1,6 +1,6 @@
 # TideFS: ublk live resize and capacity event validation in QEMU.
 #
-# Boots a Linux 7.0 QEMU guest, starts the tidefs-block-volume-adapter-daemon
+# Boots a pinned stable Linux QEMU guest, starts the tidefs-block-volume-adapter-daemon
 # with file-backed block-volume, attaches a ublk device, and exercises the
 # ublk UPDATE_SIZE resize path by doubling the backing device capacity and
 # verifying the guest kernel observes the uevent and exposes the new capacity.
@@ -8,7 +8,7 @@
 # Produces qemu-guest ublk/block-volume resize runtime evidence.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with ublk driver and UPDATE_SIZE feature support
+#   - the pinned stable Linux kernel with ublk driver and UPDATE_SIZE feature support
 #   - tidefs-block-volume-adapter-daemon compiled for the guest
 #   - QEMU with KVM acceleration
 #   - Backing file for the ublk block-volume
@@ -16,7 +16,7 @@
 # Environment refusal: this test requires /dev/kvm. In environments
 # without KVM, the harness reports UNAVAILABLE.
 
-{ pkgs, linuxKernel_7_0, tidefsPackage }:
+{ pkgs, linuxKernelStable, tidefsPackage }:
 
 let
   ublkResizeScript = pkgs.writeShellScriptBin "tidefs-ublk-resize-validation" ''
@@ -24,7 +24,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     UBLK_DAEMON="${tidefsPackage}/bin/tidefs-block-volume-adapter-daemon"
@@ -40,7 +40,7 @@ Usage: tidefs-ublk-resize-validation [--timeout SECONDS] [--disk-size-mb MB]
        [--keep-tmp]
 
 Validate ublk live resize (UPDATE_SIZE) and capacity event delivery in a
-Linux 7.0 guest VM.
+the pinned stable Linux guest VM.
 
 Exercises:
   1. Create file-backed ublk device, verify initial capacity
@@ -161,8 +161,8 @@ echo "guest kernel: $(cat /proc/version)"
 # Kernel 7.x refusal guard (non-7.x guests cannot produce ublk validation)
 KVER=$(uname -r 2>/dev/null || echo unknown)
 case "$KVER" in
-  7.*) echo "linux_7_0_kernel: pass ($KVER)" ;;
-  *)   echo "ENVIRONMENT REFUSAL: expected Linux 7.0 guest kernel, got $KVER"; poweroff -f ;;
+  ${linuxKernelStable.modDirVersion}) echo "pinned_linux_kernel: pass ($KVER)" ;;
+  *)   echo "ENVIRONMENT REFUSAL: expected the pinned stable Linux guest kernel, got $KVER"; poweroff -f ;;
 esac
 
 # Wait for ublk control device
@@ -305,7 +305,7 @@ INNEREOF
     echo "  Working directory: $WORK_DIR"
     echo "  Backing store:     $DISK_IMG"
     echo "  Tier:              QEMU guest ublk/block-volume runtime (Tier 3)"
-    echo "  Kernel:            Linux 7.0"
+    echo "  Kernel:            the pinned stable Linux"
     echo "  Backend:           file-backed ublk block-volume"
     echo "  Resize supported:  true (file-backed path)"
     echo "  Pool resize:       blocked (pool capacity fixed at create)"

@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs directory namespace validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against a Linux 7.0 kernel,
+# Builds the kmod-posix-vfs kernel module against a pinned stable Linux kernel,
 # boots a QEMU VM, loads the module, mounts a TideFS filesystem through
 # the kernel module, and exercises the full directory namespace operation
 # matrix: lookup, create, rename, unlink, rmdir.
@@ -11,25 +11,25 @@
 # storage infrastructure and is gated by Review debt TFR-004/TFR-018.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, the .ko, and TideFS tools
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodDirNsScript = pkgs.writeShellScriptBin "tidefs-kmod-dir-ns-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_DIRNS_TMPDIR:-/tmp/tidefs-kmod-dir-ns-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_DIRNS_TIMEOUT:-300}"
@@ -39,7 +39,7 @@ let
 Usage: tidefs-kmod-dir-ns-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs directory namespace operations (lookup, create,
-rename, unlink, rmdir) in a reproducible Nix/QEMU Linux 7.0 environment.
+rename, unlink, rmdir) in a reproducible Nix/QEMU the pinned stable Linux environment.
 Produces tier-classified validation for directory namespace behavior.
 
 Options:

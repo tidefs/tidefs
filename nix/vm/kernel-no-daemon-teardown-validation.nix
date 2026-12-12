@@ -17,24 +17,24 @@
 # update claim registry status or generated claim docs.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   tidefsXtaskRuntime,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodNoDaemonTeardownScript = pkgs.writeShellScriptBin "tidefs-kmod-no-daemon-teardown-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
-    KERNEL_RELEASE="${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
+    KERNEL_RELEASE="${linuxKernelStable.version}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     B3SUM="${pkgs.b3sum}/bin/b3sum"
@@ -50,7 +50,7 @@ let
 Usage: tidefs-kmod-no-daemon-teardown-validation [--timeout SECONDS] [--output-dir DIR] [--keep-tmp]
 
 Run T6 full-kernel-no-daemon teardown and recovery runtime evidence validation
-in a Linux 7.0 QEMU guest. Exercises mount/write/sync/teardown/unmount/
+in a pinned stable Linux QEMU guest. Exercises mount/write/sync/teardown/unmount/
 module-unload lifecycle with ftrace workqueue tracing, post-final refusal
 probes, and no-daemon crash/recovery cycles. Zero userspace daemons.
 
@@ -768,7 +768,7 @@ INITSCRIPT
     done
 
     # Trace evidence is judged from the extracted artifact body and marker
-    # checks below. The Linux 7.0 guest can legitimately log tracefs mount
+    # checks below. The the pinned stable Linux guest can legitimately log tracefs mount
     # failure while routing to the dmesg lifecycle-marker fallback.
     TRACE_ERROR_COUNT=0
 

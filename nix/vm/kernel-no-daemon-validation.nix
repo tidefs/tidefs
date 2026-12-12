@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs no-daemon residency validation in QEMU.
 #
-# Boots a Linux 7.0 kernel with kmod-posix-vfs, mounts the filesystem without
+# Boots a pinned stable Linux kernel with kmod-posix-vfs, mounts the filesystem without
 # launching any userspace daemon (no FUSE daemon, no ublk daemon, no policy/
 # control daemon, no transport helper, no usermode worker), exercises every
 # VFS operation surfaces that busybox can exercise through kernel-resident
@@ -25,25 +25,25 @@
 #   remount-recov: 3 unmount/remount cycles
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox and the .ko
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodNoDaemonScript = pkgs.writeShellScriptBin "tidefs-kmod-no-daemon-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_NO_DAEMON_TMPDIR:-/tmp/tidefs-kmod-no-daemon-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_NO_DAEMON_TIMEOUT:-600}"
@@ -53,7 +53,7 @@ let
 Usage: tidefs-kmod-no-daemon-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs no-daemon residency in a reproducible Nix/QEMU
-Linux 7.0 environment. Exercises mounted VFS operations through
+the pinned stable Linux environment. Exercises mounted VFS operations through
 kernel-resident paths with three unmount/remount cycles and zero userspace
 daemon participation. mmap and fallocate rows stay blocked until real guest
 helpers exercise those syscalls; shell/dd/truncate operations are not accepted

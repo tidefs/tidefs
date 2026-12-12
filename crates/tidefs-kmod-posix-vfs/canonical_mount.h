@@ -488,7 +488,7 @@ static int tc_refuse_setattr(struct mnt_idmap *idmap, struct dentry *entry, stru
  * inode and reserve a projection slot before attempting stable publication.
  * Nothing after the receipt can allocate or fail. */
 static int tc_create(struct mnt_idmap *idmap, struct inode *parent,
-		     struct dentry *entry, umode_t mode, bool excl)
+		     struct dentry *entry, umode_t mode)
 {
 	struct tc_mount *m = parent->i_sb->s_fs_info;
 	struct tc_job job = { .m = m, .birth = &entry->d_name };

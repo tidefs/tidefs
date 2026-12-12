@@ -1,13 +1,13 @@
 {
   pkgs,
   lib,
-  linuxKernel_7_0,
+  linuxKernelStable,
   rustToolchain,
   bindgen,
 }:
 
 let
-  kernel = linuxKernel_7_0;
+  kernel = linuxKernelStable;
   kernelSource = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/source";
   kernelBuild = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build";
 in
@@ -115,7 +115,7 @@ kernel.stdenv.mkDerivation rec {
   '';
 
   meta = {
-    description = "TideFS POSIX VFS kernel module built against the Nix Linux 7.0 guest kernel";
+    description = "TideFS POSIX VFS kernel module built against the Nix the pinned stable Linux guest kernel";
     license = lib.licenses.gpl2Only;
     platforms = [ "x86_64-linux" ];
   };

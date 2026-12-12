@@ -176,11 +176,15 @@ blockwrite|blockchecked)
     $bb sha256sum -c /before
     echo M3:ordinary-named-blockchecked-verified;;
 publishfault)
+    # Report the failed I/O before the cut marker without asynchronous
+    # printk interrupting that marker on the shared serial console.
+    $bb dmesg -n 1
     $bb yes Z | $bb head -c 4096 >/data
     exec 9<"$f"
     $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume" ordinary_write=1
     exec 9<&-
     if $bb dd if=/data of=/dev/tidefs bs=4096 count=1 oflag=direct conv=notrunc,fsync; then exit 13; fi
+    $bb dmesg
     echo M3:ordinary-block-publication-fenced
     while :; do $bb sleep 1; done;;
 prepareold)
@@ -551,7 +555,10 @@ foldretire|foldretirefault)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    # As in publishfault, keep kernel diagnostics out of the cut marker.
+    $bb dmesg -n 1
     /bin/check-write "$phase" /native/subdir/ordinary
+    if [ "$phase" = foldretirefault ]; then $bb dmesg; fi
     echo "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 foldretirenew)

@@ -1,12 +1,12 @@
 # TideFS: ublk qid/tag completion artifact runtime validation.
 #
-# Nix builds this runner, its initramfs inputs, and the Linux 7.0 kernel.  The
+# Nix builds this runner, its initramfs inputs, and the pinned stable Linux kernel.  The
 # script launches qemu-system-* as a normal host process so runtime validation
 # does not execute inside the Nix build sandbox.
 
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -17,14 +17,14 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     FIO="${pkgs.fio}/bin/fio"
     BLKDISCARD="${pkgs.util-linux}/bin/blkdiscard"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     XTASK="${tidefsPackage}/bin/tidefs-xtask"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_UBLK_COMPLETION_TMPDIR:-/tmp/tidefs-ublk-completion-artifact}"
     VALIDATION_DIR="''${TIDEFS_UBLK_COMPLETION_VALIDATION_DIR:-/tmp/tidefs-validation/ublk}"
@@ -37,7 +37,7 @@ let
       cat <<USAGE
 Usage: tidefs-ublk-completion-artifact-validation [--timeout SECONDS] [--disk-size-mb MB] [--validation-dir DIR] [--scenario NAME] [--keep-tmp]
 
-Boot Linux 7.0 in QEMU, create a Pool-backed named volume, run the real
+Boot the pinned stable Linux in QEMU, create a Pool-backed named volume, run the real
 tidefsctl ublk attach path, emit a qid/tag completion artifact, and validate it
 with tidefs-xtask.
 
@@ -147,7 +147,7 @@ USAGE
 
     {
       echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      echo "kernel_package=linuxKernel_7_0"
+      echo "kernel_package=linuxKernelStable"
       echo "qemu_accel=$QEMU_ACCEL_LABEL"
       echo "tidefsctl=$TIDEFSCTL"
       echo "xtask=$XTASK"
@@ -240,8 +240,8 @@ echo ""
 
 KVER=$(uname -r 2>/dev/null || echo unknown)
 case "$KVER" in
-  7.*) echo "PASS: linux_7_0_kernel $KVER" ;;
-  *)   echo "FAIL: linux_7_0_kernel expected Linux 7.0 guest kernel, got $KVER"; poweroff -f ;;
+  ${linuxKernelStable.modDirVersion}) echo "PASS: pinned_linux_kernel $KVER" ;;
+  *)   echo "FAIL: pinned_linux_kernel expected the pinned stable Linux guest kernel, got $KVER"; poweroff -f ;;
 esac
 
 if [ -e /dev/ublk-control ]; then

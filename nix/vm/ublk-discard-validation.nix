@@ -2,7 +2,7 @@
 #
 # Provides a guest-VM validation harness for the ublk block-volume
 # discard (TRIM/UNMAP) and write-zeroes (WRITE_ZEROES) data paths.
-# Boots a Linux 7.0 guest, starts the tidefs-block-volume-adapter-daemon,
+# Boots a pinned stable Linux guest, starts the tidefs-block-volume-adapter-daemon,
 # attaches a ublk block-volume, and exercises blkdiscard operations
 # with post-discard sector-zeroing verification and crash-recovery cycles.
 #
@@ -10,12 +10,12 @@
 # KVM, the harness reports unavailable and exits.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with ublk driver support and BLKDISCARD ioctl
+#   - the pinned stable Linux kernel with ublk driver support and BLKDISCARD ioctl
 #   - tidefs-block-volume-adapter-daemon compiled for the guest
 #   - qemu with KVM acceleration
 #   - Persistent backing store (raw virtio-blk disk)
 
-{ pkgs, linuxKernel_7_0, tidefsPackage }:
+{ pkgs, linuxKernelStable, tidefsPackage }:
 
 let
   ublkDiscardScript = pkgs.writeShellScriptBin "tidefs-ublk-discard-validation" ''
@@ -23,7 +23,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     UBLK_DAEMON="${tidefsPackage}/bin/tidefs-block-volume-adapter-daemon"
@@ -40,7 +40,7 @@ Usage: tidefs-ublk-discard-validation [--timeout SECONDS] [--disk-size-mb MB]
        [--keep-tmp]
 
 Validate ublk block-volume discard (TRIM/UNMAP) and write-zeroes
-(WRITE_ZEROES) durability in a Linux 7.0 guest VM.
+(WRITE_ZEROES) durability in a pinned stable Linux guest VM.
 
 Exercises:
   1. Full-device blkdiscard with post-discard sector-zeroing verification
@@ -170,8 +170,8 @@ echo ""
 # Kernel 7.x refusal guard (non-7.x guests cannot produce ublk validation)
 KVER=$(uname -r)
 case "$KVER" in
-  7.*) echo "linux_7_0_kernel: pass ($KVER)" ;;
-  *)   echo "BLOCKED: linux_7_0_kernel -- expected Linux 7.0 guest kernel, got $KVER"; exit 1 ;;
+  ${linuxKernelStable.modDirVersion}) echo "pinned_linux_kernel: pass ($KVER)" ;;
+  *)   echo "BLOCKED: pinned_linux_kernel -- expected the pinned stable Linux guest kernel, got $KVER"; exit 1 ;;
 esac
 PASSED=0; FAILED=0; BLOCKED=0
 
@@ -548,7 +548,7 @@ INITSCRIPT
   "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "kernel_version": "$KVER",
   "command": "$0 --timeout $TIMEOUT_SEC --disk-size-mb $DISK_SIZE_MB",
-  "environment": "Linux 7.0 QEMU guest, ublk-drv loaded, tidefs-block-volume-adapter-daemon",
+  "environment": "the pinned stable Linux QEMU guest, ublk-drv loaded, tidefs-block-volume-adapter-daemon",
   "pass_count": $PASSC,
   "fail_count": $FAILC,
   "blocked_count": $BLOCKC,

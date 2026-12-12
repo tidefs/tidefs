@@ -3,13 +3,13 @@
 # This Nix derivation produces a script that accepts a compiled kernel
 # module (.ko file) produced by the hot loop (`nix run .#kmod-hot-loop --
 # build`) and validates it in a reproducible Nix/QEMU environment using
-# the same Linux 7.0 kernel as the full acceptance gate.
+# the same the pinned stable Linux kernel as the full acceptance gate.
 #
 # The handoff path is:
 #   1. Developer edits module source
 #   2. Hot loop builds .ko: nix/kmod-hot-loop.sh build
 #   3. Nix acceptance validates .ko: nix/kmod-hot-loop.sh accept
-#   4. Full gate: nix build .#kernel7Validation
+#   4. Full gate: nix build .#kernelStableValidation
 #
 # Usage:
 #   nix build .#kmodAcceptance
@@ -19,7 +19,7 @@
 #   nix run .#kmod-hot-loop -- accept --module /path/to/module.ko
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -29,7 +29,7 @@ let
     # ── Resolve fixed Nix store paths ──────────────────────────────────
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
 
     # Runtime paths
@@ -44,7 +44,7 @@ let
     Usage: tidefs-kmod-accept <module.ko> [options]
 
     Validate a hot-loop-produced kernel module (.ko) in a reproducible
-    Nix/QEMU Linux 7.0 environment. This is the acceptance handoff gate
+    Nix/QEMU the pinned stable Linux environment. This is the acceptance handoff gate
     between the per-edit hot loop and the full Nix release validation.
 
     Options:
@@ -242,7 +242,7 @@ let
 
     echo ""
     if [ "$FAILED" -eq 0 ]; then
-      echo "ACCEPTANCE: PASS — module validated in Nix/QEMU Linux 7.0"
+      echo "ACCEPTANCE: PASS — module validated in Nix/QEMU the pinned stable Linux"
       echo "  Validation log: $ACCEPT_LOG"
       exit 0
     else
