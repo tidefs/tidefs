@@ -2532,6 +2532,7 @@ impl PreparedMemberReads {
 pub struct Pool {
     config: PoolConfig,
     worker_budget: crate::worker_budget::WorkerBudget,
+    mirror_worker: std::sync::OnceLock<Option<rayon::ThreadPool>>,
     #[cfg(any(feature = "distributed-repair", test))]
     parity_workers: parity_workers::ParityWorkers,
     properties: PoolProperties,
@@ -4402,6 +4403,7 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            mirror_worker: std::sync::OnceLock::new(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -5236,6 +5238,7 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            mirror_worker: std::sync::OnceLock::new(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -7413,6 +7416,7 @@ impl Pool {
                 // Only the owner accepts the roster after both calls finish.
                 Self::run_direct_mirror_member_pair(
                     &self.worker_budget,
+                    &self.mirror_worker,
                     left,
                     right,
                     |member| member.store_mut().select_raw_canonical_prepare(*left_birth, encoded),
@@ -10067,6 +10071,7 @@ impl Pool {
             };
             Self::run_direct_mirror_member_pair(
                 &self.worker_budget,
+                &self.mirror_worker,
                 left,
                 right,
                 |member| seal(member, *left_birth, left_first, left_end),
@@ -10084,33 +10089,35 @@ impl Pool {
     /// A step may affect only its Store and the shared monotonic fence.
     fn run_direct_mirror_member_pair(
         budget: &crate::worker_budget::WorkerBudget,
+        worker: &std::sync::OnceLock<Option<rayon::ThreadPool>>,
         left: &mut Device,
         right: &mut Device,
         run_left: impl Fn(&mut Device) -> Result<()>,
         run_right: impl Fn(&mut Device) -> Result<()> + Sync,
     ) -> Result<()> {
-        let concurrent = budget.try_reserve(1).and_then(|_permit| {
-            std::thread::scope(|scope| {
-                let worker = std::thread::Builder::new()
-                    .name("tidefs-mirror-member".into())
-                    .spawn_scoped(scope, || run_right(right))
-                    .ok()?;
-                let left_result = run_left(left);
-                // Join even after a left failure, retaining left-first error
-                // priority. Never leave a worker holding the right member.
-                let right_result = worker.join().unwrap_or(Err(StoreError::InvalidOptions {
-                    reason: "shared mirror member worker did not finish",
-                }));
-                Some(left_result.and(right_result))
-            })
+        let permit = budget.try_reserve(1);
+        let executor = permit.as_ref().and_then(|_| {
+            worker.get_or_init(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .thread_name(|_| "tidefs-mirror-member".into())
+                    .build().ok()
+            }).as_ref()
         });
-        match concurrent {
-            Some(result) => result,
-            None => {
-                run_left(left)?;
-                run_right(right)
-            }
-        }
+        let Some(executor) = executor else {
+            run_left(left)?;
+            return run_right(right);
+        };
+        let mut right_result = None;
+        let left_result = executor.in_place_scope(|scope| {
+            scope.spawn(|_| {
+                right_result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_right(right))).unwrap_or(
+                    Err(StoreError::InvalidOptions { reason: "shared mirror member worker did not finish" }),
+                ));
+            });
+            run_left(left)
+        });
+        left_result.and(right_result.expect("mirror scope joined"))
     }
 
     fn select_shared_checkpoint(
@@ -25683,7 +25690,7 @@ mod tests {
         let [left, right] = pool.devices.as_mut_slice() else { unreachable!() };
         let no_worker = crate::worker_budget::WorkerBudget::new(Some(0));
         let result = Pool::run_direct_mirror_member_pair(
-            &no_worker, left, right, |_| Err(StoreError::InvalidOptions { reason: "left test failure" }),
+            &no_worker, &pool.mirror_worker, left, right, |_| Err(StoreError::InvalidOptions { reason: "left test failure" }),
             |_| panic!("serial execution must stop after the left failure"),
         );
         assert!(matches!(result, Err(StoreError::InvalidOptions { reason: "left test failure" })));
@@ -25694,7 +25701,7 @@ mod tests {
         let finished = std::sync::atomic::AtomicBool::new(false);
         use std::sync::atomic::Ordering::{Acquire, Release};
         let result = Pool::run_direct_mirror_member_pair(
-            &budget, left, right,
+            &budget, &pool.mirror_worker, left, right,
             |_| {
                 wait.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
                 fail_left.store(true, Release);
