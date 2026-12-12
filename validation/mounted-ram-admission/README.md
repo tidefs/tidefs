@@ -414,6 +414,35 @@ performance against OpenZFS or Ceph.
 | Untraced runs | `bbc89fcd817c2dbc33459b50bde1a77baf4b6eee8984c729c1d4efbc42f8fa4f` |
 | Separate traced comparison | `b200e4794cd3f003c1b07e90431b4f5b47cf2b28070408d99750655fd09b6473` |
 
+### Check payback when Linux page residency changes
+
+Run the same comparison with `--pages transition --writer-interval-ms 600
+--pairs 4`. The first measured window has 24 cold reads; the second has
+12 cold and 12 resident reads. Both windows offer 12 full writer `fsync`
+operations on a separate singleton on the same host. `mincore` checks
+residency before each read. The JSON reports offered-to-completion p95
+for each class and sums wait, charging the initial fill in the first
+window and reader export in the second. Export includes whole-reader
+shutdown, not just eviction.
+
+On Linux `7.0.0-44-generic`, release build `tidefs/tidefs@583561c5a`
+completed four alternating timed pairs with no missed read or write
+slots. The reader returned exact bytes on every offer, and all eight
+writers recovered their final synced bytes after owner kill. Retention
+lowered read p95 in both windows of all four pairs, but no pair reduced
+both read and writer p95 in both windows. Charged wait fell in two cold
+windows and all four mixed windows. A separate traced pair counted 36
+FUSE READs in each arm and 765 versus 532 member preads without and with
+retention. The pread counts include other daemon work; they are not
+physical reads or timed-run results.
+
+The host slot changes both inode and payload retention. This does not
+isolate either cache or test volumes sharing a Pool owner. It does show
+why an adaptive cache cannot count every application read as work it can
+save, or use lower read p95 to excuse slower synced writes. Keep the
+existing policy. Log SHA-256:
+`90736d10efea6a790294bc297f42f0461357da385b98779f29a4f8efec6a3a60`.
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

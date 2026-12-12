@@ -129,12 +129,19 @@ def p95(samples):
     return sorted(samples)[(95 * len(samples) + 99) // 100 - 1]
 
 
+def repeat_page_states(page_state):
+    if page_state == 'transition':
+        # A cold window followed by equal numbers of cold and resident reads.
+        return [False] * (READS // 2) + [False, True] * (READS // 4)
+    return [page_state == 'resident'] * READS
+
+
 def compare(cli, row, policy, trace, interval_ns, page_state):
     row.mkdir()
     reader = Pool(cli, row / 'reader', b'r')
     writer = Pool(cli, row / 'writer', b'w')
     admission = 'reserved' if policy == 'one' else 'bypassed'
-    resident = page_state == 'resident'
+    page_states = repeat_page_states(page_state)
     with ExitStack() as stack:
         stack.callback(writer.close)
         stack.callback(reader.close)
@@ -154,7 +161,8 @@ def compare(cli, row, policy, trace, interval_ns, page_state):
                     start = time.monotonic_ns() + 100_000_000
                     writes = threads.submit(write_wave, sink.fileno(), start, interval_ns)
                     reads = [read_one(source.fileno(), mapping, reader.payload,
-                                      start + i * (interval_ns // 2), resident=resident) for i in range(READS)]
+                                      start + i * (interval_ns // 2), resident=resident)
+                             for i, resident in enumerate(page_states)]
                     writes = writes.result(timeout=30)
                     after, steal_after = cpu_ticks()
         reader.assert_status(admission, policy == 'one')
@@ -165,15 +173,19 @@ def compare(cli, row, policy, trace, interval_ns, page_state):
         writer.mount('reopen')
         assert writer.file.read_bytes() == bytes([WRITES]) * 4096 + writer.payload[4096:]
         writer.export()
+        if page_state == 'transition':
+            reader.member.unlink()
+            writer.member.unlink()
         for path in directory.iterdir():
             path.unlink()
         directory.rmdir()
     if trace:
         preads, fuse_reads, packets = trace_reads(reader)
-        if not resident:
-            assert fuse_reads >= READS, ('cold wave missed FUSE READ witness', preads, fuse_reads, packets)
+        cold_reads = page_states.count(False)
+        if cold_reads:
+            assert fuse_reads >= cold_reads, ('cold wave missed FUSE READ witness', preads, fuse_reads, packets)
             if policy == 'zero':
-                assert preads >= READS, ('bypass missed member I/O witness', preads)
+                assert preads >= cold_reads, ('bypass missed member I/O witness', preads)
     else:
         preads = fuse_reads = packets = None
     reader_ns = [stop - begin for begin, stop in reads]
@@ -181,10 +193,20 @@ def compare(cli, row, policy, trace, interval_ns, page_state):
     reader_offered = offered_wait(reads, start, interval_ns // 2)
     writer_offered = offered_wait(writes, start, interval_ns)
     fill_ns = fill[1] - fill[0]
+    windows = []
+    for i in range(2):
+        r = slice(i * (READS // 2), (i + 1) * (READS // 2))
+        w = slice(i * (WRITES // 2), (i + 1) * (WRITES // 2))
+        charge = (sum(reader_offered[r]) + sum(writer_offered[w])
+                  + (fill_ns if i == 0 else reader_export_ns))
+        windows.append(dict(cold_reads=page_states[r].count(False), charged_wait_ns=charge,
+                            read_p95_ns=p95(reader_offered[r]), write_p95_ns=p95(writer_offered[w]),
+                            missed_reads=sum(wait > interval_ns // 2 for wait in reader_offered[r]),
+                            missed_writes=sum(wait > interval_ns for wait in writer_offered[w])))
     return dict(policy=policy, page_state=page_state, traced=trace, origin_preads=preads,
                 fill_ns=fill_ns, reader_export_ns=reader_export_ns,
                 fuse_reads=fuse_reads, fuse_packets=packets,
-                start=start, read_spans=reads, write_spans=writes,
+                start=start, read_spans=reads, write_spans=writes, windows=windows,
                 overlapping_reads=sum(any(w0 < r1 and r0 < w1 for w0, w1 in writes)
                                       for r0, r1 in reads),
                 steal_percent=100 * (steal_after - steal_before) / (after - before),
@@ -221,8 +243,8 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--pairs', type=int, choices=range(1, 7), default=4)
     parser.add_argument('--trace', action='store_true', help='count origin reads; timings are diagnostic only')
-    parser.add_argument('--pages', choices=('cold', 'resident', 'both'), default='cold',
-                        help='require Linux file pages absent or resident before each repeat read')
+    parser.add_argument('--pages', choices=('cold', 'resident', 'both', 'transition'), default='cold',
+                        help='set checked Linux page residency; transition runs cold then half resident')
     parser.add_argument('--writer-interval-ms', type=int, default=DEFAULT_INTERVAL_MS,
                         choices=(50, 300, 600, 1200), help='offer one read per half writer interval')
     args = parser.parse_args()

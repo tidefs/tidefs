@@ -94,6 +94,17 @@ that scope. A separately verified independent route is the control for
 not discarding all observations. Do not enable a new cache, grant, or
 move just to produce a comparison.
 
+Bind a daemon-cache comparison to the share of reads that reach the
+daemon. Keep application offers as the denominator for caller wait;
+do not count kernel page hits as opportunities to save origin work.
+Use existing boundary counters or a diagnostic trace off the serving
+path. If the share leaves the declared range, the windows are not
+interchangeable, even when the file and request schedule are unchanged.
+In the [mounted residency transition](../../validation/mounted-ram-admission/README.md#check-payback-when-linux-page-residency-changes),
+the host slot cut member reads and reader p95, but no timed pair improved
+both reader and synced-writer p95 in both windows. Neither result alone
+justifies widening admission.
+
 **Is this good enough?** On cheap hardware, default to the direct route
 and one measured change at a time; don't pay for continuous factorial
 trials or add hot-path bookkeeping for an unearned win. On wide systems,
