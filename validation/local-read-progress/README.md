@@ -77,9 +77,10 @@ exact prefix and suffix, including zero bytes in the gap control.
 Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
 and then hold `ftruncate` at its admission manifest. Require unrelated
 `fsync` before release with `--require-overlap`; use `--expect-wait` on the
-baseline and with the `shrink-partial` control. Reopen checks the retained
-bytes, then regrows the file and checks that the discarded suffix reads as
-zeros.
+baseline. Use `--overwrite-admission shrink-partial` to put the cut 4 KiB
+into a chunk, with `--expect-wait` on the aligned-only baseline and
+`--require-overlap` on the candidate. Reopen checks the retained bytes,
+then regrows the file and checks that the discarded suffix reads as zeros.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
