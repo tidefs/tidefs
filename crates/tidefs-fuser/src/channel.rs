@@ -60,7 +60,11 @@ impl Channel {
                 // Let receive report the kernel's actual teardown errno
                 // before completing any operation on a dead connection.
                 let closed = fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
-                return Ok(closed || fds[1].revents == 0 || (fds[0].revents != 0 && prefer_kernel));
+                if closed { return Ok(true); }
+                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    return Ok(false);
+                }
+                return Ok(fds[1].revents == 0 || (fds[0].revents != 0 && prefer_kernel));
             }
             if rc < 0 {
                 let error = io::Error::last_os_error();
