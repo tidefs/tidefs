@@ -181,9 +181,10 @@ class Pool:
 def configure(policy):
     directory = RUNTIME / 'cache-ram'
     directory.mkdir(mode=0o755)
-    (directory / 'limit').write_text({'invalid': 'oops', 'zero': '0'}.get(policy, '1') + '\n')
-    if policy == 'one':
-        (directory / 'slot-0').touch(exist_ok=False)
+    limit = {'invalid': 'oops', 'zero': '0', 'two': '2'}.get(policy, '1')
+    (directory / 'limit').write_text(limit + '\n')
+    for index in range({'one': 1, 'two': 2}.get(policy, 0)):
+        (directory / f'slot-{index}').touch(exist_ok=False)
     return directory
 
 
@@ -1012,6 +1013,9 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                 k: v for k, v in after.items() if k != full_id}
             reread()
             pool.activity(hits=probes + 1, hit_bytes=(probes + 1) * request, sibling_evictions=1)
+            if window:
+                pool.activity(window_hits=probes + 1, window_hit_bytes=(probes + 1) * request,
+                              window_fills=1, window_fill_bytes=request, window_refused_fills=refused)
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
@@ -1534,11 +1538,81 @@ def strict_root_remount(cli, scratch, control):
           'same owner, same host slot, and exact independent reopens', flush=True)
 
 
+def isolated_activity(cli, scratch):
+    work = Path(tempfile.mkdtemp(prefix='mounted-two-owners-', dir=scratch))
+    print('fixture:', work, flush=True)
+    policy = configure('two')
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'a', b'a'), Pool(cli, work / 'b', b'b')
+        stack.callback(a.close)
+        stack.callback(b.close)
+        a.payload += b't' * len(a.payload)
+        a.seed()
+        b.seed()
+        for pool in (a, b):
+            pool.mount('reserved', '--options', 'noatime')
+            assert pool.file.stat().st_size == len(pool.payload)
+            pool.assert_status('reserved', False)
+            assert not any(pool.activity().values())
+        for index in range(2):
+            assert_locked(policy / f'slot-{index}', True)
+
+        def snapshot(pool):
+            status = pool.status()
+            return status['mounted_read_cache'], status['mounted_inode_cache']
+
+        def read(fd, expected):
+            os.posix_fadvise(fd, 0, len(expected), os.POSIX_FADV_DONTNEED)
+            assert os.pread(fd, len(expected), 0) == expected
+
+        size = len(b.payload)
+        quiet = snapshot(b)
+        with a.file.open('rb', buffering=0) as f:
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            for _ in range(5):
+                read(f.fileno(), a.payload[:size])
+            stats = a.activity(hits=3, hit_bytes=3 * size, misses=2, fills=1,
+                               window_hits=3, window_hit_bytes=3 * size, window_fills=1,
+                               window_fill_bytes=size, window_refused_fills=0)
+            a.payload_residency(windows=1, window_bytes=size)
+            fields = a.status(text=True).split()
+            assert all(f'{key}={value}' in fields for key, value in stats.items()
+                       if key.startswith('window_')), fields
+            assert snapshot(b) == quiet
+            live = snapshot(a)
+            with b.file.open('rb', buffering=0) as g:
+                for _ in range(3):
+                    read(g.fileno(), b.payload)
+                b.activity(hits=2, hit_bytes=2 * size, misses=1, fills=1,
+                           window_hits=0, window_hit_bytes=0, window_fills=0,
+                           window_fill_bytes=0, window_refused_fills=0)
+                b.payload_residency(files=1, file_bytes=size)
+                assert snapshot(a) == live
+            b.export()
+            b.mount('reopen', '--options', 'noatime')
+            assert not any(b.activity().values())
+            b.payload_residency()
+            assert snapshot(a) == live
+            read(f.fileno(), a.payload[:size])
+            a.activity(hits=4, window_hits=4, window_hit_bytes=4 * size, misses=2)
+        a.export()
+        assert b.file.read_bytes() == b.payload
+        b.export()
+        for index in range(2):
+            assert_locked(policy / f'slot-{index}', False)
+    print('PASS: independent active Pools, one header and one whole file; '
+          'reimport reset only its own counters and charges', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
-         root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None, pressure=None):
+         root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None, pressure=None,
+         separate_pools=False):
     require_private_runtime()
+    if separate_pools:
+        isolated_activity(cli, scratch)
+        return
     if window:
         if window.startswith('interleave'):
             interleaved_windows(cli, scratch, window == 'interleave-control')
@@ -1753,6 +1827,8 @@ if __name__ == '__main__':
                       help='verify strict missing names reserve no inode weight')
     mode.add_argument('--expired-names', action='store_true',
                       help='release expired positive name charges on an unrelated fill')
+    mode.add_argument('--separate-pools', action='store_true',
+                      help='check cache counters and retention on two admitted live Pools')
     mode.add_argument('--siblings', action='store_true',
                       help='verify payload isolation across two datasets in one live Pool')
     mode.add_argument('--sibling-inodes', action='store_true',
@@ -1788,4 +1864,4 @@ if __name__ == '__main__':
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
          args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window,
-         args.window_pressure)
+         args.window_pressure, args.separate_pools)

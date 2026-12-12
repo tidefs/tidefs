@@ -76,6 +76,13 @@ pub(crate) struct ReadCacheStats {
     evicted_bytes: u64,
     sibling_evictions: u64,
     invalidations: u64,
+    // Subsets of the counters above. Classify by the resident copy, not
+    // by the requested offset: a window can start at zero.
+    window_hits: u64,
+    window_hit_bytes: u64,
+    window_fills: u64,
+    window_fill_bytes: u64,
+    window_refused_fills: u64,
 }
 
 impl ReadCacheStats {
@@ -91,6 +98,11 @@ impl ReadCacheStats {
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
             sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
             invalidations: self.invalidations.saturating_add(other.invalidations),
+            window_hits: self.window_hits.saturating_add(other.window_hits),
+            window_hit_bytes: self.window_hit_bytes.saturating_add(other.window_hit_bytes),
+            window_fills: self.window_fills.saturating_add(other.window_fills),
+            window_fill_bytes: self.window_fill_bytes.saturating_add(other.window_fill_bytes),
+            window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
         }
     }
 }
@@ -99,7 +111,10 @@ impl fmt::Display for ReadCacheStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
             self.hits, self.misses, self.hit_bytes, self.fills, self.fill_bytes,
-            self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)
+            self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)?;
+        write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={}",
+            self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
+            self.window_refused_fills)
     }
 }
 
@@ -403,12 +418,16 @@ impl ReadCache {
             };
             let bytes = entry.bytes.get(start..end)?;
             entry.referenced |= !bytes.is_empty();
+            let served = bytes.len() as u64;
+            self.stats.hits = self.stats.hits.saturating_add(1);
+            self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(served);
+            if !entry.complete {
+                self.stats.window_hits = self.stats.window_hits.saturating_add(1);
+                self.stats.window_hit_bytes = self.stats.window_hit_bytes.saturating_add(served);
+            }
             Some(bytes.to_vec())
         });
-        if let Some(bytes) = &reply {
-            self.stats.hits = self.stats.hits.saturating_add(1);
-            self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(bytes.len() as u64);
-        } else {
+        if reply.is_none() {
             self.stats.misses = self.stats.misses.saturating_add(1);
         }
         reply
@@ -463,8 +482,15 @@ impl ReadCache {
         if self.try_insert(ino, window, data, generation) {
             self.stats.fills = self.stats.fills.saturating_add(1);
             self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
+            if window.is_some() {
+                self.stats.window_fills = self.stats.window_fills.saturating_add(1);
+                self.stats.window_fill_bytes = self.stats.window_fill_bytes.saturating_add(data.len() as u64);
+            }
         } else {
             self.stats.refused_fills = self.stats.refused_fills.saturating_add(1);
+            if window.is_some() {
+                self.stats.window_refused_fills = self.stats.window_refused_fills.saturating_add(1);
+            }
         }
     }
 
@@ -873,6 +899,30 @@ mod tests {
         assert_eq!(cache.repeated_window(4, 0, 8192, 2), None);
         assert_eq!(cache.used_bytes(), 0);
         assert_eq!(cache.table_bytes(), 0);
+    }
+
+    #[test]
+    fn window_activity_tracks_the_serving_copy_and_saturates_across_mounts() {
+        let mut cache = ReadCache::new(1);
+        cache.fill(1, Some(0), b"head", 7);
+        assert_eq!(cache.get_through_eof(1, 1, 2, 7), Some(b"ea".to_vec()));
+        assert_eq!(cache.get_through_eof(1, 0, 5, 7), None);
+        cache.insert(1, b"header", 7);
+        assert_eq!(cache.get_through_eof(1, 1, 2, 7), Some(b"ea".to_vec()));
+        let mut other = ReadCache::new(0);
+        other.fill(2, Some(3), b"skip", 1);
+        let stats = cache.stats.plus(other.stats);
+        assert_eq!((stats.hits, stats.window_hits, stats.misses), (2, 1, 1));
+        assert_eq!((stats.hit_bytes, stats.window_hit_bytes), (4, 2));
+        assert_eq!((stats.fills, stats.window_fills), (2, 1));
+        assert_eq!((stats.fill_bytes, stats.window_fill_bytes), (10, 4));
+        assert_eq!((stats.refused_fills, stats.window_refused_fills), (1, 1));
+        let saturated = ReadCacheStats {
+            hits: u64::MAX,
+            window_hits: u64::MAX,
+            ..ReadCacheStats::default()
+        };
+        assert_eq!(stats.plus(saturated).window_hits, u64::MAX);
     }
 
     #[test]

@@ -19217,10 +19217,12 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show read-window activity within each Pool.**
-Split partial hits, fills and refusals out of the existing totals in
-`pool status`. Exercise different payloads on two live owners and check
-that charges, counters and reset boundaries stay separate.
+**Pool status counts window hits, bytes, fills and refusals.** The
+`window_` fields in `mounted_read_cache.activity` are subsets of the
+existing totals. In the [two-owner check](../validation/mounted-ram-admission/README.md),
+one Pool served a cached header while the other served a whole file of
+the same length. Reading or reimporting the second Pool left the first
+Pool's counters and charges intact.
 
 **A repeated read window can use cold sibling space within one Pool.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)

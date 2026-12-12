@@ -281,3 +281,30 @@ Print Assumptions four_window_hints_bound.
 Print Assumptions next_miss_supersedes_same_inode.
 Print Assumptions another_file_preserves_repeat.
 Print Assumptions invalidation_forgets_repeat.
+
+(* Window events form a subset of the existing per-Pool totals. Apply this
+   componentwise to accepted/refused counts and the served/filled bytes. *)
+Definition merge_counts (cap : nat) (a b : nat * nat) :=
+  (Nat.min cap (fst a + fst b), Nat.min cap (snd a + snd b)).
+Definition window_subset (counts : nat * nat) := snd counts <= fst counts.
+
+Theorem window_subset_after_merge cap a b :
+  window_subset a -> window_subset b -> window_subset (merge_counts cap a b).
+Proof. unfold window_subset, merge_counts. simpl. lia. Qed.
+
+Definition count_payload (cap : nat) (counts : nat * nat) amount (partial : bool) :=
+  merge_counts cap counts (amount, if partial then amount else 0).
+
+Theorem count_payload_preserves_subset cap counts amount partial :
+  window_subset counts -> window_subset (count_payload cap counts amount partial).
+Proof.
+  intro Before. apply window_subset_after_merge; [assumption|].
+  destruct partial; unfold window_subset; simpl; lia.
+Qed.
+Theorem complete_copy_is_not_a_window cap counts amount :
+  fst counts <= cap -> window_subset counts ->
+  snd (count_payload cap counts amount false) = snd counts.
+Proof. unfold count_payload, merge_counts, window_subset. simpl. lia. Qed.
+Print Assumptions window_subset_after_merge.
+Print Assumptions count_payload_preserves_subset.
+Print Assumptions complete_copy_is_not_a_window.

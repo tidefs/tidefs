@@ -292,6 +292,12 @@ attempts. A first partial read makes no fill attempt. `evictions` and
 another dataset in the same Pool. `invalidations` counts entries discarded by
 explicit invalidation or a cache clear. Byte counters exclude table overhead.
 
+To see how much work partial copies serve, check `window_hits` and
+`window_hit_bytes`. For admission, check `window_fills`, `window_fill_bytes`
+and `window_refused_fills`. These counts are part of the corresponding
+Pool totals. A short read from a whole file counts as a whole-file hit.
+A cached header counts as a window even though it starts at offset zero.
+
 To see what the Pool holds now, check `mounted_read_cache.residency`.
 `whole_files` and `whole_file_bytes` cover complete files. `windows` and
 `window_bytes` cover partial copies, including headers. `table_bytes`

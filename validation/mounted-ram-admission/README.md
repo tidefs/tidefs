@@ -224,6 +224,12 @@ Use `--refused-refill` to repeat with 256 small files resident in the
 third dataset. The first refusal must not drop a local victim. On repeat
 the child also replaces one 4 KiB entry to stay within the entry bound.
 
+Use `--separate-pools` to admit two live owners at the same time. Read
+64 KiB from each: one header from a larger file and one whole file. Check
+that reading one leaves the other's inode and payload counters and
+charges unchanged. Reimport the second Pool and check that the first
+still serves its header and keeps its earlier hit count.
+
 Use `--window-pressure control` before window exchange and
 `--window-pressure funded` with exchange enabled. Both fill the child
 caches first and read a larger file on the `noatime` root. Repeating a
