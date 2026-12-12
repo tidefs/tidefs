@@ -32125,6 +32125,14 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, keep the first singleton ublk FLUSH on the shared checkpoint path.**
+Try reserving new placement receipt generations before the bounded append on
+an already-imported raw singleton, without adding work to read-only open or
+clean FLUSH. Fund the reservation and checkpoint together, verify the ceiling
+before appending any new receipt, and fence an uncertain reserve. Check the
+first ordinary dirty FLUSH after a clean reopen against the serial control.
+Keep mirrored, mounted-FUSE and grouped publication out of this slice.
+
 **Installed — two ready standalone ublk FLUSHes share one Pool publication.**
 `tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
 volumes on a raw singleton. The first can admit a peer only while waiting for
