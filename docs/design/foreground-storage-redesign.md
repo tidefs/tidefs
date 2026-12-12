@@ -1846,6 +1846,14 @@ host roster, excluding its final slot. A host refusal returns the Pool
 debit. This requires both limits to be configured and at least two;
 ordinary admission can still use the full limits. The reserved capacity
 may already be busy, and this policy does not reserve device bandwidth.
+It also does not preserve a foreground batch that needs two slots. In
+the [mounted one-slot test](../../validation/local-read-progress/README.md#one-free-slot-does-not-preserve-a-two-worker-read),
+both reads finished inline with one slot free. If the measured foreground
+envelope needs that two-worker path, withhold two slots from optional use
+at the Pool and host. On a two-slot host that means no optional worker,
+not an extra thread or an unmeasured inline latency allowance. A smaller
+foreground batch is a separate candidate: it must do useful work at that
+width and pass the same mounted latency and exact-read checks.
 Do not spawn a new thread for each offer or run inline when refused.
 Keep the permit for each issued wave until its terminal collection.
 Within the wave, keep each raw pin and buffer until its I/O completes;

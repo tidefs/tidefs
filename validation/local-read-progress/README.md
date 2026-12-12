@@ -411,7 +411,7 @@ mount namespace. The fixture writes only the scratch `tmpfs` at
 `/run/tidefs`, not the live host policy. Use an absolute binary path.
 
 ```sh
-for policy in join kill zero invalid missing; do
+for policy in join kill headroom zero invalid missing; do
   sudo unshare --mount --propagation private sh -ec '
     mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
     exec python3 validation/local-read-progress/two-owners.py "$1" /var/tmp --node-policy "$2"
@@ -422,7 +422,25 @@ done
 `join` and `kill` verify that the second owner finishes inline during
 contention and starts workers only after the first owner's slots are
 returned. `zero`, `invalid`, and `missing` verify that both owners stay
-inline. All five verify committed bytes after reopen.
+inline. All policies verify committed bytes after reopen.
+
+#### One free slot does not preserve a two-worker read
+
+`headroom` holds `slot-0` from the harness, without starting rebake or
+issuing background member I/O. Both mounted owners complete a 1 MiB
+direct read inline while only `slot-1` is available. The harness then
+locks that remaining slot to check that neither refused batch kept it.
+After releasing both locks, the second owner runs the same read on two
+workers and the interposer observes actual member I/O there. Both Pools
+export and reopen with exact committed data.
+
+Two `headroom` runs and all five existing node-policy controls passed
+on Linux `7.0.0-44-generic` with the optimized CLI from
+`tidefs/tidefs@c271f6549`. The CLI SHA-256 was
+`a8a27164d64d576548103e2d3344c1df71203393588ce05c00da685907a5b004`;
+the seven-run log SHA-256 was
+`3d66fcea1ce0d0855e74231ef4365948aae5d86eabda7c561bc4d185b40e77e4`.
+This verifies progress and slot custody, not read latency under rebake.
 
 
 ## Cancel a signed rebake at the member read boundary

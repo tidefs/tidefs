@@ -250,6 +250,12 @@ release when the work joins or the owner exits. These locks do not grant
 Pool leases, replace import exclusion, or authorize publication. The budget
 counts admitted extra workers, not idle threads, inline callers or bytes.
 
+The foreground member read reserves two workers together. A single free
+slot does not preserve parallel execution: the read uses the existing
+inline path instead. The [mounted one-slot test](../../validation/local-read-progress/README.md#one-free-slot-does-not-preserve-a-two-worker-read)
+observed that fallback in both owners and recovered two-worker execution
+after release. Do not treat a free slot as measured read-service capacity.
+
 The [two-owner Linux fixture](../../validation/local-read-progress/README.md#two-owners-on-one-node)
 checks contention, inline fallback, normal return and return after owner
 loss. Clustered coverage requires its own CLI owner test after the

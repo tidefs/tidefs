@@ -13524,9 +13524,12 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, exercise mounted reads with one free host slot.**
-Check the ordinary two-worker read path while a different holder owns
-one of two slots. No rebake admission or worker runtime change.
+**One free host slot does not preserve a two-worker mounted read.** In
+[two matching Linux runs](../validation/local-read-progress/README.md#one-free-slot-does-not-preserve-a-two-worker-read),
+both owners completed inline while the fixture held one slot and left
+the second slot available. Two-worker dispatch resumed after release.
+Both Pools reopened exactly. This verifies slot custody and progress,
+not foreground latency with concurrent rebake. No runtime change.
 
 **Optional workers leave headroom in the Pool and Linux host budgets.**
 Optional admission requires both limits. It leaves one Pool slot outside
