@@ -12851,9 +12851,12 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
-**Taken — snajpagent, distinguish fresh funded rebake issue from reuse.**
-Trace the existing raw singleton staging path for fresh, mixed, all-existing
-and pre-issue refusal cases. No mounted admission or allocator change.
+**A successful rebake restage is not proof of a funded append.**
+The [raw singleton trace](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#distinguish-funded-append-from-exact-restage)
+showed one prefix write for fresh and mixed stages, and no write but one
+`fdatasync` for exact all-existing restage. Receipt and window renewal
+refused without writes or barriers. A scoped-read candidate must bind to
+all-new funded issue, leaving reuse serial. No runtime change.
 
 **Designed — keep unrelated rebake read views only during a proved append.**
 The [scope design](design/rebake-read-view-scope.md) binds the moved inode

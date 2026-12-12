@@ -47,8 +47,22 @@ provides useful boundaries: `PreparedChunkMove::seal` and
 protected-staging branch already checks the exact prefix, including its
 terminator, against the current raw window and runs a single funded issue
 without the ordinary repair or rollback fallback. Bind the scope to that
-branch before it starts I/O. A capacity quote or a checked endpoint on its
-own is not that binding. At each staging boundary, take the independent
+branch at the call to `issue_funded_replacement_stage`, after the exact
+plan and debit, before it changes the index or receipt frontier. The owner
+must check view-gate readiness before charging an unissued step. A capacity
+quote or a checked endpoint on its own is not that binding.
+
+The public staging call is not a witness of this branch. It first verifies
+the live selector, receipt, root and generation marker. Exact all-existing
+inputs can then issue a standalone data barrier without an append. A mixed
+batch reads the reused pairs before and after the funded append. For the
+first scoped candidate, require all-new pairs; refuse mixed or all-existing
+inputs rather than widen the scope or remove existing verification. Leave
+the existing restage behavior unchanged for the serial caller. The
+[raw singleton trace](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#distinguish-funded-append-from-exact-restage)
+checks the branches and refusal cuts, not the mounted gate.
+
+At each staging boundary, take the independent
 [service debit](deferred-service-budget.md) before I/O. If the Store cannot
 promise an append-only issue without a broader fallback, leave that step
 unqualified. Do not turn broad invalidation into permission to run optional

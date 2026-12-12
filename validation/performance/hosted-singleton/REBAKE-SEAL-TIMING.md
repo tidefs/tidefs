@@ -187,3 +187,47 @@ integrated carrier before claiming foreground isolation.
 | Private hold driver | `f44ab5dd39cd80fd74c1ffdb63655dbf5b0df145d48ec7e4b35e2b4413d5dc1e` |
 | Private preload source | `1fc3a47610e089d1ee4be94434ea7d50fdcd32fa6e1854e9becb9192d6e59770` |
 | Eight-run summary | `8a8846846d3e8c6ebb5aa35038be10dd5ec2834ca813c0957df8e31b6aa80864` |
+
+## Distinguish funded append from exact restage
+
+A successful staging call does not prove that the funded append ran.
+On Linux `7.0.0-44-generic`, the focused Store test
+`replacement_staging_refuses_authority_renewal` passed on a regular
+file and on two fresh 64 MiB loop members. Both loop traces showed the
+same member calls between the test's `rebake-window` markers. Build the
+release test binary for `tidefs-local-object-store` and supply the fresh
+loop device in `TIDEFS_TEST_REPLACEMENT_WINDOW_MEMBER`. Trace
+`pread64,pwrite64,pwritev,fdatasync,fsync,write,writev` with member fd
+annotations. Count only the exact loop-device calls in each window.
+
+| Staging case | Member reads | Member writes | Data barriers |
+| --- | ---: | ---: | ---: |
+| Insufficient predecessor-read credit | 0 | 0 | 0 |
+| One byte short of the append debit | 6 | 0 | 0 |
+| Fresh funded pair | 8 | 1 | 1 |
+| Fresh pair plus exact reuse | 14 | 1 | 1 |
+| Would renew receipt generation | 6 | 0 | 0 |
+| All-existing exact restage | 9 | 0 | 1 |
+| Would cross the raw append window | 6 | 0 | 0 |
+
+The six authority reads were three selector slots, the selected receipt
+and root, and the generation marker. Both append cases issued one
+positioned write including the terminal header, checked its 96-byte
+end, called `fdatasync`, then reread exactly the prefix written. The
+mixed case also read the reused pair before and after the append; its
+receipt and birth stayed unchanged. The all-existing case used one
+standalone `fdatasync` with no change to receipt generation or frontier.
+No observed staging window repaired a selector or entered a broader
+append. Reopen recovered the same selected predecessor and exact staged
+receipts. This is diagnostic Store evidence, not mounted progress or a
+bound on barrier time.
+
+For scoped read admission, bind to the funded issue of **all-new** pairs,
+not the public staging return. Keep reuse on the existing serial path.
+Do not enable a mounted caller based on this evidence.
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Tested source | `tidefs/tidefs@a3cda6f69` |
+| Release test binary | `ffc02bcaea1f871e7f72173599cdcdc0e568213026265d8d87b46af71cb0692c` |
+| Trace summary | `a2ff8b9ce39a19d77a6c45ae1a7b6e184fed1f45cc4dfc0fc6b49d96e9ef5007` |
