@@ -13263,6 +13263,11 @@ even while the payload and receipt records remained present. An unrelated
 key with the same bytes stayed readable. Strict reads and checkpoint
 publication are unchanged.
 
+**Taken — snajpagent, distinguish a staging gap from an ingest reservation.**
+Check on raw replay that a checkpoint staging gap can still be eligible
+for ordinary append. Specify the stricter workspace test without changing
+range transitions or the detached publisher.
+
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority
 with the member already open for writing, but without running either
