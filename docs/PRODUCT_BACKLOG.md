@@ -926,11 +926,27 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
-**Taken — snajpagent, clean ordinary named ublk Pool root.** Check the
-exact raw singleton Pool root selected by the authenticated receipt after
-the existing clean barrier. Preserve the member and fence the original
-descriptor on damage; verify cold refusal and recovery after restoring the
-injected fault. Dirty publication and selector timing work stay separate.
+**Clean ordinary ublk flush refuses a damaged selected Pool root.**
+On Linux `7.0.0-44-generic`, release `28f9151fa24f` acknowledged a clean
+`fdatasync` with a corrupt Pool root even though cold attach refused the
+same image. After the existing barrier, the Pool now reads the exact
+selected receipt and verifies the root frame and digest. A newer
+unselected append may hide the chosen root; it does not authorize a
+search for another root after a failed verification. Confirmed damage
+fences mutations on the original descriptor. This adds a read, not a
+barrier or format change, and does not change dirty publication.
+
+In the six-boot KVM root test at `879c0f351dfd`, the damaged and healthy
+arms were cut separately. The damaged descriptor returned `EIO` and
+both cold attaches refused without creating a disk or changing the
+image. Restoring one flipped bit on a separate copy recovered all 8 MiB
+of live and snapshot bytes, including holes, and allowed another synced
+write. The healthy flush and cold recovery passed. The same runtime
+change at `92f36baf250a` passed the 36-boot root, singleton receipt-witness
+and mirror receipt-body suite, including 11 whole-VM cuts. Rocq checked
+the acknowledgement and fencing rule in `RawCheckpointReplayFence`,
+not the Linux I/O. These results do not qualify mirror root damage,
+physical power loss or the OpenZFS and timed xfstests gates.
 
 **Clean ordinary ublk flush refuses a damaged selected receipt body.**
 On Linux `7.0.0-44-generic`, release `105598a5b004` acknowledged
