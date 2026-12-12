@@ -24017,6 +24017,7 @@ neither tests a coordinated restore nor qualifies the block mode.
 | --- | --- |
 | Authenticated offline regression before the fix | `1d0db67cde52a72cd67ffc4aff53924e65e3742ea9b1b48fda27a75a2811695f` |
 | Fixed installed candidate cut | `5140b6b0409f6d4ca084bfe8e19fba587ad52a02718dddaaa2e167e536f716d1` |
+| Fresh installed cut on published `d6020596` | `1263c0c287d6d0e0370fc57ede20094ddb215ba038331c4e37bb29b8348dfe3b` |
 | Fixed Runtime suite | `deb1a5f651e6ee7db187ce79f2179a89334a6b609df2e008bc007ab5e9579cae` |
 | Rocq log | `51e0510a79fa80496e8cc5cee12bb4ea93dc97c1e2b6dbd8cc6f7f55078cd53f` |
 
