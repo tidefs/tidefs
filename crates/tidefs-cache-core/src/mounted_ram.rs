@@ -110,7 +110,7 @@ pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
     Ok(Admission::Full)
 }
 
-/// Host-local payload allowance for one managed clustered block reader.
+/// Host-local retained-cache allowance for one managed clustered block reader.
 /// Keep it alive until the attachment has discarded its retained frames.
 pub struct PeerReadReservation {
     state: Admission,
@@ -118,7 +118,7 @@ pub struct PeerReadReservation {
 }
 
 impl PeerReadReservation {
-    pub const PAYLOAD_BYTES: u64 = PEER_BYTES;
+    pub const RESIDENT_BYTES: usize = PEER_BYTES as usize;
 
     /// Reserve a small part of a host slot and the exact dataset's allowance.
     #[must_use]

@@ -122,7 +122,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
-    let cache = VolumeCache::default();
+    let cache = VolumeCache::with_resident_limit(PeerReadReservation::RESIDENT_BYTES);
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
             io::Error::new(
@@ -137,9 +137,6 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let (owner, socket, source) = args.holder.prepare_reader(&config.source)?;
     let gids = paired_gids(config.local_gid, config.source_gid)?;
     let identity = owner.rdma_identity()?;
-    const {
-        assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
-    }
     // Reject a known-incompatible host before binding a socket or ordering a
     // reader grant. The serving loop still checks its actual control fd.
     tidefs_block_volume_adapter_daemon::ublk_control_open::check_attached_export_host()

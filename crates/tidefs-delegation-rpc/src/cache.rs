@@ -45,6 +45,8 @@ pub struct VolumeCache {
 struct CacheState {
     frames: VecDeque<Entry>,
     limit: usize,
+    payload_limit: usize,
+    payload_bytes: usize,
 }
 impl CacheState {
     // A canonical frame reference does not include its pool. Every retained
@@ -62,30 +64,45 @@ impl CacheState {
         sibling: Option<FrameRef>,
         data: impl FnOnce() -> Box<[u8]>,
     ) {
-        if self.limit == 0 || self.payload(pool, &frame).is_some() {
+        let len = frame.payload_len as usize;
+        if self.limit == 0 || self.payload_limit == 0 || len > self.payload_limit
+            || self.payload(pool, &frame).is_some()
+        {
             return;
         }
         if self.frames.capacity() < self.limit {
-            // Only a published, retained fill needs an entry table. Reserve
-            // the configured limit once, not the maximum for every reader.
+            // Fund the entire table in advance, but allocate only after a fill.
             self.frames.reserve_exact(self.limit - self.frames.len());
-        }
-        // Drop the sole owner before allocating payload for a replacement.
-        if self.frames.len() == self.limit {
-            let front = &self.frames[0];
-            if self.limit > 1 && front.pool == pool && sibling == Some(front.frame) {
-                // Identities are unique: if the oldest is the sibling, the
-                // next-oldest is the first eligible victim.
-                self.frames.remove(1);
-            } else {
-                self.frames.pop_front();
+            // These allocations must spend at most the table allowance even
+            // if a VecDeque implementation reserves more than requested.
+            if self.frames.capacity() > CACHE_FRAMES {
+                self.clear();
+                return;
             }
         }
-        self.frames.push_back(Entry {
-            pool,
-            frame,
-            data: data(),
-        });
+        while self.frames.len() == self.limit || self.payload_bytes > self.payload_limit - len {
+            let front = &self.frames[0];
+            let preserve = self.limit > 1 && front.pool == pool && sibling == Some(front.frame);
+            if preserve && self.frames.len() == 1 {
+                return;
+            }
+            // If the oldest is the sibling, the next-oldest is eligible.
+            self.remove(usize::from(preserve));
+        }
+        let data = data();
+        assert_eq!(len, data.len(), "verified payload length");
+        self.frames.push_back(Entry { pool, frame, data });
+        self.payload_bytes += len;
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let entry = self.frames.remove(slot).expect("resident frame");
+        self.payload_bytes -= entry.data.len();
+    }
+
+    fn clear(&mut self) {
+        self.frames = VecDeque::new();
+        self.payload_bytes = 0;
     }
 }
 impl Default for VolumeCache {
@@ -94,6 +111,8 @@ impl Default for VolumeCache {
             state: Mutex::new(CacheState {
                 frames: VecDeque::new(),
                 limit: CACHE_FRAMES,
+                payload_limit: usize::MAX,
+                payload_bytes: 0,
             }),
         }
     }
@@ -102,6 +121,19 @@ impl VolumeCache {
     /// Full-size wire frames conservatively bound the resident payload.
     pub const MAX_RETAINED_PAYLOAD_BYTES: u64 =
         (CACHE_FRAMES * tidefs_canonical_frame::FRAME_BYTES) as u64;
+
+    /// Bound retained payload and entry-table allocation bytes together.
+    /// Excludes the fixed cache object, allocator overhead and private I/O.
+    pub fn with_resident_limit(bytes: usize) -> Self {
+        let mut cache = Self::default();
+        let state = cache.state.get_mut().expect("new cache lock");
+        let table = CACHE_FRAMES * std::mem::size_of::<Entry>();
+        state.payload_limit = bytes.saturating_sub(table);
+        if bytes < table {
+            state.limit = 0;
+        }
+        cache
+    }
 
     /// Set the retained payload budget (0..=32 frames). Zero retains no
     /// payload; authenticated reads still publish their private results.
@@ -114,11 +146,11 @@ impl VolumeCache {
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
         state.limit = limit;
         if limit == 0 {
-            state.frames = VecDeque::new();
+            state.clear();
             return Ok(());
         }
         while state.frames.len() > limit {
-            state.frames.pop_front();
+            state.remove(0);
         }
         Ok(())
     }
