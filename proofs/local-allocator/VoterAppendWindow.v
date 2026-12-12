@@ -178,3 +178,42 @@ Theorem repeated_retry_funds_suffix frames k start last suffix capacity :
 Proof.
   intros H. induction H; unfold retry_limit in *; simpl in *; lia.
 Qed.
+
+(* A normal refill belongs to the whole edit, not just its unsubmitted
+   part. A crash before selection abandons the maximum surviving limit.
+   The same seal update proof applies with [frames = width - 1]. *)
+Definition edit_limit (frontier width capacity : nat) := Nat.min (frontier + width) capacity.
+
+Theorem crossing_refill_covers_edit frontier width capacity old demand :
+  frontier <= old < frontier + demand ->
+  demand <= width -> frontier + demand <= capacity ->
+  old < edit_limit frontier width capacity /\
+  frontier + demand <= edit_limit frontier width capacity <= frontier + width.
+Proof. unfold edit_limit. lia. Qed.
+
+(* Advance spends precisely the successful edit. Interrupt includes the
+   next allocator; if even that allocator is interrupted we can charge it
+   conservatively both here and in the following attempt. *)
+Inductive append_run (width : nat) : nat -> nat -> nat -> nat -> Prop :=
+| at_stop start : append_run width start 0 0 start
+| advance_edit start charge cuts last demand :
+    append_run width start charge cuts last -> demand <= width ->
+    append_run width start (charge + demand) cuts (last + demand)
+| interrupt_edit start charge cuts last limit :
+    append_run width start charge cuts last -> last <= limit <= last + width ->
+    append_run width start charge (S cuts) (S limit).
+
+Theorem interrupted_suffix_bound width start charge cuts last rest budget capacity :
+  append_run width start charge cuts last ->
+  cuts <= budget -> start + charge + rest + budget * S width <= capacity ->
+  last + rest + (budget - cuts) * S width <= capacity.
+Proof.
+  intros H. assert (B : last <= start + charge + cuts * S width).
+  { induction H; simpl in *; lia. }
+  intros C E. rewrite Nat.mul_sub_distr_r. apply Nat.mul_le_mono_r with (p := S width) in C. lia.
+Qed.
+
+Example two_overwrites_straddle :
+  edit_limit 30 32 108 = 62 /\ edit_limit 69 32 108 = 101 /\
+  30 + 6 + 6 + 2 * 33 = 108.
+Proof. repeat split; reflexivity. Qed.

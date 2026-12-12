@@ -135,6 +135,32 @@ window cover these attempts and one success. Add the rest of the pending
 suffix separately. This does not price the first loss of a normal window
 or cuts at later edits. No new credit is granted at election or on retry.
 
+**Cuts at different edits.** A refill can fall in the middle of a batch.
+At `554fe7415`, a six-frame edit with two frames left could submit two,
+then seal 32 more. A cut before selecting the new catalog would strand
+34, not 32. The worst split strands 37. Instead, measure the 32 frames
+from the selected frontier at the **start** of each append-only batch.
+Keep issuing the old credit first. Refill only when needed and never move
+a seal backward. Reclaimable batches may mix reused and new positions;
+they keep the original offset-based policy.
+
+This keeps a cut within one window of the last selection even across a
+refill. Charge at most 32 abandoned frames plus one replacement allocator
+per interruption. A retry of that edit can itself lose at most the
+allocator and the edit. A cut after selection does not repeat the edit.
+Consequently the full logical suffix plus `33 * k` frames suffices for
+`k` interruptions from a fresh verified start, assuming the same exclusive
+custody, seal and journal guarantees as above. This bound does not cover
+historic losses. Admission still needs to set aside that space.
+
+Reject the bound if two cuts at different overwrites exhaust a raw voter
+with exactly that much space. Check the original committed records after
+both cuts and mounted readback after restart. Compare synced overwrites
+against the old refill policy: a stream of six-frame edits now refills
+every five edits rather than every 32 frames. This trades two extra sector
+syncs per 80 edits for ten fewer frames of worst-case two-cut reserve;
+it does not add a fence to every edit or a network round trip.
+
 **Remaining recovery requirement.** An initial limit is an upper bound,
 not a reservation. Restart can discard part of a sealed window and charge
 an allocator frame. Reclaimable voters check local allocation but publish

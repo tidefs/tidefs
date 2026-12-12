@@ -907,7 +907,7 @@ impl LocalPool {
         let pool = self.member.member.identity.pool;
         let layout = self.member.member.layout;
         let g = edit.generation;
-        let mut batch = self.member.software_batch(frames);
+        let mut batch = self.member.filesystem_batch(frames)?;
         let s = edit.filesystem(id)?;
         stage(s, &mut batch)?;
         let lifecycle = batch.stage(PoolTree::Lifecycle.key(pool, g), leaf)?;

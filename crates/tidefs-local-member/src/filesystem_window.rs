@@ -15,7 +15,8 @@ pub(super) struct Window {
     limits: [Option<u64>; 2],
     // Only the pending owner uses this. It never changes the durable seals.
     takeover_start: u64,
-    next_credit: u64,
+    // Absolute cap for an append-only takeover or the whole current edit.
+    refill_end: u64,
 }
 
 fn scope(member: &MemberReader, binding: FilesystemBinding) -> [u8; 32] {
@@ -72,7 +73,7 @@ impl Window {
             scope: scope(member, binding),
             limits: [None; 2],
             takeover_start: base,
-            next_credit: CREDIT,
+            refill_end: u64::MAX,
         }
         .seal(member, base)
     }
@@ -99,7 +100,7 @@ impl Window {
             scope,
             limits,
             takeover_start,
-            next_credit: CREDIT,
+            refill_end: u64::MAX,
         })
     }
 
@@ -117,17 +118,24 @@ impl Window {
         if self.takeover_start > frontier {
             // Exactly one allocator and the pending edit. Another cut here
             // must not strand a normal batch of speculative write credit.
-            self.next_credit = frames
+            self.refill_end = frames
                 .checked_add(1)
                 .and_then(|n| n.checked_mul(BLOCK))
+                .and_then(|n| self.takeover_start.checked_add(n))
                 .ok_or(Error::InvalidAllocation)?;
         }
         Ok(())
     }
 
+    pub(super) fn begin_edit(&mut self, frontier: u64) {
+        // A refill may occur several frames into this batch. The credit
+        // it has already spent is also at risk until root selection.
+        self.refill_end = frontier.saturating_add(CREDIT);
+    }
+
     pub(super) fn admit(&mut self, member: &MemberReader, offset: u64) -> Result<(), Error> {
         if self.limits[0] != self.limits[1] || self.limits[0].is_none_or(|limit| offset >= limit) {
-            let end = member.layout.backup();
+            let end = member.layout.backup().min(self.refill_end);
             // A refill must never move either seal backward, even when
             // takeover could resume inside the previous reservation.
             if self
@@ -140,8 +148,7 @@ impl Window {
             {
                 return Err(Error::InvalidAllocation);
             }
-            self.seal(member, offset.saturating_add(self.next_credit).min(end))?;
-            self.next_credit = CREDIT;
+            self.seal(member, offset.saturating_add(CREDIT).min(end))?;
         }
         Ok(())
     }

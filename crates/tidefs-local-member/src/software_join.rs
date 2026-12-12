@@ -242,6 +242,18 @@ impl JoinedMember {
             && self.session.drained()
     }
 
+    pub(crate) fn filesystem_batch(&mut self, frames: usize) -> Result<SoftwareBatch<'_>, Error> {
+        let writer = &mut self.session.writer;
+        if writer.member.format() == crate::MemberFormat::AppendOnly {
+            writer
+                .filesystem_window
+                .as_mut()
+                .ok_or(Error::InvalidAllocation)?
+                .begin_edit(writer.next);
+        }
+        Ok(self.software_batch(frames))
+    }
+
     pub(crate) fn software_batch(&mut self, frames: usize) -> SoftwareBatch<'_> {
         assert!(self.can_batch(frames));
         SoftwareBatch {
