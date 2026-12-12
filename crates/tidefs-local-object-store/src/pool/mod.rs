@@ -5355,6 +5355,31 @@ impl Pool {
         Some((self.device_guids[0], capacity - pool_label::POOL_LABEL_SIZE as u64 - store.capacity_bytes()))
     }
 
+    /// Pool-runtime carrier primitive. The caller must enforce the selected
+    /// dataset subrange; this layer independently enforces the arena and ID.
+    #[doc(hidden)]
+    pub fn read_reserved_intent_arena(&self, member: [u8; 16], offset: u64, dst: &mut [u8]) -> Result<()> {
+        self.check_reserved_intent_member(member)?;
+        self.devices[0].store().read_reserved_intent_arena(offset, dst)
+    }
+
+    /// Write one positioned range and sync the same retained member. A short
+    /// transfer or failed barrier fences both raw and canonical mutation.
+    #[doc(hidden)]
+    pub fn write_sync_reserved_intent_arena(&mut self, member: [u8; 16], offset: u64, bytes: &[u8]) -> Result<()> {
+        self.ensure_writable("write reserved intent extent")?;
+        self.validate_receipt_generation_high_water()?;
+        self.check_reserved_intent_member(member)?;
+        self.devices[0].store_mut().write_sync_reserved_intent_arena(offset, bytes)
+    }
+
+    fn check_reserved_intent_member(&self, member: [u8; 16]) -> Result<()> {
+        if self.reserved_intent_member().is_none_or(|(id, _)| id != member) {
+            return Err(StoreError::InvalidOptions { reason: "intent I/O does not name the admitted reserved member" });
+        }
+        Ok(())
+    }
+
     /// Check before a mounted caller drains or changes the member topology.
     #[doc(hidden)]
     pub fn ensure_topology_change_supported(&self) -> Result<()> {

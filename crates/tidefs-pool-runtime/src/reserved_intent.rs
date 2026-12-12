@@ -24,7 +24,7 @@ pub(super) type Extents = BTreeMap<DatasetId, ReservedIntentExtent>;
 impl PoolRuntime {
     /// Bind one as-yet unused interval to the exact selected filesystem.
     /// Offsets are relative to the admitted arena, not the physical device.
-    /// There is no removal or raw write operation until retirement exists.
+    /// A binding cannot be removed or reassigned until retirement exists.
     #[doc(hidden)]
     pub fn bind_reserved_intent_extent(
         &mut self,
@@ -62,6 +62,40 @@ impl PoolRuntime {
     #[doc(hidden)]
     pub fn reserved_intent_extent(&self, id: DatasetId, creation_txg: u64) -> Option<ReservedIntentExtent> {
         self.root.intent_extents.get(&id).copied().filter(|extent| extent.creation_txg == creation_txg)
+    }
+
+    /// Read at a dataset-relative offset on the selected retained member.
+    #[doc(hidden)]
+    pub fn read_reserved_intent(
+        &self, id: DatasetId, birth: u64, offset: u64, dst: &mut [u8],
+    ) -> Result<()> {
+        let (member, position) = self.reserved_intent_position(id, birth, offset, dst.len())?;
+        self.pool.read_reserved_intent_arena(member, position, dst)?;
+        Ok(())
+    }
+
+    /// Stage and sync bytes in the selected extent under the exclusive owner.
+    /// This does not select a log head or acknowledge a filesystem operation.
+    #[doc(hidden)]
+    pub fn write_sync_reserved_intent(
+        &mut self, id: DatasetId, birth: u64, offset: u64, bytes: &[u8],
+    ) -> Result<()> {
+        if self.publication_requires_reopen() {
+            return Err(PoolRuntimeError::PublicationRequiresReopen);
+        }
+        self.ensure_writable_owner("write reserved intent extent")?;
+        let (member, position) = self.reserved_intent_position(id, birth, offset, bytes.len())?;
+        self.pool.write_sync_reserved_intent_arena(member, position, bytes)?;
+        Ok(())
+    }
+
+    fn reserved_intent_position(
+        &self, id: DatasetId, birth: u64, offset: u64, len: usize,
+    ) -> Result<([u8; 16], u64)> {
+        self.reserved_intent_extent(id, birth).and_then(|extent| {
+            let end = offset.checked_add(len as u64)?;
+            (end <= extent.length).then_some((extent.member_id, extent.offset.checked_add(offset)?))
+        }).ok_or(PoolRuntimeError::InvalidFilesystem("intent I/O outside the selected dataset extent or incarnation"))
     }
 }
 

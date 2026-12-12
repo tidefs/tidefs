@@ -4374,6 +4374,48 @@ impl LocalObjectStore {
         })
     }
 
+    fn reserved_intent_position(&self, offset: u64, len: usize) -> Result<u64> {
+        let (_, capacity) = self.retained_byte_member().filter(|_| self.has_reserved_intent_arena())
+            .ok_or(StoreError::InvalidOptions { reason: "member has no reserved intent arena" })?;
+        let start = self.block_data_end;
+        let end = capacity - POOL_LABEL_SIZE as u64;
+        let position = start.checked_add(offset).filter(|at| {
+            at.checked_add(len as u64).is_some_and(|last| last <= end)
+        }).ok_or(StoreError::InvalidOptions { reason: "intent I/O outside the reserved member arena" })?;
+        // The pilot is limited to disposable file-backed members. Measure
+        // the retained inode without changing the open file's cursor.
+        let metadata = self.current_file.metadata()
+            .map_err(|error| io_error("stat reserved intent member", &self.root, error))?;
+        if !metadata.is_file() || metadata.len() != capacity {
+            return Err(StoreError::InvalidOptions {
+                reason: "reserved intent I/O needs the original size of a file-backed member",
+            });
+        }
+        Ok(position)
+    }
+
+    pub(crate) fn read_reserved_intent_arena(&self, offset: u64, dst: &mut [u8]) -> Result<()> {
+        let position = self.reserved_intent_position(offset, dst.len())?;
+        RawPositionedIo::Recovery.read_at(&self.current_file, dst, position)
+            .map_err(|error| io_error("read reserved intent extent", &self.root, error))
+    }
+
+    pub(crate) fn write_sync_reserved_intent_arena(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.ensure_writable("write reserved intent extent")?;
+        let position = self.reserved_intent_position(offset, bytes.len())?;
+        if bytes.is_empty() { return Ok(()); }
+        let io = RawPositionedIo::SingleAttempt;
+        let outcome = io.write_at(&self.current_file, bytes, position)
+            .map_err(|error| io_error("write reserved intent extent", &self.root, error))
+            .and_then(|()| io.sync_data(&self.current_file)
+                .map_err(|error| io_error("sync reserved intent extent", &self.root, error)));
+        if outcome.is_err() {
+            self.raw_span_transition_uncertain = true;
+            if let Some(gate) = &self.pool_raw_mutation_allowed { gate.fence_transition(); }
+        }
+        outcome
+    }
+
     /// Total raw storage capacity in bytes (segment_count * max_segment_bytes).
     ///
     /// This is the configured capacity ceiling, not the current live-byte
