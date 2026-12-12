@@ -32819,6 +32819,12 @@ counts and a Linux fault test, not sustained timing or a physical power cut.
 | Three control runs (identical logs) | `d043f4fba0bdabafeecb15475c194ed2d42be4ad506544859f304ae5720e0f6e` |
 | Reservation sync fault | `3cbc80d90f24021348517101c514a7f88825dba80663b07f24f23b8060f839fd` |
 
+**Taken — session six, group two already-waiting standalone mirrored ublk FLUSHes.**
+Reuse the bounded direct mirror publisher for two disjoint volumes waiting on
+one Pool owner. Retain the ordered barriers, each member's capacity check,
+and the singleton behavior. Check one publication, fenced failures and exact
+reopen on real ublk. This does not claim single-queue parity.
+
 **Installed — two ready standalone ublk FLUSHes share one Pool publication.**
 `tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
 volumes on a raw singleton. The first can admit a peer only while waiting for
