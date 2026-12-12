@@ -3100,6 +3100,17 @@ physical power-loss behavior.
 
 <a id="installed-four-carrier-recovery-cases"></a>
 
+<a id="clustered-ublk-with-the-packaged-kernel"></a>
+
+**Taken — session four: run the all-voter block recovery gate with the packaged kernel.**
+The shipped kernel builds ublk in, but the clustered recovery runner expects
+an external ublk module. Admit built-in ublk only when Linux exposes its real
+control device, and keep the module path for kernels that need it. Recheck
+minority attachment refusal, exact reads after original-voter restart and
+normal grant return on the disconnected installation. Scope: the clustered
+ublk harness with no RXE. This does not take ownership of RXE reader rejoin,
+Raft or the shipped kernel configuration.
+
 ### Recovery across four carriers on one installed package
 
 The default Nix install from `tidefs/tidefs@b278c2977afa68b5432c2c3084d0f6ec5df91a43`
