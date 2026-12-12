@@ -30823,11 +30823,20 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
-**Taken — Pool cache delivery:** rescue two adjacent frames of one aligned
-canonical ublk read with one bounded signed range from the same pinned
-auxiliary pack. Check both local routes before expanding the request and
-verify both frames and the current cut before returning bytes. No change
-to the healthy path, remote write credit, or clustered carriers.
+**Linux ublk rescues two adjacent frames with one S3 range.** With
+`--s3-read-fallback`, one aligned 4 KiB read can fetch both frames when
+neither local route can serve them and they occupy adjacent slots in the
+same pinned auxiliary pack. The owner still permits one in-flight GET
+with a two-second timeout. It verifies both frames and rechecks the cut
+before completing the read. Healthy local reads do not contact S3.
+
+On Linux `7.0.0-44-generic` with a signed loopback endpoint, removing
+the local pack and damaging both member frames made the old reader
+return `EIO` after one 4 KiB GET. The new reader returned the exact block
+with one 8 KiB GET. Corrupting the second frame of that reply returned
+`EIO` and left the caller's buffer unchanged. Single-frame rescue and
+late-reply rejection also passed. This is local recovery evidence, not
+a competitive performance or clustered-carrier result.
 
 **Local ublk consults S3 only when neither local copy can serve the frame.**
 With a missing pack and a signed loopback endpoint withholding its reply,
