@@ -23,6 +23,12 @@ static int points_to(const char *variable, const char *path)
     return strcmp(target, path) == 0;
 }
 
+static void announce(const char *message)
+{
+    ssize_t ignored = write(STDERR_FILENO, message, strlen(message));
+    (void)ignored;
+}
+
 ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
 {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
@@ -51,7 +57,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
                 if (header || body) {
                     const char *message = count == 8192 ? "injected pack pair EIO\n" :
                         header ? "injected exact pack header EIO\n" : "injected exact pack body EIO\n";
-                    (void)write(STDERR_FILENO, message, strlen(message));
+                    announce(message);
                     errno = EIO;
                     return -1;
                 }
@@ -60,7 +66,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
                 count = 4096;
             if (short_binding && strcmp(path, member) == 0) {
                 static const char message[] = "injected short binding read\n";
-                (void)write(STDERR_FILENO, message, sizeof message - 1);
+                announce(message);
                 count = 4096;
             }
             if (fail_first) {
@@ -68,7 +74,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
                 if (strncmp(path, first_packs, prefix) == 0 && path[prefix] == '/' &&
                     len >= 6 && strcmp(path + len - 6, ".tpack") == 0) {
                     static const char message[] = "injected first pack pair EIO\n";
-                    (void)write(STDERR_FILENO, message, sizeof message - 1);
+                    announce(message);
                     errno = EIO;
                     return -1;
                 }
@@ -77,7 +83,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t at)
                 size_t prefix = strlen(packs);
                 if (strncmp(path, packs, prefix) == 0 && path[prefix] == '/') {
                     static const char message[] = "injected pack span EIO\n";
-                    (void)write(STDERR_FILENO, message, sizeof message - 1);
+                    announce(message);
                     errno = EIO;
                     return -1;
                 }
