@@ -30178,12 +30178,26 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, read each prepared mounted mirror root once.**
-Try matching both durable member payloads to the exact encoded root
-before the existing receipt selection. Keep the receipt authority,
-barriers, both selector checks, and cold recovery unchanged. Measure the
-same 4 KiB synchronized named ublk writes against the base and OpenZFS;
-do not ship on the read count alone.
+**Keep the prepared mirror root reader unchanged.** An exact-byte trial
+removed one accounted root read per member (15 to 14 across the ordinary
+shared checkpoint) without changing receipt selection or barriers. Three
+alternating Linux `7.0.0-44-generic` KVM rounds used the same mounted named
+ublk and OpenZFS workload below: 160 direct 4 KiB overwrites, each followed
+by `fdatasync`, on two 1 GiB virtio-blk members. All nine arms reopened the
+exact 64 MiB image. Both TideFS builds issued 320 backing flushes and wrote
+8,600 sectors per member during the timed loop.
+
+| Arm | Runs: writes/s / p95 ms | Median writes/s / p95 ms |
+| --- | --- | --- |
+| Installed `6c47b9c14` | 171.886 / 6.405; 172.730 / 6.431; 164.338 / 6.919 | 171.886 / 6.431 |
+| Installed `6fccc35bf` trial | 173.385 / 6.597; 170.130 / 6.728; 169.422 / 6.613 | 170.130 / 6.613 |
+| OpenZFS 2.4.1 zvol | 319.912 / 3.911; 354.905 / 3.332; 360.976 / 3.230 | 354.905 / 3.332 |
+
+The trial did not improve either median. It has no new crash-boundary
+qualification and stays off `master` at `session6/mirror-exact-root`
+(`f2a8f3e30`). The control delivered 48% of zvol throughput with 1.93×
+its p95. The matched log SHA-256 is
+`2d12f3eae88ea21afac89703a6da63a3b10dff89a2255862533dac3349268b25`.
 
 **Landed — one fewer selector flush per member for mounted mirrored ublk.**
 `92fbfa80b` seals the exact receipt witness during the existing strict
