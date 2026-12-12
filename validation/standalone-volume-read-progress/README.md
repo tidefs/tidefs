@@ -310,6 +310,13 @@ acknowledged data. Use `--zeroout early-refusal` on the older build to
 reproduce immediate refusal. These checks cover admission and clean reopen,
 not physical power loss or performance parity.
 
+To hold a clean FLUSH's member sync across the deadline, instrument the
+disposable source with `instrument-leaf-wake.py SOURCE read`. Run the
+same timeout probe with `--resume-at 220 --expired-turn overlap`. The
+third volume used for the clean FLUSH moves the append limit to 220.
+Use `--expired-turn wait` on the baseline. Both runs must preserve the
+selector during the hold and reopen all three volumes exactly.
+
 The default Nix install from `tidefs/tidefs@bc1e6f5b7156fe14cda2f4db7242a2d88149636d`
 passed both zeroout cases and the ordinary write control on Linux
 `7.0.0-44-generic`. The same package passed `--ordinary-ublk-map` in KVM:

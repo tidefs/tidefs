@@ -36014,10 +36014,12 @@ sibling synced while span decoding was still held. The baseline waited.
 The read replied only after release and passed the byte check. Both
 volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
-**Taken — return an expired standalone checkpoint refusal without the Pool lock (snajpagent).**
-Hold a raw singleton read pin and an unrelated clean FLUSH's real member
-sync. Verify the expired `BLKZEROOUT` returns `ENOSPC` while the sync stays
-held, and that both predecessors reopen exactly.
+**An expired standalone checkpoint turn returns without the Pool lock.**
+On Linux, `BLKZEROOUT` returned `ENOSPC` while an unrelated clean FLUSH
+held the member sync; the baseline waited for that sync. The expired turn
+did not replace the inventory, and all three volumes reopened with their
+prior bytes. Releasing the pin before expiry still allows the original
+request to retry.
 
 **Standalone ublk wakes a reserved checkpoint before leaf decoding.** On
 Linux, an append-limit sibling retried its original write and synced after
