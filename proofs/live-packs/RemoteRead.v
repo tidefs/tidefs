@@ -34,9 +34,26 @@ Theorem probe_requires_both_local_failures bound eligible pack member :
 Proof. destruct bound, eligible, pack, member; simpl; intuition discriminate. Qed.
 Print Assumptions probe_requires_both_local_failures.
 
+(* Both adjacent frames are individually necessary; a reply is usable
+   only after both expected frames have been verified. *)
+Definition pair_needed bound adjacent pack_a member_a pack_b member_b :=
+  bound && adjacent && negb (pack_a || member_a || pack_b || member_b).
+Definition accept_pair transport exact_cut verified_a verified_b :=
+  transport && exact_cut && verified_a && verified_b.
+Theorem pair_needs_two_local_failures bound adjacent pa ma pb mb :
+  pair_needed bound adjacent pa ma pb mb = true ->
+  bound = true /\ adjacent = true /\ pa = false /\ ma = false /\ pb = false /\ mb = false.
+Proof. destruct bound, adjacent, pa, ma, pb, mb; simpl; intuition discriminate. Qed.
+Theorem pair_cannot_publish_half transport exact_cut va vb :
+  accept_pair transport exact_cut va vb = true ->
+  exact_cut = true /\ va = true /\ vb = true.
+Proof. destruct transport, exact_cut, va, vb; simpl; intuition discriminate. Qed.
+Print Assumptions pair_needs_two_local_failures.
+Print Assumptions pair_cannot_publish_half.
+
 Local Open Scope string_scope.
 Definition cut c := match c with Map=>"same_map"|Root=>"current"|Verified=>"verified" end.
-Definition wire t:=match t with Success=>"ok"|Partial=>"code == 206"|ExactSize=>"got.len() == FRAME_BYTES" end.
+Definition wire t:=match t with Success=>"ok"|Partial=>"code == 206"|ExactSize=>"got.len() == expected_len" end.
 Set Printing Width 1000000.
 Redirect "read_cut_guard" Eval vm_compute in (concat " && " (map cut required)).
 Redirect "read_get_guard" Eval vm_compute in (concat " && " (map wire checks)).
