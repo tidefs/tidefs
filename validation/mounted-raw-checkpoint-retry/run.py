@@ -12,12 +12,15 @@ import time
 from pathlib import Path
 
 
-parser = argparse.ArgumentParser(description='Exercise an incomplete raw checkpoint read on Linux FUSE')
+parser = argparse.ArgumentParser(description='Exercise raw checkpoint transfer faults on Linux FUSE')
 parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
 parser.add_argument('--expect-fence', action='store_true', help='negative control on the old binary')
 parser.add_argument('--staged', action='store_true', help='fail the readback after staging instead')
+parser.add_argument('--short-stage', action='store_true', help='short-write the next inventory descriptor')
 args = parser.parse_args()
+if args.short_stage and args.staged:
+    parser.error('--short-stage and --staged are mutually exclusive')
 expect_fence = args.expect_fence or args.staged
 cli = args.cli.resolve(strict=True)
 case = Path(tempfile.mkdtemp(prefix='raw-checkpoint-read-', dir=args.scratch.resolve(strict=True)))
@@ -62,12 +65,20 @@ def stop():
         sp.run(['umount', '-l', mount], check=True, timeout=15)
 
 
-def selected_epoch():
+def selected_checkpoint():
     with image.open('rb', buffering=0) as f:
         words = [os.pread(f.fileno(), 88, offset) for offset in (274432, 278528)]
-    if words[0] == words[1] and words[0][:8] == b'TFRAWSEL':
-        return struct.unpack_from('<Q', words[0], 8)[0]
-    return 0
+        if words[0] != words[1] or words[0][:8] != b'TFRAWSEL':
+            return 0, 0
+        generation, tip = struct.unpack_from('<QQ', words[0], 8)
+        descriptor = os.pread(f.fileno(), 144, tip)
+    if descriptor[:8] != b'TFRAWDES':
+        return generation, 0
+    return generation, struct.unpack_from('<Q', descriptor, 72)[0]
+
+
+def selected_epoch():
+    return selected_checkpoint()[0]
 
 
 try:
@@ -77,6 +88,7 @@ try:
            env=env, check=True, timeout=30)
     owner = start(live, [], {'LD_PRELOAD': str(cut), 'TIDEFS_TEST_CHECKPOINT_ARM': str(arm),
                             'TIDEFS_TEST_CHECKPOINT_MEMBER': loop,
+                            'TIDEFS_TEST_CHECKPOINT_SHORT_STAGE': '1' if args.short_stage else '0',
                             'TIDEFS_TEST_CHECKPOINT_STAGED': '1' if args.staged else '0'})
     wait_for(lambda: os.path.ismount(mount), 'writable import')
     guard, path = mount / 'guard', mount / 'overwrite'
@@ -87,12 +99,15 @@ try:
         os.fsync(f.fileno())
     expected = None
     caught = None
-    injection = rb'FUSE CHECKPOINT INCOMPLETE READ epoch=(\d+) offset=(\d+)'
+    injection = (rb'FUSE CHECKPOINT SHORT STAGE epoch=(\d+) offset=(\d+) wrote=64'
+                 if args.short_stage else rb'FUSE CHECKPOINT INCOMPLETE READ epoch=(\d+) offset=(\d+)')
     f = path.open('w+b', buffering=0)
     try:
         # Reach a selected inventory under normal file overwrite pressure.
         for i in range(600):
-            if selected_epoch() > 0 and not arm.exists() and i and expected is not None:
+            selected, inventory_len = selected_checkpoint()
+            if selected > 0 and (inventory_len > 0 or not args.short_stage) \
+                    and not arm.exists() and i and expected is not None:
                 arm.touch()
             payload = bytes([i % 251]) * (128 << 10)
             try:
@@ -112,7 +127,7 @@ try:
         if expect_fence:
             wait_for(lambda: b'mounted checkpoint requires reopen' in live.read_bytes(), 'control did not fence')
             assert selected_epoch() == epoch_at_fault
-            assert b'mounted checkpoint read deferred' not in live.read_bytes()
+            assert b'mounted checkpoint transfer deferred' not in live.read_bytes()
             if args.staged:
                 assert b'verify raw checkpoint' in live.read_bytes()
             try:
@@ -124,7 +139,7 @@ try:
             print('old owner fenced before a successor selection', flush=True)
         else:
             wait_for(lambda: selected_epoch() > epoch_at_fault, 'no same-owner checkpoint retry')
-            assert b'mounted checkpoint read deferred' in live.read_bytes()
+            assert b'mounted checkpoint transfer deferred' in live.read_bytes()
             assert b'mounted checkpoint requires reopen' not in live.read_bytes()
             expected = b'R' * (128 << 10)
             f.seek(0)

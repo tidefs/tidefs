@@ -25,6 +25,33 @@ static int is_member(int fd, const char *member)
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    static _Thread_local off64_t unfinished;
+    if (unfinished) {
+        off64_t next = unfinished;
+        unfinished = 0;
+        if (count == 80 && offset == next &&
+            is_member(fd, getenv("TIDEFS_TEST_CHECKPOINT_MEMBER"))) {
+            dprintf(STDERR_FILENO, "FUSE CHECKPOINT SHORT STAGE remainder at %lld\n", (long long)offset);
+            return 0;
+        }
+    }
+    const char *arm = getenv("TIDEFS_TEST_CHECKPOINT_ARM");
+    const char *short_stage = getenv("TIDEFS_TEST_CHECKPOINT_SHORT_STAGE");
+    if (short_stage && !strcmp(short_stage, "1") && arm &&
+        count == 144 && !memcmp(buf, "TFRAWDES", 8) &&
+        is_member(fd, getenv("TIDEFS_TEST_CHECKPOINT_MEMBER"))) {
+        uint64_t len, epoch;
+        memcpy(&len, (const unsigned char *)buf + 72, sizeof len);
+        memcpy(&epoch, (const unsigned char *)buf + 8, sizeof epoch);
+        epoch = le64toh(epoch);
+        if (len && epoch > 1 && !unlink(arm)) {
+            ssize_t n = real(fd, buf, 64, offset);
+            if (n == 64) unfinished = offset + 64;
+            dprintf(STDERR_FILENO, "FUSE CHECKPOINT SHORT STAGE epoch=%llu offset=%lld wrote=%zd\n",
+                    (unsigned long long)(epoch - 1), (long long)offset, n);
+            return n;
+        }
+    }
     ssize_t n = real(fd, buf, count, offset);
     if (n == 144 && !memcmp(buf, "TFRAWDES", 8) &&
         is_member(fd, getenv("TIDEFS_TEST_CHECKPOINT_MEMBER"))) {
@@ -44,6 +71,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     const char *arm = getenv("TIDEFS_TEST_CHECKPOINT_ARM");
     const char *member = getenv("TIDEFS_TEST_CHECKPOINT_MEMBER");
     if (!arm || !member || n <= 0 || (size_t)n != count) return n;
+    const char *short_stage = getenv("TIDEFS_TEST_CHECKPOINT_SHORT_STAGE");
+    if (short_stage && !strcmp(short_stage, "1")) return n;
     int staged = !strcmp(getenv("TIDEFS_TEST_CHECKPOINT_STAGED"), "1");
     if (offset == 278528 && count == 88) {
         tip = len = 0;
