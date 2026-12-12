@@ -161,21 +161,21 @@ Qed.
 Print Assumptions rolled_back_rename_head_refused.
 Print Assumptions same_head_retries_only_before_selection.
 
-(* Only the selected root can activate a log. The media checks abstract
-   the two verified heads and exact prefix/coverage witness. *)
+(* The media checks abstract the verified heads and exact prefix/coverage
+   witness, or the pre-genesis check for an inactive reservation. *)
 Definition mount_log_admitted (active valid : bool) (covered head : nat) : bool :=
-  negb active || (valid && (head =? covered)).
+  valid && (negb active || (head =? covered)).
 
 Theorem active_log_mount_requires_exact_coverage valid covered head :
   mount_log_admitted true valid covered head = true -> valid = true /\ head = covered.
 Proof. unfold mount_log_admitted. simpl. rewrite Bool.andb_true_iff, Nat.eqb_eq. auto. Qed.
 
-Theorem inactive_reservation_does_not_require_heads valid covered head :
-  mount_log_admitted false valid covered head = true.
-Proof. reflexivity. Qed.
+Theorem inactive_reservation_requires_compatible_genesis valid covered head :
+  mount_log_admitted false valid covered head = valid.
+Proof. destruct valid; reflexivity. Qed.
 
 Print Assumptions active_log_mount_requires_exact_coverage.
-Print Assumptions inactive_reservation_does_not_require_heads.
+Print Assumptions inactive_reservation_requires_compatible_genesis.
 
 Definition fresh_heads_writable (active first second : bool) :=
   negb active && first && second.

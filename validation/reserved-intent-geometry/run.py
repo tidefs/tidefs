@@ -192,11 +192,17 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             before = sha()
             rename_replay('check-inactive')
             assert sha() == before
+            mount(args.current, readonly=True)
+            assert entry.read_bytes() == successor
+            unmount(args.current)
+            assert sha() == before
             for occupied in ('foreign-second-head', 'occupied-first-record'):
                 rename_replay(occupied)
                 before = sha()
                 rename_replay('activation-refused')
                 assert sha() == before
+                if os.environ.get('TIDEFS_QA_INTENT_EXPECT_STALE_SELECTOR') != '1':
+                    refuse_both('inactive reserved extent contains log activity')
                 shutil.copyfile(virgin, image)
             print('non-genesis second head and occupied first record refused before writes', flush=True)
 
@@ -243,6 +249,10 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                         assert second.startswith(b'TFSILH02') and first[4064:] != bytes(32)
                     before = sha()
                     rename_replay('check-inactive')
+                    assert sha() == before
+                    mount(args.current, readonly=True)
+                    assert entry.read_bytes() == successor
+                    unmount(args.current)
                     assert sha() == before
                     rename_replay('activate-fresh')
                     rename_replay('check-active')
