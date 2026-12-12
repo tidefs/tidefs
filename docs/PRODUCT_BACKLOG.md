@@ -6147,17 +6147,39 @@ Evidence: authorized Proxmox guest `tidefs-dev-b851`,
 verified manifest SHA-256
 `58e3a3d9ff9fa38cb3f6b28ecf489ffc086250d39a2633dadd3325210307e94c`.
 
-**Taken — session b851, M3/M7 ordinary native VFS durable overwrite comparison.**
-Compare the ordinary named native mount and OpenZFS on the same guest kernel
-and disposable whole block device. One already allocated 4 KiB file receives
-512-byte synchronous overwrites in both arms. Run `O_DSYNC` plus `fdatasync`
-through multiple native rollovers without remounting. Alternate at least
-three fresh trials per arm, include all foreground rollover cost, and report
-throughput and p95. Kill the guest after acknowledgment and verify exact bytes
-and unchanged size after cold reattachment. This is a carrier performance
-baseline, not a feature claim or a substitute for xfstests or sustained reclaim.
-Scope: an ordinary native VFS comparison fixture and recorded evidence; no
-runtime change or modification of the existing canonical comparison.
+**M3/M7 ordinary native VFS durable overwrite baseline.** The installed
+`tidefs/tidefs@528b3d72fcc06b2f876fb49c544b34d2bda190f9` CLI and native
+module built from the same source ran `validation/native-file-overwrite/run.py
+--ordinary` on Ubuntu Linux `7.0.0-44-generic` in KVM (two vCPUs, 768 MiB).
+OpenZFS used userspace `2.2.2-0ubuntu9.5` and module `2.4.1-1ubuntu5.1`.
+Both arms issued 96 512-byte `O_DSYNC` overwrites followed by `fdatasync`
+on a preallocated 4 KiB file. Native ran two log rollovers without a remount.
+The host killed QEMU after acknowledgment. All six members reopened with
+exact file bytes and length; TideFS checked both native and FUSE readback.
+
+| Run, in alternating order | Native MiB/s | Native p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.5856 | 0.931 | 0.4332 | 1.187 |
+| 2 | 0.5983 | 0.933 | 0.4350 | 1.276 |
+| 3 | 0.6202 | 0.837 | 0.4459 | 1.199 |
+| Median | 0.5983 | 0.9307 | 0.4350 | 1.1990 |
+| Spread / median | 5.79% | 10.31% | 2.93% | 7.44% |
+
+Native medians were 1.38× the throughput and 0.78× the p95, but spread
+above 5% prevents a performance pass. Native issued 202 lower flushes,
+read 272 sectors and wrote 1,992 in each run. OpenZFS issued 104 flushes,
+read no sectors and wrote 3,432–3,456. Both arms used the same aligned byte
+range on fresh backing media. A separate probe had found `EOPNOTSUPP` on
+native kernel Pool import of a partition that FUSE could seed; whole-member
+custody intentionally excludes the separate partition writer counts. The
+measured native arm exposed the range as a whole virtual device, with no
+change to custody; the OpenZFS arm used a pre-created partition.
+
+This scope does not cover metadata `fsync`, other file layouts, xfstests,
+steady-state reclamation, or power removal. The rerun installed the Nix
+outputs but timed the same-source module on the comparison kernel, not the
+pinned Nix Linux image. Evidence manifest SHA-256:
+`c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
