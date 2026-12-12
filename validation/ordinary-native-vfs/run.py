@@ -60,6 +60,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'whole': 'M3:ordinary-whole-cut',
               'wholefold': 'M3:ordinary-wholefold-cut',
               'wholefault': 'M3:ordinary-wholefault-cut',
+              'repairwrite': 'M3:ordinary-repairwrite-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
@@ -278,6 +279,41 @@ def native_whole_fold(disk):
     assert incomplete[:2] == original[:2]
     assert u64(incomplete[2], 0) == generation + 1 and u64(incomplete[2], 8) > birth
     boot(broken, 'inline', 'wholepending')
+    with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+        witness_birth = u64(incomplete[2], 8)
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1' and u64(media, at + 16) != witness_birth - 15:
+            at += 224 + u64(media, at + 24)
+        assert media[at + 96:at + 104] == b'VFSCHNK1'
+        changed = at + 96 + 44
+        byte = media[changed]
+        try:
+            media[changed] = byte ^ 0x80
+            media.flush()
+            os.fdatasync(f.fileno())
+            out = boot(broken, 'inline', 'repairbad', 'repair-damaged-chunk')
+            assert f'payload checksum mismatch at {at + 96}' in out
+        finally:
+            media[changed] = byte
+            media.flush()
+            os.fdatasync(f.fileno())
+        try:
+            media[offsets[2]:offsets[2] + 80] = original[2]
+            media.flush()
+            os.fdatasync(f.fileno())
+            out = boot(broken, 'inline', 'repairbad', 'repair-missing-witness')
+            assert 'unwitnessed newer Pool root' in out
+        finally:
+            media[offsets[2]:offsets[2] + 80] = incomplete[2]
+            media.flush()
+            os.fdatasync(f.fileno())
+    assert selected(broken) == incomplete
+    boot(broken, 'inline', 'repairwrite')
+    assert selected(broken) == [incomplete[2]] * 3
+    boot(broken, 'inline', 'repaircheck')
+    (evidence / 'native-prepared-repair.txt').write_text(
+        f'repaired-generation={generation + 1} repaired-birth={witness_birth} '
+        f'verified-and-tested-dependency={at}\n')
     broken.unlink()
     boot(arm, 'inline', 'wholefold')
     committed = selected(arm)

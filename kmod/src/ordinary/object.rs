@@ -131,6 +131,21 @@ impl Index {
         self.last(key).is_some()
     }
 
+    pub(crate) fn sequence(&self, key: [u8; 32]) -> Option<u64> {
+        self.last(key).map(|entry| entry.sequence)
+    }
+
+    /// Check vacancy in the exact inventoried prefix before a prepared
+    /// append. Only used on cold, sealed indexes, before any runtime edits.
+    pub(crate) fn contains_before(&self, key: [u8; 32], before: u64) -> bool {
+        let n = self
+            .0
+            .partition_point(|entry| (entry.key, entry.sequence) < (key, before));
+        n.checked_sub(1)
+            .and_then(|i| self.0.get(i))
+            .is_some_and(|entry| entry.key == key && entry.live)
+    }
+
     fn last(&self, key: [u8; 32]) -> Option<&Entry> {
         if let Some(hit) = self.1.get(&key) {
             return hit.live.then_some(hit);

@@ -12,7 +12,7 @@ use crate::{
         object::Objects,
         pool_keys_wire,
         pool_root_wire::{self, Dataset},
-        publish::{NewObject, ObjectRef},
+        publish::{self, NewObject, ObjectRef},
         receipt::VerifiedPoolRoot,
         record_wire::{checksum64, name_key},
         unsupported,
@@ -307,7 +307,127 @@ fn prepare(
     Ok(result)
 }
 
+/// Import grants custody without having the filesystem authentication key.
+/// Accept only the exact Pool transition shape this carrier can recover.
+/// In particular a prepared native block write still refuses this import.
 #[inline(never)]
+pub(super) fn check_custody(held: &VerifiedPoolRoot<'_>) -> Result<()> {
+    let Some(prepared) = &held.prepared else {
+        return Ok(());
+    };
+    let old = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
+    let new = pool_root_wire::Root::decode(&prepared.bytes).map_err(|_| dirty())?;
+    if old.dataset_roots.len() != new.dataset_roots.len() {
+        return Err(unsupported());
+    }
+    let mut matched = false;
+    for (i, (prior, next)) in old.datasets().zip(new.datasets()).enumerate() {
+        if prior.encode() == next.encode() {
+            continue;
+        }
+        if matched || prior.kind != 1 || next.kind != 1 {
+            return Err(unsupported());
+        }
+        let (row, frontier) = old
+            .singleton_dataset_offsets(i, prior.kind)
+            .ok_or_else(unsupported)?;
+        let (expected, _) = publish::successor_root(
+            &held.bytes,
+            row,
+            frontier,
+            prior,
+            ObjectRef {
+                key: next.key,
+                digest: next.digest,
+            },
+            prepared.sequence,
+        )?;
+        if expected.as_slice() != prepared.bytes.as_slice() {
+            return Err(unsupported());
+        }
+        matched = true;
+    }
+    if !matched {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+// Exactly one chunk, inode, allocator map, layout, superblock, manifest
+// and semantic root. Recovery cannot infer a different graph from disk.
+const OBJECTS: usize = 7;
+
+#[inline(never)]
+pub(super) fn recover(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    whole: (u64, u64, &[u8]),
+    key: &[u8; 32],
+    started: &mut bool,
+) -> Result<()> {
+    let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
+    let first = prepared
+        .sequence
+        .checked_sub((2 * OBJECTS) as u64)
+        .ok_or_else(dirty)?;
+    let birth = prepared
+        .placement
+        .checked_sub(OBJECTS as u64)
+        .filter(|&n| n > 0)
+        .ok_or_else(dirty)?;
+    let (graph, _) = plan_inner(
+        held,
+        reference,
+        selected,
+        state,
+        whole,
+        key,
+        Some((first, birth)),
+    )?
+    .ok_or_else(unsupported)?;
+    if graph.len() != OBJECTS {
+        return Err(dirty());
+    }
+    let old = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
+    let (row, frontier_row) = old
+        .singleton_dataset_offsets(row, reference.kind)
+        .ok_or_else(unsupported)?;
+    let target = graph.last().ok_or_else(dirty)?.reference;
+    let (next, _) = publish::successor_root(
+        &held.bytes,
+        row,
+        frontier_row,
+        reference,
+        target,
+        prepared.sequence,
+    )?;
+    if next.as_slice() != prepared.bytes.as_slice() {
+        return Err(dirty());
+    }
+    let objects = held.objects();
+    for (i, object) in graph.iter().enumerate() {
+        let k = object.reference.key;
+        let rk = pool_keys_wire::placement_receipt_key(k);
+        let sequence = first + 2 * i as u64;
+        if [k, rk]
+            .into_iter()
+            .any(|key| held.index.contains_before(key, first))
+            || held.index.sequence(k) != Some(sequence)
+            || held.index.sequence(rk) != Some(sequence + 1)
+        {
+            return Err(dirty());
+        }
+        let actual = objects.read_receipted_at(k, object.bytes.len(), Some(birth + i as u64))?;
+        if actual.as_slice() != object.bytes.as_slice() {
+            return Err(dirty());
+        }
+    }
+    prepared.seal(held, started)
+}
+
 pub(super) fn plan(
     held: &VerifiedPoolRoot<'_>,
     reference: Dataset,
@@ -315,6 +435,19 @@ pub(super) fn plan(
     state: &envelope::Verified,
     whole: (u64, u64, &[u8]),
     key: &[u8; 32],
+) -> Result<Option<(KVVec<NewObject>, u64)>> {
+    plan_inner(held, reference, selected, state, whole, key, None)
+}
+
+#[inline(never)]
+fn plan_inner(
+    held: &VerifiedPoolRoot<'_>,
+    reference: Dataset,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    whole: (u64, u64, &[u8]),
+    key: &[u8; 32],
+    recovery: Option<(u64, u64)>,
 ) -> Result<Option<(KVVec<NewObject>, u64)>> {
     let root = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     // Keep existing queue indexes exactly as selected. This operation
@@ -348,13 +481,18 @@ pub(super) fn plan(
         ]
         .into_iter()
         .all(|key| {
-            !held.index.contains(key)
-                && !held
-                    .index
-                    .contains(pool_keys_wire::placement_receipt_key(key))
+            [key, pool_keys_wire::placement_receipt_key(key)]
+                .into_iter()
+                .all(|key| match recovery {
+                    Some((before, _)) => !held.index.contains_before(key, before),
+                    None => !held.index.contains(key),
+                })
         });
         if vacant {
-            let birth = held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?;
+            let birth = match recovery {
+                Some((_, birth)) => birth,
+                None => held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?,
+            };
             let whole = Whole {
                 inode: whole.0,
                 version: whole.1,

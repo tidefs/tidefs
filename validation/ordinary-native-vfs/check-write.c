@@ -43,6 +43,19 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "repairwrite") || !strcmp(argv[1], "repaircheck")) {
+        if (!strcmp(argv[1], "repairwrite")) {
+            content(buffered, "Ordinary native committed\n");
+            fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+            REQUIRE(fd >= 0);
+            REQUIRE(pwrite(fd, "!", 1, 24) == 1);
+            REQUIRE(fdatasync(fd) == 0);
+            REQUIRE(close(fd) == 0);
+        }
+        content(buffered, "Ordinary native committe!\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "wholecheck")) {
         content(buffered, "Ordinary native committed\n");
         REQUIRE(close(buffered) == 0);

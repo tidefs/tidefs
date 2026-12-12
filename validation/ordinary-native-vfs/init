@@ -334,6 +334,35 @@ whole|wholefold|wholefault)
     fi
     echo "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
+repairbad)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 29; fi
+        tidefsctl pool export "$p" --owner kernel
+    fi
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-repairbad-verified;;
+repairwrite)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write repairwrite /native/subdir/ordinary
+    echo M3:ordinary-repairwrite-cut
+    while :; do $bb sleep 1; done;;
+repaircheck)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write repaircheck /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    import
+    /bin/check-write repaircheck /child/subdir/ordinary
+    export_pool
+    echo M3:ordinary-named-repaircheck-verified;;
 wholepending|wholeselected)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before

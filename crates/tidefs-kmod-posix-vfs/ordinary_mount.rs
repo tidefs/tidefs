@@ -9,7 +9,12 @@ mod write;
 
 use crate::{
     blake3,
-    ordinary::{self, catalog::TargetKind, receipt::admit_pool_root, Member},
+    ordinary::{
+        self,
+        catalog::TargetKind,
+        receipt::{admit_filesystem_writer, admit_pool_root},
+        Member,
+    },
     root_authentication_wire as wire,
 };
 use core::{cell::UnsafeCell, ffi::c_void, slice, str};
@@ -41,7 +46,11 @@ fn verify_root_once(
     fold_started: Option<&mut bool>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
-    let held = admit_pool_root(member, pool, writable)?;
+    let held = if writable {
+        admit_filesystem_writer(member, pool)?
+    } else {
+        admit_pool_root(member, pool, false)?
+    };
     let (row, reference) = ordinary::catalog::resolve(
         held.bytes.as_slice(),
         name,
@@ -90,6 +99,14 @@ fn verify_root_once(
     let state = envelope::verify(&objects, reference.id, &root, auth)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    if held.prepared.is_some() {
+        let started = fold_started.ok_or_else(ordinary::unsupported)?;
+        let whole = ranges
+            .whole_file(&state.namespace, head)
+            .ok_or_else(ordinary::unsupported)?;
+        fold::recover(&held, row, reference, &root, &state, whole, key, started)?;
+        return Ok(None);
+    }
     if let Some(started) = fold_started {
         if let Some(whole) = ranges.whole_file(&state.namespace, head) {
             if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, whole, key)? {
@@ -207,7 +224,11 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, writable)?;
-            admit_pool_root(&member, name, writable)?;
+            if writable {
+                fold::check_custody(&admit_filesystem_writer(&member, name)?)?;
+            } else {
+                admit_pool_root(&member, name, false)?;
+            }
             *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
             Ok(())
         })()

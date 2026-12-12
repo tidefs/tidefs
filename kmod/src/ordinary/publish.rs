@@ -444,7 +444,25 @@ fn next_pool_root(
     target: ObjectRef,
     frontier: u64,
 ) -> Result<(KVVec<u8>, Dataset)> {
-    let old = base.pool_root.as_slice();
+    successor_root(
+        &base.pool_root,
+        base.row,
+        base.frontier,
+        base.reference,
+        target,
+        frontier,
+    )
+}
+
+/// Construct the exact same-shape successor for publication or recovery.
+pub(crate) fn successor_root(
+    old: &[u8],
+    row: usize,
+    frontier_row: usize,
+    predecessor: Dataset,
+    target: ObjectRef,
+    frontier: u64,
+) -> Result<(KVVec<u8>, Dataset)> {
     let decoded = pool_root_wire::Root::decode(old).map_err(|_| dirty())?;
     let generation = decoded.generation.checked_add(1).ok_or(code::EOVERFLOW)?;
     let mut out = KVVec::from_elem(0, old.len(), GFP_KERNEL)?;
@@ -454,15 +472,14 @@ fn next_pool_root(
     let reference = Dataset {
         key: target.key,
         digest: target.digest,
-        generation: base
-            .reference
+        generation: predecessor
             .generation
             .checked_add(1)
             .ok_or(code::EOVERFLOW)?,
-        ..base.reference
+        ..predecessor
     };
-    body[base.row..base.row + Dataset::LEN].copy_from_slice(&reference.encode());
-    body[base.frontier + 16..base.frontier + 24].copy_from_slice(&frontier.to_le_bytes());
+    body[row..row + Dataset::LEN].copy_from_slice(&reference.encode());
+    body[frontier_row + 16..frontier_row + 24].copy_from_slice(&frontier.to_le_bytes());
     checksum.copy_from_slice(blake3::hash(body).as_bytes());
     Ok((out, reference))
 }

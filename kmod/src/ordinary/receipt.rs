@@ -108,29 +108,71 @@ pub(crate) fn read_receipt_choice(
     Ok(receipt_choices(member, id, write)?.0)
 }
 
-fn receipt_choices(
-    member: &Member,
-    id: BlockStoreIdentity,
-    write: bool,
-) -> Result<(Choice, Option<ReceiptBirth>)> {
+fn selector_copies(member: &Member, id: BlockStoreIdentity) -> Result<[Option<Choice>; 3]> {
     let mut copies = [None; 3];
     let mut raw = [0; raw_receipt_wire::LEN];
     for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(&mut copies) {
         member.read_exact(offset, &mut raw)?;
         *copy = Choice::decode(raw, id);
     }
+    Ok(copies)
+}
+
+fn receipt_choices(
+    member: &Member,
+    id: BlockStoreIdentity,
+    write: bool,
+) -> Result<(Choice, Option<Choice>)> {
+    let copies = selector_copies(member, id)?;
     let choice = raw_receipt_wire::select(copies)
         .map_err(|_| corrupt(raw_receipt_wire::OFFSETS[0], "no consistent receipt choice"))?;
     if write && copies != [Some(choice); 3] {
         return Err(unsupported());
     }
-    let prepared = copies[raw_receipt_wire::WITNESS]
-        .filter(|w| {
-            copies[..2] == [Some(choice); 2]
-                && choice.generation.checked_add(1) == Some(w.generation)
-        })
-        .and_then(|w| w.receipt);
+    let prepared = copies[raw_receipt_wire::WITNESS].filter(|w| {
+        copies[..2] == [Some(choice); 2]
+            && w.receipt.is_some()
+            && choice.generation.checked_add(1) == Some(w.generation)
+    });
     Ok((choice, prepared))
+}
+
+/// Checked candidate from the Tail and exact next witness. The application
+/// must establish graph semantics before it may call `seal`.
+pub(crate) struct PreparedRoot {
+    pub(crate) bytes: KVVec<u8>,
+    pub(crate) sequence: u64,
+    pub(crate) placement: u64,
+    old: Choice,
+    next: Choice,
+    stop: u64,
+}
+
+impl PreparedRoot {
+    #[inline(never)]
+    pub(crate) fn seal(&self, held: &VerifiedPoolRoot<'_>, started: &mut bool) -> Result<()> {
+        let member = held.member;
+        if selector_copies(member, held.id)? != [Some(self.old), Some(self.old), Some(self.next)] {
+            return Err(dirty());
+        }
+        let mut tail = [0; RECORD_HEADER_LEN];
+        member.read_exact(self.stop, &mut tail)?;
+        if tail != [0; RECORD_HEADER_LEN] {
+            return Err(dirty());
+        }
+        // Both normal records select the verified candidate. The witness
+        // is already durable and was not changed by this repair.
+        *started = true;
+        let first = self.next.first_normal();
+        let bytes = self.next.encode(held.id);
+        member.write_exact(raw_receipt_wire::OFFSETS[first], &bytes)?;
+        member.write_exact(raw_receipt_wire::OFFSETS[first ^ 1], &bytes)?;
+        member.sync()?;
+        if selector_copies(member, held.id)? != [Some(self.next); 3] {
+            return Err(dirty());
+        }
+        Ok(())
+    }
 }
 
 // Authority and inventory come from the same held member and selected
@@ -147,6 +189,7 @@ pub(crate) struct VerifiedPoolRoot<'a> {
     pub(crate) next: u64,
     pub(crate) bytes: KVVec<u8>,
     pub(crate) write: Option<WriteCursor>,
+    pub(crate) prepared: Option<PreparedRoot>,
 }
 
 impl VerifiedPoolRoot<'_> {
@@ -235,8 +278,35 @@ pub(crate) fn admit_pool_root<'a>(
     pool: &str,
     write: bool,
 ) -> Result<VerifiedPoolRoot<'a>> {
+    admit(member, pool, write, false)
+}
+
+/// A writable filesystem import may hold an exact prepared candidate, but
+/// it cannot append until the dataset-specific mount completes recovery.
+pub(crate) fn admit_filesystem_writer<'a>(
+    member: &'a Member,
+    pool: &str,
+) -> Result<VerifiedPoolRoot<'a>> {
+    admit(member, pool, true, true)
+}
+
+#[inline(never)]
+fn admit<'a>(
+    member: &'a Member,
+    pool: &str,
+    write: bool,
+    allow_prepared: bool,
+) -> Result<VerifiedPoolRoot<'a>> {
     let (id, epoch, limit) = member.clean_identity(pool)?;
-    let (choice, prepared) = receipt_choices(member, id, write)?;
+    let (choice, prepared) = receipt_choices(member, id, write && !allow_prepared)?;
+    if write
+        && allow_prepared
+        && prepared.is_none()
+        && selector_copies(member, id)? != [Some(choice); 3]
+    {
+        return Err(unsupported());
+    }
+    let prepared_birth = prepared.and_then(|candidate| candidate.receipt);
     let birth = choice
         .receipt
         .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
@@ -308,7 +378,7 @@ pub(crate) fn admit_pool_root<'a>(
                 paired_append = Some((record, range));
             }
         }
-        if prepared.is_some_and(|candidate| candidate.sequence == sequence) {
+        if prepared_birth.is_some_and(|candidate| candidate.sequence == sequence) {
             prepared_append = Some((record, range));
         }
         if sequence == birth.sequence {
@@ -363,15 +433,17 @@ pub(crate) fn admit_pool_root<'a>(
     let (record, range) = index
         .current(member, limit, key, root_key)?
         .ok_or_else(|| corrupt(at, "missing current Pool root record"))?;
+    let mut pending = None;
     let (record, range) = if record.sequence < birth.sequence {
-        (record, range)
-    } else if record.sequence > birth.sequence {
-        if write {
-            // Writable admission never resumes across an unselected Pool
-            // publication, even if the witness write itself did not land.
+        if write && prepared.is_some() {
             return Err(unsupported());
         }
-        let (candidate, (prepared_header, prepared_range)) = prepared
+        (record, range)
+    } else if record.sequence > birth.sequence {
+        if write && !allow_prepared {
+            return Err(unsupported());
+        }
+        let (candidate, (prepared_header, prepared_range)) = prepared_birth
             .zip(prepared_append)
             .filter(|(_, (header, prepared_range))| {
                 record.sequence.checked_add(1) == Some(header.sequence)
@@ -380,7 +452,35 @@ pub(crate) fn admit_pool_root<'a>(
                     && header.raw_receipt_prepared
             })
             .ok_or_else(|| corrupt(range.payload_offset, "unwitnessed newer Pool root"))?;
-        read_selected_receipt(member, candidate, key, prepared_header, prepared_range)?;
+        let (successor, prepared_receipt_at) =
+            read_selected_receipt(member, candidate, key, prepared_header, prepared_range)?;
+        if write {
+            if sequence != candidate.sequence.checked_add(1).ok_or_else(dirty)?
+                || prepared_range.end_offset != at
+            {
+                return Err(unsupported());
+            }
+            let proof = placement::decode(&successor, root_key, id.device_guid, epoch, reserved)
+                .filter(|proof| {
+                    proof.len == record.payload_len && proof.generation > authority.generation
+                })
+                .ok_or_else(|| corrupt(prepared_receipt_at, "invalid prepared Pool receipt"))?;
+            let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
+            if *blake3::hash(&bytes).as_bytes() != proof.digest {
+                return Err(corrupt(
+                    range.payload_offset,
+                    "prepared Pool root digest disagrees",
+                ));
+            }
+            pending = Some(PreparedRoot {
+                bytes,
+                sequence: record.sequence,
+                placement: proof.generation,
+                old: choice,
+                next: prepared.ok_or_else(dirty)?,
+                stop: at,
+            });
+        }
         let paired = match (paired_append, scan.paired_root) {
             (Some(pair), None) => Some(pair),
             (None, Some(row)) => Some(read_inventory_put(member, key, row)?),
@@ -407,7 +507,7 @@ pub(crate) fn admit_pool_root<'a>(
             "Pool root digest disagrees with selected receipt",
         ));
     }
-    let write = if write {
+    let write = if write && pending.is_none() {
         // An inventory window bounds ordinary replay. Before genesis hits
         // its first Store seal threshold, roll to a self-contained inventory;
         // never publish or repair a serial span from native custody.
@@ -439,6 +539,7 @@ pub(crate) fn admit_pool_root<'a>(
         next: sequence,
         bytes,
         write,
+        prepared: pending,
     })
 }
 
