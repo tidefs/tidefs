@@ -193,6 +193,29 @@ refusal. This gate exercises local FUSE, not clustered owners or timing.
 | Control false success | `8d98b2d56566b6b44cb550fd8efe7fc6b295f09fa837790b35b3f26132e742cf` |
 | Installed refusal and reopen | `87323fbceaa7a70e98dcb1eecb42935247515f57c474356f9d25674716e233e0` |
 
+### Export with a FUSE bind mount
+
+Run `fuse-bind-export` with the installed CLI in a private mount namespace.
+The fixture binds a subtree of the root filesystem and then of a named child.
+Each alias makes `pool export` refuse before detaching either carrier. The
+alias stays readable, and the same owner answers status. After the aliases
+are unmounted, export and fresh reopen recover the exact synced bytes.
+
+The `tidefs/tidefs@e0fe3089d` control timed out waiting for the alias. The
+default `tidefs/tidefs@73df26c92` package passed on Linux `7.0.0-44-generic`.
+Root and child remount, root exit on unmount, child abort, destroy-sync
+`EIO`, and mixed FUSE/ublk allocation-receipt overlap also passed.
+`MixedCarrierExport.v` checks preflight refusal, not namespace visibility
+or an external mount racing the check.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `2ba851fe8225c3de41bb231d5e8831a20b0b26169bfdb590b2adb82b444d33ef` |
+| Installed CLI | `70dc8ffc88d9555645966e420034258fe3ec6477c3292e043ee5fc57dcff7b58` |
+| Installed package NAR | `sha256-fYR5J/EGNyh8xhVDKXwxuc42WynMxMFYGxET0OJM58A=` |
+| Control export timeout | `008e9fae02e1b0274eacfd58f90c77a1d5240cd80ed9bd2bfb5a479f40a20e56` |
+| Installed refusal and retry | `09549e11dda4816506248f5be81f6a69a7cadc85ed272577ffc39e4753c8f5d5` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount

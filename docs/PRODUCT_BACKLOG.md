@@ -3669,11 +3669,13 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
-**Taken — session six, refuse Pool export with a visible FUSE bind mount.**
-The Linux owner must check for aliases of its owned FUSE superblocks before
-it detaches carriers. An alias in the owner's namespace makes graceful
-export refuse while leaving the mounts available. Do not remove unowned
-mounts or claim visibility into other namespaces.
+**Shipped — Pool export refuses a FUSE bind mount visible to the owner.**
+The Linux owner checks all registered FUSE superblocks before detaching
+any carrier. It leaves the original mounts and alias in place. Remove the
+alias and retry. The default package from `tidefs/tidefs@73df26c92` passed
+[root and child alias checks](../validation/mounted-volume-preparation/README.md#export-with-a-fuse-bind-mount).
+The check does not see mounts in other namespaces or exclude concurrent
+external mount changes.
 
 ### Installed named filesystem lifecycle
 
