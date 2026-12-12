@@ -7323,6 +7323,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — mounted ublk edit reads for two fresh leaves sharing a branch (snajpagent):**
+use one bounded lease for the two-level root, shared branch, and two leaves.
+Check all births before combined admission. Hold the second leaf on Linux;
+keep cross-branch and standalone behavior unchanged.
+
 **Mounted ublk edits can verify one fresh leaf in a two-level map outside
 the Pool lock.** One pin covers the root, branch, and leaf. Every observed
 birth is checked before admission, including a branch that certifies a hole.
