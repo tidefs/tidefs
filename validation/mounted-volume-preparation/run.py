@@ -493,7 +493,7 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    split_edit_branch = mode == 'plan-wide-committed-leaf-cross-branch-serial'
+    split_edit_branch = mode.startswith('plan-wide-committed-leaf-cross-branch-')
     wide_start = PLAN_WIDE_BRANCH_START if split_edit_branch else PLAN_WIDE_START
     wide_kind = ('plan-wide-branch-fresh' if split_edit_branch else
                  'plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
@@ -1652,6 +1652,7 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-serial', 'plan-wide-committed-leaf-overlap',
                                              'plan-wide-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-overlap',
                                              'plan-wide-committed-leaf-cross-branch-serial',
+                                             'plan-wide-committed-leaf-cross-branch-overlap',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
