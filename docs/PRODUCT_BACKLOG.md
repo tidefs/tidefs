@@ -14001,9 +14001,11 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, wake the local FUSE owner after accepting export.**
-Keep refused exports, carrier joins, and label export in their current
-order. Measure against the same mounted read and export phase sweep.
+**An accepted local FUSE export wakes its owner.**
+In [matched FUSE runs](../validation/local-read-progress/README.md#wake-the-local-owner-after-accepting-export),
+median export fell from 355 to 93 ms after the idle scheduler fix.
+Visible aliases still refused export; detached carriers still required
+a retry. Carrier joins and label export completion stay in order.
 
 **Filesystem close wakes the idle scheduler and still joins active work.**
 In [matched FUSE runs](../validation/local-read-progress/README.md#wake-the-idle-scheduler-during-export),

@@ -579,6 +579,44 @@ service or a device has work in progress.
 | Focused scheduler test log | `6818554b9a22f2e489a0464750b0c647e59652ab238ecae2cd0911a324fc28e4` |
 | Two exact-reopen repeats at `tidefs/tidefs@4d2e5eaf2` | `34ca295afd9796a81f990f43a919bc6b95698baff1e924cadf59a787a03fe2ba` |
 
+#### Wake the local owner after accepting export
+
+After the idle scheduler fix, the local FUSE owner could still wait
+for its next poll after unmount. An accepted admin export now wakes
+that wait. The owner still joins carriers, syncs, exports the labels,
+and only then replies. Refusals do not signal the wake. Signal-driven
+shutdown still uses the periodic check. Clustered owners and standalone
+ublk do not use the new wait.
+
+Matched builds on Linux repeated the same file-backed FUSE phase
+sweep. Across eight untraced pairs, median clean export fell from
+355 to 93 ms and first scheduled read through export fell from
+1,976 to 1,714 ms. Read p95 from issue was 6.25 ms before and 6.39 ms
+after; the first sweep showed a larger p95 increase (6.48 to 7.00 ms).
+Neither mode missed a scheduled read, and all twenty runs reopened
+with exact data. In two separate traced pairs, the interval
+from the last carrier-close sync to the first final owner sync fell
+from 79–189 ms to about 3 ms. Removing the polling delay does not bound
+active I/O or export through a stuck carrier.
+
+A loop-backed refusal fixture stopped at Pool creation on a member
+lock, before reaching export. The same FUSE checks on disposable file
+members passed on both builds: visible root and child aliases kept
+serving, and aliases in a second namespace still required a retry
+after detach. Both paths reopened with the exact synced bytes.
+The exact-reopen and alias checks passed again after rebasing over
+intervening block and FUSE writeback changes.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and wake sources | `tidefs/tidefs@7705b2a8f`, `tidefs/tidefs@1e02e9e66` |
+| Phase sweep and loop setup refusal | `fa68fc445d243f9684d442493eddd8cb3d53863021ba4066225adbfabeecda10` |
+| Four additional untraced pairs | `ae2dbda134f0fb8d911994957150788d6c13083d469b7cf03bea9d7836d2a773` |
+| Four owner shutdown traces | `a7c28f9c3e4a515dd6f24dab9e0d332a64b0144d6e226ed75e69daff507f5bab` |
+| File-backed alias refusal and retry | `7c4a061bf5ebe6fa1dddd3fc65e83023d74f45ea9ec385a1bf66d126b9b43e24` |
+| Rebased repeat at `tidefs/tidefs@bb672c5c4` | `20dbd0def80e32c5216a9e99db36de32cd5e16a926b2aade9a015305c26d8a09` |
+| Rebased repeat at `tidefs/tidefs@d3bf37251` | `c116465f27d62dc37bd45e11b2e324848e72660bb26247615eaa886bcc5defe7` |
+
 
 ## Cancel a signed rebake at the member read boundary
 
