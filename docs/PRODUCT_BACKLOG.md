@@ -34103,6 +34103,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — ready singleton FLUSH pair, level-zero map reads (snajpagent):**
+pin and authenticate exact committed map births without the Pool owner;
+check third-export sync, joint selection, and refusal. Keep deeper maps
+and mirrors on their existing paths.
+
 **Ready populated singleton FLUSHes pack dirty leaves outside the Pool
 lock.** On Linux a third export synced during the held payload hash; the
 baseline and mirror control waited. Held pairs did not select a root or
