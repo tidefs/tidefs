@@ -24,17 +24,23 @@ def main(root):
     slot = '*slot = Some(HostedReadReply {'
     replace(root, adapter + 'fuse_vfs_adapter.rs', slot,
             'eprintln!("QA_UNIT post {} {} {}", req.unique(), ino, fh);\n                    ' + slot)
-    replace(root, adapter + 'fuse_vfs_adapter.rs',
-            '''                Ok(bytes) if current => reply.data(&bytes),
+    # Use the same probes on the original Vec and the checked reply window.
+    fuse = adapter + 'fuse_vfs_adapter.rs'
+    data = 'bytes.as_slice()' if 'reply.data(bytes.as_slice())' in (root / fuse).read_text() else '&bytes'
+    size = 'bytes.as_slice().len()' if data != '&bytes' else 'bytes.len()'
+    replace(root, fuse,
+            f'''                Ok(bytes) if current => reply.data({data}),
                 Ok(_) => reply.reply_errno(Errno::EAGAIN),''',
-            '''                Ok(bytes) if current => {
-                    eprintln!("QA_UNIT reply {} current {}", pending.qa_unique, bytes.len());
-                    reply.data(&bytes);
-                }
-                Ok(bytes) => {
-                    eprintln!("QA_UNIT reply {} withdrawn {}", pending.qa_unique, bytes.len());
+            f'''                Ok(bytes) if current => {{
+                    eprintln!("QA_UNIT reply {{}} current {{}}", pending.qa_unique, {size});
+                    eprintln!("QA_DIRECT exact {{}}", pending.ino);
+                    reply.data({data});
+                }}
+                Ok(bytes) => {{
+                    eprintln!("QA_UNIT reply {{}} withdrawn {{}}", pending.qa_unique, {size});
+                    eprintln!("QA_DIRECT refuse withdrawn {{}}", pending.ino);
                     reply.reply_errno(Errno::EAGAIN);
-                }''')
+                }}''')
     replace(root, fs, 'impl DerefMut for SharedPoolOwnerGuard<\'_> {\n    fn deref_mut(&mut self) -> &mut Self::Target {\n        self.open_reads.lock().unwrap().fill(None);',
             '''impl DerefMut for SharedPoolOwnerGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
@@ -63,8 +69,8 @@ def main(root):
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }''')
-    replace(root, adapter + 'fuse_vfs_adapter.rs', '                    pending.verified = Some(bytes);',
-            '''                    eprintln!("QA_UNIT parked {} {}", pending.qa_unique, bytes.len());
+    replace(root, fuse, '                    pending.verified = Some(bytes);',
+            f'''                    eprintln!("QA_UNIT parked {{}} {{}}", pending.qa_unique, {size});
                     pending.verified = Some(bytes);''')
     replace(root, adapter + 'lib.rs',
             '''        std::time::Instant::now() >= self.next_tick
