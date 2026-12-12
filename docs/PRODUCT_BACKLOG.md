@@ -35487,6 +35487,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
+**Taken — bound standalone serial packing before owner admission (snajpagent).**
+Allow one early serial preparation per Pool. Extra requests use the usual
+owner path without occupying the pair slot. Check a held member sync and
+exact reopen for the pair and two serial writes.
+
 **A third mirror FLUSH can pack while the full ready slot waits.** On Linux,
 the third request reached packing while the member sync was held; the
 baseline waited. No request replied or published early. The pair and the
