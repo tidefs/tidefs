@@ -4700,6 +4700,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — reuse the bounded cold short-tail growth manifest at seal (snajpagent):**
+confirm the second parent read in the allocation batch and recheck all
+live births. Keep the existing tail rewrite and guarded fallback. Check
+the physical read count and exact original bytes and zeros on reopen.
+
 **Bounded cold aligned growth reuses the allocation batch's manifest:**
 the writer confirms the parent receipt after reading the payload and
 rechecks the live parent and chunk receipt identities. On primary and
