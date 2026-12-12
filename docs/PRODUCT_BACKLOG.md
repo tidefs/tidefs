@@ -6625,11 +6625,18 @@ The row does not pass and no timing is credited. Evidence:
 `m3-native-growth-exact-row.Tgyt9n`, checks manifest SHA-256
 `f531bc0711e63ff15e654d137aa50ddaff2a7ad1ce22342753a3651caff53af9`.
 
-**Taken — session b851, stable Linux development kernel.**
-Move the pinned development, packaged modules, and QEMU validation kernels
-to the newest kernel.org stable release. Keep the 7.0 results as historical
-evidence. Check that the upgraded guest boots and exercises the packaged
-native VFS and block modules before resuming the native growth slice.
+**Linux 7.3.8 development baseline installed and checked.** `c277e5929`
+replaced the Linux 7.0 development and QEMU pin. The standard and instrumented
+kernel recipes use one kernel.org source checksum. The archived source revision
+`f945f98bbfc94be6cf7878f99bd2ac91a484dbbf` built and installed the standard
+kernel, CLI, VFS and block modules using Nix. All 116 ordinary native carrier
+cases passed; each QEMU guest reported `uname -r` as `7.3.8`. This includes the
+named mount and block device, native-to-FUSE readback, and recovery after
+injected I/O faults and QEMU cuts. The evidence manifest SHA-256 is
+`9724d4cd3ebfc87bc9be95c2904818e2237b12cd2d237d24d232d3fc3763a1a4`.
+The migration paths match the tested archive; concurrent master changes
+outside those paths are not part of this package evidence. This run did not
+qualify the instrumented runtime, xfstests, or any physical hardware.
 
 **Taken — session b851, M3 native file growth past one chunk.**
 Remove the demonstrated buffered growth limit in the named native file path.
