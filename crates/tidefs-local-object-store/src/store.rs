@@ -304,6 +304,8 @@ pub(crate) use raw_receipt_wire::{
 };
 mod raw_span;
 mod raw_span_wire;
+#[cfg(target_os = "linux")]
+pub(crate) mod private_append;
 pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
@@ -380,6 +382,20 @@ pub(crate) struct RawMutationGate(AtomicU8);
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    #[cfg(target_os = "linux")]
+    const APPEND_RESERVED: u8 = 4;
+
+    pub(crate) fn append_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.0.load(Ordering::Acquire) & Self::APPEND_RESERVED != 0;
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    pub(crate) fn receipt_is_allowed(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::RECEIPT_ALLOWED != 0
+    }
+
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -6936,6 +6952,9 @@ impl LocalObjectStore {
 
     fn ensure_pool_raw_mutation_allowed(&self) -> Result<()> {
         if let Some(gate) = &self.pool_raw_mutation_allowed {
+            if gate.append_pending() {
+                return Err(io_error("reserve raw append", &self.root, io::ErrorKind::WouldBlock.into()));
+            }
             if !gate.allows_mutation() {
                 return Err(StoreError::InvalidOptions {
                     reason: if gate.transition_requires_reopen() {
@@ -12758,7 +12777,10 @@ impl LocalObjectStore {
         }
     }
 
-    const fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+    fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+        if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.append_pending()) {
+            return Err(io_error(operation, &self.root, io::ErrorKind::WouldBlock.into()));
+        }
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
         }
@@ -13643,7 +13665,7 @@ struct InventoryInstall {
 }
 
 impl InventoryInstall {
-    fn verify_readback(self, file: &File, path: &Path, data_end: u64) -> Result<()> {
+    fn verify_readback(&self, file: &File, path: &Path, data_end: u64) -> Result<()> {
         let observed = LocalObjectStore::read_raw_record_tail_with_read(
             file, path, data_end, self.destination, RawPositionedIo::SingleAttempt,
         )?;

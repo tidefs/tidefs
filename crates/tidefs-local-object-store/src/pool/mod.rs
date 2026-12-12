@@ -16,6 +16,11 @@
 
 pub mod commit_group;
 pub mod transform_pipeline;
+#[cfg(target_os = "linux")]
+mod private_append;
+#[cfg(target_os = "linux")]
+pub use private_append::PendingDataAppend;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -5378,6 +5383,10 @@ impl Pool {
                 reason: "raw member transition requires reopening the Pool",
             });
         }
+        if self.raw_store_mutation_allowed.append_pending() {
+            return Err(crate::store::io_error(operation, &self.config.root_path,
+                std::io::ErrorKind::WouldBlock.into()));
+        }
         if self.read_only && !self.missing_member_rebuild_active {
             Err(StoreError::ReadOnly { operation })
         } else {
@@ -6383,7 +6392,7 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
-                && !self.raw_store_mutation_allowed.allows_mutation())
+                && !self.raw_store_mutation_allowed.receipt_is_allowed())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {
