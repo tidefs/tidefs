@@ -451,7 +451,8 @@ missing name without changing the member, but the unclaimed pending record
 then blocked the valid name. `tidefs/tidefs@082eed3ce` lets fresh attach replace
 a valid same-Pool, same-boot pending record regardless of its saved name.
 Exact-name recovery still applies when a standalone carrier claim exists.
-Malformed records and published disks still block fresh ACTIVE import.
+Malformed records still block fresh ACTIVE import; see the interrupted
+shutdown check below for when a published record can be replaced.
 
 The Nix install from `tidefs/tidefs@22cbcbd6e` on Linux `7.0.0-44-generic`
 refused the missing name with no disk, surviving claim, or media change.
@@ -4782,12 +4783,33 @@ Live-only damaged guest SHA-256:
 Mixed export gate log SHA-256:
 `083cadeb4fc54f744c726e7712a6dc930200cc0a08d37592abb845d100ad9db9`.
 
-**Taken — session six, reopen after interrupted standalone ublk shutdown.**
-Cut after the standalone owner closes its Linux disk and releases the Pool
-claim, but before it removes the published record. Then sync through FUSE,
-lose that owner, and reopen the volume without rebooting. Distinguish a
-kernel-confirmed retired slot from an occupied or unreadable slot. Keep
-claimed-carrier recovery exact and do not touch an unrelated disk.
+**Fixed — standalone ublk reopens after interrupted shutdown cleanup.**
+The installed `tidefs/tidefs@22cbcbd6e` refused a fresh attach after a
+standalone shutdown left its disk record behind, even after Linux deleted
+that disk and a subsequent FUSE owner synced and died. The fresh ACTIVE
+import in `tidefs/tidefs@0e2ee5104` replaces a valid published record only
+when same-boot kernel control confirms the slot is absent. It still takes
+normal Pool custody and allocates its own disk. The claimed-carrier path
+still requires the exact recorded name.
+
+The default Nix install from `tidefs/tidefs@2fca9a7c6` passed the
+[released-record gate](../validation/power-cut/README.md#interrupted-standalone-ublk-startup)
+on Linux `7.0.0-44-generic` in KVM. An unrelated disk reused the old number:
+attach refused without changing the target member, either custody record,
+or the unrelated disk's sequence or data. After that disk closed, the
+valid attach recovered all 8 MiB on a fresh incarnation and exported with
+`EXPORTED` labels and no surviving claim or disk record. A fresh guest
+verified the synced FUSE file. The startup, cross-name and mixed FUSE-loss
+controls passed. Rocq checked `PoolUblkRecovery.v` for the admission rule;
+Linux supplied the absence observation. This is owner loss, not physical
+power loss or a performance result.
+
+| Installed artifact or gate | Digest |
+| --- | --- |
+| CLI SHA-256 | `94d351f936ffa6dd00ba265bf092fbff490eb137678affe46e896a340d2a8679` |
+| Workspace NAR | `sha256-KwYrU/CUqI+kZiX5+Clqr/ROE0+WdbSWPsRqfYW8/LM=` |
+| Old refusal log SHA-256 | `ed5b1c55bb9de5db39c7e7b31ca62ce4ad9f7c19e61f41ebb5ae085aaca1e094` |
+| Reopen and occupied-slot control log SHA-256 | `3559f434dcfd7aedd80757b04c38959a410c65df5260f16e1107e21d3eb5a4d5` |
 
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
