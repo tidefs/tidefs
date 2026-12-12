@@ -36750,7 +36750,7 @@ mod tests {
     #[test]
     #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
     fn mounted_negative_name_vector_remains_charged_until_empty() {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
 
         let AdapterFixture { mut adapter, _root } = adapter_fixture();
         let governor = Governor::mounted_read_cache();
@@ -36777,10 +36777,11 @@ mod tests {
         assert_eq!(used(), backing + 3 * len);
         for (i, name) in names.into_iter().enumerate() {
             let path = mount.path().join(name);
-            std::fs::DirBuilder::new().mode(0o710).create(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
             let left = names.len() - i - 1;
             assert_eq!(cache.lock().unwrap().len(), left);
             assert_eq!(used(), if left == 0 { 0 } else { backing + left as u64 * len });
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o710)).unwrap();
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
         }
         assert_eq!(cache.lock().unwrap().entries.capacity(), 0);
