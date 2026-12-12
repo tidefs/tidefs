@@ -37,6 +37,7 @@ OVERWRITE_ADMISSION = {
     "overwrite-eof": MANIFEST_PATCH,
     "overwrite-eof-gap": MANIFEST_PATCH,
     "overwrite-eof-gap-crossing": MANIFEST_PATCH,
+    "overwrite-eof-gap-new-chunk": MANIFEST_PATCH,
 }
 BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 # Both second writes overlap this range and also reach committed bytes.
@@ -283,6 +284,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     elif overwrite_admission == "overwrite-eof-gap-crossing":
         # Same 4 KiB gap, but the write extends beyond the old EOF chunk.
         offset += CHUNK - len(MANIFEST_PATCH) // 2
+    elif overwrite_admission == "overwrite-eof-gap-new-chunk":
+        # Leave 4 KiB in the old chunk and 4 KiB in the next before writing.
+        offset += CHUNK + 4096
     if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail",
                                SHRINK_ZERO_BATCH, *COUNTED_MANIFEST):
         # Seven materialized rows before resize.
@@ -402,6 +406,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:offset + 4096]
         elif overwrite_admission in ("overwrite-eof-gap", "overwrite-eof-gap-crossing"):
             readable = readable[:offset - 4096]
+        elif overwrite_admission == "overwrite-eof-gap-new-chunk":
+            readable = readable[:offset - 8192]
         if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc", "grow-clean"):
             readable += PREFIX[:4096]
         if overwrite_admission == "grow-within-tail":
