@@ -19294,6 +19294,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show payload eviction chances by byte count.**
+Sample the current mounted copies in `pool status` without extra work
+on a hit. Check the split against live charges before and after eviction,
+and verify that reimport starts empty.
+
 **Frequent payload hits survive a pass over the mounted cache.**
 After a scan of all 256 entries, the [mounted check](../validation/mounted-ram-admission/README.md)
 saw `tidefs/tidefs@d808772d6` evict the oldest file despite its extra
