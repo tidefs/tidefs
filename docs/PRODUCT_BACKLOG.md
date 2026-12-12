@@ -23975,16 +23975,34 @@ an empty offline receiver for the candidate.
 | Fixed Runtime suite | `74d6db4286716296bdb3789e75fa8a7f96fb06a8fb2ced3068fa1e5c9bf69294` |
 | Rocq log | `7ccca6ca1c77045d516761a1838e64ece830d89692082f5111947393e4ffd4ad` |
 | Installed candidate cut | `5bad8419d701b2b84b270f2077bbb83eba883c6283333cdef4eb8d4deccec15d` |
+| Fresh installed cut on published `096133b4` | `d082528c87ee7c7e03c7e0a9b5115edcad676294ebb5f8562fe0a365aee843d1` |
 
 <a id="clustered-block-local-rollback-refusal"></a>
 
-**Taken — session four, local rollback of a snapshot captured before enrollment.**
-Check the ordinary Linux `snapshot rollback --devices` command against an
-exported voter carrying an older local snapshot. Compare the selected source,
-snapshot lineage, and member bytes. Then reopen the original voters and check
-acknowledged blocks and grant handback through ublk. A matching unbound
-volume must still be able to restore. This slice does not add coordinated
-quorum restore, change clone semantics, or claim voter rejoin.
+**December 12: local rollback refusal preserves an enrolled voter.**
+On the authenticated offline build `tidefs/tidefs@fc2b756d`, a snapshot made
+before enrollment survived seed installation. After synced ublk writes,
+`snapshot rollback --devices` returned the quorum refusal and preserved the
+snapshot inventory, but staged an unselected root on the voter member.
+`tidefs/tidefs@5f769765` checks authority before that write.
+
+The default package from candidate `tidefs/tidefs@9e2ccdd3` refused the
+same rollback on Linux `7.0.0-44-generic`, with exact inventory and no changed
+bytes outside the import/export labels. The original three voters reopened;
+a fresh ublk writer saw 64 MiB, read the two acknowledged blocks, synced a
+third, and returned its grant. The unbound control restored its captured
+32 MiB geometry and kept the snapshot. All 19 snapshot Runtime tests passed.
+The tested rollback function, fixture, and Rocq model match the shipped
+`tidefs/tidefs@d6020596`. Rocq checked preservation of the modeled state
+for enrolled refusal and allowed restore for the unbound control. This
+neither tests a coordinated restore nor qualifies the block mode.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Authenticated offline regression before the fix | `1d0db67cde52a72cd67ffc4aff53924e65e3742ea9b1b48fda27a75a2811695f` |
+| Fixed installed candidate cut | `5140b6b0409f6d4ca084bfe8e19fba587ad52a02718dddaaa2e167e536f716d1` |
+| Fixed Runtime suite | `deb1a5f651e6ee7db187ce79f2179a89334a6b609df2e008bc007ab5e9579cae` |
+| Rocq log | `51e0510a79fa80496e8cc5cee12bb4ea93dc97c1e2b6dbd8cc6f7f55078cd53f` |
 
 ### M5: installed snapshot-admission candidate on clustered guest block
 
