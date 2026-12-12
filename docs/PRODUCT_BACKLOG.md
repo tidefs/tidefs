@@ -1828,6 +1828,8 @@ same mount and after reimport.
   fix without weakening the barriers. The representative source slice
   stopped at its 210-second extraction watchdog before the OpenZFS arm;
   it yielded no matched ratio or latency sample.
+  The [offline-verified repeat](#offline-verified-mirror-row-timing) finished
+  the slice but took **23.74×** as long as OpenZFS through explicit sync.
 - **The copy-chain row mostly replaces existing files.** The pinned row
   generates 36 renames to vacant names and 144 replacements. Its copy
   witness made another five vacant renames and 15 replacements in a
@@ -2629,14 +2631,24 @@ and excluding clean close, ext4 RAID1 took 6.581, 5.943, and 5.871 seconds;
 TideFS Writeback took 41.352, 43.589, and 43.417 seconds. The median ratio
 was **7.31×**, against the **1.25×** limit. Even the fastest TideFS run missed
 the limit against the slowest ext4 run. This was not a simultaneous comparison
-against a previous TideFS build, and the ext4 comparison does not establish
-OpenZFS parity.
+against a previous TideFS build.
+
+On stock Linux `7.0.0-44-generic`, a separate three-pair OpenZFS comparison
+used fresh 1 GiB two-member mirrors and the same 5,198-path selftests archive.
+Both mounts passed explicit file and directory sync, clean close and reopen,
+and two checks of names, metadata and all 25,128,021 file bytes. Median extract
+through sync took **25.354 s** with TideFS and **1.068 s** with OpenZFS
+(**23.74×**). Median extraction alone was 22.320 s versus 0.516 s. Improving
+only the final sync phase cannot close that gap. This is a timed slice, not a
+full-archive, sustained load, latency-tail or power-cut qualification.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Paired timing log | `682edca4ddcd58cef8c561fb426deb25d4ed166c1776fa14ef71ea23e1f9d534` |
 | Forwarding and owner-cut log | `b554a6632bf19565042094f938a0ea719df3730fae1f0008541df55ff050fd6d` |
 | FUSE request and reply trace | `07fd2f4baeb01b3129b76f8e47a8ccb40a26d96aeee796e0b906b268d3e867cc` |
+| OpenZFS slice log | `90cc495e864068af41de430f0066cdbcf13febf74c962d578313df235c42ae7a` |
+| OpenZFS slice timing summary | `ee6255e998ef990f50cafc0427d6c847962494a85bd2eb961ad844105ef0c983` |
 
 <a id="installed-selector-reader-and-capacity-cases"></a>
 
