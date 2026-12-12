@@ -85,6 +85,7 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
 ALLOCATE = ("allocate-aligned", "allocate-short-tail")
+SPARSE_SEEK = ("seek-data", "seek-hole", "seek-data-buffered")
 PUNCH_SINGLE_EDGE = "punch-single-edge"
 PUNCH_CONFLICT = "punch-conflicting-rewrite"
 PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
@@ -137,7 +138,23 @@ def resize_size(kind, offset):
 
 
 def actor(kind, path, offset, keep_open, read_len, second_handle):
-    if kind in ("read", "read-writable", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", *EOF_TAILS):
+    if kind in SPARSE_SEEK:
+        dirty = kind == "seek-data-buffered"
+        with open(path, "r+b" if dirty else "rb", buffering=0) as f:
+            print("open", flush=True)
+            if dirty:
+                assert sys.stdin.buffer.read(1) == b"g"
+                assert os.pwrite(f.fileno(), UPDATE[:4096], offset + CHUNK) == 4096
+                print("staged", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            if kind == "seek-hole":
+                assert os.lseek(f.fileno(), offset + SPARSE_START + 4096, os.SEEK_HOLE) == offset + SPARSE_START + CHUNK
+            else:
+                assert os.lseek(f.fileno(), offset, os.SEEK_DATA) == offset + (CHUNK if dirty else SPARSE_START)
+            if dirty:
+                os.fsync(f.fileno())
+            print("verified", flush=True)
+    elif kind in ("read", "read-writable", "read-replaced", "read-second", "read-punched", "read-second-file", "read-sparse", "read-hole", *EOF_TAILS):
         expected = {"read": PAYLOAD, "read-writable": PAYLOAD, "read-replaced": UPDATE, "read-second": SECOND_PAYLOAD,
                     "read-punched": HOLE, "read-second-file": SECOND_FILE,
                     "read-sparse": SPARSE_PAYLOAD, "read-hole": HOLE,
@@ -402,7 +419,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         window = (PAYLOAD[:EOF_TAILS[short_read]] if short_read in EOF_TAILS
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
-        readable = prefix + window
+        readable = prefix + (SPARSE_PAYLOAD if overwrite_admission in SPARSE_SEEK else window)
         if overwrite_admission in ALLOCATE:
             readable = readable[:offset - (4096 if overwrite_admission == "allocate-short-tail" else 0)]
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
@@ -469,9 +486,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             files.append((read_dir / "second-file", PREFIX + SECOND_FILE))
         for path, data in files:
             with path.open("xb") as f:
-                if sparse and path == read_dir / "readable":
+                if (sparse or overwrite_admission in SPARSE_SEEK) and path == read_dir / "readable":
                     f.write(PREFIX)
-                    if sparse == "one":
+                    if sparse == "one" or overwrite_admission in SPARSE_SEEK:
                         f.seek(offset + SPARSE_START)
                         f.write(PAYLOAD[:CHUNK])
                     f.truncate(len(readable))
@@ -600,7 +617,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
                 os.fsync(f.fileno())
             readable = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:]
-        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK, PUNCH_SHORT_TAIL_BUFFERED):
+        if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK,
+                                    PUNCH_SHORT_TAIL_BUFFERED, "seek-data-buffered"):
             reader.stdin.write(b"g")
             reader.stdin.flush()
             assert select([reader.stdout], [], [], 5)[0] and reader.stdout.readline() == b"staged\n"
@@ -786,6 +804,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert reader.stdout.read() == b"zeroed\nverified\n"
         elif overwrite_admission in ALLOCATE:
             assert reader.stdout.read() == b"allocated\nverified\n"
+        elif overwrite_admission in SPARSE_SEEK:
+            assert reader.stdout.read() == b"verified\n"
         elif overwrite_admission:
             assert reader.stdout.read() == b"written\nverified\n"
         if blocker:
@@ -915,6 +935,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in ALLOCATE:
                     expected_read = readable.ljust(offset + 2 * CHUNK, b"\0")
                     assert second_path.stat().st_blocks == original_blocks + CHUNK // 512
+                if overwrite_admission == "seek-data-buffered":
+                    start = offset + CHUNK
+                    expected_read = readable[:start] + UPDATE[:4096] + readable[start + 4096:]
                 if overwrite_admission in PUNCH_ADMISSION:
                     if overwrite_admission == PUNCH_SHORT_TAIL_BUFFERED:
                         patch_offset = offset - 4096
@@ -1007,7 +1030,8 @@ if __name__ == "__main__":
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
         parser.add_argument("--overwrite-admission",
-                            choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION, *ZERO_RANGE_ADMISSION, *ALLOCATE),
+                            choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *RESIZE, *PUNCH_ADMISSION,
+                                     *ZERO_RANGE_ADMISSION, *ALLOCATE, *SPARSE_SEEK),
                             help="hold a mutation at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
