@@ -10188,10 +10188,13 @@ The single-client trace puts the largest hosted cost in owner verification
 and decode, not in worker transfer. General routing, production
 backpressure, power-loss recovery and competitive throughput remain open.
 
-**Taken — snajpagent, price receipt generation authority for recovered ingest.**
-Specify the pre-acknowledgment proof for retrying the same completion
-without a fresh marker or an unproven receipt identity. No allocator,
-reserved geometry, or mounted publication change.
+**Recovered ingest must fund receipt authority as well as root bytes.**
+Both [control append traces](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append)
+show a fresh generation marker on each reopen and retry. A ceiling does
+not authorize a particular completion receipt. The design requires one
+exact selected assignment and a repeatable, funded finish before the log
+head can acknowledge the interval. Keep the existing generation allocator
+and mounted reply path unchanged.
 
 **Open — per-dataset intent-log reservation and recovery.** A private
 [raw Store trial](../validation/performance/hosted-singleton/RESERVED-INTENT-GEOMETRY.md)

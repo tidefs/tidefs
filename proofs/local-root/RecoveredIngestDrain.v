@@ -99,3 +99,53 @@ Print Assumptions retirement_needs_coverage_retirement_and_custody.
 Print Assumptions a_failed_attempt_cannot_refund_finishing_space.
 Print Assumptions repeated_fresh_attempts_exhaust_any_fixed_reserve.
 Print Assumptions verified_reuse_converts_credit_without_freeing_more.
+
+(* An assignment identifies one completion, not a range of numbers that
+   the next owner may allocate. Exactness includes the signed interval,
+   predecessor, closure and physical births (or the reconstruction
+   recipe for a torn, still-unselected prepare). *)
+Definition can_ack_completion
+    assignment_selected generation_excluded funded recoverable_torn : bool :=
+  assignment_selected && generation_excluded && funded && recoverable_torn.
+
+Inductive completion_choice := Predecessor | ExactCompletion | Unresolved.
+Inductive reentry := Fence | ResumeAssigned | RetirementOnly.
+
+Definition recover_completion
+    assignment_exact within_ceiling custody_ended intact repeatable selected :=
+  if assignment_exact && within_ceiling && custody_ended then
+    match selected with
+    | Predecessor => if intact || repeatable then ResumeAssigned else Fence
+    | ExactCompletion => RetirementOnly
+    | Unresolved => Fence
+    end
+  else Fence.
+
+Theorem head_needs_a_repeatable_torn_write_path selected excluded funded :
+  can_ack_completion selected excluded funded false = false.
+Proof. unfold can_ack_completion. now rewrite andb_false_r. Qed.
+
+Theorem ceiling_alone_cannot_resume selected custody intact repeatable :
+  recover_completion false true custody intact repeatable selected = Fence.
+Proof. reflexivity. Qed.
+
+Theorem covered_completion_only_retires intact repeatable :
+  recover_completion true true true intact repeatable ExactCompletion = RetirementOnly.
+Proof. reflexivity. Qed.
+
+Theorem reentry_requires_exact_assignment_and_recoverable_predecessor
+    exact reserved custody intact repeatable selected :
+  recover_completion exact reserved custody intact repeatable selected = ResumeAssigned ->
+  exact = true /\ reserved = true /\ custody = true /\ selected = Predecessor /\
+    (intact = true \/ repeatable = true).
+Proof.
+  unfold recover_completion.
+  destruct exact, reserved, custody, selected; simpl; try discriminate.
+  destruct (intact || repeatable) eqn:H; try discriminate.
+  apply orb_true_iff in H. tauto.
+Qed.
+
+Print Assumptions head_needs_a_repeatable_torn_write_path.
+Print Assumptions ceiling_alone_cannot_resume.
+Print Assumptions covered_completion_only_retires.
+Print Assumptions reentry_requires_exact_assignment_and_recoverable_predecessor.

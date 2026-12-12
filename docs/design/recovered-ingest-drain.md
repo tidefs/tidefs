@@ -146,13 +146,82 @@ retry range; otherwise refuse this geometry before acknowledging. Do not
 pick a prepare by equal payload bytes, by the newest record, or by the
 presence of a valid receipt alone.
 
+### Bind receipt authority before acknowledging the stream
+
+Price receipt generation publication separately from the root and its
+prepared receipt. The ordinary Pool allocator advances past the entire
+durable generation ceiling on writable reopen. Its next allocation can
+append and sync a new ceiling before the root append even starts. Both
+[retained control traces](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append)
+show that write on every attempt. Reserving more general-purpose
+generations in the old owner does not give the new owner a retry identity.
+Keep the ordinary burn-on-reopen rule unchanged.
+
+The first candidate needs one Pool-selected, write-once completion
+assignment for the exact interval it will acknowledge. Bind the receipt
+identity, stream birth and interval, exact dependency closure, and
+reserved physical ranges. The completion's expected predecessor is the
+exact selected root that carries the assignment, not the earlier root
+used to publish it. Obtain that identity from verified selection. If the
+completion encoding depends on that root's digest, bind the deterministic
+encoding inputs rather than including a self-referential digest. Fund,
+publish, and verify the assignment before the head acknowledges the
+interval. The assigned generation must be newer than the predecessor's
+receipt and excluded from ordinary allocation, including allocation for
+the assignment's own publication. Keep the physical ranges out of
+ordinary placement and reclaim. For the first trial, serialize any
+commit that would replace the assigned predecessor or change its
+dependency closure. That includes unrelated writers if they share that
+exact selecting root. Neither a later generation nor an equal payload
+transfers the assignment.
+
+On recovery, read the selected assignment and current selector first.
+If the exact completion is already selected, finish retirement without
+issuing another root or allocating another generation. If the predecessor
+is still selected and the exact prepare is intact, the recovered Pool
+owner may resume only that assignment, after validating the receipt and
+its exact births and proving the previous provider's custody has ended.
+The ceiling remains a validity check, not permission to reissue a
+generation. There is no general API to reclaim a burned number.
+
+A torn prepare needs its own recovery argument. Before admitting the
+head, prove either that one reserved, still-unselected range can be
+restored to the exact assigned bytes repeatedly without aliasing any live
+birth, or that the selected predecessor protects a different bounded
+completion protocol. A finite list of fresh retry slots is not a bound
+on repeated recoverable stops. Keep replayable replies off when this
+argument is missing; if an already acknowledged stream hits an unmodeled
+or inconsistent state, fence new writes and preserve its debt for
+recovery rather than dropping it. No current carrier implements this
+completion assignment.
+
+Use the existing publisher as the control. Cut separately during ceiling
+publication, before and after the prepare seal, after selection, and
+before log retirement. Repeat the preselection cut with the same assignment
+and verify that occupied bytes and the ceiling do not advance on re-entry.
+Offer a competing allocation to the reopened Pool and check that it cannot
+take the held space or generation. Test a valid but unrelated receipt below
+the ceiling and a torn prepare. Recover the exact old or new root and guard
+on each cut; no new acknowledgment is valid merely because reopen worked.
+
+**Is this good enough?** Start with one bounded completion interval and
+one verified assignment, not a second selector or a generation allocator
+per writer. Count both its one-time publication and the full drain in the
+comparison. If that publication costs another barrier on each small
+checkpoint, prefer direct placement on inexpensive hosts. Large streams
+must amortize the assignment over bounded useful work without making
+import scan history or letting a slow interval block unrelated Pools.
+This design alone does not establish an equal-guarantee performance gain.
+
 ## Check the recovery boundary on the carrier
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)
-checks the capacity gate, exact retirement identity and cuts, and the space
-trap when prepared occupancy survives a failed attempt. It assumes verified
-selected rows and correct per-member costs. The model does not prove that
-any current allocator can repeatedly drain or that all writers use the gate.
+checks the capacity gate, exact retirement identity, and the space trap
+when prepared occupancy survives a failed attempt. It also checks the
+minimum re-entry gates for a selected completion assignment. It assumes
+verified selected rows, correct per-member costs, and that exact re-entry
+and any required torn-write recovery were proved by the carrier. It does
+not establish those assumptions for the current publisher.
 
 Use a mounted disposable raw singleton with a real sibling volume. Hold
 just enough append space that the sibling request fits only if it can spend

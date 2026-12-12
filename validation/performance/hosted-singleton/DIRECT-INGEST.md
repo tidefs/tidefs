@@ -482,6 +482,15 @@ did not consume append space. Each reopen returned the exact unrelated
 guard. This is not a bound for a filesystem closure, a media-stall result,
 or evidence that occupied ranges can be reused safely on the next import.
 
+Decoding the 64-byte `TFSPGH1` marker writes in both retained traces
+separates generation publication from the prepare. The setup ceiling was
+4,096. The three attempts wrote ceilings of 8,192, 12,288, and 16,384,
+respectively, even though neither failed attempt selected a successor.
+These are reservation ceilings, not the receipt generations or Store
+births in the table. The marker cost was already included in the measured
+2,029 bytes; do not charge it twice. See
+[the recovered ingest contract](../../../docs/design/recovered-ingest-drain.md#bind-receipt-authority-before-acknowledging-the-stream).
+
 | Pinned artifact | Revision or SHA-256 |
 | --- | --- |
 | Private test source | `tidefs/tidefs@dd5cb011b` |
