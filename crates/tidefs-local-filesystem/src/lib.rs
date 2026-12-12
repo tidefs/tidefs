@@ -2685,6 +2685,49 @@ impl Drop for PreparationPermit<'_> {
     }
 }
 
+// The permit covers both the captured input and encoded result. A prepared
+// flush can materialize bytes, but does not publish or satisfy a sync caller.
+enum FileFlush<'a> {
+    Materialized(bool),
+    Captured(CapturedFileFlush<'a>),
+}
+
+struct CapturedFileFlush<'a> {
+    owner: &'a SharedPoolDatasetOwner,
+    inode: InodeId,
+    image: DetachedFileImage,
+    permit: PreparationPermit<'a>,
+}
+
+struct EncodedFileFlush<'a> {
+    capture: CapturedFileFlush<'a>,
+    prepared: Result<Option<PreparedFileChunks>>,
+}
+
+impl<'a> CapturedFileFlush<'a> {
+    fn encode(mut self) -> EncodedFileFlush<'a> {
+        let prepared = self.image.encode();
+        EncodedFileFlush { capture: self, prepared }
+    }
+}
+
+impl EncodedFileFlush<'_> {
+    fn materialize(self) -> Result<bool> {
+        let Self { capture: CapturedFileFlush { owner, inode, image, permit }, prepared } = self;
+        let _permit = permit;
+        owner.scoped_file_change_locked(owner.lock_selected(), Some(inode), false, false, |owner| {
+            // Errors from an obsolete image are obsolete too. Materialize
+            // from the live view only, using the existing guarded path.
+            let prepared = if owner.detached_file_image_is_current(inode, &image) {
+                prepared?
+            } else {
+                None
+            };
+            owner.flush_write_buffer_with_prepared(inode, prepared)
+        })
+    }
+}
+
 /// Single in-process owner shared by every carrier attached to one imported
 /// Pool. The mutex contains both the neutral runtime and its mounted
 /// filesystem dataset engine; there is no separately locked filesystem or
@@ -3113,11 +3156,18 @@ impl SharedPoolDatasetOwner {
     }
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
+        match self.capture_file_flush(inode)? {
+            FileFlush::Materialized(materialized) => Ok(materialized),
+            FileFlush::Captured(capture) => capture.encode().materialize(),
+        }
+    }
+
+    fn capture_file_flush(&self, inode: InodeId) -> Result<FileFlush<'_>> {
         let mut owner = self.lock_selected();
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
-                owner.flush_write_buffer_with_prepared(inode, None)
+                owner.flush_write_buffer_with_prepared(inode, None).map(FileFlush::Materialized)
             });
         }
         // Keep one bounded image for the primary and two for attached
@@ -3144,27 +3194,19 @@ impl SharedPoolDatasetOwner {
         } else {
             None
         };
-        let mut image = match owner.pin_detached_file(inode, initial) {
+        let image = match owner.pin_detached_file(inode, initial) {
             Ok(Some(image)) => image,
             Ok(None) => {
                 drop(permit);
                 let preserve_view = !owner.has_buffered_file_state(inode);
                 return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
-                    owner.flush_write_buffer_with_prepared(inode, None)
+                    owner.flush_write_buffer_with_prepared(inode, None).map(FileFlush::Materialized)
                 });
             }
             Err(error) => return self.scoped_file_change_locked(owner, Some(inode), false, false, |_| Err(error)),
         };
         drop(owner);
-        let prepared = image.encode();
-        self.scoped_file_change_locked(self.lock_selected(), Some(inode), false, false, |owner| {
-            let prepared = if owner.detached_file_image_is_current(inode, &image) {
-                prepared?
-            } else {
-                None
-            };
-            owner.flush_write_buffer_with_prepared(inode, prepared)
-        })
+        Ok(FileFlush::Captured(CapturedFileFlush { owner: self, inode, image, permit }))
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
