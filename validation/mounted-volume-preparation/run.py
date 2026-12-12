@@ -639,6 +639,46 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
+            if mode == 'fuse-bind-export':
+                alias = row / 'alias space'
+                child = row / 'child'
+                for path in (alias, child):
+                    path.mkdir()
+                dataset = pool + '/child'
+                mount('live', attach=False)
+                ok('filesystem', 'create', dataset, '--no-mount')
+                ok('filesystem', 'mount', dataset, child)
+                seed = bytes(range(256)) * 64
+                for carrier in (mnt, child):
+                    (carrier / 'directory').mkdir()
+                    with (carrier / 'directory/file').open('xb', buffering=0) as f:
+                        assert f.write(seed) == len(seed)
+                        os.fsync(f.fileno())
+                for carrier in (mnt, child):
+                    sp.run(['mount', '--bind', carrier / 'directory', alias], check=True, timeout=10)
+                    try:
+                        try:
+                            result = sp.run([cli, 'pool', 'export', pool], env=env,
+                                            text=True, capture_output=True, timeout=4)
+                        except sp.TimeoutExpired as error:
+                            raise AssertionError('export waited for the FUSE bind mount') from error
+                        assert result.returncode == 1, result
+                        assert 'remove the alias' in result.stderr, result
+                        assert owner.poll() is None
+                        assert all(os.path.ismount(path) for path in (mnt, child, alias))
+                        assert (alias / 'file').read_bytes() == seed
+                        # Refusal did not close admission or detach either carrier.
+                        status = ctl('pool', 'status', pool, '--json')
+                        assert status.returncode == 0 and json.loads(status.stdout)['pid'] == owner.pid, status
+                    finally:
+                        sp.run(['umount', alias], check=True, timeout=10)
+                export()
+                mount('reopen', attach=False)
+                ok('filesystem', 'mount', dataset, child)
+                assert all((path / 'directory/file').read_bytes() == seed for path in (mnt, child))
+                export()
+                print('root and child aliases refused export without detach; clean retry recovered exact bytes', flush=True)
+                return
             if mode == 'pool-read-only-reimport':
                 seed = bytes(range(256)) * 64
                 mount('live', attach=False)
@@ -1214,8 +1254,9 @@ def scenario(cli, work, mode):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
-            if fuse_abort:
-                for target in (mnt / 'child', mnt):
+            if fuse_abort or mode == 'fuse-bind-export':
+                targets = (row / 'child', mnt) if mode == 'fuse-bind-export' else (mnt / 'child', mnt)
+                for target in targets:
                     # lstat/is_mount can fail on an aborted mount. Only these
                     # exact paths belong to this disposable mount namespace.
                     visible = sp.run(['findmnt', '-nr', '--mountpoint', target], capture_output=True, timeout=10)
@@ -1237,7 +1278,7 @@ if __name__ == '__main__':
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
-                                             'fuse-child-remount',
+                                             'fuse-child-remount', 'fuse-bind-export',
                                              'pool-read-only-reimport',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
