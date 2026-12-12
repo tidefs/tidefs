@@ -17155,6 +17155,11 @@ comparison. Keep the candidate and runner at `c43a9885f` for reference. A
 future flash candidate needs a way to avoid displacing cheap warm reads
 and a qualified comparison on distinct cache and origin media.
 
+**Taken — Pool cache delivery:** bound managed ublk peer-cache resident
+payload and entry-table bytes together within the existing node cell. Test
+full-length partial blocks at the boundary, exact authenticated refill and
+minority refusal. No change to quorum, traffic authorization or slot count.
+
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
