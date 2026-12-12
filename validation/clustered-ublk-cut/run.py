@@ -1510,15 +1510,25 @@ def geometry_check(lab, votes, leader):
         lab.take_down(slot, cut=True)
         lab.lines[slot] = []
     member = opts.out / 'pool-1.raw'
-    prior = geometry_media(member)
+    before_cleanup = geometry_media(member)
+    # The cut leaves an ACTIVE label with no reachable owner. Use the already
+    # checked resize refusal to acquire and release the ordinary import owner.
     lab.spawn(1, 'geometry-local')
-    lab.wait('offline resize commands', lambda: 1 not in lab.vm, 100, holders=(1,))
-    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-RESIZE ')]
-    require(len(found) == 2, 'missing offline resize witnesses')
+    lab.wait('offline import and clean release', lambda: 1 not in lab.vm, 100, holders=(1,))
+    prep = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-RESIZE ')]
+    require(prep == ['CUT-LOCAL-RESIZE 134217728 1 quorum', 'CUT-LOCAL-RESIZE 33554432 1 quorum'],
+            f'expected import cleanup without accepted resize: {prep}')
+    prior = geometry_media(member)
+    require(prior == before_cleanup, 'preparing an offline member changed dependency bytes')
+    lab.spawn(1, 'snapshot-local')
+    lab.wait('offline snapshot command', lambda: 1 not in lab.vm, 100, holders=(1,))
+    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-SNAPSHOT ')]
+    require(len(found) == 1, 'missing offline snapshot witness')
     after = geometry_media(member)
-    require(found == ['CUT-LOCAL-RESIZE 134217728 1 quorum', 'CUT-LOCAL-RESIZE 33554432 1 quorum'],
-            f'expected distinct quorum refusal for growth and shrink: {found}')
-    require(prior == after, 'resize refusal changed media outside the import/export labels')
+    unchanged = prior == after
+    print(f'HOST: offline snapshot outside labels unchanged={unchanged}', flush=True)
+    require(found == ['CUT-LOCAL-SNAPSHOT 1 quorum'], f'expected quorum refusal: {found}')
+    require(lab.has(1, 'CUT-LOCAL-SNAPSHOT-NOT-SELECTED'), 'refused snapshot was selected or inventory failed')
     for slot in votes:
         lab.lines[slot] = []
         lab.spawn(slot, 'reopen')
@@ -1526,8 +1536,9 @@ def geometry_check(lab, votes, leader):
     lab.spawn(7, 'after-idle-reader')
     lab.wait('new Linux writer', lambda: 7 not in lab.vm, 120, holders=(7,))
     check_successor(lab, 7, 'after-idle-reader', opts.blocks)
-    require(len(lab.boot_ids) == 9, f'missing distinct boots: {lab.boot_ids}')
-    print('PASS: offline local resize growth and shrink refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
+    require(len(lab.boot_ids) == 10, f'missing distinct boots: {lab.boot_ids}')
+    require(unchanged, 'snapshot refusal changed media outside the import/export labels')
+    print('PASS: offline local resize and snapshot refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
 def run(opts, tmp):
@@ -2449,7 +2460,7 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
-    parser.add_argument('--geometry-local', action='store_true', help='check offline local resize denial and original quorum recovery')
+    parser.add_argument('--geometry-local', action='store_true', help='check offline local resize and snapshot refusal and original quorum recovery')
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
@@ -2771,6 +2782,11 @@ def main():
                 verified = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', control]))
                 require(out['ok'] is True and out['size'] == size and verified['volume_bytes'] == size, 'unbound resize control')
                 print(f'HOST: exact unbound resize to {size} bytes after reopening', flush=True)
+            snapshot = target + '@localonly'
+            quiet(opts.cli, 'snapshot', 'create', snapshot, '--devices', control)
+            inventory = sp.check_output([opts.cli, 'snapshot', 'list', 'tidelocalgeometry', '--devices', control], text=True)
+            require("volume snapshot 'test@localonly' source='test' kind=volume" in inventory, f'unbound snapshot control did not reopen: {inventory!r}')
+            print('HOST: unbound snapshot created and listed after reopening', flush=True)
         seed = tmp / 'seed.img'
         with seed.open('xb') as f:
             f.truncate(opts.member_mib << 20)

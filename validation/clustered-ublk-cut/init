@@ -122,6 +122,18 @@ geometry-local)
         printf 'CUT-LOCAL-RESIZE %s %s %s\n' "$size" "$rc" "$reason"
     done
     poweroff -f;;
+snapshot-local)
+    [ "$slot" = 1 ] && [ -b /dev/vdb ] && [ ! -e /dev/vdc ] || fail 'unexpected snapshot device roster'
+    rc=0
+    tidefsctl snapshot create tidecutseed/test@localonly --devices /dev/vdb >/snapshot.log 2>&1 || rc=$?
+    cat /snapshot.log
+    reason=other
+    if grep -Fq 'replicated volume requires the voter quorum' /snapshot.log; then reason=quorum; fi
+    printf 'CUT-LOCAL-SNAPSHOT %s %s\n' "$rc" "$reason"
+    tidefsctl snapshot list tidecutseed --devices /dev/vdb >/snapshot-list.log 2>&1 || fail 'listing bound snapshot inventory after command'
+    cat /snapshot-list.log
+    if ! grep -Fq "volume snapshot 'test@localonly'" /snapshot-list.log; then printf '%s\n' CUT-LOCAL-SNAPSHOT-NOT-SELECTED; fi
+    poweroff -f;;
 create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then

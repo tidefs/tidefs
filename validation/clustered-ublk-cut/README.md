@@ -57,6 +57,13 @@ writer then checks the original 64 MiB size, reads the exact old data,
 syncs another block, and returns its grant. This is a fixed-geometry
 refusal check, not an online or coordinated quorum resize.
 
+The same run creates and lists a snapshot on the unbound control. After
+both resize attempts have released the offline import owner, it runs
+`snapshot create` on the enrolled member. Require the quorum refusal, no
+selected snapshot, and exact member bytes outside the labels. The final
+voter reopen and Linux ublk write also follow this refusal. This does not
+exercise a coordinated quorum snapshot or a snapshot restore.
+
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 192` to check interrupted provisioning on one disposable Linux voter. The
 runner kills the installed installer at the payload sync, then checks that
