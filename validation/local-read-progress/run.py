@@ -9,6 +9,7 @@ import json
 import mmap
 import os
 import secrets
+import signal
 from select import select
 import subprocess as sp
 import sys
@@ -49,7 +50,8 @@ BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
-SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed")
+SHRINK_OWNER_LOSS = "shrink-cold-owner-loss"
+SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LOSS)
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
@@ -99,6 +101,28 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
         os.close(fd)
         if first is not None:
             os.close(first)
+    elif kind == SHRINK_OWNER_LOSS:
+        disconnect = (errno.ECONNABORTED, errno.ENOTCONN, errno.EIO)
+        fd = os.open(path, os.O_RDWR)
+        interrupted = False
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            try:
+                os.ftruncate(fd, offset + SHRINK[kind])
+            except OSError as error:
+                if error.errno not in disconnect:
+                    raise
+                interrupted = True
+            else:
+                raise AssertionError("truncate replied successfully after its owner was killed")
+        finally:
+            try:
+                os.close(fd)
+            except OSError as error:
+                if not interrupted or error.errno not in disconnect:
+                    raise
+        print("interrupted", flush=True)
     elif kind == "dirsync":
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -273,6 +297,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     second_path = read_dir / "readable"
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
     sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK) if hold_sync else None
+
+    def unmount_remaining():
+        child_points = dict.fromkeys(p for p in (other_dir, read_dir, write_dir) if p != mnt)
+        for point in (*child_points, mnt):
+            if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
+                sp.run(["umount", point], check=True, timeout=10)
+
     try:
         ok("pool", "create", name, "--file-devices", "--no-mount", "--devices", member)
         owner = mount("initial", env)
@@ -291,7 +322,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
             tail_start = offset + 2 * CHUNK
-            if overwrite_admission == "shrink-cold-removed":
+            if overwrite_admission in ("shrink-cold-removed", SHRINK_OWNER_LOSS):
                 tail_start += CHUNK
             readable = readable[:tail_start] + SHRINK_TAIL_WITNESS + readable[tail_start + len(SHRINK_TAIL_WITNESS):]
         if overwrite_admission == "overwrite-eof":
@@ -567,7 +598,23 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not worker_threads(("tidefs-write-", "tidefs-csum-"))
         assert first.poll() is None, "held operation returned before release"
         if overwrite_admission:
-            assert not select([reader.stdout], [], [], 0)[0], "held file operation replied before its manifest read"
+            assert not select([reader.stdout], [], [], 0)[0], "held file operation replied before release"
+        if overwrite_admission == SHRINK_OWNER_LOSS:
+            assert completed and writer.wait(timeout=10) == 0, "unrelated fsync did not complete before owner loss"
+            # Fail only the owner started by this fixture. Never release the
+            # read gate: this truncate must not reach mutation or reply.
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            assert reader.wait(timeout=10) == 0 and reader.stdout.read() == b"interrupted\n"
+            unmount_remaining()
+            owner = mount("recover-after-owner-loss", env)
+            wait_ready(owner)
+            assert writer_path.read_bytes() == UPDATE
+            assert second_path.read_bytes() == readable
+            ok("pool", "export", name)
+            assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
+            print(f"{'primary' if primary_reader else mode}: synced writer and exact pre-truncate file recovered after SIGKILL")
+            return
         if dual_cut:
             assert not select([writer.stdout, reader.stdout], [], [], 0)[0], "a held operation replied early"
         if blocker:
@@ -751,10 +798,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
-        child_points = dict.fromkeys(p for p in (other_dir, read_dir, write_dir) if p != mnt)
-        for point in (*child_points, mnt):
-            if sp.run(["findmnt", "-rn", "-M", point], stdout=sp.DEVNULL, timeout=6).returncode == 0:
-                sp.run(["umount", point], check=True, timeout=10)
+        unmount_remaining()
         mnt.rmdir()
         for path in row.iterdir():
             path.unlink()
@@ -819,6 +863,8 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
+        if args.overwrite_admission == SHRINK_OWNER_LOSS and not args.require_overlap:
+            parser.error("shrink-cold-owner-loss requires --require-overlap")
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
             or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer
