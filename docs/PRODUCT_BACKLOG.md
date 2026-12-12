@@ -3860,11 +3860,16 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
-**Taken — session six, stop advertising an admin listener during owner drain.**
-After the userspace owner stops accepting admin requests, close its listener
-before joining accepted clients. New probes must promptly report the owner
-unavailable, not hang while a FUSE alias or busy ublk disk retains custody.
-Keep accepted export replies and Pool ownership and label ordering unchanged.
+**Installed — new admin requests fail promptly during owner drain.**
+The userspace owner closes its listening socket before joining accepted
+clients. On the [mixed shutdown gate](../validation/mounted-volume-preparation/README.md#new-status-during-local-owner-shutdown),
+`pool status --json` hung on `tidefs/tidefs@242efb72c`; the install from
+`tidefs/tidefs@2518395ff` returned an owner-unavailable error while the FUSE
+alias and busy ublk disk could still sync. The Pool stayed `ACTIVE` until
+both drained. Clean reopen recovered the exact file and volume data. The
+same installed build delivered in-flight export replies and passed the
+FUSE and standalone ublk old-owner handoff gates. This bounds neither
+carrier drain nor the wait for work accepted before shutdown.
 
 **Verified — local ublk stop does not wait for a detached FUSE alias.**
 On `SIGTERM`, the existing owner listener requests safe stop independently

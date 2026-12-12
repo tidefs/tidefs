@@ -216,6 +216,34 @@ or an external mount racing the check.
 | Control export timeout | `008e9fae02e1b0274eacfd58f90c77a1d5240cd80ed9bd2bfb5a479f40a20e56` |
 | Installed refusal and retry | `09549e11dda4816506248f5be81f6a69a7cadc85ed272577ffc39e4753c8f5d5` |
 
+### New status during local owner shutdown
+
+Run `mixed-signal-drain` with the installed package in a private mount
+namespace. Hold a FUSE alias in a second namespace and keep a named ublk disk
+open. Signal the owner and wait for an independent idle ublk disk and its slot
+to disappear. A new `pool status --json` must return an owner-unavailable error
+within three seconds. The Pool label must stay `ACTIVE`, and the busy disk and
+FUSE alias must still accept and sync writes. Release the references and check
+a clean export and exact data after fresh import.
+
+The `tidefs/tidefs@242efb72c` control did not reply within three seconds.
+The default Nix install from `tidefs/tidefs@2518395ff` passed on Linux
+`7.0.0-44-generic`. Root and child remount, external root unmount with automatic
+export, foreign-alias admin retry, FUSE destroy `EIO`, and child abort also
+passed. Both KVM owner-handoff runs preserved accepted export replies and
+verified exact data on a fresh boot. `LocalOwnerEndpoint.v` checks that closing
+the listener neither admits new clients nor changes accepted streams or Pool
+custody; socket behavior is a platform assumption tested here on Linux.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `f77de8bacce989fba11c53a89d8799138dddfeb477b64fffa08fbba0146647ce` |
+| Installed CLI | `8539b1c2a7dbdddc0173622f125ee230eee3ba2790e9d58cb80464b6a9ab4340` |
+| Installed package NAR | `sha256-ajt3bJBdr694lJ5ljX472auRP57cummf559SQEQy7+o=` |
+| Control timeout | `fdd83198cab707f4959a2787b65a5c070c4ed28b7b03d0831507f32f13803e4c` |
+| Installed refusal and reopen | `b77e5078d5fdf8e930fe6f2cb101a8bd22086cb34247c2e389b4a9bb2b16d19b` |
+| FUSE and ublk handoff logs (same markers) | `cbb43ca0fe4daebf670c2ee9c5785b5e79f136576ae179fccec10b9c8f168c59` |
+
 ### Drain a detached local FUSE carrier
 
 Run `fuse-detached-drain` with the installed package in a private mount
