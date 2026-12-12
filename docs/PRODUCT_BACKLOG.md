@@ -793,10 +793,36 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
-**Taken — snajpagent, reuse authoritative pack tier capacity under a hard limit.**
-Check whether a nominally vacant bank slot hides reclaimable ext4 capacity.
-Use the original Linux ublk attachment and an exact old pack inode; require
-real allocation after retirement without raising the tier limit.
+**A vacant bank slot no longer hides reclaimable capacity.** After a quota
+or space refusal on an unnamed temporary pack, `recycle-one` can retry
+through one occupied slot if the Pool proves the pack unreferenced and
+this writer has exact inode custody. The earlier vacancy preference and
+matching-pack path still apply. No linked-stage or publication error
+allows this retry.
+
+The Linux ublk test held a 20 KiB ext4 project limit. The old build refused
+and kept the eligible old pack linked. The fixed build first preserved it
+while the predecessor still used it, then retired it after that reference
+aged out. The old descriptor kept all 20 KiB charged and prevented a new
+allocation. Closing it reduced the charge to 4 KiB; the same ublk device
+and owner then published a new pack without raising the limit. A separate
+reader after owner `SIGKILL` recovered the exact live and snapshot bytes
+at generation 10. This demonstrates new allocation against released tier
+capacity, not reuse of the same ext4 sector addresses.
+
+On Linux `7.0.0-44-generic`, optimized source `a3b703392` passed the quota
+case, the other 24 ublk pack tests, and eight separate QEMU cut/cold-boot
+pairs from the singleton and grouped publication/reuse matrix. Carrier
+log SHA-256 `470b780771d36c0bc7c1acfc995b74ba3cf5a3967dc63d288e363a734c6cee04`;
+console manifest `6bed8ac5e7d8601d0337ea8d5791bbdbd026e0ab22724de0d41ddf2243d2189c`.
+The quota case needs a fresh private ext4 loop mount with `verity`, `quota`
+and `project` features, mounted with `prjquota`. Set `TMPDIR` to that mount,
+`TIDEFS_TEST_ISOLATED_UBLK=1`, `TIDEFS_TEST_QUOTA_DEVICE` to its loop device
+and `TIDEFS_TEST_QUOTA_TOOL` to the compiled
+[`quota.c`](../validation/auxiliary-project-quota/quota.c). In an isolated
+Linux guest, run the exact ignored test
+`retire_then_allocate_at_authoritative_tier_limit` as root using
+`setpriv --bounding-set=-sys_resource` so the writer cannot bypass quota.
 
 **A full authoritative bank can finish a move into a sealed group.**
 When the preferred source has no destination, the Pool tries one local
