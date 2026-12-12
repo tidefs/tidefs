@@ -21455,6 +21455,80 @@ mod tests {
     }
 
     #[test]
+    fn missing_member_rebuild_grows_the_survivor_window_across_live_data() {
+        const MIB: usize = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = two_regular_file_pool_config(dir.path());
+        let size = |device: &DeviceConfig| {
+            std::fs::OpenOptions::new().write(true).open(&device.path).unwrap()
+                .set_len(16 << 20).unwrap();
+        };
+        for member in &config.devices { size(member); }
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let [before, bridge, after, fence, tail] = [1, 2, 3, 4, 5].map(|i| ObjectKey::from_name([i]));
+        let live = vec![0x6a; 2 * MIB];
+        pool.put(IoClass::Data, before, &vec![0x61; 2 * MIB]).unwrap();
+        pool.put(IoClass::Data, bridge, &live).unwrap();
+        pool.put(IoClass::Data, after, &vec![0x62; 2 * MIB]).unwrap();
+        pool.put(IoClass::Data, fence, &vec![0x63; 3 * MIB]).unwrap();
+        pool.put(IoClass::Data, tail, &vec![0x64; 5 * MIB / 2]).unwrap();
+        pool.put(IoClass::Data, root, b"old").unwrap();
+        let missing = pool.device_guids[1];
+        drop(pool);
+        std::fs::remove_file(config.devices.remove(1).path).unwrap();
+        let mut recovery = Pool::open_missing_member_rebuild_existing(config, properties.clone(), &options).unwrap();
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
+        let replacement = regular_file_device_config(dir.path().join("replacement.img"));
+        size(&replacement);
+        recovery.rebuild_missing_member(missing, replacement, &options).unwrap();
+        recovery.finish_missing_member_rebuild(missing).unwrap();
+        recovery.end_missing_member_rebuild_mutation();
+        let config = recovery.config().clone();
+        drop(recovery);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"current").unwrap();
+        // Give the replacement a direct successor. Only the survivor must
+        // copy the 2 MiB bridge to join two 2 MiB holes into a useful gap.
+        let free = ObjectKey::from_name(b"released suffix");
+        pool.devices[1].put(free, &vec![0x55; 3 * MIB]).unwrap();
+        pool.devices[1].retire_deleted_raw_current(free).unwrap().unwrap();
+        for key in [fence, tail] {
+            pool.devices[0].store_mut().pin_snapshot_extent("fixed", ReclaimObjectKey(*key.as_bytes()));
+        }
+        pool.sync_all().unwrap();
+        let source = pool.devices[0].store();
+        let (_, previous) = source.pool_member_append_capacity().unwrap();
+        assert!((3 << 20..5 << 20).contains(&previous), "survivor has {previous}");
+        let prior = source.location_of(bridge).unwrap();
+        let pinned = source.location_of(fence);
+        let receipt = pool.get_with_current_receipt(IoClass::Data, bridge).unwrap().unwrap().1;
+        let (progress, _) = pool.begin_raw_named_retirement::<StoreError>(16,
+            digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
+            .select(&BTreeSet::from([before, after]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
+            .unwrap();
+        assert!(progress > 0, "verified source history must reopen the fragmented window");
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        let source = cold.devices[0].store();
+        assert!(source.pool_member_append_capacity().unwrap().1 > previous);
+        assert_eq!(source.location_of(fence), pinned);
+        let moved = source.location_of(bridge).unwrap();
+        assert_ne!(moved.record_offset, prior.record_offset);
+        assert_eq!(moved.sequence, prior.sequence);
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, bridge).unwrap(), Some((live, receipt)));
+        for key in [before, after] {
+            assert!(cold.get_with_current_receipt(IoClass::Data, key).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn missing_member_rebuild_retires_only_the_verified_source_history() {
         #[derive(Clone, Copy)]
         enum History { Rebuilt, Pinned, PeerPinned, ExtraCopy, RetiredNamedAndFile, RetiredFileOnly }
