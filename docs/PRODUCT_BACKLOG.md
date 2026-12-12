@@ -12280,10 +12280,12 @@ preflush only after a typed clean decline with the overlay untouched.
 Rocq checked the quoted generations and reply conditions, not the
 mounted publisher. No runtime change or mounted qualification.
 
-**Taken — snajpagent, execute the fresh-file receipt order in the Pool.**
-Exercise the existing bounded raw singleton publisher with a fresh
-ordered quote, pre-write stale refusal, and file-backed reopen. Keep
-the prototype private; do not change the mounted adapter or the cap.
+**Private Pool trial — execute fresh checkpoint receipts in quoted order.**
+On a Linux file-backed singleton, the existing publisher rejected stale
+and oversized input before append and reopened the exact admitted order.
+An injected verification failure fenced the owner and preserved the
+prior root. The [trial](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+did not exercise a mounted filesystem. No runtime or cap change on master.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

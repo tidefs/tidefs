@@ -859,6 +859,24 @@ its ordinary key ordering cannot stand in for the order the manifest
 uses. Implementation must preserve the quoted order rather than infer
 it separately in the filesystem.
 
+The private Pool trial (`tidefs/tidefs@0f178bea6`) used the existing
+publisher with a separate ordered input to its planner. On a disposable
+Linux file-backed member, it rejected an intervening append that spent a
+generation without changing the root, and rejected an oversized closure.
+Neither refusal moved the append frontier or reached the root encoder.
+An admitted leaf and manifest, supplied in reverse key order, reopened
+with the quoted generations and exact bytes, along with the new root and
+the unchanged guard. An injected verification failure after prepare
+fenced the owner, refused retry, and reopened the prior root.
+
+Both trial cases and eight existing raw singleton checkpoint tests passed
+on Linux `7.0.0-44-generic`. Test log SHA-256:
+`d9020d5f83aa905d56414e1c86156c15e40cc75b6b800c78363e6c8df51bb4b0`.
+The trial used placeholder manifest and root bytes, not a mounted
+filesystem, so it did not test a dirty cut, a filesystem reply, or a
+performance gain. Keep it private until the mounted owner can build and
+install the exact filesystem state and exercise those boundaries.
+
 Test a real mounted admitted sync against the current path, an
 exact-fit and one-short refusal, a stale generation
 with the same root, and short append, failed barrier, and damaged
