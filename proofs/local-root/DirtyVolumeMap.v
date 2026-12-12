@@ -376,3 +376,23 @@ Theorem pinned_flush_map_failed_read_never_supplies_a_node
   option_map publish (checked_node live_owner live_root live_birth).
 Proof. unfold pinned_flush_map. now destruct (_ && _). Qed.
 End PinnedFlushMap.
+
+(* A present child must have the observed birth. An absent edge requires no
+   child I/O, but still depends on the checked parent. Neither case can
+   spend capacity or publish before the live selection. *)
+Definition flush_branch_current parent (child : option bool) :=
+  parent && match child with Some current => current | None => true end.
+
+Theorem flush_branch_refuses_either_stale_node :
+  flush_branch_current false (Some true) = false /\
+  flush_branch_current true (Some false) = false /\
+  flush_branch_current false None = false.
+Proof. repeat split. Qed.
+
+Theorem flush_branch_matches_guarded
+    {Node Reply : Type} (publish : Node -> nat -> Reply) capacity
+    parent child loaded fresh :
+  (flush_branch_current parent child = true -> loaded = fresh) ->
+  publish (if flush_branch_current parent child then loaded else fresh) capacity =
+  publish fresh capacity.
+Proof. destruct (flush_branch_current parent child); [intros Same; now rewrite (Same eq_refl)|easy]. Qed.
