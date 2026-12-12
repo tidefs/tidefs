@@ -21,7 +21,7 @@ line, step, until = (helpers[key] for key in ('line', 'step', 'until'))
 length = helpers['LENGTH']
 
 
-def run(cli, worker, scratch, width, fault):
+def run(cli, worker, scratch, width, fault, reclaim):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
@@ -41,6 +41,7 @@ def run(cli, worker, scratch, width, fault):
         members = [root / f'member-{i}' for i in range(2)]
         points = [root / f'mount-{i}' for i in range(2)]
         gate, lane = root / 'gate', root / 'lane'
+        maintenance, release_reclaim = root / 'maintenance', root / 'release-reclaim'
         gate.mkdir(mode=0o700)
         lane.mkdir(mode=0o700)
         assert len(os.fsencode(lane / 'manifest-read')) < 108
@@ -57,7 +58,10 @@ def run(cli, worker, scratch, width, fault):
             if phase == 'active':
                 config.update(TIDEFS_EXPERIMENT_HOST_FILE_READ=str(lane), TIDEFS_EXPERIMENT_HOST_READ_WIDTH=str(max(width, 2)),
                               TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS='published', TIDEFS_EXPERIMENT_HOST_MAP_UNITS='1',
-                              TIDEFS_QA_UNIT_MAINTENANCE=str(root / 'unused-maintenance-gate'))
+                              TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
+                if reclaim and i == 0:
+                    config.update(TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN='1',
+                                  TIDEFS_QA_UNIT_RECLAIM_RELEASE=str(release_reclaim))
             elif phase == 'reopened':
                 options.append('--read-only')
             proc = start([cli, 'pool', 'import', pools[i], '--foreground', '--mountpoint', points[i],
@@ -71,16 +75,18 @@ def run(cli, worker, scratch, width, fault):
             ctl('pool', 'export', pools[i])
             assert proc.wait(timeout=8) == 0 and not os.path.ismount(points[i])
 
-        def actor(i, name):
-            proc = sp.Popen([sys.executable, lifetime, 'read', points[i] / name, 'unit-two-workers'],
+        def actor(i, name, repeat=False):
+            mode = 'unit-published-reclaim' if repeat else 'unit-two-workers'
+            proc = sp.Popen([sys.executable, lifetime, 'read', points[i] / name, mode],
                             env=env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
             processes.append(proc)
             line(proc, b'open')
             return proc
 
-        def exact(proc, name):
+        def exact(proc, name, repeat=False):
             line(proc, f'data {length} {hashlib.sha256(files[name][:length]).hexdigest()}'.encode())
-            assert proc.wait(timeout=2) == 0
+            if not repeat:
+                assert proc.wait(timeout=2) == 0
 
         def events(log, prefix):
             return [row.split()[1:] for row in (root / log).read_text().splitlines() if row.startswith(prefix)]
@@ -104,9 +110,20 @@ def run(cli, worker, scratch, width, fault):
             until((lane / 'manifest-read').is_socket, provider)
             owners = [mount(i, 'active') for i in range(2)]
             assert len({provider.pid, *(owner.pid for owner in owners)}) == 3
-            a = [actor(0, f'leaf-{i}') for i in range(width)]
-            b = actor(1, 'peer') if not fault else None
-            extra = actor(0, 'leaf-0') if width == 4 else None
+            if reclaim:
+                obsolete = points[0] / 'obsolete'
+                with obsolete.open('xb', buffering=0) as writer:
+                    assert writer.write(b'x' * 4096) == 4096
+                    os.fsync(writer.fileno())
+                obsolete.unlink()
+                directory = os.open(points[0], os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            a = [actor(0, name, repeat=reclaim) for name in names[0][:width]]
+            b = actor(1, 'peer') if not (fault or reclaim) else None
+            extra = actor(0, 'leaf-0', repeat=reclaim) if width == 4 else None
 
             def held():
                 return [(key, thread) for event, key, thread in events('worker.log', 'QA_CROSS ') if event == 'hold']
@@ -128,7 +145,53 @@ def run(cli, worker, scratch, width, fault):
                 assert proc.wait(timeout=1) == 0
 
             worker_log = 'worker.log'
-            if fault == 'deadline':
+            if reclaim:
+                def owner_events():
+                    return events('active-0.log', 'QA_UNIT ')
+
+                posts = [row[1:] for row in owner_events() if row[0] == 'post']
+                assert len(posts) == width
+                maintenance.touch(exist_ok=False)
+                until(lambda: {row[2] for row in owner_events() if row[:2] == ['join', 'reclaim']}
+                      == {row[1] for row in posts}, owners[0], timeout=1.3)
+                maintenance.unlink()
+                for key, _ in reversed(initial):
+                    (gate / key).touch(exist_ok=False)
+                until(lambda: {row[1] for row in owner_events() if row[0] == 'parked'}
+                      == {row[0] for row in posts}, owners[0], timeout=.6)
+                assert not select([p.stdout for p in a], [], [], 0)[0]
+                # Unlike saturation before reclaim, all worker transfers have
+                # now finished. Read slots must still be held by the join.
+                step(extra, b'g')
+                line(extra, b'error EAGAIN', timeout=.5)
+                assert held() == initial
+                assert not select([p.stdout for p in a], [], [], 0)[0]
+                release_reclaim.touch(exist_ok=False)
+                step(extra, b'x')
+                assert extra.wait(timeout=1) == 0
+                for proc, name in zip(a, names[0]):
+                    exact(proc, name, repeat=True)
+                history = owner_events()
+                settled, = [j for j, row in enumerate(history)
+                            if row[:2] == ['reclaim', 'settled'] and int(row[2]) > 0]
+                assert history[settled][3] == '0', history
+                for identifier, _, _ in posts:
+                    parked = next(j for j, row in enumerate(history) if row == ['parked', identifier, str(length)])
+                    reply, = [j for j, row in enumerate(history) if row == ['reply', identifier, 'current', str(length)]]
+                    assert parked < settled < reply, history
+                for j, (proc, name) in enumerate(zip(a, names[0]), 1):
+                    step(proc, b'g')
+                    until(lambda: len(held()) == width + j, provider, timeout=.6)
+                    assert held()[-1][0] == initial[j - 1][0]
+                    exact(proc, name, repeat=True)
+                    step(proc, b'x')
+                    assert proc.wait(timeout=1) == 0
+                again = [row[2:] for row in owner_events() if row[0] == 'post'][width:]
+                assert again == [row[1:] for row in posts]
+                for row in dict.fromkeys(tuple(row) for row in owner_events()):
+                    print('QA_UNIT', ' '.join(row), flush=True)
+                print('reclaim: all four replies parked, fifth refused, same handles and frames reused', flush=True)
+            elif fault == 'deadline':
                 for proc in a:
                     expect_error(proc)
                 refuse_local()
@@ -196,7 +259,9 @@ def run(cli, worker, scratch, width, fault):
                 log = events(f'active-{i}.log', 'QA_UNIT ')
                 posted = [row[1] for row in log if row[0] == 'post']
                 replied = [row[1] for row in log if row[0] == 'reply' and row[2:] == ['current', str(length)]]
-                if fault:
+                if reclaim:
+                    assert len(posted) == (width * 2 if i == 0 else 0) and sorted(posted) == sorted(replied), log
+                elif fault:
                     want = width + (fault == 'deadline') if i == 0 else 0
                     assert len(posted) == want and replied == (posted[width:] if i == 0 else []), log
                 else:
@@ -209,8 +274,12 @@ def run(cli, worker, scratch, width, fault):
             print(f'width={width}: owners {[owner.pid for owner in owners]}, worker {provider.pid}', flush=True)
             for row in history:
                 print(' '.join(row), flush=True)
-            print(f'{fault}: exact bytes after read-only reopen' if fault else
-                  'other Pool reused the freed worker; exact live and reopened bytes', flush=True)
+            if reclaim:
+                print('reclaim: exact bytes after read-only reopen', flush=True)
+            elif fault:
+                print(f'{fault}: exact bytes after read-only reopen', flush=True)
+            else:
+                print('other Pool reused the freed worker; exact live and reopened bytes', flush=True)
         except Exception:
             for log in sorted(root.glob('*.log')):
                 print(f'{log.name}: {log.read_text()[-3000:]}', flush=True)
@@ -231,8 +300,10 @@ if __name__ == '__main__':
     for arg in ('cli', 'worker', 'scratch'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('width', type=int, choices=(1, 2, 4))
-    parser.add_argument('--fault', choices=('deadline', 'loss'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--fault', choices=('deadline', 'loss'))
+    mode.add_argument('--reclaim', action='store_true')
     args = parser.parse_args()
-    if args.fault and args.width != 4:
-        parser.error('failure trials require four worker slots')
-    run(args.cli, args.worker, args.scratch, args.width, args.fault)
+    if (args.fault or args.reclaim) and args.width != 4:
+        parser.error('failure and reclaim trials require four worker slots')
+    run(args.cli, args.worker, args.scratch, args.width, args.fault, args.reclaim)
