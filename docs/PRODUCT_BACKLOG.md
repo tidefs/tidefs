@@ -12400,6 +12400,11 @@ median paired `fsync` time fell 20.1% and time through export fell 13.6%.
 All 144 candidate syncs used shared prepare; all 288 files matched on
 reopen. The fault gate, OpenZFS comparison, and default runtime are unchanged.
 
+**Taken — snajpagent, cut fresh-file FUSE `fsync` at root selection.**
+Exercise the private warm singleton path immediately before and after the
+selecting barrier, without changing ordinary raw staging or other carriers.
+Require no successful syscall reply and exact predecessor or successor on reopen.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
