@@ -22,27 +22,31 @@ Theorem stop_wakeup_does_not_dispatch : dispatch_after_wait true = false.
 Proof. reflexivity. Qed.
 
 (* An unlocked source may only read immutable append-only placements.
-   Completion first re-observes the cut, even on a failed verification. *)
+   Success still requires the exact cut; a failed read fences when the
+   successor map retains that exact placement. *)
 Inductive source_result := Verified | ReadError.
 Inductive source_action := Discard | Seal | Fence.
-Definition settle stopped exact result :=
-  if stopped || negb exact then Discard else
-  match result with Verified => Seal | ReadError => Fence end.
+Definition settle stopped exact needed result :=
+  if stopped then Discard else
+  match result with
+  | Verified => if exact then Seal else Discard
+  | ReadError => if needed then Fence else Discard
+  end.
 
 Theorem obsolete_source_result_is_discarded stopped result :
-  settle stopped false result = Discard.
-Proof. now destruct stopped. Qed.
+  settle stopped false false result = Discard.
+Proof. now destruct stopped, result. Qed.
 
-Theorem source_failure_fences_only_current stopped exact result :
-  settle stopped exact result = Fence ->
-  stopped = false /\ exact = true /\ result = ReadError.
-Proof. destruct stopped, exact, result; simpl; intuition discriminate. Qed.
+Theorem source_failure_fences_only_retained stopped exact needed result :
+  settle stopped exact needed result = Fence ->
+  stopped = false /\ needed = true /\ result = ReadError.
+Proof. destruct stopped, exact, needed, result; simpl; intuition discriminate. Qed.
 
-Theorem source_seal_needs_exact_verified_cut stopped exact result :
-  settle stopped exact result = Seal ->
+Theorem source_seal_needs_exact_verified_cut stopped exact needed result :
+  settle stopped exact needed result = Seal ->
   stopped = false /\ exact = true /\ result = Verified.
-Proof. destruct stopped, exact, result; simpl; intuition discriminate. Qed.
+Proof. destruct stopped, exact, needed, result; simpl; intuition discriminate. Qed.
 
 Print Assumptions obsolete_source_result_is_discarded.
-Print Assumptions source_failure_fences_only_current.
+Print Assumptions source_failure_fences_only_retained.
 Print Assumptions source_seal_needs_exact_verified_cut.

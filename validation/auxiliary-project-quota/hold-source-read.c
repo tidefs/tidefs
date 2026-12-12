@@ -46,7 +46,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
                 _exit(83);
             nanosleep(&(const struct timespec){ .tv_nsec = 10000000 }, NULL);
         }
-        if (phase == 1 && !strcmp(trial, "source-hold-stale-eio")) {
+        if (phase == 1 && (!strcmp(trial, "source-hold-stale-eio") ||
+                           !strcmp(trial, "source-hold-retained-eio"))) {
             errno = EIO;
             return -1;
         }

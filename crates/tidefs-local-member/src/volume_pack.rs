@@ -38,6 +38,12 @@ pub struct VolumePackPlan {
 /// A short-lived duplicate of the writer's locked file description. Only
 /// append-only arena placements may be read through it without the owner.
 pub(crate) struct AppendPackSource(MemberReader);
+pub(crate) struct AppendPackReadError {
+    error: Error,
+    ordinal: u64,
+    placement: FramePlacement,
+}
+
 
 /// A batch owns verified bytes, not a pool descriptor. It can be sealed away
 /// from the foreground owner; its receipt still cannot install itself.
@@ -495,22 +501,41 @@ impl VolumePackPlan {
         target: PackTarget,
         limit: usize,
         running: impl Fn() -> bool,
-    ) -> Result<Option<PackBatch>, Error> {
-        self.stage_frames(target, limit, |_, place| {
-            if !running() {
-                return Err(Error::WriterFenced);
-            }
-            source.0.read_raw_frame(place)
+    ) -> Result<Option<PackBatch>, AppendPackReadError> {
+        self.stage_frames(target, limit, |ordinal, placement| {
+            let read = if running() {
+                source.0.read_raw_frame(placement)
+            } else {
+                Err(Error::WriterFenced)
+            };
+            read.map_err(|error| AppendPackReadError {
+                error,
+                ordinal: *ordinal,
+                placement: *placement,
+            })
         })
     }
 
     pub(crate) fn settle_append_stage(
-        &self, v: &mut AttachedVolume, result: Result<Option<PackBatch>, Error>,
+        &self,
+        v: &mut AttachedVolume,
+        result: Result<Option<PackBatch>, AppendPackReadError>,
     ) -> Result<Option<PackBatch>, Error> {
-        // Observe root/owner before interpreting the result. In particular,
-        // a read error on an obsolete cut does not fence the current writer.
-        self.cut.check(v)?;
-        result.inspect_err(|_| v.owner.member.fence())
+        match result {
+            Ok(batch) => {
+                self.cut.check(v)?;
+                Ok(batch)
+            }
+            Err(failed) => {
+                let current = mount_selection::volume(&v.owner.catalog, v.id)?;
+                if current.chunks.get(&failed.ordinal) == Some(&failed.placement) {
+                    v.owner.member.fence();
+                    Err(failed.error)
+                } else {
+                    Err(Error::StalePackCopy)
+                }
+            }
+        }
     }
 
     /// At most one target pack, or fewer frames when the caller's budget is

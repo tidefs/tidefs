@@ -84,7 +84,7 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
-SOURCE_HOLD = sys.argv[4:] in (['source-hold-control'], ['source-hold-stale'], ['source-hold-stale-eio'])
+SOURCE_HOLD = sys.argv[4:] in (['source-hold-control'], ['source-hold-stale'], ['source-hold-stale-eio'], ['source-hold-retained-eio'])
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, SOURCE_HOLD, MIRROR_OVERFLOW, MIRROR_STOP))
@@ -3014,12 +3014,17 @@ def held_source_read(left):
     gate = ROOT / 'source'
     ready = lambda phase: gate.with_suffix(f'.{phase}.ready')
     release = lambda phase: gate.with_suffix(f'.{phase}.resume').touch()
-    control = sys.argv[4] == 'source-hold-control'
-    with left.attached('source-hold', follow=True, source_gate=gate) as (disk, log):
+    trial = sys.argv[4]
+    control = trial == 'source-hold-control'
+    retained_error = trial == 'source-hold-retained-eio'
+    with left.attached('source-hold', follow=True, source_gate=gate,
+                       crash=retained_error) as (disk, log):
         seq = left.diskseq
         until(ready(1).is_file, log.read_text)
         assert not left.packs() and quota(21) == BLOCK
         submitted = threading.Event()
+        offset = 2 * BLOCK if retained_error else 0
+        old = 0 if retained_error else 0x21
         def foreground():
             with mmap.mmap(-1, BLOCK) as page:
                 submitted.set()
@@ -3032,8 +3037,8 @@ def held_source_read(left):
                 if size == 0:
                     return 'empty read'
                 assert size == BLOCK and page[:] == b'\x21' * BLOCK, size
-            write(disk, 0x87)
-            exact(disk, 0x87)
+            write(disk, 0x87, offset)
+            exact(disk, 0x87, offset)
             return 'exact'
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as work:
             result = work.submit(foreground)
@@ -3050,13 +3055,19 @@ def held_source_read(left):
                     assert result.result(timeout=5) == 'exact'
                     assert left.diskseq == seq and not left.packs() and quota(21) == BLOCK
                 release(1)
-                if result.result(timeout=10) != 'exact':
-                    # Confirm the same descriptor works after release before
-                    # counting a control case as blocked by this worker.
-                    exact(disk, 0x21)
-                    write(disk, 0x87)
-                    exact(disk, 0x87)
-                if not control:
+                if control:
+                    result.result(timeout=10)
+                elif retained_error:
+                    def fenced():
+                        try:
+                            os.pread(disk, BLOCK, 0)
+                        except OSError as error:
+                            return error.errno == errno.EIO
+                        return False
+                    until(fenced, log.read_text)
+                    assert not left.packs() and quota(21) == BLOCK
+                else:
+                    assert result.result(timeout=10) == 'exact'
                     until(ready(2).is_file, log.read_text)
                     # No obsolete name, even for the successful old pread.
                     assert not left.packs() and quota(21) == BLOCK
@@ -3064,14 +3075,16 @@ def held_source_read(left):
             finally:
                 release(1)
                 release(2)
-        current = pack_at(left, 0x87)
-        assert_pack_reads(current, disk, 0x87)
-        assert left.diskseq == seq and quota(21) == 4 * BLOCK
+        if not control and not retained_error:
+            current = pack_at(left, 0x87)
+            assert_pack_reads(current, disk, 0x87)
+            assert left.diskseq == seq and quota(21) == 4 * BLOCK
     assert quota(21) == BLOCK and not left.packs()
     with left.attached('source-cold', readonly=True) as (disk, _):
-        exact(disk, 0x87)
+        exact(disk, 0x21)
+        exact(disk, 0x87 if not control else old, offset)
         exact(disk, 0, BLOCK)
-    print(f'PASS {sys.argv[4]}: foreground during hold={not control}; exact successor pack and cold member', flush=True)
+    print(f'PASS {trial}: foreground exact={not control}; stale discard/current fence and cold member', flush=True)
 
 
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
