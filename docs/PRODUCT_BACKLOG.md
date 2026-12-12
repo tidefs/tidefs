@@ -19087,6 +19087,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, show resident file copies and windows by Pool.**
+Sample live FUSE payloads and table bytes in `pool status`. Separate
+current contents from lifetime activity when a child detaches. Preserve
+the nonblocking status path and avoid extra work on cache hits.
+
 **Mounted FUSE reuses a file header without treating it as the whole file.**
 In four alternating debug pairs against `tidefs/tidefs@fd1ac43a3`, the
 [header check](../validation/mounted-ram-admission/README.md) measured
