@@ -18202,6 +18202,20 @@ either member appends. Reopening kept the same queue, file and reservation.
 This checks refusal under a low-space threshold, not a full rebuild or a
 successful write into that reservation.
 
+A queue page can recur when a later root needs the same entries. On one
+rebuilt pair the survivor could not fit its next checkpoint, but the
+replacement retired the page. A file sync then failed because the strict
+read found only one receipt. When both members try to retire a shared
+immutable name and only one plan fits, the Pool now leaves both inventories
+in place. A cold read on two raw files checked the original page and receipt
+with each member in turn short of room. This decision precedes the first
+write. It cannot make two independent selector writes atomic.
+
+A fresh Linux guest cut and rebuild recovered both file prefixes, both
+4 MiB balances and the 63 MiB volume prefix. The resumed write to file 0
+returned `ENOSPC` at byte 4,354,048. The rebuilt pair still needs room to
+spend the grants before the second cut can verify the final data.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
