@@ -3234,7 +3234,7 @@ impl SharedPoolDatasetOwner {
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
         let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, false);
-        self.scoped_file_change_locked(owner, None, false, false, |owner| {
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
             owner.punch_hole_by_inode(inode, offset, length, retained.as_ref(), edges.as_ref())?;
             if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
                 // Preserve fallocate's best-effort timestamp update, but do
