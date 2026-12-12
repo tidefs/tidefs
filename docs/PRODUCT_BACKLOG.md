@@ -15141,6 +15141,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, reserve directional service for rebake and ingest drain.**
+Specify what one bounded step must reserve on a shared bottleneck and
+what admission does when foreground and durable progress do not fit.
+Design and model only; no worker, mounted carrier, or Store change.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
