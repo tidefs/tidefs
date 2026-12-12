@@ -827,3 +827,33 @@ Proof.
 Qed.
 
 Print Assumptions admitted_read_keeps_open_member.
+
+(* The interior node has the same fresh, exact observation gate as the
+   root. An absent root edge does not consult the interior or leaf. *)
+Definition two_level_read (same_import root_ok has_interior interior_ok has_leaf leaf_ok : bool) :=
+  if same_import && root_ok then
+    if has_interior then
+      if interior_ok then
+        if has_leaf then if leaf_ok then CheckPayload else ExistingRead
+        else VerifiedHole
+      else ExistingRead
+    else VerifiedHole
+  else ExistingRead.
+
+Theorem two_level_payload_requires_complete_current_path
+    owner root edge interior child leaf :
+  two_level_read owner root edge interior child leaf = CheckPayload ->
+  owner = true /\ root = true /\ edge = true /\ interior = true /\ child = true /\ leaf = true.
+Proof. now destruct owner, root, edge, interior, child, leaf. Qed.
+
+Theorem two_level_bad_interior_cannot_answer_hole owner root child leaf :
+  two_level_read owner root true false child leaf = ExistingRead.
+Proof. now destruct owner, root. Qed.
+
+Theorem two_level_absent_root_edge_needs_no_deeper_observation interior child leaf :
+  two_level_read true true false interior child leaf = VerifiedHole.
+Proof. reflexivity. Qed.
+
+Print Assumptions two_level_payload_requires_complete_current_path.
+Print Assumptions two_level_bad_interior_cannot_answer_hole.
+Print Assumptions two_level_absent_root_edge_needs_no_deeper_observation.
