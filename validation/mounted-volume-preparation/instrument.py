@@ -9,7 +9,7 @@ text = path.read_text()
 mode = sys.argv[2:]
 assert mode in ([], ['copy'], ['scan'], ['scan-wide'], ['plan'], ['plan-zero'], ['plan-wide'],
                 ['flush-discard'], ['flush-map'], ['flush-map-top'], ['flush-map-level-two'], ['flush-map-level-three'],
-                ['flush-semantic'], ['flush-pack'], ['span-decode']), 'unknown gate mode'
+                ['flush-semantic'], ['flush-pack'], ['flush-pack-overflow'], ['span-decode']), 'unknown gate mode'
 if mode == ['span-decode']:
     path = path.with_name('volume_ranges.rs')
     text = path.read_text()
@@ -31,7 +31,7 @@ elif mode == ['flush-semantic']:
     cut = text.index(statement, start, end)
 elif mode == ['span-decode']:
     cut = text.index('decode_rows(bytes, Vec::with_capacity, Vec::push)')
-elif mode == ['flush-pack'] or not mode:
+elif mode in ([], ['flush-pack'], ['flush-pack-overflow']):
     cut = text.index('let digest = *blake3::hash(&payload).as_bytes();', text.index('    fn prepare_volume_write('))
 assert 'TIDEFS_QA_VOLUME_PREPARE' not in text
 hook = '''if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
@@ -56,6 +56,11 @@ if mode:
     start = hook.index('    let suffix = match')
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
+if mode == ['flush-pack-overflow']:
+    # Match the serial export's exact overwrite, not either member of the pair.
+    import hashlib
+    prefix = list(hashlib.shake_256(b"standalone sibling serial-overwrite").digest(8))
+    hook = f'if payload.starts_with(&{prefix}) {{\n' + hook + '}\n'
 map_gate_level = {'flush-map-top': 1, 'flush-map-level-two': 2, 'flush-map-level-three': 3}
 if mode and mode[0] in map_gate_level:
     level = map_gate_level[mode[0]]
@@ -72,6 +77,15 @@ if mode in (['scan'], ['scan-wide']):
     assert text[cut:].startswith(scan), 'gate must precede the same zero detector'
 indent = text[text.rfind('\n', 0, cut) + 1:cut]
 path.write_text(text[:cut] + hook.replace('\n', '\n' + indent) + text[cut:])
+if mode == ['flush-pack-overflow']:
+    backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
+    text = backend.read_text()
+    position = text.index('            drop(ready);', text.index('ReadyVolumeFlush::Open => {'))
+    backend.write_text(text[:position] + '''            if let Some(dir) = std::env::var_os("TIDEFS_QA_VOLUME_PREPARE") {
+                std::fs::File::create(std::path::Path::new(&dir).join("paired"))
+                    .expect("QA paired marker");
+            }
+''' + text[position:])
 if mode == ['plan-zero']:
     backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
     text = backend.read_text()
