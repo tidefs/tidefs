@@ -162,6 +162,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             int64_t seen = -1;
             int64_t payload = offset + start;
             int initial = atomic_compare_exchange_strong(&first, &seen, payload);
+            const char *trace = getenv("TIDEFS_TEST_OLD_MANIFEST_READS");
+            if (trace && (initial || seen == payload)) {
+                int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
+            }
             if ((!strcmp(manifest, "first") ? initial : !initial && seen == payload)
                 && stall_member(fd, 0)) _exit(196);
         }

@@ -58,10 +58,11 @@ GROW_TAIL = ("grow-tail", "grow-tail-cold")
 GROW_WITHIN_TAIL = ("grow-within-tail", "grow-within-tail-large", "grow-within-tail-warm")
 GROW_COLD_BATCH = ("grow-cold-batch", "grow-cold-prefix")
 GROW_ALIGNED_ROWS = ("grow-aligned-cold", "grow-aligned-large")
+GROW_COLD_SEAL = "grow-cold-seal"
 GROW_SECOND_MANIFEST = ("grow-second-manifest", "grow-second-manifest-cold")
 GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GROW_TAIL, *GROW_SECOND_MANIFEST),
                        len(PAYLOAD) + CHUNK + 8192),
-        **dict.fromkeys((*GROW_COLD_BATCH, "grow-aligned-cold"), 5 * CHUNK + 8192),
+        **dict.fromkeys((*GROW_COLD_BATCH, "grow-aligned-cold", GROW_COLD_SEAL), 5 * CHUNK + 8192),
         "grow-within-tail": 3 * CHUNK + 8192,
         "grow-within-tail-large": len(PAYLOAD) + 8192,
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
@@ -228,12 +229,13 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission,
+             old_manifest_reads):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
-    if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail"):
+    if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail", GROW_COLD_SEAL):
         # Seven materialized rows before resize.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
@@ -353,6 +355,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             witness_start = CHUNK if overwrite_admission == "grow-cold-prefix" else tail_start
             readable = (readable[:witness_start] + SHRINK_TAIL_WITNESS
                         + readable[witness_start + len(SHRINK_TAIL_WITNESS):])
+        if overwrite_admission == GROW_COLD_SEAL:
+            readable = readable[:7 * CHUNK]
         if overwrite_admission in GROW_ALIGNED_ROWS:
             if overwrite_admission == "grow-aligned-cold":
                 readable = readable[:7 * CHUNK]
@@ -398,7 +402,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in GROW_SECOND_MANIFEST:
+        elif overwrite_admission in (*GROW_SECOND_MANIFEST, GROW_COLD_SEAL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -406,6 +410,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if writer_manifest:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = writer_manifest
+        manifest_trace = row / "old-manifest-reads"
+        if old_manifest_reads is not None:
+            child_env["TIDEFS_TEST_OLD_MANIFEST_READS"] = str(manifest_trace)
         if hold_sync:
             child_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_ready),
                              TIDEFS_TEST_SYNC_RELEASE=str(sync_release))
@@ -664,6 +671,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 process.stdin.write(b"x")
                 process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
+        if old_manifest_reads is not None:
+            actual = len(manifest_trace.read_bytes())
+            print(f"old manifest physical reads: {actual}", flush=True)
+            assert actual == old_manifest_reads, (actual, old_manifest_reads)
         if pressure:
             assert writer.stdout.read() == b"verified\n"
             print(f"append returned ENOSPC before {funded} accepted root bytes were synced")
@@ -796,7 +807,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
-                if overwrite_admission in ("grow-aligned", *GROW_ALIGNED_ROWS, *GROW_SECOND_MANIFEST):
+                if overwrite_admission in ("grow-aligned", *GROW_ALIGNED_ROWS, *GROW_SECOND_MANIFEST, GROW_COLD_SEAL):
                     with second_path.open("rb") as f:
                         assert os.lseek(f.fileno(), len(readable) - 1, os.SEEK_HOLE) == len(readable)
                         try:
@@ -888,6 +899,8 @@ if __name__ == "__main__":
         parser.add_argument("--punch", choices=("writer", "reader"),
                             help="punch the writer or check withdrawal of the opened reader after a punch")
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
+        parser.add_argument("--old-manifest-reads", type=int, choices=(2, 3),
+                            help="require this many reads at the old manifest's exact member offset")
         parser.add_argument("--placement", choices=("serialized", "overlap"),
                             help="hold A before member write and check the second file's physical placement")
         geometry = parser.add_mutually_exclusive_group()
@@ -902,6 +915,8 @@ if __name__ == "__main__":
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
         args = parser.parse_args()
+        if (args.old_manifest_reads is not None) != (args.overwrite_admission == GROW_COLD_SEAL):
+            parser.error("--old-manifest-reads is required for grow-cold-seal and only allowed there")
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission == SHRINK_OWNER_LOSS and not args.require_overlap:
@@ -1001,4 +1016,4 @@ if __name__ == "__main__":
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
-                 args.reader_manifest, args.overwrite_admission)
+                 args.reader_manifest, args.overwrite_admission, args.old_manifest_reads)
