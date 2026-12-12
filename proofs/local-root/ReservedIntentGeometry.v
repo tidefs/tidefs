@@ -100,3 +100,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions no_selected_prefix_reaches_unpersisted_record.
 Print Assumptions prepared_tail_does_not_advance_selection.
+
+(* Only the verified snapshot is shared with a consumer. The booleans
+   abstract head validation and complete prefix verification. *)
+Definition intent_snapshot (heads complete : bool) (sectors budget : nat) : option nat :=
+  if heads && complete && (sectors <=? budget) then Some sectors else None.
+
+Theorem no_partial_intent_snapshot heads complete sectors budget delivered :
+  intent_snapshot heads complete sectors budget = Some delivered ->
+  heads = true /\ complete = true /\ delivered = sectors /\ delivered <= budget.
+Proof.
+  unfold intent_snapshot.
+  destruct heads, complete; simpl; try discriminate.
+  destruct (sectors <=? budget) eqn:B; try discriminate.
+  intros E. inversion E; subst. apply Nat.leb_le in B. repeat split; assumption || reflexivity.
+Qed.
+
+Print Assumptions no_partial_intent_snapshot.
