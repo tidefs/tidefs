@@ -17424,6 +17424,11 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
+**Taken — Pool cache delivery:** trial reserving host RAM before requesting
+an experimental cluster cache charge. Verify a reader on a full host keeps
+serving exact reads without denying a reader on another node. Keep the
+uncapped path, quorum protocol, and committed return proofs unchanged.
+
 **Measured, not shipped — recovery of a charged reader grant after a lost reply.**
 On Linux ublk with software RDMA, a separate observer saw the committed
 read grant while the acquisition reply was withheld. The reader had not
