@@ -578,6 +578,9 @@ framework is a deliverable.
 1. **One policy per dataset.** After the shared quote and publisher work,
    use the [mixed-policy cutover](design/mixed-dataset-recovery.md). Prepare
    the following together. Do not ship a new property with old readers.
+   - **Taken — session six, design only:** specify the shared create and
+     query contract, including offline versus live owner behavior. No claim
+     on CLI, catalog or carrier implementation.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied
