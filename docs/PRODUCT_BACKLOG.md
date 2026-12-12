@@ -18597,6 +18597,13 @@ all first reads after invalidation and all eight clean reopens returned
 exact bytes. Charged wait fell 2.7–6.1%, but writer p95 rose in one window.
 This tests invalidation, not capacity eviction. Keep the current policy.
 
+**Taken — session 1550, mounted Pool pressure replacement.**
+Stop repeated whole-file reads from missing indefinitely behind cold
+payloads in another dataset of the same Pool. Preserve the dataset and
+Pool hard limits, generation checks, and exact bypass under contention.
+Scope: FUSE read cache, owner mount wiring and shared RAM accounting;
+not inode, peer, block or adaptive serving experiments.
+
 **Payload retention did not pay back at the dataset byte limit.**
 The [mounted capacity trial](../validation/mounted-ram-admission/README.md#evict-a-file-at-the-existing-dataset-byte-limit)
 verified eviction, exact refill, and all eight clean reopens. Writer p95
