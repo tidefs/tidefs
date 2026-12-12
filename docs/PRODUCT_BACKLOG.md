@@ -33276,6 +33276,11 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — three-level standalone ublk FLUSH preparation (snajpagent):**
+read up to two predecessor map paths outside the Pool owner. Hold the
+bottom map node, test sibling sync, and verify fault refusal and retry
+without restaging. Publication and mirror grouping are unchanged.
+
 **Installed — standalone dirty ublk FLUSH lets a sibling sync during a map read.**
 The [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#hold-the-predecessor-map-during-a-dirty-flush)
 held the exact predecessor map read. The `bc1e6f5b7` control blocked the
