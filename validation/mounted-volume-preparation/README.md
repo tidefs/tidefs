@@ -142,6 +142,33 @@ may be replaced; the Linux tests supply the mount and close observations.
 | Installed root abort | `b5dfffdf46e7c9599ba6eb31a885ba67389efeffe58497e72bdaa55d0257342d` |
 | Installed teardown sync error | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
 
+### Live dataset mountpoints
+
+The `fuse-root-remount` and `fuse-child-remount` cases check `filesystem
+list --pool POOL --json` before unmount, after Linux `umount`, while a
+replacement `tmpfs` covers the old path, and after remount. The detached
+dataset stays listed with a null mountpoint. Unmounting the child leaves the
+root listed at its original path. After remount, the row shows the new path
+and the filesystem returns the same synced bytes.
+
+The `tidefs/tidefs@4068b1592` control still listed both former paths after
+unmount. The exact default package from `tidefs/tidefs@f0ca67e3c` passed
+both cases on Linux `7.0.0-44-generic`. Root exit on unmount and the mixed
+FUSE/ublk allocation-receipt overlap case also passed. Three focused list
+unit tests passed, including committed rows without a capacity sample.
+`MixedCarrierExport.v` checks the identity rule, not Linux mount discovery
+or visibility after the observation.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `ceca237c89b50f6aec2064065486311e6d637b78eb476aa48ea54a51c4afd3a5` |
+| Installed CLI | `eb39969212ae4787f8a506354e21dc4c775be1940439b5c3b59babac7146b0cf` |
+| Installed package NAR | `sha256-JWh3O5L+9jOkQ+KLU42OxKqJ42hECFr2YaYy17zN4xA=` |
+| Control child listing failure | `a92177137bf19a09a102f6ed60dfcc5481702baf442183c76c97e113beb37884` |
+| Control root listing failure | `11d61a5847c7ec205fc6a44f0801b8a24f267b0e55383f0c10f5dbd7be88e2ca` |
+| Installed child listing and remount | `283c666c1848edd04e9cc7d95474226049608cef7d0a2dc2025a6d8c092f1fc2` |
+| Installed root listing and remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount

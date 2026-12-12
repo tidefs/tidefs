@@ -3607,11 +3607,12 @@ carrier or a different mount at the former path. The default install from
 root-only exit policy. See the [installed lifecycle gate and failure
 checks](../validation/mounted-volume-preparation/README.md#external-fuse-child-unmount).
 
-**Taken — session six, report visible FUSE mounts in live dataset listings.**
-After Linux `umount` or replacement of a mount, clear the former path in
-`dataset list` and `filesystem list`. Use the live owner's carrier identity
-and keep committed rows available without waiting for the Pool writer.
-This does not change remount configuration or admission.
+**Shipped — live dataset listings clear detached FUSE mountpoints.** The
+owner reports paths from its carrier registry and Linux mount identities,
+not cached path strings. Detached rows stay in the committed catalog; the
+mountpoint is unavailable when the carrier cannot be observed. The default
+package from `tidefs/tidefs@f0ca67e3c` passed the [root and child listing
+checks](../validation/mounted-volume-preparation/README.md#live-dataset-mountpoints).
 
 ### Installed named filesystem lifecycle
 
