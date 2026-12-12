@@ -54,6 +54,14 @@ Section Write.
       live_eof request_len live_space = append fresh live_eof request_len live_space.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  Definition small_append_layout clean fits version birth checked loaded fresh :=
+    seal_predecessor (clean && fits)%bool version birth checked loaded fresh.
+
+  Theorem small_append_crossing_live_chunk_uses_fresh_layout
+      clean version birth checked loaded fresh :
+    small_append_layout clean false version birth checked loaded fresh = fresh.
+  Proof. destruct clean; reflexivity. Qed.
+
   Theorem positioned_gap_admission_uses_live_eof_and_space
       (admit : Layout -> nat -> nat -> nat -> bool) live_eof offset live_space
       current_image version birth checked loaded fresh :
