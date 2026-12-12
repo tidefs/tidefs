@@ -35,9 +35,10 @@ binaries without `instrument.py` for these two modes.
 
 `flush-map-branch-serial` and `flush-map-branch-overlap` hold the actual
 child read of a two-level map. Dirty edits discard one block and write a
-different leaf in the same branch. `flush-map-branch-split` adds an edit in
-the other branch and must still wait. Reopen checks the changed data, holes
-and untouched data in both branches.
+different leaf in the same branch. `flush-map-two-branches-serial` and
+`flush-map-two-branches-overlap` edit a second branch and hold its child
+read. `flush-map-three-branches-serial` adds an edit in a third branch and
+still waits. Reopen checks the changed data, holes and untouched data.
 
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
