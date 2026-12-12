@@ -8,6 +8,7 @@
 //! It must not grow dirty-data ownership or page-level authority.
 //!
 use hashbrown::HashMap;
+use std::num::NonZeroU32;
 use std::sync::{Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
@@ -21,6 +22,18 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 // A unit of cache addressing, independent of the kernel's page size.
 const WINDOW_UNIT: u64 = 4096;
+
+// Keep only demand evidence, not payloads or admission credit. The
+// nonzero request size leaves an empty slot representable in 24 bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WindowMiss {
+    ino: u64,
+    page: u32,
+    size: NonZeroU32,
+    generation: u64,
+}
+
+const WINDOW_HINTS: usize = 4;
 
 /// Bounded non-authoritative second-chance read cache keyed by inode ID.
 ///
@@ -43,7 +56,7 @@ pub struct ReadCache {
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: Option<(u64, u64)>,
-    last_window_miss: Option<(u64, u32, u32, u64)>,
+    window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
     stats: ReadCacheStats,
@@ -180,7 +193,7 @@ impl ReadCache {
             current_bytes: 0,
             pressure: None,
             denied: None,
-            last_window_miss: None,
+            window_misses: [None; WINDOW_HINTS],
             next_candidate: 0,
             budget: None,
             stats: ReadCacheStats::default(),
@@ -397,7 +410,11 @@ impl ReadCache {
         self.fill(ino, None, data.as_ref(), generation);
     }
 
-    /// Check demand while the probe lock is held. A scan changes only this hint.
+    fn window_hint(&self, ino: u64) -> Option<usize> {
+        self.window_misses.iter().position(|row| row.is_some_and(|miss| miss.ino == ino))
+    }
+
+    /// Check demand while the probe lock is held. A scan changes only these hints.
     pub(crate) fn repeated_window(
         &mut self,
         ino: u64,
@@ -409,8 +426,14 @@ impl ReadCache {
         if u64::from(page) * WINDOW_UNIT != offset {
             return None;
         }
-        let key = (ino, page, size, generation);
-        (self.last_window_miss.replace(key) == Some(key)).then_some(page)
+        let miss = WindowMiss { ino, page, size: NonZeroU32::new(size)?, generation };
+        // Move this inode to the front, or overwrite the oldest slot.
+        // A different range must supersede this inode's prior evidence.
+        let index = self.window_hint(ino).unwrap_or(WINDOW_HINTS - 1);
+        let repeat = self.window_misses[index] == Some(miss);
+        self.window_misses.copy_within(..index, 1);
+        self.window_misses[0] = Some(miss);
+        repeat.then_some(page)
     }
 
     pub(crate) fn fill(
@@ -575,8 +598,9 @@ impl ReadCache {
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
-        if self.last_window_miss.is_some_and(|(id, ..)| id == ino) {
-            self.last_window_miss = None;
+        if let Some(index) = self.window_hint(ino) {
+            self.window_misses.copy_within(index + 1.., index);
+            self.window_misses[WINDOW_HINTS - 1] = None;
         }
         if self.denied.is_some_and(|(id, _)| id == ino) {
             self.denied = None;
@@ -606,7 +630,7 @@ impl ReadCache {
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied = None;
-        self.last_window_miss = None;
+        self.window_misses.fill(None);
         self.next_candidate = 0;
         let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
@@ -809,6 +833,28 @@ mod tests {
         assert_eq!(empty.residency.table_bytes, 0);
         assert_eq!(empty.residency.whole_file_bytes, 0);
         assert_eq!(empty.activity.fills, 3);
+    }
+
+    #[test]
+    fn interleaved_misses_do_not_share_or_resurrect_evidence() {
+        let mut cache = ReadCache::new(8);
+        for ino in 1..=4 {
+            assert_eq!(cache.repeated_window(ino, 0, 4096, 1), None);
+        }
+        assert_eq!(cache.repeated_window(1, 0, 4096, 1), Some(0));
+        assert_eq!(cache.repeated_window(5, 0, 4096, 1), None);
+        // Five displaced two, not the refreshed first inode.
+        assert_eq!(cache.repeated_window(1, 0, 4096, 1), Some(0));
+        assert_eq!(cache.repeated_window(2, 0, 4096, 1), None);
+        cache.invalidate(1);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 1), None);
+        assert_eq!(cache.repeated_window(4, 0, 4096, 1), Some(0));
+        assert_eq!(cache.repeated_window(4, WINDOW_UNIT, 4096, 1), None);
+        assert_eq!(cache.repeated_window(4, 0, 4096, 1), None);
+        assert_eq!(cache.repeated_window(4, 0, 8192, 1), None);
+        assert_eq!(cache.repeated_window(4, 0, 8192, 2), None);
+        assert_eq!(cache.used_bytes(), 0);
+        assert_eq!(cache.table_bytes(), 0);
     }
 
     #[test]

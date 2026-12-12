@@ -301,6 +301,8 @@ its entries from these totals but preserves its activity counters.
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain one window per inode instead of a whole file. A read-only
 handle must repeat a miss at the same offset, length and generation.
+Each mount remembers one such miss per file for up to four files. A
+fifth file can displace the oldest hint without evicting any payload.
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests that extend
 beyond a cached window go back to the filesystem. Windows share the

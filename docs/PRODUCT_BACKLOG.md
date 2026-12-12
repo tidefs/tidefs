@@ -19149,10 +19149,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, retain demand across interleaved FUSE reads.**
-Check two or more files whose alternating misses overwrite the single
-read-window hint. Keep bounded, exact reuse evidence in `read_cache.rs`
-without charging a scan to the Pool or extending the life of payloads.
+**Mounted FUSE remembers interleaved reads of four files.** In four
+alternating debug pairs against `tidefs/tidefs@5608fdf1f`, the
+[mounted check](../validation/mounted-ram-admission/README.md) measured
+896 versus 9,565 forced reads/s at the median. The scan retained no
+payload. Four 4 KiB copies served all 256 rereads. A write invalidated
+one copy and the other three still hit. A fifth distinct miss can displace
+the oldest hint before the reader repeats it.
 
 **Pool status separates whole files, read windows and table bytes.**
 The [mounted checks](../validation/mounted-ram-admission/README.md)

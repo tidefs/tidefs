@@ -244,3 +244,40 @@ Theorem detach_releases_residency released left right :
 Proof. unfold resident_sample. induction left; simpl; lia. Qed.
 Print Assumptions complete_and_window_bytes_partition_payload.
 Print Assumptions detach_releases_residency.
+
+(* Remember at most one eligible miss per inode. An identity includes
+   the aligned offset, request length and inode generation. The history
+   confers no authority to read, and is not an admission reservation. *)
+Definition window_key := (nat * (nat * nat * nat))%type.
+Definition without_inode (ino : nat) (h : list window_key) :=
+  filter (fun k => negb (Nat.eqb ino (fst k))) h.
+Definition remember_window (k : window_key) (h : list window_key) :=
+  k :: firstn 3 (without_inode (fst k) h).
+Definition window_repeat (k : window_key) (h : list window_key) := In k h.
+
+Theorem four_window_hints_bound k h : length (remember_window k h) <= 4.
+Proof. unfold remember_window. rewrite length_cons, length_firstn. lia. Qed.
+
+Theorem next_miss_supersedes_same_inode ino now old h :
+  window_repeat (ino, old) (remember_window (ino, now) h) -> old = now.
+Proof.
+  intros [Same | Past]; [now inversion Same|].
+  assert (Member : In (ino, old) (without_inode ino h)).
+  { rewrite <- (firstn_skipn 3 (without_inode ino h)). apply in_or_app. now left. }
+  apply filter_In in Member. simpl in Member. rewrite Nat.eqb_refl in Member. intuition discriminate.
+Qed.
+
+Theorem another_file_preserves_repeat a b h :
+  fst a <> fst b -> window_repeat a (remember_window b (remember_window a h)).
+Proof.
+  intro Different. right. unfold without_inode, remember_window. simpl.
+  apply not_eq_sym, Nat.eqb_neq in Different. rewrite Different. now left.
+Qed.
+
+Theorem invalidation_forgets_repeat k h :
+  ~ window_repeat k (without_inode (fst k) h).
+Proof. intro Hit. apply filter_In in Hit. rewrite Nat.eqb_refl in Hit. intuition discriminate. Qed.
+Print Assumptions four_window_hints_bound.
+Print Assumptions next_miss_supersedes_same_inode.
+Print Assumptions another_file_preserves_repeat.
+Print Assumptions invalidation_forgets_repeat.

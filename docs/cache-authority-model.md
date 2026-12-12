@@ -170,8 +170,13 @@ filled `ReadCache`. The whole-file cache could not help, and reading the
 whole file for a single page would multiply the work on a cold miss.
 
 Use the existing local buffered `noatime` path with a read-only handle,
-writeback cache off and a whole-inode generation check. Remember the last
-eligible miss (inode, offset, length, generation) under the probe lock.
+writeback cache off and a whole-inode generation check. Under the existing
+probe lock, remember the last eligible miss for each of the four most
+recent distinct inodes. Match the inode, offset, length and generation.
+A single mount-wide hint lost both files' evidence when readers alternated.
+Four inline slots let the daemon recognize interleaved reuse without a
+heap allocation or extra work on a hit. The fifth distinct miss drops
+the oldest hint. A new range on the same inode replaces its old hint.
 Only a repeat can fill a window. Require a full reply, check the generation
 again, and use the same charged table, queue and copy as a whole file.
 Each inode can hold one entry. A denied window never reclaims a sibling.
@@ -186,8 +191,8 @@ Instead, store a 32-bit index in 4 KiB units. Offsets that do
 not round trip bypass retention. On 64-bit hosts the index fits beside
 the reference flag without enlarging the slot. Competing misses can
 replace the hint before a repeat. Alternating windows may miss on every
-request. Measure against the
-parent with clean Linux pages discarded before each probe. Check exact
+request. Compare with the parent after dropping clean Linux pages
+before each probe. Check exact
 bytes across a boundary, a write, truncation, sparse extension and reopen.
 
 A header starts on page zero, just like a complete file. Keep a separate

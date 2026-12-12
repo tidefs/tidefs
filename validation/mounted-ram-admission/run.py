@@ -212,6 +212,70 @@ def bind_entry(source, target):
         sp.run(['umount', '--no-canonicalize', target], check=True, timeout=10)
 
 
+def interleaved_windows(cli, scratch, control):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-interleave-', dir=scratch)) / 'pool', b'i')
+    print('fixture:', pool.row, flush=True)
+    page = 4096
+    paths = [pool.mnt / f'window-{i}' for i in range(4)]
+    payload = [b''.join(bytes([1 + i * 32 + j]) * page for j in range(32)) for i in range(4)]
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        configure('one')
+        with pool.member.open('xb') as f:
+            f.truncate(256 << 20)
+        pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
+        pool.mount('seed', '--options', 'noatime')
+        for path, data in zip(paths, payload):
+            assert path.write_bytes(data) == len(data)
+        pool.export()
+        pool.mount('interleave', '--options', 'noatime')
+        with ExitStack() as reads:
+            fds = [reads.enter_context(p.open('rb', buffering=0)).fileno() for p in paths]
+            for fd in fds:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+
+            def probe(i, offset):
+                os.posix_fadvise(fds[i], offset, page, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fds[i], page, offset) == payload[i][offset:offset+page], (i, offset)
+
+            # A different range for each inode on every pass is still a scan.
+            for j in range(8, 24):
+                for i in range(4):
+                    probe(i, j * page)
+            for i in range(4):
+                probe(i, i * page)
+            pool.activity(hits=0, misses=68, fills=0, refused_fills=0)
+            pool.payload_residency()
+            for i in range(4):
+                probe(i, i * page)
+            copies = 0 if control else 4
+            pool.activity(hits=0, misses=72, fills=copies, fill_bytes=copies * page)
+            pool.payload_residency(windows=copies, window_bytes=copies * page)
+            start = time.perf_counter_ns()
+            for step in range(256):
+                i = step % 4
+                probe(i, i * page)
+            elapsed = time.perf_counter_ns() - start
+            stats = pool.activity(hits=0 if control else 256, misses=328 if control else 72,
+                                  fills=copies, hit_bytes=0 if control else 256 * page)
+            print('interleaved:', json.dumps(dict(activity=stats,
+                  reads_per_second=round(256e9 / elapsed))), flush=True)
+            with paths[0].open('r+b', buffering=0) as writer:
+                assert writer.write(b'changed') == 7
+                os.fsync(writer.fileno())
+                payload[0] = b'changed' + payload[0][7:]
+            for i in range(4):
+                probe(i, i * page)
+            if not control:
+                pool.activity(hits=259, misses=73, fills=4)
+                pool.payload_residency(windows=3, window_bytes=3 * page)
+        pool.export()
+        pool.mount('cold', '--read-only')
+        for path, data in zip(paths, payload):
+            assert path.read_bytes() == data
+        pool.export()
+
+
 def read_window(cli, scratch, mode):
     header = mode.startswith('header')
     control = mode.endswith('control')
@@ -1441,7 +1505,10 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
          root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None):
     require_private_runtime()
     if window:
-        read_window(cli, scratch, window)
+        if window.startswith('interleave'):
+            interleaved_windows(cli, scratch, window == 'interleave-control')
+        else:
+            read_window(cli, scratch, window)
         return
     if charge:
         table_charge(cli, scratch, charge == 'control')
@@ -1657,7 +1724,8 @@ if __name__ == '__main__':
                       help='verify inode weight isolation and release across two mounted datasets')
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
-    mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control'),
+    mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
+                                                 'interleave', 'interleave-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control'),
                       help='check repeated scans at the recent/frequent inode boundary')

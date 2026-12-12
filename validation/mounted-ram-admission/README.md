@@ -143,6 +143,14 @@ and bytes in text and JSON. `--siblings` checks whole files before and
 after child unmount and refill. With no concurrent readers, the retained
 payload and table bytes must add up to the Pool charge.
 
+Run `--read-window interleave-control` with the single-hint build and
+`--read-window interleave` with four hints. The test scans four files
+without retaining a copy, then cycles through four 4 KiB ranges on
+separate descriptors. It drops the clean Linux page before each read.
+The control must miss all 256 timed reads. The new build must hit all
+256, then discard only the modified file's window after a write. Both
+must return all four files' exact bytes after read-only reimport.
+
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
 clean Linux pages while keeping its descriptor open, then reads one more
