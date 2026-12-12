@@ -33127,6 +33127,12 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — bounded two-leaf standalone ublk edit reads (snajpagent):**
+use the existing nine-object cap and standalone checkpoint handoff. Hold
+the second leaf of a cross-leaf write, and verify that a failed second leaf
+leaves both halves unchanged before retry and reopen. Mirrored FLUSH grouping
+is separate.
+
 **Standalone ublk edits can verify one fresh leaf outside the Pool owner
 at every supported map depth.** On Linux, a sibling wrote and synced during
 a held six-level span-leaf read; the baseline waited. A damaged leaf refused
