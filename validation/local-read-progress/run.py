@@ -46,6 +46,7 @@ APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
     "append-unaligned": MANIFEST_PATCH,
     "append-unaligned-small": MANIFEST_PATCH[:2048],
+    "append-small-crossing": MANIFEST_PATCH[:2048],
     "append-enospc": MANIFEST_PATCH,
     "append-buffered": MANIFEST_PATCH,
     "append-buffered-small": MANIFEST_PATCH[:2048],
@@ -464,6 +465,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:offset - 8192]
         if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc", "grow-clean"):
             readable += PREFIX[:4096]
+        if overwrite_admission == "append-small-crossing":
+            readable = readable[:-1024]
         if overwrite_admission == "grow-within-tail":
             readable = readable[:6 * CHUNK]
         if overwrite_admission in (*GROW_TAIL, *GROW_WITHIN_TAIL, GROW_WARM_SEAL):
