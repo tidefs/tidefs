@@ -52,6 +52,8 @@ def main():
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
+    p.add_argument('--observation-member-reads', action='store_true',
+                   help='trace member preads during exact partial reads on the mounted descriptor')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
@@ -84,6 +86,9 @@ def main():
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
         p.error('--rename-preflight requires a mounted rename workload')
+    if args.observation_member_reads and (not args.mounted or not args.rename_preflight
+            or args.observe_stream or args.reply_cut or args.shared_directories):
+        p.error('--observation-member-reads requires its own mounted rename-preflight scenario')
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
@@ -185,7 +190,11 @@ def main():
     def start(attempt, slot, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
         with log.open('wb') as out:
-            proc = sp.Popen([args.cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out)
+            cmd = [args.cli, *command(slot, holders=True, **kwargs)]
+            if args.observation_member_reads:
+                cmd = ['strace', '-D', '-ff', '-qq', '-y', '-e', 'trace=pread64',
+                       '-o', args.work / f'{attempt}-pread-{slot}', *cmd]
+            proc = sp.Popen(cmd, stdout=out, stderr=out)
         running[slot] = (proc, log)
 
     def reported(slot, text):
@@ -669,6 +678,49 @@ def main():
         with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.observation_member_reads:
+                def counts():
+                    return tuple(sum(f'<{lab.member(slot)[0]}>' in row and 'pread64(' in row
+                                     and ' = 4096' in row for trace in args.work.glob(f'cold-pread-{slot}.*')
+                                     for row in trace.read_text().splitlines()) for slot in SLOTS)
+
+                before = counts()
+                for _ in range(8):
+                    require(os.pread(opened.fileno(), 17, 7) == DATA[7:24], 'wrong partial read')
+                delta = tuple(after - start for after, start in zip(counts(), before))
+                require(sum(delta) > 0, 'trace missed all member reads')
+                print(f'8 exact partial FUSE reads: 4 KiB member preads by voter={delta}; total={sum(delta)}',
+                      flush=True)
+                require(os.pread(opened.fileno(), 8, len(DATA) - 3) == DATA[-3:]
+                        and os.pread(opened.fileno(), 4, len(DATA) + 1) == b'', 'wrong EOF range')
+
+                # Damage a different inode on each private member. A fresh
+                # namespace root check must refuse even a read of source.
+                guard = b'independent inode'
+                locations = []
+                try:
+                    for slot in SLOTS:
+                        member, _ = lab.member(slot)
+                        image = member.read_bytes()
+                        at = image.find(guard)
+                        require(at >= 64 and at % 4096 == 64 and image.find(guard, at + 1) == -1,
+                                'guard is not a unique canonical payload')
+                        with member.open('r+b', buffering=0) as backing:
+                            require(os.pwrite(backing.fileno(), bytes([guard[0] ^ 1]), at) == 1,
+                                    'cannot damage test guard')
+                            locations.append((member, at))
+                            os.fsync(backing.fileno())
+                    fail_with(errno.EIO, lambda: os.pread(opened.fileno(), 17, 7),
+                              'read reused stale bytes after unrelated member damage')
+                finally:
+                    for member, at in locations:
+                        with member.open('r+b', buffering=0) as backing:
+                            require(os.pwrite(backing.fileno(), guard[:1], at) == 1, 'cannot restore guard')
+                            os.fsync(backing.fileno())
+                require(os.pread(opened.fileno(), 17, 7) == DATA[7:24], 'restored read changed bytes')
+                print('fresh read refused unrelated inode damage; restored exact bytes on same descriptor',
+                      flush=True)
+
             if streams is not None:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.

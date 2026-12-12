@@ -112,3 +112,18 @@ Theorem observation_stream_discards_incomplete_or_recalled complete exact open :
 Proof.
   unfold keep_observation_stream. repeat rewrite andb_true_iff. tauto.
 Qed.
+
+(* The provisional result is computed from the same observation fed to the
+   digest. Comparing the complete digest and binding precedes publication. *)
+Definition checked_observation binding (actual expected : nat) (private : observation) :=
+  if binding && (actual =? expected) then Some private else None.
+
+Theorem request_local_capture_needs_complete_digest binding actual expected private result :
+  checked_observation binding actual expected private = Some result ->
+  binding = true /\ actual = expected /\ result = private.
+Proof.
+  unfold checked_observation. destruct (binding && (actual =? expected)) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [B D]. apply Nat.eqb_eq in D. now intros [= <-].
+Qed.
+
+Print Assumptions request_local_capture_needs_complete_digest.
