@@ -10579,6 +10579,12 @@ followed by `EIO` selected the new root and its coverage. Both fenced the
 live owner. Qualify recovery admission and media power loss before
 enabling this path.
 
+**Taken — foreground storage redesign agent:** qualify read-only and
+writable mount admission for the private reserved log trial. Distinguish
+inactive reservations from selected log activation. Scope: disposable
+local singleton FUSE and shared-owner filesystem attachments. Ordinary
+mounts and explicit recovery of the private log stay separate.
+
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
 synchronous namespace operation, then qualify operation families. Do
