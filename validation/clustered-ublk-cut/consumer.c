@@ -324,6 +324,32 @@ static int source_returned(const char *disk, const char *zero, const char *mixed
     puts("CUT-SOURCE-RETURN-EXACT");
     return 0;
 }
+static int standby_returned(const char *disk, int enabled) {
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open direct Linux reader", FIRST);
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    char command[32];
+    puts("CUT-SOURCE-RETURN-ARM");
+    if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
+        strcmp(command, "READ-AFTER-RETURN\n")) return 2;
+    if (enabled) {
+        pattern(FIRST + 1);
+        direct_block(fd, FIRST + 1, 0, expected);
+        direct_block(fd, FIRST + 1, 0, expected);
+    } else {
+        refuse_direct_read(fd, FIRST + 1);
+    }
+    puts("CUT-STANDBY-PROBE");
+    if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
+        strcmp(command, "READ-WITHOUT-SOURCES\n")) return 2;
+    refuse_direct_read(fd, FIRST + 2);
+    pattern(FIRST);
+    direct_block(fd, FIRST, 0, expected);
+    if (close(fd)) fail("close direct Linux reader", FIRST);
+    puts("CUT-SOURCE-RETURN-EXACT");
+    return 0;
+}
 static int reader_leader_cut(const char *disk, unsigned long count) {
     const uint64_t cold = FIRST + count - 1;
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
@@ -523,6 +549,9 @@ int main(int argc, char **argv) {
         return minority_reader(argv[2], 2, 1);
     if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "source-returned"))
         return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5 ? argv[4] : NULL, 0);
+    if (argc == 4 && !strcmp(argv[1], "standby-returned") &&
+        (!strcmp(argv[3], "enabled") || !strcmp(argv[3], "control")))
+        return standby_returned(argv[2], !strcmp(argv[3], "enabled"));
     if (argc == 3 && !strcmp(argv[1], "source-returned-pair"))
         return source_returned(argv[2], "local", "tail", 1);
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {

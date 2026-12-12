@@ -188,7 +188,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram else 3 if opts.standby_source else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or learner
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
@@ -210,6 +210,8 @@ def stage(opts, report, tmp):
             if opts.same_dataset_peer_ram:
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
+            if opts.standby_source:
+                routes.append((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 2))
             for src, addr, sender, sink in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
@@ -223,6 +225,9 @@ def stage(opts, report, tmp):
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
                               'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
+                    if opts.standby_source == 'enabled' and src == SOURCE_SLOT:
+                        reader['standby'] = {'source': READERS[2], 'source_address': f'192.0.2.{SECOND_SOURCE}:19203',
+                                             'source_name': 'r3', 'source_gid': gid(SECOND_SOURCE)}
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
@@ -276,6 +281,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'mixed_block={"head" if opts.mixed_zero_head else "tail"}\n')
             if opts.pair_refill:
                 role_env.write('pair_refill=1\n')
+            if opts.standby_source:
+                role_env.write(f'standby_source={opts.standby_source}\nstandby_slot={SECOND_SOURCE}\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
         overlay = tmp / f'role-{slot}.gz'
@@ -1656,6 +1663,11 @@ def run(opts, tmp):
             return
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
+        if opts.standby_source:
+            # Keep two voters live while switching the third to source mode.
+            lab.take_down(SECOND_SOURCE, cut=True)
+            lab.spawn(SECOND_SOURCE, 'source')
+            lab.wait('standby source grant', lambda: lab.has(SECOND_SOURCE, 'cluster frame source: grant '), 90)
         mode = 'read'
         if opts.rxe_source_kill:
             mode = 'read-source-kill'
@@ -1751,10 +1763,29 @@ def run(opts, tmp):
             require(connects, 'no frame connection during warmup')
             with lab.vm[6].stdin as commands:
                 commands.write(b'READ-AFTER-RETURN\n')
-            lab.wait('two cold refusals and exact warm data on the original direct reader',
-                     lambda: lab.has(6, 'CUT-SOURCE-RETURN-EXACT'), 30)
+            if opts.standby_source:
+                lab.wait('exact standby probe', lambda: lab.has(6, 'CUT-STANDBY-PROBE'), 30)
+                active = opts.standby_source == 'enabled'
+                require(lab.frame_connects - connects == 2 * active and
+                        (lab.roce[SECOND_SOURCE, 6] > before[SECOND_SOURCE, 6]) == active and
+                        (lab.roce[6, SECOND_SOURCE] > before[6, SECOND_SOURCE]) == active and
+                        lab.roce[source, 6] == before[source, 6], 'unexpected standby demand')
+                lab.spawn(source, 'reopen', log_label='primary-returned')
+                lab.wait('original voter reopened without source', lambda: lab.has(source, 'holder service on'), 90)
+                with lab.vm[SECOND_SOURCE].stdin as commands:
+                    commands.write(b'STOP-SOURCE\n')
+                lab.wait('standby clean return', lambda: SECOND_SOURCE not in lab.vm, 90, holders=(SECOND_SOURCE,))
+                require(lab.has(SECOND_SOURCE, 'cluster frame source: grant returned at committed index') and
+                        lab.has(SECOND_SOURCE, 'CUT-SOURCE-DONE'), 'no committed standby return')
+                before, connects = lab.roce.copy(), lab.frame_connects
+                with lab.vm[6].stdin as commands:
+                    commands.write(b'READ-WITHOUT-SOURCES\n')
+                lab.wait('checked absence on both routes', lambda: lab.has(6, 'CUT-SOURCE-RETURN-EXACT'), 30)
+            else:
+                lab.wait('two cold refusals and exact warm data on the original direct reader',
+                         lambda: lab.has(6, 'CUT-SOURCE-RETURN-EXACT'), 30)
             require(lab.roce == before and lab.frame_connects == connects,
-                    'the reader used the retired peer after a checked absence')
+                    'the reader used a retired peer after a checked absence')
         if opts.fragment_control_cut:
             lab.wait('cold reader before its first read', lambda: lab.has(6, 'CUT-FRAGMENT-ARM'), 60)
             lab.fragment_demands.clear()
@@ -2325,7 +2356,7 @@ def run(opts, tmp):
                 lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
-        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
+        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read + 2 * bool(opts.standby_source),
                 f'missing independent Linux boots: {lab.boot_ids}')
         if opts.reader_acquire_cut:
             require(set(lab.dropped_reader_acquire) == set(votes) and
@@ -2359,6 +2390,8 @@ def run(opts, tmp):
             print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.standby_source:
+            print(f'PASS: standby {opts.standby_source}, exact same Linux reader, both source returns and writer handoff', flush=True)
         elif opts.source_return:
             print('PASS: retired source refused only cold I/O; sink drained and returned before writer takeover',
                   flush=True)
@@ -2460,6 +2493,8 @@ def main():
                         help='interrupt voter confirmation on a selected direct successor writer read')
     parser.add_argument('--read-probe-streams', type=int, choices=[1, 2], default=1,
                         help='number of response streams to withhold from each follower in a read probe cut')
+    parser.add_argument('--standby-source', choices=('enabled', 'control'),
+                        help='try one separately enrolled peer after the primary has returned')
     parser.add_argument('--source-return', action='store_true',
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--zero-blocks', choices=('local', 'peer'),
@@ -2553,7 +2588,11 @@ def main():
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
             opts.source_return or opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
             'peer control cuts require RXE and --blocks 2 without another fault or handoff')
-    require(not opts.source_return or (opts.rxe_root and opts.blocks == 2 and not (
+    if opts.standby_source:
+        require(opts.source_return and opts.blocks == 3 and not (opts.zero_blocks or opts.mixed_zero_head or
+                opts.mixed_zero_tail or opts.pair_refill or opts.reader_cache_frames is not None),
+                '--standby-source requires --source-return --blocks 3 without other cache probes')
+    require(not opts.source_return or (opts.rxe_root and opts.blocks == (3 if opts.standby_source else 2) and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or opts.handoff or
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
             opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
