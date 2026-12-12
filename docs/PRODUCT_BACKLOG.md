@@ -24161,15 +24161,13 @@ reopen, reject a binding that does not match the retained committed prefix;
 never advance the root a second time for an already-applied write. Test cuts
 before and after publication and an exact retry before qualifying readback.
 
-**Taken — session nine:** reduce durable clustered 4 KiB write cost in the
-canonical voter journal. On the existing `--state-dir` ext4 carrier, put the
-checksummed boundary and entries on one file descriptor. Check the exact
-named prefix on open; a torn boundary or mismatched prefix must fence, not
-fall back to an older vote. Retain the separate durable commit cut and the
-named control-only CLI, with no reader for the replaced development format.
-Own only the voter journal, its tests, and its operator description; do not
-change Pool publication, holder RPCs, or network timing. `991f4cd1` already
-declares the delegated Linux queue write-through. The Linux ublk test saw
+**Rejected prototype — one-file canonical voter journal.** To reduce the
+cost of durable clustered 4 KiB writes on the `--state-dir` ext4 carrier,
+the prototype put the checksummed boundary and entries on one file descriptor.
+It checked the exact named prefix on open and fenced on a torn boundary or
+mismatched prefix instead of falling back to an older vote. The existing
+voter journal remains in use. `991f4cd1` declares the delegated Linux queue
+write-through. The Linux ublk test saw
 no redundant kernel flush and still verified exact handoff and refusal to
 release while a consumer could expose old data.
 
@@ -24190,15 +24188,16 @@ valid boundary over absent records. The prototype correctly fences in
 both cases, but cannot always reopen the voter after an ordinary kernel
 interruption. The installed cuts did not exercise that storage ordering.
 
-**Taken — session nine, clustered canonical apply:** measure and reduce
-per-object persistence on the installed 4 KiB voter apply path by preparing
+**Unassigned — clustered canonical apply batching.** The diagnostic below
+did not land. The proposed change would reduce per-object persistence on
+the installed 4 KiB voter apply path by preparing
 the changed immutable volume graph, its root and the exact Raft apply receipt
 together before selecting the new root and receipt head. Preserve Data
 admission, content and receipt formats, and the final acknowledgement barrier.
-Own only the replicated volume caller in `tidefs-pool-runtime` and its
-clustered tests. Reuse the shared Pool prepare API; do not change raw member
-checkpoint or selector machinery, ordinary named-volume publication, or
-the voter journal in this slice. Compare against its exact installed parent.
+The scope is the replicated volume caller in `tidefs-pool-runtime` and its
+clustered tests. Reuse the shared Pool prepare API without changing raw
+member checkpoints or selectors, ordinary named-volume publication, or the
+voter journal. Compare against the exact installed parent.
 
 The installed diagnostic pin `cac737faa9ad` changes only that caller and its
 regression test on `5cb39a769`. The package verified all six matched trials.
