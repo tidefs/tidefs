@@ -92,6 +92,18 @@ impl PoolRuntime {
         Ok(log)
     }
 
+    /// QA fixture only. Do not initialize a previously used extent this way.
+    #[cfg(feature = "root-sync-fault")]
+    #[doc(hidden)]
+    pub fn stamp_reserved_intent_genesis_for_test(&mut self, id: DatasetId, birth: u64) -> Result<()> {
+        let extent = self.reserved_intent_extent(id, birth).ok_or(corrupt("test has no intent extent"))?;
+        let binding = binding(self.pool.pool_guid(), extent);
+        for offset in [0, SECTOR as u64] {
+            self.write_sync_reserved_intent(id, birth, offset, &encode_head(&binding, offset, Head::default()))?;
+        }
+        Ok(())
+    }
+
     /// Select the replayed semantic root and coverage in the same publication.
     #[doc(hidden)]
     pub fn publish_reserved_intent_replay(

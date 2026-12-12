@@ -39,9 +39,8 @@ impl<'a> Rename<'a> {
         if bytes.len() != HEADER + old_len + new_len {
             return Err(refuse("reserved rename name lengths disagree"));
         }
-        let decode = |bytes| std::str::from_utf8(bytes).map_err(|_| refuse("reserved rename name is not UTF-8"));
-        let old = decode(&bytes[HEADER..HEADER + old_len])?;
-        let new = decode(&bytes[HEADER + old_len..])?;
+        let old = std::str::from_utf8(&bytes[HEADER..HEADER + old_len]).map_err(|_| refuse("reserved rename source is not UTF-8"))?;
+        let new = std::str::from_utf8(&bytes[HEADER + old_len..]).map_err(|_| refuse("reserved rename destination is not UTF-8"))?;
         if !root_name(old) || !root_name(new) || old == new {
             return Err(refuse("reserved rename needs two distinct root names"));
         }
@@ -88,13 +87,13 @@ impl LocalFileSystem {
         {
             return Err(refuse("reserved rename needs an absent target and one regular file"));
         }
-        let parent = &state.inodes[&pre.old_parent_id];
+        let parent = state.inodes.get(&pre.old_parent_id).ok_or(refuse("reserved rename parent inode is absent"))?;
         let source = state.inodes.get(&pre.old_entry.inode_id).ok_or(refuse("reserved rename source inode is absent"))?;
         let parent_time = parent.posix_time.mtime_ns.max(parent.posix_time.ctime_ns).saturating_add(1);
         let source_ctime = source.posix_time.ctime_ns.saturating_add(1);
         Ok(([
-            parent.inode_id.get(), parent.generation, parent.dir_rev, source.inode_id.get(),
-            source.generation, source.metadata_version, source.data_version,
+            parent.inode_id.get(), parent.generation.0, parent.dir_rev, source.inode_id.get(),
+            source.generation.0, source.metadata_version, source.data_version,
         ], parent_time, source_ctime))
     }
 
@@ -109,5 +108,91 @@ impl LocalFileSystem {
             return Err(error);
         }
         self.finish_mounted_sync()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{PoolRedundancyPolicy, RecoveryPolicy, RootAuthenticationKey, StoreOptions};
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
+    fn replay_rename_fixture() {
+        let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
+        let member = root.join("member.img");
+        assert_eq!(member.canonicalize().unwrap(), member);
+        assert!(member.metadata().unwrap().is_file());
+        assert_ne!(fs::read_link("/proc/self/ns/mnt").unwrap(), fs::read_link("/proc/1/ns/mnt").unwrap());
+        let name = std::env::var("TIDEFS_QA_INTENT_POOL").unwrap();
+        assert!(name.starts_with("qaintent"));
+        let mode = std::env::var("TIDEFS_QA_INTENT_REPLAY").unwrap();
+        let metadata = root.join("replay-metadata");
+        fs::create_dir_all(&metadata).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &metadata, std::slice::from_ref(&member), &name, PoolRedundancyPolicy::replicated(1),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let id = fs.filesystem.state.dataset_id();
+        let (_, _, _, birth, _, _) = fs.store.dataset_catalog().get_by_id(&id).unwrap();
+        match mode.as_str() {
+            "stage" | "mismatch" => {
+                let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
+                fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
+                fs.store.stamp_reserved_intent_genesis_for_test(id, birth).unwrap();
+                let (mut expected, parent_time, source_ctime) = fs.reserved_rename_predecessor("/file", "/replayed").unwrap();
+                if mode == "mismatch" { expected[5] ^= 1; }
+                let mut record = MAGIC.to_vec();
+                for word in expected { record.extend_from_slice(&word.to_le_bytes()); }
+                record.extend_from_slice(&parent_time.to_le_bytes());
+                record.extend_from_slice(&source_ctime.to_le_bytes());
+                record.extend_from_slice(&[4, 8]);
+                record.extend_from_slice(b"filereplayed");
+                assert_eq!(fs.store.open_reserved_intent_log(id, birth).unwrap().append(&record).unwrap(), 1);
+                assert_eq!(fs.stat("/file").unwrap().inode_id.get(), expected[3]);
+                assert!(fs.lookup("/replayed").is_err());
+                println!("{mode}: selected the intent head without changing namespace");
+            }
+            "refuse" => {
+                let selected = fs.store.generation();
+                let image = std::fs::read(&member).unwrap();
+                assert!(matches!(fs.replay_reserved_root_rename(birth), Err(FileSystemError::CorruptState {
+                    reason: "reserved rename operands differ from the selected predecessor"
+                })));
+                assert_eq!(fs.store.generation(), selected);
+                assert!(fs.lookup("/file").is_ok() && fs.lookup("/replayed").is_err());
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+                println!("refused stale operation operands before mutation");
+            }
+            "replay" => {
+                let source = fs.stat("/file").unwrap();
+                let parent = fs.stat("/").unwrap();
+                let selected = fs.store.generation();
+                assert!(fs.replay_reserved_root_rename(birth).unwrap());
+                assert_eq!(fs.store.generation(), selected + 1);
+                let result = fs.stat("/replayed").unwrap();
+                assert_eq!(result.inode_id, source.inode_id);
+                assert_eq!(result.data_version, source.data_version);
+                assert_eq!(result.posix_time.ctime_ns, source.posix_time.ctime_ns + 1);
+                assert_eq!(fs.stat("/").unwrap().posix_time.mtime_ns,
+                    parent.posix_time.mtime_ns.max(parent.posix_time.ctime_ns) + 1);
+                assert!(fs.lookup("/file").is_err());
+                println!("selected exact rename and coverage in one Pool generation");
+            }
+            "covered" => {
+                let image = std::fs::read(&member).unwrap();
+                let selected = fs.store.generation();
+                assert!(!fs.replay_reserved_root_rename(birth).unwrap());
+                assert_eq!(fs.store.generation(), selected);
+                assert!(fs.lookup("/file").is_err() && fs.lookup("/replayed").is_ok());
+                assert_eq!(std::fs::read(&member).unwrap(), image);
+                println!("cold reopen skipped the covered record without writes");
+            }
+            _ => panic!("unknown reserved rename fixture mode"),
+        }
+        // Observe the specific published cut, not incidental Drop maintenance.
+        fs.arm_mutation_reopen_fence();
     }
 }

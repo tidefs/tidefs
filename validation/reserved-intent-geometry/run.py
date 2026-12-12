@@ -16,6 +16,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ('old', 'current', 'stamper', 'scratch'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
+parser.add_argument('--rename-replay', type=lambda s: Path(s).resolve(strict=True))
 parser.add_argument('--bindings', type=lambda s: Path(s).resolve(strict=True))
 parser.add_argument('--fail-transfer', type=lambda s: Path(s).resolve(strict=True))
 args = parser.parse_args()
@@ -158,6 +159,36 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                         env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root)))
         assert export.returncode == 0, (export.stdout, export.stderr)
         print('generic Pool export preserved both physical-capacity labels', flush=True)
+        if args.rename_replay:
+            baseline = root / 'before-rename.img'
+            shutil.copyfile(image, baseline)
+
+            def rename_replay(mode):
+                fixture = sp.run([args.rename_replay, 'reserved_rename::tests::replay_rename_fixture',
+                                  '--exact', '--ignored', '--nocapture'], capture_output=True, text=True,
+                                 timeout=30, env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root),
+                                                      TIDEFS_QA_INTENT_POOL=name, TIDEFS_QA_INTENT_REPLAY=mode))
+                assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
+                print(fixture.stdout, flush=True)
+
+            rename_replay('mismatch')
+            rename_replay('refuse')
+            shutil.copyfile(baseline, image)
+            rename_replay('stage')
+            mount(args.current, readonly=True)
+            assert entry.read_bytes() == successor and not (point / 'replayed').exists()
+            inode = entry.stat().st_ino
+            unmount(args.current)
+            rename_replay('replay')
+            rename_replay('covered')
+            mount(args.current, readonly=True)
+            renamed = point / 'replayed'
+            assert not entry.exists() and renamed.read_bytes() == successor
+            assert renamed.stat().st_ino == inode
+            unmount(args.current)
+            print('mounted rename recovery preserved source inode and payload', flush=True)
+            shutil.copyfile(baseline, image)
+            baseline.unlink()
         if args.bindings:
             def check_bindings(**opts):
                 bound = sp.run([args.bindings, 'reserved_intent::tests::selected_extent_fixture',
