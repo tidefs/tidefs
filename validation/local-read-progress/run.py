@@ -81,6 +81,7 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
 PUNCH_SINGLE_EDGE = "punch-single-edge"
+PUNCH_CONFLICT = "punch-conflicting-rewrite"
 PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
 PUNCH_MIXED_EDGES = ("punch-one-aligned-edge", "punch-end-aligned")
 PUNCH_CLIPPED_EDGE = "punch-clipped-edge"
@@ -88,7 +89,7 @@ PUNCH_SHORT_TAIL = "punch-clipped-short-tail"
 PUNCH_SHORT_TAIL_WHOLE = "punch-clipped-whole-short-tail"
 PUNCH_SHORT_TAIL_BUFFERED = "punch-clipped-buffered-short-tail"
 PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
-                   PUNCH_SINGLE_EDGE: (4096, 4096),
+                   PUNCH_SINGLE_EDGE: (4096, 4096), PUNCH_CONFLICT: (4096, 4096),
                    **dict.fromkeys(PUNCH_PAIR_EDGES, (4096, 2 * CHUNK)),
                    "punch-one-aligned-edge": (0, CHUNK + 4096),
                    "punch-end-aligned": (4096, 2 * CHUNK - 4096),
@@ -210,6 +211,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 start, length = PUNCH_ADMISSION[kind]
                 punch(f.fileno(), offset + start, length)
                 print("punched", flush=True)
+            elif kind == "rewrite-punch-chunk":
+                assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
             elif kind == "manifest-writer":
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
@@ -373,7 +376,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         readable = prefix + window
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
-        if overwrite_admission in (PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
+        if overwrite_admission in (PUNCH_SINGLE_EDGE, PUNCH_CONFLICT, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
                                    PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
             witness_offset = offset + {"punch-pair-right": 2 * CHUNK,
                                        "punch-one-aligned-edge": CHUNK,
@@ -451,7 +454,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
-                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE,
+                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE, PUNCH_CONFLICT,
                                    *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
@@ -489,6 +492,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer = start("dirsync", write_dir)
         elif punch_mode == "writer":
             writer = start("punch-writer", writer_path)
+        elif overwrite_admission == PUNCH_CONFLICT:
+            writer = start("rewrite-punch-chunk", second_path)
         elif pressure:
             writer = start("pressure-writer", writer_path)
         else:
@@ -768,6 +773,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if punch_mode == "writer":
             expected_write = PREFIX + HOLE + PAYLOAD
         def verify_writer():
+            if overwrite_admission == PUNCH_CONFLICT:
+                return  # Both changes are checked together on reopen.
             if not pressure:
                 assert writer_path.read_bytes() == expected_write
                 return
@@ -807,7 +814,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert len(worker_threads("tidefs-scrub-")) == expected
         ok("pool", "export", name)
         assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
-        observer = "write" if read_first else "read"
+        observer = "same-inode sync" if overwrite_admission == PUNCH_CONFLICT else "write" if read_first else "read"
         if not (placement or pressure):
             print(f"{'primary' if primary_reader else mode}: {observer} "
                   f"{'completed during stall' if completed else 'blocked until release'}")
@@ -816,7 +823,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if require_overlap:
                 assert other_completed, "second child did not complete before member release"
         if require_overlap and not (replace_child or dual_cut or punch_mode == "reader"):
-            assert completed, f"independent {observer} did not complete before member release"
+            assert completed, f"{observer} did not complete before member release"
         if file_reader:
             want_overlap = second_file == "overlap"
             assert file_completed == want_overlap, "wrong admission for the second file"
@@ -868,6 +875,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     start = offset + delta
                     length = min(length, max(0, len(readable) - start))
                     expected_read = readable[:start] + bytes(length) + readable[start + length:]
+                    if overwrite_admission == PUNCH_CONFLICT:
+                        # Linux serializes the competing write after fallocate.
+                        expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
@@ -994,6 +1004,8 @@ if __name__ == "__main__":
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission == SHRINK_OWNER_LOSS and not args.require_overlap:
             parser.error("shrink-cold-owner-loss requires --require-overlap")
+        if args.overwrite_admission == PUNCH_CONFLICT and not args.expect_wait:
+            parser.error("punch-conflicting-rewrite requires --expect-wait")
         if args.overwrite_admission and (
             args.mode != "child" or not args.nonzero_offset or not args.read_first
             or not (args.require_overlap or args.expect_wait) or args.primary_reader != args.sibling_writer

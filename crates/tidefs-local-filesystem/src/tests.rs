@@ -356,6 +356,52 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
 }
 
 #[test]
+fn punch_hole_rejects_a_pinned_boundary_after_same_chunk_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let offset = grain + grain / 4;
+    let length = grain / 4;
+    let mut expected = vec![0x31; 3 * grain];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let old = fs.committed_inode_record(inode).unwrap();
+    let reader = fs.mounted_content_reader();
+    let (manifest, receipt) = reader.prepare_initial_patch_manifest(&old).unwrap().unwrap()
+        .read_confirmed().unwrap().unwrap();
+    let plan = reader.capture_punch_edges(&old, &manifest, offset as u64, length as u64, &receipt)
+        .expect("pin the exact old chunk and parent");
+
+    expected[grain..2 * grain].fill(0x52);
+    fs.write_file_by_inode(inode, grain as u64, &expected[grain..2 * grain]).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let live = fs.committed_inode_record(inode).unwrap();
+    assert_eq!(live.size, old.size);
+    assert_ne!(live.data_version, old.data_version);
+    assert!(!fs.has_buffered_file_state(inode) && !fs.inode_has_pending_sync_work(inode));
+
+    let edges = plan.read(inode).expect("the outstanding lease still verifies the old bytes");
+    assert!(fs.mounted_content_reader().current_punch_edges(
+        &live, &manifest, &edges, offset as u64, length as u64,
+    ).is_none());
+    fs.punch_hole_by_inode(inode, offset as u64, length as u64, Some(&manifest), Some(&edges)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    expected[offset..offset + length].fill(0);
+    drop(fs);
+    let reopened = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[dir.path().join("member.img")], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    assert_eq!(reopened.read_file("/file").unwrap(), expected);
+}
+
+#[test]
 fn direct_read_manifest_refuses_a_replaced_birth() {
     let dir = tempfile::tempdir().unwrap();
     let member = dir.path().join("member.img");
