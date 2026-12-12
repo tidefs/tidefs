@@ -79,6 +79,21 @@ Proof.
   destruct (route_close selected outcome v); reflexivity.
 Qed.
 
+(* Recheck the single-use witness after any earlier close or checkpoint.
+   A stale witness gives no authority; the original close inspects live state. *)
+Definition live_completion (owner_open same_image same_birth : bool) : route :=
+  if owner_open then
+    if andb same_image same_birth then FinishClose else Ordinary
+  else FailAndFence.
+
+Theorem live_completion_requires_current_image_and_birth o i b :
+  live_completion o i b = FinishClose -> o = true /\ i = true /\ b = true.
+Proof. destruct o, i, b; simpl; intuition discriminate. Qed.
+
+Theorem earlier_fence_discards_later_completion i b :
+  live_completion false i b = FailAndFence.
+Proof. reflexivity. Qed.
+
 End Close.
 
 Print Assumptions clean_refusal_uses_individual_close.
@@ -87,3 +102,5 @@ Print Assumptions failed_group_keeps_overlays_and_claims.
 Print Assumptions group_completion_requires_exact_observation.
 Print Assumptions unselected_close_keeps_ordinary_path.
 Print Assumptions a_failed_close_keeps_its_own_claim.
+Print Assumptions live_completion_requires_current_image_and_birth.
+Print Assumptions earlier_fence_discards_later_completion.

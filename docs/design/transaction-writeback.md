@@ -140,6 +140,24 @@ uses the result and passes those applicable checks.
 Pool trial log SHA-256:
 `75e12ea4ac9932072d19235e913d0520c3043aa4c97594056ee5ae37e668ba3f`.
 
+#### Ordered close trial
+
+In the private Linux trial `tidefs/tidefs@18999cdb6`, each close used its
+seal only while the selected root, dirty image, and mirrored record
+locations still matched. Sealing alone left both write buffers and
+reservations in place. Without a checkpoint, the first close released
+only its own reservation. When the first close forced a checkpoint that
+drained the second file, the second close inspected live state instead
+of using its old seal. It made no additional append. Both files and
+the previously synced guard matched after reopen.
+
+The next test belongs at the FUSE dispatcher: preserve ordered close
+replies, including the case where an earlier close fences the owner.
+This trial did not send FUSE requests or cut power.
+
+Ordered close trial log SHA-256:
+`3d5ca28d6092cb31360a38c85fc858a808e2917af86d01c3205dcc13c5a7e66c`.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,

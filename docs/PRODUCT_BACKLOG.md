@@ -9213,8 +9213,9 @@ The [close design](design/transaction-writeback.md#share-a-content-seal-across-r
 and checked model separate clean refusal, unresolved persistence, and
 per-file completion. A private Pool trial returned exact parent receipts
 in order and distinguished a clean decline from failed member writes,
-barriers, and readback. The trial does not batch mounted closes. Next,
-carry the seal evidence through each ordinary close and test ordering.
+barriers, and readback. A private filesystem trial checked per-file
+completion with and without a checkpoint between closes. Next, verify
+the same ordering and errors in replies from the mounted FUSE path.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a
