@@ -790,8 +790,8 @@ if __name__ == "__main__":
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault'),
                             help='hold a fresh overwrite during the committed leaf read')
-        parser.add_argument('--edit-map-level', type=int, choices=(1, 2), default=0,
-                            help='use a two- or three-level map for the primary edit')
+        parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
+                            help='set the primary edit map root level (zero-based)')
         args = parser.parse_args()
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
