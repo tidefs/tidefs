@@ -6925,6 +6925,11 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
+**Taken — keep unrelated same-dataset read views across mounted hole punch (snajpagent):**
+withdraw the edited inode before rewriting it, but keep the other already-open
+inode eligible for its pinned read during the held member barrier. Verify the
+punched inode cannot return its old data and both images match after reopen.
+
 **Cold FUSE reads during scoped mounted hole punch:** the
 [Linux FUSE regression](../validation/local-read-progress/README.md) returned
 the exact 1 MiB child range at offset 1 MiB during the sibling hole punch's
