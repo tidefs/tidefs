@@ -46,7 +46,7 @@ def auxiliary_nvme(kernel, initrd, out, accel):
                 print(line, flush=True)
 
 
-def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, native_replay_read, native_replay_flush, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_intent_read, replayable_full_tail, reuse, nvme, bank_full_tail):
+def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, replayable_native, native_budget, native_replay_write, native_replay_prefix, native_replay_read, native_replay_flush, replayable_media, replayable_redo, replayable_redo_flush, replayable_redo_fold, replayable_prefix, replayable_intent_read, replayable_full_tail, reuse, nvme, bank_full_tail, coalesce):
     out = Path(tempfile.mkdtemp(prefix="pack-power-", dir=scratch)).resolve()
     print(f"Private disk images and console logs: {out}", flush=True)
     if nvme:
@@ -60,6 +60,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
     )
     if reuse:
         points = ("reused", "group-reused")
+    if coalesce:
+        points = ("coalesce-renamed", "coalesce-published")
     if bank_full_tail:
         points = ("bank-job-fenced", "bank-full-tail-tip", "bank-full-tail-prior", "bank-full-tail")
     if replayable_media:
@@ -199,6 +201,7 @@ if __name__ == "__main__":
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument("--nvme", action="store_true", help="remove an emulated auxiliary NVMe controller, then cold-reopen without it")
     profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
+    profiles.add_argument("--coalesce", action="store_true", help="cut before and after the authoritative coalesce root is selected")
     profiles.add_argument("--bank-full-tail", action="store_true", help="cut a full pack-bank tail before either root descriptor is written")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")

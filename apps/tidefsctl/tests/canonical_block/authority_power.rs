@@ -637,3 +637,85 @@ fn wait_file(path: &str) {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+#[ignore = "requires the isolated two-disk pack-power guest"]
+fn coalesce_power() {
+    let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
+    let published = point == "coalesce-published";
+    assert!(published || point == "coalesce-renamed");
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let f = Fixture {
+        sock: tmp.path().join("job.sock"),
+        _dir: tmp,
+        member: "/member/data".into(),
+        tier: "/tier/packs".into(),
+        size: 2 * LABEL_AREA_BYTES + 96 * 4096,
+    };
+    let dest = f.tier.join("tidefs-bank-2.tpack");
+    let mut snapshot = vec![0; IMAGE_BYTES];
+    snapshot[4096..8192].fill(0x11);
+    let mut image = snapshot.clone();
+    image[..4096].fill(0x22);
+    image[8192..12288].fill(0x33);
+    let tip = if published { 11 } else { 10 };
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        assert_eq!(root(&f, tip), digest);
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(tip).unwrap();
+        assert_eq!(view.stamp().generation.get(), tip);
+        assert_eq!(view.read_volume(VOL, 0, image.len()).unwrap(), image);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, snapshot.len()).unwrap(), snapshot);
+        let stage = f.tier.join(".tidefs-bank-stage-2");
+        let group = if published || dest.exists() {
+            fs::read(&dest).unwrap()
+        } else {
+            fs::read(&stage).unwrap()
+        };
+        assert_eq!(group.len(), 3 * 4096);
+        for ordinal in 0..2 {
+            let src = f.tier.join(format!("tidefs-bank-{ordinal}.tpack"));
+            let bytes = fs::read(src).unwrap();
+            assert_eq!(bytes.len(), 8192);
+            let begin = (ordinal + 1) * 4096;
+            assert_eq!(bytes[4096..], group[begin..begin + 4096]);
+        }
+        console(&format!("COLD-CHECKED {point} generation={tip}"));
+        return;
+    }
+    fs::create_dir(&f.tier).unwrap();
+    fs::set_permissions(&f.tier, fs::Permissions::from_mode(0o700)).unwrap();
+    let vol = f.provision_with_slots(Some(3));
+    let (_srv, _dev, fd) = f.attach(vol["generation"].as_u64().unwrap(), vol["root_digest"].as_str().unwrap());
+    let write = |offset, byte| fd.write_all_at(&Page([byte; 4096]).0, offset).unwrap();
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    write(4096, 0x11);
+    f.snap(&"ab".repeat(16), token, f.job("status", None)["generation"].as_u64().unwrap());
+    write(0, 0x22);
+    f.job("recycle-one", Some(token));
+    f.wait("complete");
+    write(8192, 0x33);
+    f.job("recycle-one", Some(token));
+    assert_eq!(f.wait("complete")["generation"], 10);
+    for path in [Path::new("/member"), Path::new("/tier")] {
+        File::open(path).unwrap().sync_all().unwrap();
+    }
+    let _gate = if published {
+        None
+    } else {
+        let c = Command::new("/gate").arg(&f.tier).arg("renamed").arg(dest.file_name().unwrap())
+            .spawn().unwrap();
+        wait_file("/run/gate-ready");
+        Some(c)
+    };
+    f.job_with_frames("coalesce", Some(token), Some(2));
+    if published {
+        assert_eq!(f.wait("complete")["generation"], tip);
+    } else {
+        wait_file("/run/gate-hit");
+    }
+    console(&format!("POWER-CUT {point} {}", root(&f, tip)));
+    loop { thread::park(); }
+}
