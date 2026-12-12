@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Direct I/O to two canonical block carriers sharing one quota-backed tier."""
+import concurrent.futures
 import contextlib
 import ctypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -83,9 +84,10 @@ READONLY_UNLINK = sys.argv[4:] == ['readonly-unlink'] or READONLY_UNLINK_S3
 INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
+SOURCE_HOLD = sys.argv[4:] in (['source-hold-control'], ['source-hold-stale'], ['source-hold-stale-eio'])
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
-                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, SOURCE_HOLD, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -147,7 +149,7 @@ class Volume:
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
-                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None):
+                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None, source_gate=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -217,6 +219,12 @@ class Volume:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'readback-alloc.so'),
                        TIDEFS_FRAME_ALLOC_LOG=str(alloc_probe))
+        if source_gate is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-source-read.so'),
+                       TIDEFS_TEST_SOURCE_MEMBER=str(self.image),
+                       TIDEFS_TEST_SOURCE_GATE=str(source_gate),
+                       TIDEFS_TEST_SOURCE_TRIAL=sys.argv[4])
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -3002,6 +3010,55 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
+def held_source_read(left):
+    gate = ROOT / 'source'
+    ready = lambda phase: gate.with_suffix(f'.{phase}.ready')
+    release = lambda phase: gate.with_suffix(f'.{phase}.resume').touch()
+    control = sys.argv[4] == 'source-hold-control'
+    with left.attached('source-hold', follow=True, source_gate=gate) as (disk, log):
+        seq = left.diskseq
+        until(ready(1).is_file, log.read_text)
+        assert not left.packs() and quota(21) == BLOCK
+        submitted = threading.Event()
+        def foreground():
+            submitted.set()
+            exact(disk, 0x21)
+            write(disk, 0x87)
+            exact(disk, 0x87)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as work:
+            result = work.submit(foreground)
+            try:
+                assert submitted.wait(1)
+                if control:
+                    try:
+                        result.result(timeout=0.75)
+                    except concurrent.futures.TimeoutError:
+                        pass
+                    else:
+                        raise AssertionError('foreground unexpectedly completed during the control hold')
+                else:
+                    result.result(timeout=5)
+                    assert left.diskseq == seq and not left.packs() and quota(21) == BLOCK
+                release(1)
+                result.result(timeout=10)
+                if not control:
+                    until(ready(2).is_file, log.read_text)
+                    # No obsolete name, even for the successful old pread.
+                    assert not left.packs() and quota(21) == BLOCK
+                    exact(disk, 0x87)
+            finally:
+                release(1)
+                release(2)
+        current = pack_at(left, 0x87)
+        assert_pack_reads(current, disk, 0x87)
+        assert left.diskseq == seq and quota(21) == 4 * BLOCK
+    assert quota(21) == BLOCK and not left.packs()
+    with left.attached('source-cold', readonly=True) as (disk, _):
+        exact(disk, 0x87)
+        exact(disk, 0, BLOCK)
+    print(f'PASS {sys.argv[4]}: foreground during hold={not control}; exact successor pack and cold member', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -3014,6 +3071,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REMOVED_PACK and v is left:
             write(disk, 0x42, 4 * BLOCK)
             exact(disk, 0x42, 4 * BLOCK)
+
+if SOURCE_HOLD:
+    held_source_read(left)
+    sys.exit(0)
 
 if INTERRUPT:
     interrupted_wait(left, right)
