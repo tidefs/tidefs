@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#[cfg(feature = "root-bound-allocation-trial")]
+use tidefs_local_object_store::pool::DETACHED_FILE_BIRTH;
 use std::collections::{BTreeMap, HashMap};
 use std::convert::TryFrom;
 use std::thread::{self, JoinHandle};
@@ -53,6 +55,12 @@ pub(crate) trait ContentWriteStore {
     }
 
     fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>>;
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, _key: ObjectKey, _generation: u64) -> Result<Vec<u8>> {
+        Err(FileSystemError::CorruptState { reason: "detached file chunk has no Pool authority" })
+    }
+
 
     fn get_with_receipt_generation(
         &self,
@@ -184,6 +192,11 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         self.inner.get(self.physical_key(key))
     }
 
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, key: ObjectKey, generation: u64) -> Result<Vec<u8>> {
+        self.inner.detached_chunk(self.physical_key(key), generation)
+    }
+
     fn get_with_receipt_generation(
         &self,
         key: ObjectKey,
@@ -247,6 +260,11 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         Ok(PoolStoreMut::get_with_current_receipt(self, key)?.map(|(bytes, _receipt)| bytes))
     }
 
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, key: ObjectKey, generation: u64) -> Result<Vec<u8>> {
+        Ok(self.trial_read_file_body(key, generation)?)
+    }
+
     fn get_with_receipt_generation(
         &self,
         key: ObjectKey,
@@ -270,6 +288,10 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         parent: ObjectKey,
         encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if entries.iter().all(|(_, bytes)| bytes.starts_with(&CONTENT_CHUNK_MAGIC)) {
+            return Ok(self.trial_try_seal_file_chunks(entries, parent, encode_parent)?);
+        }
         Ok(PoolStoreMut::put_prepublication_data_with_parent(
             self,
             entries,
@@ -552,6 +574,16 @@ fn read_mounted_chunk_content_scrub_block(
             object_key: key,
             expected_generation,
         });
+    }
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if expected_generation & DETACHED_FILE_BIRTH != 0 {
+        let pool = pool.ok_or(FileSystemError::CorruptState {
+            reason: "detached scrub requires selected Pool authority",
+        })?;
+        let bytes = pool.trial_read_file_body(key, expected_generation)?;
+        let mut verified = verify_scrub_chunk(inode_id, chunk_ref, key, &bytes, None, |_| Ok(None))?;
+        verified.placement_evidence = MountedContentPlacementEvidence::DetachedBirth { generation: expected_generation };
+        return Ok(verified);
     }
     let (encoded, receipt) = read_mounted_scrub_object_bytes(
         store,
@@ -1788,6 +1820,11 @@ impl<'a> MountedContentReadAuthority<'a> {
                 expected_generation,
             });
         }
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if expected_generation & DETACHED_FILE_BIRTH != 0 {
+            let bytes = self.pool.trial_read_file_body(self.keyspace.scope(key), expected_generation)?;
+            return Ok((bytes, None));
+        }
         let (bytes, receipt, checksum) = self.pool.get_with_current_receipt_and_stored_checksum(
                 DeviceIoClass::Data, self.keyspace.scope(key),
             )?
@@ -2424,9 +2461,17 @@ fn read_content_chunk_from_write_store<S: ContentWriteStore + ?Sized>(
         chunk_ref.data_version,
         chunk_ref.chunk_index,
     );
-    let (bytes, observed_receipt_generation) =
-        store
-            .get_with_receipt_generation(key)?
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let detached = if chunk_ref.placement_receipt_generation & DETACHED_FILE_BIRTH != 0 {
+        Some((store.detached_chunk(key, chunk_ref.placement_receipt_generation)?,
+            Some(chunk_ref.placement_receipt_generation)))
+    } else { None };
+    #[cfg(not(feature = "root-bound-allocation-trial"))]
+    let detached = None;
+    let (bytes, observed_receipt_generation) = match detached {
+        Some(body) => Some(body),
+        None => store.get_with_receipt_generation(key)?,
+    }
             .ok_or(FileSystemError::CorruptState {
                 reason: "content manifest references a missing chunk object",
             })?;
@@ -2526,6 +2571,11 @@ fn read_chunk_bytes_with_receipt(
     };
 
     let expected_gen = chunk_ref.placement_receipt_generation;
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if expected_gen & DETACHED_FILE_BIRTH != 0 {
+        return Ok(pool.trial_read_file_body(key, expected_gen)?);
+    }
+
 
     if expected_gen == 0 {
         return match pool.get(DeviceIoClass::Data, key) {

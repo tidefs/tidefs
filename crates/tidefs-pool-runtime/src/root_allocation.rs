@@ -3,6 +3,7 @@
 use super::*;
 
 const MAGIC: &[u8; 8] = b"TFSBMAP1";
+const FILE_MAGIC: &[u8; 8] = b"TFSBFL02";
 const SLOTS: u32 = 32;
 const ROW: usize = 97;
 const HEADER: usize = 8 + 16 + 16 + 8 + 8 + 4 + 2 + 2;
@@ -15,24 +16,15 @@ pub(super) fn page_key(digest: &[u8; 32]) -> ObjectKey {
     ObjectKey::from_name([b"tidefs:detached-allocation-page:v1\0".as_slice(), digest].concat())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Body {
-    slot: u8,
-    birth: u64,
-    len: u64,
-    sum: u64,
-    key: ObjectKey,
-    digest: [u8; 32],
-}
+use tidefs_local_object_store::pool::{DetachedBody as Body, PrepublicationLeaf, MAX_DETACHED_BODY};
 
-impl Body {
-    fn read(self, pool: &Pool) -> Result<Vec<u8>> {
-        Ok(pool.trial_read_body(self.slot, self.birth, self.key, self.len, self.sum, &self.digest)?)
-    }
+fn read_body(body: Body, pool: &Pool) -> Result<Vec<u8>> {
+    Ok(pool.trial_read_body(body.slot, body.birth, body.key, body.len, body.sum, &body.digest)?)
 }
 
 #[derive(Debug)]
 pub(super) struct Page {
+    file: bool,
     pool: [u8; 16],
     member: [u8; 16],
     range: std::ops::Range<u64>,
@@ -43,7 +35,7 @@ pub(super) struct Page {
 impl Page {
     fn empty(pool: &Pool) -> Result<Self> {
         let (member, range) = pool.trial_body_group()?.ok_or_else(invalid)?;
-        Ok(Self { pool: pool.pool_guid(), member, range, live: BTreeMap::new(), retained: BTreeMap::new() })
+        Ok(Self { file: false, pool: pool.pool_guid(), member, range, live: BTreeMap::new(), retained: BTreeMap::new() })
     }
 
     fn occupied(&self) -> Result<(u32, BTreeMap<u8, Body>)> {
@@ -51,7 +43,7 @@ impl Page {
         let mut births = BTreeMap::new();
         let mut used = 0;
         for &body in self.live.values().chain(self.retained.values()) {
-            if u32::from(body.slot) >= SLOTS || !(1..=4096).contains(&body.len) || body.birth == 0
+            if u32::from(body.slot) >= SLOTS || !(1..=MAX_DETACHED_BODY as u64).contains(&body.len) || body.birth == 0
                 || slots.insert(body.slot, body).is_some_and(|prior| prior != body)
                 || births.insert(body.birth, body.slot).is_some_and(|prior| prior != body.slot)
             {
@@ -65,7 +57,7 @@ impl Page {
     fn encode(&self) -> Result<Vec<u8>> {
         let (used, _) = self.occupied()?;
         let mut bytes = Vec::with_capacity(HEADER + ROW * (self.live.len() + self.retained.len()));
-        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(if self.file { FILE_MAGIC } else { MAGIC });
         bytes.extend_from_slice(&self.pool);
         bytes.extend_from_slice(&self.member);
         bytes.extend_from_slice(&self.range.start.to_le_bytes());
@@ -95,7 +87,7 @@ impl Page {
     }
 
     fn decode(pool: &Pool, bytes: &[u8]) -> Result<Self> {
-        if bytes.len() < HEADER || &bytes[..8] != MAGIC { return Err(invalid()); }
+        if bytes.len() < HEADER || (&bytes[..8] != MAGIC && &bytes[..8] != FILE_MAGIC) { return Err(invalid()); }
         let mut at = MAGIC.len();
         let saved_pool = take_array(bytes, &mut at)?;
         let member = take_array(bytes, &mut at)?;
@@ -103,6 +95,7 @@ impl Page {
         let used = take_u32(bytes, &mut at)?;
         let counts = [take_u16(bytes, &mut at)?, take_u16(bytes, &mut at)?];
         let mut page = Self::empty(pool)?;
+        page.file = &bytes[..8] == FILE_MAGIC;
         if page.pool != saved_pool || page.member != member || page.range != range
             || counts.iter().any(|&count| u32::from(count) > SLOTS)
             || bytes.len() != HEADER + ROW * (usize::from(counts[0]) + usize::from(counts[1]))
@@ -128,9 +121,24 @@ impl Page {
         Ok(page)
     }
 
+    pub(super) fn file_bodies(&self) -> Result<Option<BTreeMap<ObjectKey, Body>>> {
+        if !self.file {
+            return Ok(None);
+        }
+        let mut bodies = BTreeMap::new();
+        for (slot, &body) in self.live.iter().chain(self.retained.iter()) {
+            if *slot != u64::from(body.slot) || body.file_leaf().generation == body.birth
+                || bodies.insert(body.key, body).is_some_and(|seen| seen != body)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Some(bodies))
+    }
+
     pub(super) fn verify_bodies(&self, pool: &Pool) -> Result<()> {
         for body in self.occupied()?.1.into_values() {
-            body.read(pool)?;
+            read_body(body, pool)?;
         }
         Ok(())
     }
@@ -183,6 +191,64 @@ impl PoolRuntime {
         Ok(sources)
     }
 
+    pub fn trial_enable_filesystem_allocation(&mut self) -> Result<()> {
+        self.ensure_writable_owner("enable detached file trial")?;
+        if !self.can_protect_ordinary_root() || self.root.allocation_page.is_some()
+            || self.root.replicated_volume.is_some() || self.root.pack_directory.is_some()
+            || self.root.dataset_roots.len() != 1 || !self.root.dataset_roots
+                .get(&ROOT_DATASET_ID).is_some_and(|r| r.kind == DatasetRootKind::Filesystem)
+            || self.pending_metadata.is_some() || self.pending_payload.total() != 0
+        {
+            return Err(invalid());
+        }
+        Ok(self.pool.trial_enable_detached_file()?)
+    }
+
+    pub fn trial_publish_filesystem_allocation(
+        &mut self,
+        updates: &[DatasetRootUpdate<'_>],
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        entries: &[(ObjectKey, Vec<u8>)],
+        live: &BTreeSet<ObjectKey>,
+        retained: &BTreeSet<ObjectKey>,
+    ) -> Result<()> {
+        self.pool.trial_check_detached_file_writer()?;
+        let (mut next, mut deps) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
+        if !self.can_protect_ordinary_root() || !self.pool.trial_detached_file_enabled()
+            || next.dataset_roots.values().any(|r| r.kind != DatasetRootKind::Snapshot
+                && (r.dataset_id != ROOT_DATASET_ID || r.kind != DatasetRootKind::Filesystem))
+            || !updates.iter().any(|r| r.dataset_id == ROOT_DATASET_ID && r.kind == DatasetRootKind::Filesystem)
+        {
+            return Err(invalid());
+        }
+        let mut page = Page::empty(&self.pool)?;
+        page.file = true;
+        for body in self.pool.trial_file_bodies() {
+            if live.contains(&body.key) { page.live.insert(u64::from(body.slot), body); }
+            if retained.contains(&body.key) { page.retained.insert(u64::from(body.slot), body); }
+        }
+        if page.live.len() != live.len() || page.retained.len() != retained.len() {
+            return Err(invalid());
+        }
+        let selected = page.file_bodies()?.ok_or_else(invalid)?;
+        let bytes = page.encode()?;
+        let digest = *blake3::hash(&bytes).as_bytes();
+        next.allocation_page = Some(digest);
+        deps.extend(entries.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        deps.push((page_key(&digest), bytes.as_slice()));
+        self.validate_root_publication(&next)?;
+        let floor = next.file_reservations.total.max(self.root.file_reservations.total);
+        let credit = self.held_payload_with_grants(floor)?;
+        self.publish_root_with_required_dependencies(next, &deps, Some(credit))?;
+        self.pool.trial_select_file_bodies(selected);
+        self.pending_metadata = None;
+        Ok(())
+    }
+
+    pub fn trial_filesystem_allocation_rows(&self) -> BTreeMap<ObjectKey, PrepublicationLeaf> {
+        self.pool.trial_file_bodies().map(|body| (body.key, body.file_leaf())).collect()
+    }
+
     /// Publish mapping and allocation together through the real Pool selector.
     /// This synchronous trial holds the owner; it delegates no member custody.
     pub fn edit_allocation_trial(&mut self, edit: AllocationTrialEdit<'_>) -> Result<()> {
@@ -208,6 +274,7 @@ impl PoolRuntime {
             self.pool.trial_reserve_body_group()?;
             Page::empty(&self.pool)?
         };
+        if page.file { return Err(invalid()); }
         match edit {
             AllocationTrialEdit::Write { block, bytes } => {
                 let occupied = page.occupied()?.0;
@@ -244,7 +311,7 @@ impl PoolRuntime {
         let Some(digest) = self.root.allocation_page else { return Ok(None); };
         let page = Page::load(&self.pool, digest)?;
         let map = if retained { page.retained } else { page.live };
-        map.get(&block).map(|body| body.read(&self.pool)).transpose()
+        map.get(&block).map(|body| read_body(*body, &self.pool)).transpose()
     }
 }
 
@@ -390,7 +457,7 @@ mod tests {
         assert_eq!(owner.read_allocation_trial(1, false).unwrap().as_deref(), Some(b"selected body".as_slice()));
         drop(owner);
         let image = OpenOptions::new().read(true).write(true).open(dir.path().join("device.img")).unwrap();
-        image.write_all_at(b"!", page.range.start + u64::from(body.slot) * 8192 + 96).unwrap();
+        image.write_all_at(b"!", page.range.start + u64::from(body.slot) * tidefs_local_object_store::pool::DETACHED_SLOT_BYTES + 96).unwrap();
         image.sync_data().unwrap();
         assert!(cold(&config, true).is_err());
         assert!(cold(&config, false).is_err());

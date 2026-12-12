@@ -3359,6 +3359,10 @@ fn mounted_scrub_digest(digest: tidefs_local_object_store::IntegrityDigest64) ->
 
 fn mounted_scrub_placement_json(evidence: &crate::types::MountedContentPlacementEvidence) -> Value {
     match evidence {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        crate::types::MountedContentPlacementEvidence::DetachedBirth { generation } => {
+            json!({"state": "detached-birth", "generation": generation})
+        }
         crate::types::MountedContentPlacementEvidence::SparseHole => {
             json!({"state": "sparse-hole"})
         }

@@ -5257,6 +5257,18 @@ impl PoolDatasetOwner {
     /// Borrow the one neutral runtime for a fenced mutation. This keeps the
     /// mounted reopen fence authoritative for non-filesystem carriers while
     /// avoiding a filesystem-shaped forwarding path.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn enable_detached_filesystem_trial(&mut self) -> Result<()> {
+        if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID
+            || self.filesystem.dedup_enabled || !checkpoint_retirement_enabled(self.store.pool())
+            || self.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Err(FileSystemError::CorruptState { reason: "detached trial requires a quiescent plain root filesystem" });
+        }
+        self.stop_background_scheduler();
+        Ok(self.store.trial_enable_filesystem_allocation()?)
+    }
+
     pub fn pool_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {
         self.ensure_mutation_allowed(operation)?;
         Ok(&mut self.store)

@@ -296,7 +296,7 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
 
 mod raw_framing_window;
 #[cfg(feature = "root-bound-allocation-trial")]
-mod raw_allocation_group;
+pub(crate) mod raw_allocation_group;
 mod raw_inventory;
 mod raw_inventory_wire;
 mod raw_member_wire;

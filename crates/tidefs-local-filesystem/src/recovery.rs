@@ -1680,6 +1680,14 @@ fn pool_retained_chunk_dependencies(
     if entry.role != TransactionManifestObjectRole::VersionedContentChunk {
         return Ok(None);
     }
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if let Some(body) = pool.trial_file_bodies().find(|row| row.key == entry.object_key) {
+        let bytes = pool.trial_read_file_body(body.key, body.file_leaf().generation)?;
+        if checksum64(&bytes) != entry.checksum || is_dedup_redirect(&bytes) {
+            return Err(FileSystemError::CorruptState { reason: "invalid detached retention body" });
+        }
+        return Ok(None);
+    }
     let chunk_bytes = pool
         .get_with_current_receipt(DeviceIoClass::Data, entry.object_key)?
         .ok_or(FileSystemError::CorruptState {

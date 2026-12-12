@@ -99,6 +99,8 @@ impl MountedContentChecksumEvidence {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MountedContentPlacementEvidence {
+    #[cfg(feature = "root-bound-allocation-trial")]
+    DetachedBirth { generation: u64 },
     SparseHole,
     #[cfg(feature = "distributed-repair")]
     ReceiptVerified {

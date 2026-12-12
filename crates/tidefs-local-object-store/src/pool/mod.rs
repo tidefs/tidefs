@@ -15,6 +15,10 @@
 //!   pool-wide redundancy placement
 
 pub mod commit_group;
+#[cfg(feature = "root-bound-allocation-trial")]
+mod detached_file;
+#[cfg(feature = "root-bound-allocation-trial")]
+pub use detached_file::{DetachedBody, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
 mod sealed_pack;
@@ -2678,6 +2682,8 @@ pub struct Pool {
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
     canonical_root_selection_uncertain: bool,
     /// Shared fail-closed gate consulted by public raw-store mutations.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    detached_file: detached_file::State,
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
     /// the target. The target remains attached until the mounted owner has
@@ -4554,6 +4560,8 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            detached_file: Default::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -5426,6 +5434,8 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            detached_file: Default::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,

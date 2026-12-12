@@ -730,9 +730,17 @@ impl PoolRuntime {
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         #[cfg(feature = "root-bound-allocation-trial")]
-        if let Some(digest) = root.allocation_page {
-            root_allocation::Page::load(&pool, digest)?.verify_bodies(&pool)?;
-        }
+        let pool = {
+            let mut pool = pool;
+            if let Some(digest) = root.allocation_page {
+                let allocation = root_allocation::Page::load(&pool, digest)?;
+                allocation.verify_bodies(&pool)?;
+                if let Some(bodies) = allocation.file_bodies()? {
+                    pool.trial_select_file_bodies(bodies);
+                }
+            }
+            pool
+        };
         replicated_volume::verify_head(&pool, &root)?;
         #[cfg(target_os = "linux")]
         let pool = {

@@ -625,16 +625,20 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             reason: "device lifecycle snapshot predecessor is not retained by filesystem state",
         });
     }
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let trial = runtime.pool().trial_detached_file_enabled();
+    #[cfg(not(feature = "root-bound-allocation-trial"))]
+    let trial = false;
     // A verified, unchanged snapshot is inherited by the Pool root. Only
     // a snapshot installation or rewrite needs the multi-root path.
-    let try_combined = !protect_snapshot_append
+    let try_combined = !trial && !protect_snapshot_append
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
         && mounted_reclaim_queue.is_some()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    if protect_snapshot_append || try_combined {
+    if trial || protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -747,9 +751,20 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
-        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
-    )?;
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if trial {
+        if source_dataset_id != tidefs_pool_runtime::ROOT_DATASET_ID || !crate::checkpoint_retirement_enabled(runtime.pool()) {
+            return Err(FileSystemError::CorruptState { reason: "detached file trial cannot protect alternate roots" });
+        }
+        let protection = detached_protection::project(runtime, source_dataset_id, &updates,
+            &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key)?;
+        runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &protection.live, &protection.retained)?;
+    }
+    if !trial {
+        runtime.publish_metadata_with_roots_and_reclaim(
+            &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+        )?;
+    }
     Ok(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,

@@ -4,8 +4,9 @@
 use super::*;
 use std::ops::Range;
 
-pub(crate) const GROUP_BYTES: u64 = 256 * 1024;
-pub(crate) const SLOT_BYTES: u64 = 8 * 1024;
+pub(crate) const SLOT_BYTES: u64 = 132 * 1024;
+pub(crate) const GROUP_BYTES: u64 = 32 * SLOT_BYTES;
+pub(crate) const MAX_BODY: usize = 128 * 1024 + 64;
 
 fn invalid() -> StoreError {
     StoreError::InvalidOptions { reason: "invalid detached allocation group or frame" }
@@ -72,8 +73,11 @@ impl LocalObjectStore {
     fn trial_body_location(&self, slot: u8, birth: u64, key: ObjectKey,
                            len: u64, checksum: u64) -> Result<ObjectLocation> {
         let (_, group) = self.trial_body_group().ok_or_else(invalid)?;
+        if group.end - group.start != GROUP_BYTES {
+            return Err(invalid());
+        }
         let start = group.start + u64::from(slot) * SLOT_BYTES;
-        if birth == 0 || len == 0 || len > 4096 || start + SLOT_BYTES > group.end {
+        if birth == 0 || len == 0 || len > MAX_BODY as u64 || start + SLOT_BYTES > group.end {
             return Err(invalid());
         }
         Ok(ObjectLocation { key, segment_id: 0, record_offset: start,
