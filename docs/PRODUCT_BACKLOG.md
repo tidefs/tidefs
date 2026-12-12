@@ -32889,10 +32889,6 @@ counts and a Linux fault test, not sustained timing or a physical power cut.
 | Three control runs (identical logs) | `d043f4fba0bdabafeecb15475c194ed2d42be4ad506544859f304ae5720e0f6e` |
 | Reservation sync fault | `3cbc80d90f24021348517101c514a7f88825dba80663b07f24f23b8060f839fd` |
 
-**Taken — session six, whole-guest cut after the paired mirror FLUSH replies.**
-Extend the singleton grouped-cut gate to the direct two-member rosters;
-inspect both members after the cut and recover all three named volumes.
-
 **Installed — two ready standalone mirrored ublk FLUSHes share one checkpoint.**
 `tidefs/tidefs@fea4f9cf8` extends the existing no-delay pair to a complete
 raw mirror. Each member must fund the checkpoint and leave other claims
@@ -32908,8 +32904,18 @@ first selector fenced both callers and both retries and recovered the
 predecessor. Injecting it on one member also fenced both callers and
 retries; recovery selected the complete successor in that run. The two
 singleton arms passed. Rocq checked `MountedGroupOwnedPublication` before
-the runtime change. These results do not qualify a mirrored guest cut,
-physical power loss, or single-queue OpenZFS-class performance.
+the runtime change.
+
+The [whole-guest cut](../validation/power-cut/README.md#grouped-flush-guest-cut)
+on the same installed build (`tidefs/tidefs@a5da55b69`) killed QEMU after
+both FLUSHes succeeded with the owner and descriptors still live. The
+normal copies and witness on each member agreed at generation 7, one
+step past generation 6. A fresh Linux guest recovered all three 8 MiB
+volumes exactly, including their holes, and exported the pool. The
+singleton arm still passed; the installed `tidefs/tidefs@1bb0fdafb`
+mirror control advanced from 6 to 8, rejecting the one-publication check.
+This does not qualify physical power loss or single-queue OpenZFS-class
+performance.
 
 **Installed — two ready standalone ublk FLUSHes share one Pool publication.**
 `tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
