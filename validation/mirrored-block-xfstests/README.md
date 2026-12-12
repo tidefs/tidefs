@@ -1,0 +1,54 @@
+# Timed ext4 recovery over mirrored block devices
+
+Compare pinned xfstests `generic/047` (fsync before filesystem shutdown) and
+`generic/057` (fsync before dm-flakey journal replay). Both format and run
+ext4 on the scratch device, so the variable is the block carrier: a TideFS
+ordinary named ublk volume or an OpenZFS zvol. These rows do not test TideFS
+FUSE or the native mount, and are not whole-guest crash cuts.
+
+Use a dedicated Linux QA guest with ublk, ZFS, ext4 and dm-flakey. Do not run
+other storage tests, VMs or builds in the timed window: the upstream row uses
+the fixed `flakey-test` mapping. Use a private `/dev/shm/tfs-timed-block-*`
+directory with at least 3 GiB free after building the inputs. Put the installed
+CLI in `bin/tidefsctl` and a built, clean xfstests `v2023.05.14` checkout
+(`33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce`) in `xfstests` under that directory.
+The rows and expected outputs are unchanged upstream inputs. From this checkout:
+
+```sh
+sudo unshare --mount --propagation private /bin/bash \
+  validation/mirrored-block-xfstests/run.sh "$SCRATCH" pilot
+sudo unshare --mount --propagation private /bin/bash \
+  validation/mirrored-block-xfstests/run.sh "$SCRATCH" timed
+```
+
+Each case provisions two new fully allocated 1 GiB loop partitions, a 256 MiB
+scratch volume and a fresh ext4 test device on a third loop. The ZFS baseline
+uses a mirror with `ashift=12`, 4 KiB volume blocks, checksums and `sync=standard`,
+without compression or dedup. Both use ext4 with eager initialization and
+`nodiscard` at format time. `TIMING_NS` gives run, carrier, row, upstream runner
+elapsed time and final drain (including an exported-device `fsync`). Count a
+case only with `ROW_PASS` and `CASE_EXIT` 0. Exclude pilots. Take the median
+of each row, and separately the median of each trial's sum. Each ratio must
+be at most 1.25×. Tmpfs-backed loops match the two paths but do not validate
+physical media power loss or substitute for sustained throughput/p95 parity.
+
+## December 12, 2026 result
+
+All 12 measured cases passed against the pinned output. Each row and the
+aggregate met the 1.25× elapsed-time limit. Times include the final drain;
+volume/test-device setup and clean teardown are outside the timed interval.
+
+| Row | Zvol trials (s) | Zvol median (s) | Ublk trials (s) | Ublk median (s) | Ublk/zvol |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `generic/047` | 21.208 / 19.700 / 18.971 | 19.700 | 25.981 / 21.138 / 22.703 | 22.703 | 1.152× |
+| `generic/057` | 1.778 / 1.975 / 1.590 | 1.778 | 1.039 / 1.030 / 1.567 | 1.039 | 0.584× |
+| Both rows | 22.987 / 21.675 / 20.560 | 21.675 | 27.019 / 22.167 / 24.270 | 24.270 | 1.120× |
+
+- TideFS source `4ee2b97587b2df8ad866943679f5d5569260b017`;
+  CLI built with Rust 1.88.0 using `cargo build --locked --offline --release -p tidefsctl --features block-volume`.
+  CLI SHA-256: `4f5f1576fa847c3fc6528b91b634f9fd96257f0f433bfa90e94e2c1b2d100144`.
+- Kernel `7.0.0-44-generic`, ZFS userspace `2.2.2-0ubuntu9.5`, ZFS module
+  `2.4.1-1ubuntu5.1`, and mke2fs `1.47.0`; same guest for both carriers.
+- Complete run log SHA-256: `52e37d598794445510b6a968411895235eaae582f01b7d33fa66f7ad1f94f846`.
+  This source predates the off-lock mirrored FLUSH packing change; qualify
+  that or any publication change on its own affected revision.
