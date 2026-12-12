@@ -11559,6 +11559,10 @@ The [clean timing bracket](../validation/performance/hosted-singleton/AUTHENTICA
 remained below OpenZFS with one or two clients, with or without opens
 and closes in the measured interval.
 
+**Taken — shared execution redesign:** measure prequeue FUSE read work
+for the published first-unit carrier. Separate manifest and receipt lookup,
+worker wait, and owner-side verification before changing the carrier.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
