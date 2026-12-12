@@ -27697,6 +27697,18 @@ profiles. Neither reached copy three. A larger immediately payable range
 is not a cost model for the next turnover. The Rocq ranking check says
 nothing about candidate completeness, sustained progress, or device I/O.
 
+**Not shipped — keep the physical recovery gap after exact retirement.**
+Delaying the contiguous-gap fallback until an exact selected large-frame
+retirement kept copy one at 256,770,048 bytes. On copy two both profiles
+finished the first replacement, but both still stopped at 256,376,832
+bytes: one later file was four chunks short. At that refusal 12,689,408
+bytes were free in total, but the largest interval was 8,232,960 bytes,
+147,456 below the unchanged reserve. Merely preferring a metadata
+placement that spared an existing recovery gap did not improve refill:
+both profiles again left two files short, at the same total byte count.
+All isolated owner-loss checks passed. Neither trial reached copy three.
+Do not treat the largest remaining gap as a reservation for the next turn.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
