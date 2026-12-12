@@ -15313,6 +15313,11 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
+**Taken — preserve strict FUSE cache behavior when replacing a local root
+carrier.** Verify that a clean root remount on the same Pool owner keeps
+the import's coherency profile and its existing host RAM reservation.
+No changes to child mounts, writeback admission, or detach rules.
+
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
 replacing only the `limit` inode let the old build admit a second cache.
