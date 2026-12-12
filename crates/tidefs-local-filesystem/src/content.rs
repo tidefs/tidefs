@@ -3868,6 +3868,8 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     } else {
         None
     };
+    #[cfg(all(target_os = "linux", feature = "quorum-write"))]
+    let pilot_units = pilot_units.filter(|_| quorum_store.is_none());
     let payloads: Vec<_> = chunk_batch
         .iter()
         .map(|chunk| (chunk.key, chunk.encoded.as_slice()))
@@ -3885,12 +3887,13 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             );
             // The mapping is not live when this callback runs. The Pool
             // returns only after verifying both submitted byte strings.
-            let bytes = encode_content_manifest_sparse(&manifest);
+            let bytes = || encode_content_manifest_sparse(&manifest);
             #[cfg(target_os = "linux")]
-            let bytes = pilot_units.as_ref().map_or(bytes, |units| {
+            let bytes = || pilot_units.as_ref().map_or_else(bytes, |units| {
                 hold_pilot_publication_cut("before-batch");
                 crate::encoding::encode_pilot_manifest(&manifest, units)
             });
+            let bytes = bytes();
             prepared = Some(manifest);
             bytes
         })?;
