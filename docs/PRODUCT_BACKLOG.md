@@ -11415,6 +11415,10 @@ routed all sixteen held-open reads with one client. A traced two-client
 run returned fourteen `EAGAIN` replies. Twelve untraced runs returned
 exact bytes. Resolve the two-client refusal before reconsidering the route.
 
+**Taken — shared execution redesign:** diagnose the two-client
+request-view refusals. Count terminal worker transfers without syscall
+tracing, and distinguish owner contention from pin and slot limits.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
