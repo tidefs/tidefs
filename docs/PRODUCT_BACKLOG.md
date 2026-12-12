@@ -12788,9 +12788,11 @@ from all new writers at import. Replay must not use a new append prefix on
 each restart. The checked model does not qualify a mount or allocator;
 ordinary sync and existing block-volume guarantees are unchanged.
 
-**Taken — snajpagent, bound retries of a torn ingest completion.**
-Design and check reuse of one reserved range that is outside ordinary
-replay. Keep receipt allocation, selectors, and publishers unchanged.
+**Designed — reuse one excluded range for torn ingest completions.**
+The [workspace model](design/recovered-ingest-drain.md#retry-in-a-range-excluded-from-ordinary-replay)
+checks that repeated tears cannot consume another append prefix or
+receipt ceiling. The current publisher does not establish the needed
+range isolation or selector pairing. Keep replayable replies off.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

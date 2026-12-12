@@ -195,14 +195,60 @@ or inconsistent state, fence new writes and preserve its debt for
 recovery rather than dropping it. No current carrier implements this
 completion assignment.
 
+#### Retry in a range excluded from ordinary replay
+
+Reserve one fixed physical range in the selected assignment. Align and
+pad the reservation so an interrupted transfer cannot damage a live
+neighbor in its failure unit. Exclude the entire range from ordinary
+append, reuse, and replay under every predecessor that strict recovery
+can still choose, including selector repair. A range that is free only
+in the current in-memory allocator is not eligible. Verify both the
+reservation and these exclusions before the durable head can advance.
+
+If the exact predecessor is still selected, reopen the same assignment
+only after the previous writer's custody has ended. Reconstruct the
+complete framed image from the assignment and its protected inputs:
+same addresses, births, receipt generation, dependencies, and framing.
+Rewrite only that range, then seal and reread the exact image before it
+can become selectable. No intact header, matching payload checksum, or
+partial readback can replace this check. A tear may leave any contents
+inside the range; ordinary replay must neither scan it nor stop at its
+damaged bytes. Do not repair the tear by appending to the ordinary tail
+or advancing the receipt ceiling. If selection is unsettled, resolve it
+before rewriting; if the completion is selected, retire instead.
+
+Use the existing Pool authority for the transition from reserved bytes
+to selected records. The current raw span inventory excludes held ranges
+when placing a checkpoint, but that is not a recovered ingest reservation.
+Nor does the ordinary singleton receipt publisher select a completion
+from an excluded range. Do not attach this range to one selector and its
+root to another unless strict recovery already verifies the exact pairing
+at every interrupted selection. A recovered root that references an
+excluded range and an allocator that sees the bytes before their root
+are both refusals. Do not add a separate selector or weaken strict import
+to make this geometry eligible.
+
+[IngestCompletionWorkspace.v](../../proofs/local-root/IngestCompletionWorkspace.v)
+checks that any number of torn rewrites preserves the predecessor, cursor,
+receipt ceiling, and bytes outside the range. It also checks that
+selection eligibility requires a seal and exact readback, and that a
+completed or disputed choice cannot rewrite. The model assumes range
+isolation, deterministic reconstruction, and verified authority and
+custody. It does not show that the current selectors can install the
+pair or that a device confines a tear to that range.
+
 Use the existing publisher as the control. Cut separately during ceiling
 publication, before and after the prepare seal, after selection, and
 before log retirement. Repeat the preselection cut with the same assignment
 and verify that occupied bytes and the ceiling do not advance on re-entry.
 Offer a competing allocation to the reopened Pool and check that it cannot
-take the held space or generation. Test a valid but unrelated receipt below
-the ceiling and a torn prepare. Recover the exact old or new root and guard
-on each cut; no new acknowledgment is valid merely because reopen worked.
+take the held space or generation. Tear the same reserved slot repeatedly
+at its header, body, and final record, and include a valid but unrelated
+receipt below the ceiling. Test the previous selected view, a recoverable
+selector repair, and a failure after the completion is selected. Verify
+that the final case retires without rewriting the selected slot. Recover
+the exact old or new root and guard on each cut; no new acknowledgment is
+valid merely because reopen worked.
 
 **Is this good enough?** Start with one bounded completion interval and
 one verified assignment, not a second selector or a generation allocator
