@@ -733,10 +733,12 @@ This start does not authorize an acknowledgement from staged bytes. For a
 later replayable path, the Pool must select enough ordered metadata to find
 and replay every acknowledged effect after restart, and protect the drain
 obligation across import. A transient `PayloadClaim` is not that obligation.
-If the selected state cannot reconstruct it before writable admission,
-keep explicit sync on the direct path. Report final-layout completion only
-after the required final placement is selected. An uncertain stage or
-selection still follows the existing fence and recovery path.
+The [recovered drain design](recovered-ingest-drain.md) makes that hold a
+Pool-wide admission prerequisite and does not let retries consume another
+fresh prefix after each restart. Keep explicit sync on the direct path until
+that obligation is verified. Report final-layout completion only after the
+required final placement is selected. An uncertain stage or selection still
+follows the existing fence and recovery path.
 
 [IngestDrainReserve.v](../../proofs/local-root/IngestDrainReserve.v)
 checks that the earlier claims and drain still fit after a bounded append,

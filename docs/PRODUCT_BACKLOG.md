@@ -10216,10 +10216,12 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
-**Taken — snajpagent, restore ingest drain before writable admission.**
-Specify replayable filesystem ingest's durable locator, protected finishing
-space, and exact restart/retirement cuts. No new acknowledgement, log wire
-format, writable import behavior, or change to replayable block volumes.
+**Designed — restore the ingest drain before writable admission.**
+The [recovered drain design](design/recovered-ingest-drain.md) binds the
+bounded stream to selected Pool authority and protects the finishing space
+from all new writers at import. Replay must not use a new append prefix on
+each restart. The checked model does not qualify a mount or allocator;
+ordinary sync and existing block-volume guarantees are unchanged.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

@@ -1,0 +1,101 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia List.
+Import ListNotations.
+
+(* One selected ledger row. [stream] stands for the exact Pool, dataset,
+   stream birth and protected roster/policy binding, not a mutable name.
+   Each member has its own bounds and recovery-excluded free credit. *)
+Record debt := Debt { stream : nat; sequence : nat; finishing : nat }.
+Record cut := Cut { cut_stream : nat; through : nat }.
+Definition covers d c := (stream d =? cut_stream c) && (sequence d <=? through c).
+Definition retire d covered retired collected :=
+  covers d covered && covers d retired && collected.
+
+Definition owed (rows : list debt) := fold_right (fun d n => finishing d + n) 0 rows.
+Inductive import := Closed | Restored (rows : list debt).
+
+(* [verified] establishes that the rows are all and only the obligations
+   under the selected authority, that their prices are valid, and that
+   the same selected allocator geometry is still held by this owner. *)
+Definition restore verified rows other free :=
+  if verified && (other + owed rows <=? free) then Restored rows else Closed.
+Definition admits recovered other free request :=
+  match recovered with
+  | Closed => false
+  | Restored rows => other + owed rows + request <=? free
+  end.
+
+Theorem admitted_after_reopen_pays_all_drain verified rows other free request :
+  admits (restore verified rows other free) other free request = true ->
+  verified = true /\ other + owed rows + request <= free.
+Proof.
+  unfold restore. destruct verified; simpl; [|discriminate].
+  destruct (other + owed rows <=? free); simpl; [|discriminate].
+  intro H. split; [reflexivity | now apply Nat.leb_le in H].
+Qed.
+
+Theorem underfunded_recovery_never_exposes_capacity verified rows other free request :
+  free < other + owed rows ->
+  admits (restore verified rows other free) other free request = false.
+Proof.
+  intro H. apply Nat.leb_gt in H. unfold restore. now rewrite H, andb_false_r.
+Qed.
+
+Theorem a_matching_sequence_from_another_stream_cannot_retire d covered retired collected :
+  stream d <> cut_stream covered \/ stream d <> cut_stream retired ->
+  retire d covered retired collected = false.
+Proof.
+  intros [H|H]; apply Nat.eqb_neq in H; unfold retire, covers;
+    rewrite H; cbn; repeat rewrite andb_false_r; reflexivity.
+Qed.
+
+Theorem retirement_needs_coverage_retirement_and_custody d covered retired collected :
+  retire d covered retired collected = true ->
+  stream d = cut_stream covered /\ sequence d <= through covered /\
+  stream d = cut_stream retired /\ sequence d <= through retired /\ collected = true.
+Proof.
+  unfold retire, covers. rewrite !andb_true_iff, !Nat.eqb_eq, !Nat.leb_le. tauto.
+Qed.
+
+(* Fresh attempts that leave unreusable occupancy cannot make progress by
+   retrying forever. A known, validated birth can lower the residual credit;
+   an unverified append charges occupancy without lowering that credit. *)
+Definition residual remaining reusable (verified : bool) :=
+  if verified then remaining - reusable else remaining.
+Definition retry_fits free other attempted remaining reusable verified :=
+  other + attempted + residual remaining reusable verified <=? free.
+
+Theorem a_failed_attempt_cannot_refund_finishing_space free other attempted remaining reusable :
+  free < other + attempted + remaining ->
+  retry_fits free other attempted remaining reusable false = false.
+Proof. unfold retry_fits, residual. apply Nat.leb_gt. Qed.
+
+Theorem repeated_fresh_attempts_exhaust_any_fixed_reserve free other remaining size :
+  0 < size -> exists tries,
+    forall reusable, retry_fits free other (tries * size) remaining reusable false = false.
+Proof.
+  intro H. exists (S free). intro reusable.
+  apply a_failed_attempt_cannot_refund_finishing_space. simpl. nia.
+Qed.
+
+Theorem verified_reuse_converts_credit_without_freeing_more free other remaining spent :
+  spent <= remaining ->
+  retry_fits free other spent remaining spent true = retry_fits free other 0 remaining 0 true.
+Proof.
+  intro H. unfold retry_fits, residual.
+  replace (other + spent + (remaining - spent)) with (other + 0 + (remaining - 0)) by lia.
+  reflexivity.
+Qed.
+
+Example reopen_protects_the_finishing_space :
+  admits (restore true [Debt 1 4 5; Debt 2 4 3] 1 10) 1 10 2 = false /\
+  admits (restore true [Debt 1 4 5; Debt 2 4 3] 1 10) 1 10 1 = true.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions admitted_after_reopen_pays_all_drain.
+Print Assumptions underfunded_recovery_never_exposes_capacity.
+Print Assumptions a_matching_sequence_from_another_stream_cannot_retire.
+Print Assumptions retirement_needs_coverage_retirement_and_custody.
+Print Assumptions a_failed_attempt_cannot_refund_finishing_space.
+Print Assumptions repeated_fresh_attempts_exhaust_any_fixed_reserve.
+Print Assumptions verified_reuse_converts_credit_without_freeing_more.
