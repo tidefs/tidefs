@@ -27237,10 +27237,8 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn raw_erasure_checks_rack_and_shared_feed_losses() {
-        let dir = tempfile::tempdir().unwrap();
-        let devices = if let Some(paths) = std::env::var_os("TIDEFS_TEST_EC_LOSS_MEMBERS") {
+    fn six_raw_erasure_members(dir: &Path, env: &str, name: &str) -> PoolConfig {
+        let devices = if let Some(paths) = std::env::var_os(env) {
             let paths: Vec<_> = std::env::split_paths(&paths).collect();
             assert_eq!(paths.len(), 6);
             let mut ids = BTreeSet::new();
@@ -27253,11 +27251,17 @@ mod tests {
                 }
             }).collect()
         } else {
-            (0..6).map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img")))).collect()
+            (0..6).map(|i| regular_file_device_config(dir.join(format!("member-{i}.img")))).collect()
         };
-        let config = PoolConfig {
-            name: "raw-erasure-rack-and-feed".into(), root_path: dir.path().join("metadata"), devices,
-        };
+        PoolConfig { name: name.into(), root_path: dir.join("metadata"), devices }
+    }
+
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_checks_rack_and_shared_feed_losses() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_LOSS_MEMBERS", "raw-erasure-rack-and-feed");
         let properties = PoolProperties {
             redundancy_policy: PoolRedundancyPolicy::erasure(4, 2),
             ..PoolProperties::default()
@@ -27340,6 +27344,71 @@ mod tests {
             }
             check_restored();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_survivors_cannot_distinguish_hidden_first_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_CHOICE_MEMBERS", "raw-erasure-hidden-choice");
+        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::erasure(4, 2), ..Default::default() };
+        let options = StoreOptions::default();
+        let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = Pool::canonical_root_key();
+        let old = [0x73; 4097];
+        let new = [0x59; 4097];
+        let (_, prior) = writer.put_with_receipt(IoClass::Data, key, &old).unwrap();
+        let indices = [0, 1, 2, 3, 4, 5];
+        // Stop the normal append/prepare sequence before any selector writes.
+        // Use the real planner, encoder, receipt frames and Store selector.
+        let mut next = writer.plan_pool_wide_placement(IoClass::Data, key, new.len(), &indices).unwrap();
+        next.generation = writer.allocate_placement_receipt_generation().unwrap();
+        next.payload_digest = digest32(&new);
+        let stripe = StripeConfig { data_shards: 4, parity_shards: 2, shard_len: new.len().div_ceil(4) };
+        next.shard_len = stripe.shard_len as u32;
+        let encoded = encode_receipt_stripe_with_workers(&stripe, &new, None).unwrap();
+        for target in &mut next.targets {
+            let index = writer.resolve_receipt_target(target).unwrap();
+            let shard = &encoded.shards.iter().find(|shard| shard.index == usize::from(target.shard_index)).unwrap().bytes;
+            target.stored_digest = digest32(shard);
+            writer.devices[index].put_pool_internal(placement_shard_object_key(key, target.shard_index), shard).unwrap();
+        }
+        let wire = next.encode().unwrap();
+        let births: Vec<_> = writer.devices.iter_mut().map(|member| member.store_mut().stage_raw_canonical_receipt(&wire).unwrap()).collect();
+        for member in &mut writer.devices { member.sync_strict_pool_authority().unwrap(); }
+        assert_eq!(writer.verify_canonical_roster_targets(&next).unwrap(), new);
+        let frontier = writer.raw_member_next_records();
+        let prior_wire = prior.encode().unwrap();
+        let mut subset = config.clone();
+        subset.devices.drain(..2);
+        let observe = |phase, expected: &[u8], pending| {
+            eprintln!("EC_CHOICE_OBSERVE begin phase={phase}");
+            let full = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            let (bytes, resume) = full.read_canonical_root_for_open().unwrap();
+            assert_eq!(bytes.as_deref(), Some(expected));
+            assert_eq!(resume.is_some(), pending);
+            assert_eq!(full.raw_member_next_records(), frontier);
+            let pool = Pool::open_read_only_existing(subset.clone(), properties.clone(), &options).unwrap();
+            let evidence: Vec<_> = pool.devices.iter().map(|member| {
+                let store = member.store();
+                let choice = store.read_raw_canonical_choice().unwrap().unwrap();
+                assert_eq!(choice.bytes, prior_wire);
+                let prepare = store.find_raw_canonical_prepare(&wire).unwrap().unwrap();
+                (choice.bytes, choice.parent, choice.roster_prepared, prepare)
+            }).collect();
+            assert!(matches!(pool.read_canonical_root_for_open(), Err(StoreError::InvalidOptions {
+                reason: "strict read could not resolve every receipt target",
+            })));
+            eprintln!("EC_CHOICE_OBSERVE end phase={phase}");
+            (evidence, pool.raw_member_next_records())
+        };
+        let before = observe("prepared", &old, false);
+        eprintln!("EC_CHOICE_ACTIVATE begin member=0");
+        writer.devices[0].store_mut().select_raw_canonical_prepare(births[0], &wire).unwrap();
+        eprintln!("EC_CHOICE_ACTIVATE end member=0");
+        drop(writer);
+        let after = observe("first-selected", &new, true);
+        assert_eq!(before, after);
     }
 
     #[cfg(target_os = "linux")]
