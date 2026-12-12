@@ -131,10 +131,28 @@ also observed the failed operation's bytes in the arena, so an error does
 not imply that the member was unchanged. All 111 Pool runtime regression
 tests passed.
 
-No CLI provisions this layout or assigns extents. The prototype transfers
-bytes but does not publish an intent head, replay an operation, or change
-`fsync`. Next, qualify head selection, retirement, and full-log behavior.
-The file-backed tests do not qualify power-loss recovery.
+### Append-only record selection
+
+The Pool owner writes, syncs, and reads back one opaque record before it
+updates the next of two head sectors. The head names the sequence and
+checksum of the selected prefix. Checksums bind both records and heads to
+the Pool, member, dataset birth, and extent. The owner does not reuse any
+selected record or change the canonical Pool root during append.
+
+On disposable Linux media, a record written without its successor head
+did not advance the selected prefix. Recovery refused a torn nonblank
+head, a damaged selected record, and a valid head copied from the second
+dataset. The first log filled at 254 records and refused the next append
+without changing the image. The second log still advanced. A cold reopen
+verified both prefixes under the same Pool root. The Pool runtime suite
+passed 111 tests; the harness ran the head fixture separately.
+
+This policy refuses an ambiguous head instead of falling back and risking
+loss of a selected record. The test models persisted byte states. It does
+not cut power or prove recovery from erased heads. The harness explicitly
+clears the two head sectors before use; no CLI formats or enables this
+layout. The prototype does not replay filesystem operations, retire
+records, or change `fsync`.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -166,3 +184,7 @@ The file-backed tests do not qualify power-loss recovery.
 | Extent transfer Linux CLI | `b9c50f2e9b9e88bf338d08507927744cf163690e80fc1eea7bf5733eadafc4f4` |
 | Extent transfer and failure log | `4172d38546386f695d0ee371528e7d2da1b4e04588830be2401eaa8bc02746d0` |
 | Extent transfer Rocq log | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
+| Append-only head and fixture tip | `9d0f0a707dae1dac1c7717b5d00ebb313c129f4d` |
+| Append-only head Linux CLI | `7ae86429f1f66238aa83127cc1c635cfe634fdac5396e19db27a19f4222abc4f` |
+| Append-only head cut and regression log | `334fc2ba5d1ed3b2ebb4471864b373090e3012dce12f34dbf8288660604e395b` |
+| Append-only head Rocq log | `f990327820c7e0de2c2185fa0c21ec662d961c689506a2b21b1afe9a2f285d04` |
