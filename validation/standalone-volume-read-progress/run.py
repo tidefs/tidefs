@@ -856,19 +856,19 @@ if __name__ == "__main__":
                             help='hold a fresh overwrite during the committed leaf read')
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
-        parser.add_argument('--flush-map-level', type=int, choices=(1, 2, 3), default=0,
+        parser.add_argument('--flush-map-level', type=int, choices=(1, 2, 3, 4), default=0,
                             help='hold the bottom predecessor map at the given root level (zero-based)')
         parser.add_argument('--edit-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
-                            help='hold the second bottom map of a four-level FLUSH across 256 MiB or 64 GiB')
+                            help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
         args = parser.parse_args()
         if args.edit_pair_boundary and (not args.edit_primary or args.edit_map_level != 5
                                         or args.primary_blocks != 1 or args.check_range_fallback):
             parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
-        if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level != 3
+        if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level not in (3, 4)
                                          or args.primary_blocks != 1):
-            parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3 and the default block count')
+            parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3 or 4 and the default block count')
         pair_boundary = PAIR_BOUNDARIES.get(args.edit_pair_boundary or args.flush_pair_boundary)
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
