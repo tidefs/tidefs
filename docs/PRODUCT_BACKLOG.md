@@ -1392,6 +1392,9 @@ passed the final-barrier refusal and clustered ublk controls; near-full
 refill still failed on the preceding install.
 The [installed local block and FUSE cuts](#installed-local-block-and-fuse-cuts)
 also verified named volume zeroout and space reuse while a scrub held old data.
+The [combined capacity repeat](#installed-capacity-after-mirror-release)
+passed interrupted mirror deletion, but neither near-full refill nor spending a
+persisted reservation after mirror replacement.
 
 **Verified — full-width joined root close.** With the default package from
 `tidefs/tidefs@c8232d20` on Linux `7.0.0-44-generic`, `filesystem umount`
@@ -1914,6 +1917,30 @@ allocator is ready.
 | Combined run | `bead730978e2d8d035a8d6375ce399875205e2f5d9568681fcbcc9a8c52d370f` |
 | Strict run | `0a44f8df3463e2b78ba689d40724c0c494b453777b094674a41e98f169d5fcf1` |
 | Writeback run | `bee83a2a9b4789e9a7542c89a79072c596c5ed90c11d2ba3c6bc02daacd6de32` |
+
+### Installed capacity after mirror release
+
+On the default install from `tidefs/tidefs@e9c1ffe4`, Linux
+`7.0.0-44-generic` repeated three independent boundaries:
+
+| Test | Result |
+| --- | --- |
+| Six-pass refill, Strict and Writeback on separate 256 MiB loop members | Both filled 257,687,552 bytes and 61 complete files on pass one. Both stopped at 3,145,728 bytes and zero complete files on pass two: 62 files were short, and neither run reached cold recovery. |
+| Persisted reservations, two 96 MiB members | The healthy pair spent both grants and recovered both 8 MiB files, the 63 MiB volume prefix and zero remaining balances after the second guest cut. With a rebuilt pair, both 4 MiB file prefixes and the volume prefix reopened exactly and both balances read 4 MiB. Writing inside the second reservation returned `ENOSPC` at offset 4,780,032, before the second cut. |
+| Deferred volume deletion, mirror with spare capacity | The guest was killed after the first member synced retirement and before the cursor completed. A fresh guest recovered the acknowledged volume bytes, original file and snapshot, verified that the victim name was gone, and exported. |
+
+Deletion recovery does not close either capacity failure. The
+[full-mirror reuse test](../validation/power-cut/README.md#physical-reuse-after-mounted-named-volume-release)
+uses a different fixture and the later inventory fix, which this exact run
+predates. Session two owns [reservation recovery](#mixed-file-grants-after-mirror-rebuild);
+session three owns [replenishable raw allocation](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover).
+These guest cuts do not verify physical power loss or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `98482e9d2fd7fe50c8f40983d7034a3bbd30b55624f41629fdec96d11eb797d4` |
+| Combined run | `49ec2b01c97bceac94eba8269ff7bcdfdd23ef5bf170ccb340009cb31615090d` |
+| Rebuilt-pair refusal console | `2d8c31511572d5674efe4d8c0e01b2d5356483e32ad35d6c01e848edc381aab5` |
 
 ### Installed loop replacement refusal and recovery
 
