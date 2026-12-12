@@ -205,6 +205,27 @@ The fresh guest also checks the file length and every untouched page of
 the live volume and clone. The [matched performance comparison](../../docs/design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror)
 needs a separate clean run with per-writer timing and export costs.
 
+#### Installed concurrent cut on 1fcd0f3c5
+
+The command above passed on `1fcd0f3c5e20612ef445bcad86c0d8c2607d9fdd`
+with `tidefsUblkRuntime` installed from source by Nix in offline mode.
+The Linux 7.0.0-44-generic guest ran under QEMU 8.2.2 with KVM, two vCPUs,
+1 GiB RAM and two fresh 16 MiB virtio-blk members (`cache=none`).
+
+The consumer acknowledged 12,289 volume and 1,536 file syncs. The file
+counter advanced during 1,084 volume overwrites. The host sent `SIGKILL`
+214,308 ns after reading the marker. Both inventory selectors on each
+member agreed at epoch 43. The fresh guest verified the live file, volume,
+guard pages, clone and saved file, exported, rolled the volume back and
+verified the original bytes and hole. It exited with status zero.
+
+| Input or result | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad` |
+| Guest kernel | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| Uncompressed `ublk_drv.ko` | `072fde4599c6b856abd2af6c32b073a9d1ab6faada04a0cca7b79b5da2a3b258` |
+| Runner output | `5b0c3dc246e0b8fa48734ad90831f3052cf36134f4144548988506774e98f6a0` |
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,
