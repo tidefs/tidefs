@@ -12872,6 +12872,10 @@ selected volume reclaim cursor. Read-only and clean writable opens did
 not advance the record frontier. Restore any future ingest hold before
 reclaim resumes, not after open returns. No runtime change.
 
+**Taken — snajpagent, locate ingest's first append-spending open step.**
+Measure the ordinary singleton's committed deletion replay before the
+runtime opens. No allocator, deletion protocol, or publication change.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
