@@ -1006,11 +1006,11 @@ if __name__ == "__main__":
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated singleton FLUSH pair')
-        parser.add_argument('--pair-map-level', type=int, choices=(1, 2), default=0,
-                            help='seed the pair with two or three map levels and hold the bottom node')
+        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3), default=0,
+                            help='seed the pair with two to four map levels; a map hold targets the bottom node')
         args = parser.parse_args()
-        if args.pair_map_level and not args.hold_pair_map:
-            parser.error('--pair-map-level needs --hold-pair-map')
+        if args.pair_map_level and not args.flush_pair:
+            parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding or args.pair_mirror):
             parser.error('--hold-pair-map needs a populated singleton --flush-pair success without an encoder hold')
