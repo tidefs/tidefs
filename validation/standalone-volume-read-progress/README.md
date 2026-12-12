@@ -125,6 +125,11 @@ To hold packing instead, use `instrument.py SOURCE flush-pack` from
 only on the candidate. Keep `--hold-volume-map` on the uninstrumented
 guarded-read and damaged-map controls.
 
+Add `--pair-mirror` to the serial packing comparison and the guarded map
+read control to run on two raw members. Omit `--require-overlap` for the
+guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
+selector-failure and recovery check.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to

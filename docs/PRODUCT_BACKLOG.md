@@ -34910,10 +34910,12 @@ all three volumes reopened byte-for-byte. A stale map forces a guarded
 reread. An injected selector failure fenced both requests and preserved
 both predecessors. Over-budget walks and mirrors remain guarded.
 
-**Taken — standalone serial mirror FLUSH packing (snajpagent):** pack
-bounded dirty leaves outside the Pool owner on a complete raw mirror.
-Keep predecessor reads, publication and fencing guarded. Compare held
-packing and held map reads on Linux and verify exact reopen.
+**Standalone serial FLUSHes on complete raw mirrors pack bounded dirty
+leaves outside the Pool lock.** On Linux a sibling write synced during
+held packing; the baseline waited. The sibling still waited during the
+guarded map read. Both volumes reopened byte-for-byte, and the mirrored
+selector-failure control still fenced retries and preserved predecessors.
+Pair admission, pin limits and publication order are unchanged.
 
 **Standalone serial singleton FLUSHes can pack without the Pool lock even
 when the map cannot be pinned.** On Linux a sibling write synced during
