@@ -123,7 +123,10 @@ fn receipt_choices(
     id: BlockStoreIdentity,
     write: bool,
 ) -> Result<(Choice, Option<Choice>)> {
-    let copies = selector_copies(member, id)?;
+    selected_choices(selector_copies(member, id)?, write)
+}
+
+fn selected_choices(copies: [Option<Choice>; 3], write: bool) -> Result<(Choice, Option<Choice>)> {
     let choice = raw_receipt_wire::select(copies)
         .map_err(|_| corrupt(raw_receipt_wire::OFFSETS[0], "no consistent receipt choice"))?;
     if write && copies != [Some(choice); 3] {
@@ -137,14 +140,45 @@ fn receipt_choices(
     Ok((choice, prepared))
 }
 
+#[derive(Clone, Copy)]
+struct PreparedCopies {
+    old: Choice,
+    next: Choice,
+    first_is_selected: bool,
+}
+
+impl PreparedCopies {
+    fn decode(copies: [Option<Choice>; 3]) -> Option<Self> {
+        let next = copies[raw_receipt_wire::WITNESS]?;
+        let first = copies[next.first_normal()]?;
+        let old = copies[next.first_normal() ^ 1]?;
+        old.receipt?;
+        next.receipt?;
+        (old.successor(next.receipt) == Some(next) && (first == old || first == next)).then_some(
+            Self {
+                old,
+                next,
+                first_is_selected: first == next,
+            },
+        )
+    }
+
+    fn expected(self) -> [Option<Choice>; 3] {
+        let mut copies = [Some(self.old), Some(self.old), Some(self.next)];
+        if self.first_is_selected {
+            copies[self.next.first_normal()] = Some(self.next);
+        }
+        copies
+    }
+}
+
 /// Checked candidate from the Tail and exact next witness. The application
 /// must establish graph semantics before it may call `seal`.
 pub(crate) struct PreparedRoot {
     pub(crate) bytes: KVVec<u8>,
     pub(crate) sequence: u64,
     pub(crate) placement: u64,
-    old: Choice,
-    next: Choice,
+    copies: PreparedCopies,
     stop: u64,
 }
 
@@ -152,7 +186,7 @@ impl PreparedRoot {
     #[inline(never)]
     pub(crate) fn seal(&self, held: &VerifiedPoolRoot<'_>, started: &mut bool) -> Result<()> {
         let member = held.member;
-        if selector_copies(member, held.id)? != [Some(self.old), Some(self.old), Some(self.next)] {
+        if selector_copies(member, held.id)? != self.copies.expected() {
             return Err(dirty());
         }
         let mut tail = [0; RECORD_HEADER_LEN];
@@ -163,12 +197,14 @@ impl PreparedRoot {
         // Both normal records select the verified candidate. The witness
         // is already durable and was not changed by this repair.
         *started = true;
-        let first = self.next.first_normal();
-        let bytes = self.next.encode(held.id);
-        member.write_exact(raw_receipt_wire::OFFSETS[first], &bytes)?;
+        let first = self.copies.next.first_normal();
+        let bytes = self.copies.next.encode(held.id);
+        if !self.copies.first_is_selected {
+            member.write_exact(raw_receipt_wire::OFFSETS[first], &bytes)?;
+        }
         member.write_exact(raw_receipt_wire::OFFSETS[first ^ 1], &bytes)?;
         member.sync()?;
-        if selector_copies(member, held.id)? != [Some(self.next); 3] {
+        if selector_copies(member, held.id)? != [Some(self.copies.next); 3] {
             return Err(dirty());
         }
         Ok(())
@@ -298,14 +334,16 @@ fn admit<'a>(
     allow_prepared: bool,
 ) -> Result<VerifiedPoolRoot<'a>> {
     let (id, epoch, limit) = member.clean_identity(pool)?;
-    let (choice, prepared) = receipt_choices(member, id, write && !allow_prepared)?;
-    if write
-        && allow_prepared
-        && prepared.is_none()
-        && selector_copies(member, id)? != [Some(choice); 3]
-    {
-        return Err(unsupported());
-    }
+    let copies = selector_copies(member, id)?;
+    let repair = if allow_prepared {
+        PreparedCopies::decode(copies)
+    } else {
+        None
+    };
+    let (choice, prepared) = match repair {
+        Some(exact) => (exact.old, Some(exact.next)),
+        None => selected_choices(copies, write)?,
+    };
     let prepared_birth = prepared.and_then(|candidate| candidate.receipt);
     let birth = choice
         .receipt
@@ -476,8 +514,7 @@ fn admit<'a>(
                 bytes,
                 sequence: record.sequence,
                 placement: proof.generation,
-                old: choice,
-                next: prepared.ok_or_else(dirty)?,
+                copies: repair.ok_or_else(dirty)?,
                 stop: at,
             });
         }

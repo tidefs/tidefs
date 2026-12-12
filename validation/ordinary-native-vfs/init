@@ -343,6 +343,13 @@ repairbad)
     fi
     $bb sha256sum -c /before
     echo M3:ordinary-named-repairbad-verified;;
+repairseal)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write wholecheck /native/subdir/ordinary
+    echo M3:ordinary-repairseal-cut
+    while :; do $bb sleep 1; done;;
 repairwrite)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"

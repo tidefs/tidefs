@@ -61,6 +61,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'wholefold': 'M3:ordinary-wholefold-cut',
               'wholefault': 'M3:ordinary-wholefault-cut',
               'repairwrite': 'M3:ordinary-repairwrite-cut',
+              'repairseal': 'M3:ordinary-repairseal-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
@@ -307,6 +308,37 @@ def native_whole_fold(disk):
             media[offsets[2]:offsets[2] + 80] = incomplete[2]
             media.flush()
             os.fdatasync(f.fileno())
+    # Construct the exact stopped state by persisting only the encoded
+    # witness in the first normal slot of a real prepared image. This
+    # isolates the selector boundary; it is not a physical power cut.
+    first = (generation + 1) & 1
+    mate = first ^ 1
+    ordered = work / 'whole-repair-first-normal.raw'
+    wrong = work / 'whole-repair-mate-first.raw'
+    def put_selector(path, slot, encoded):
+        with path.open('r+b') as f:
+            f.seek(offsets[slot])
+            f.write(encoded)
+            f.flush()
+            os.fdatasync(f.fileno())
+    for path, slot in [(ordered, first), (wrong, mate)]:
+        sp.run(['cp', '--sparse=always', broken, path], check=True)
+        put_selector(path, slot, incomplete[2])
+    expected = work / 'whole-repair-settled.raw'
+    sp.run(['cp', '--sparse=always', ordered, expected], check=True)
+    put_selector(expected, mate, incomplete[2])
+    with expected.open('rb') as f:
+        sealed_digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    expected.unlink()
+    boot(wrong, 'inline', 'repairbad', 'repair-mate-first-refused')
+    assert selected(wrong)[first] == incomplete[first]
+    wrong.unlink()
+    for evidence_name in ['repair-first-normal', 'repair-already-settled']:
+        boot(ordered, 'inline', 'repairseal', evidence_name)
+        assert selected(ordered) == [incomplete[2]] * 3
+        with ordered.open('rb') as f:
+            assert hashlib.file_digest(f, 'sha256').hexdigest() == sealed_digest
+    ordered.unlink()
     assert selected(broken) == incomplete
     boot(broken, 'inline', 'repairwrite')
     assert selected(broken) == [incomplete[2]] * 3
