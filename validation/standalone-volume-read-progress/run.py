@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -750,7 +750,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             # Use only the private-preparation gate, not the member interposer.
             probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
             held_read = 'admitted edit copy' if hold_edit_copy else 'first volume-root encoding'
-        if hold_edit_decode:
+        hold_decode = hold_edit_decode or hold_read_decode
+        if hold_decode:
             decode_gate = row / 'decode-release'
             os.mkfifo(decode_gate, 0o600)
             extra_sync_gate = os.open(decode_gate, os.O_RDWR | os.O_NONBLOCK)
@@ -817,12 +818,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             during = raw_selector(image)
             assert during is not None and (not during[1] or during == before), (before, during)
             start = time.monotonic()
-            if hold_edit_decode:
+            if hold_decode:
                 assert (row / 'turn-waiting').exists(), 'sibling did not reserve a checkpoint turn'
                 (row / 'decode-arm').touch(exist_ok=False)
             os.write(gate, b"g")
             sibling_resumed = False
-            if hold_edit_decode:
+            if hold_decode:
                 deadline = start + .5
                 while not (row / 'decode-held').exists() and time.monotonic() < deadline:
                     time.sleep(.005)
@@ -834,7 +835,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     selected = raw_selector(image)
                     assert selected is not None and selected[1] and selected[0] > during[0], selected
                 os.write(extra_sync_gate, b'g')
-                assert sibling_resumed == (hold_edit_decode == 'overlap'), 'unexpected checkpoint wake during leaf decoding'
+                assert sibling_resumed == (hold_decode == 'overlap'), 'unexpected checkpoint wake during leaf decoding'
                 print('append-limit sibling ' + ('synced during held decode' if sibling_resumed else 'waited'), flush=True)
             if not expect_refusal and not sibling_resumed:
                 assert select([second.stdout], [], [], 10)[0], 'no synced boundary request after release'
@@ -989,7 +990,10 @@ if __name__ == "__main__":
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
-        parser.add_argument('--hold-edit-decode', choices=('wait', 'overlap'),
+        decode_hold = parser.add_mutually_exclusive_group()
+        decode_hold.add_argument('--hold-read-decode', choices=('wait', 'overlap'),
+                                 help='hold clean read span decoding after release of a member leaf read')
+        decode_hold.add_argument('--hold-edit-decode', choices=('wait', 'overlap'),
                             help='hold fresh edit decoding after release of a member leaf read')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
@@ -1112,6 +1116,9 @@ if __name__ == "__main__":
         if args.hold_edit_decode and (args.resume_at < 0 or args.primary_blocks != 1 or args.edit_primary
                                      or args.zeroout or args.flush_primary or args.pending_read):
             parser.error('--hold-edit-decode requires a single-block edit and an ordinary --resume-at probe')
+        if args.hold_read_decode and (args.resume_at < 0 or args.edit_primary or args.zeroout
+                                      or args.flush_primary or args.pending_read):
+            parser.error('--hold-read-decode requires a clean read and an ordinary --resume-at probe')
         if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
                 or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
             parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
@@ -1137,4 +1144,4 @@ if __name__ == "__main__":
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
-            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode)
+            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode)
