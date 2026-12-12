@@ -54,7 +54,8 @@ SHRINK_OWNER_LOSS = "shrink-cold-owner-loss"
 SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LOSS)
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
-GROW = dict.fromkeys(("grow-clean", "grow-aligned"), len(PAYLOAD) + CHUNK + 8192)
+GROW_TAIL = ("grow-tail", "grow-tail-cold")
+GROW = dict.fromkeys(("grow-clean", "grow-aligned", *GROW_TAIL), len(PAYLOAD) + CHUNK + 8192)
 RESIZE = {**SHRINK, **GROW}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
@@ -333,6 +334,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:offset - 4096]
         if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc", "grow-clean"):
             readable += PREFIX[:4096]
+        if overwrite_admission in GROW_TAIL:
+            readable += SHRINK_TAIL_WITNESS + PREFIX[len(SHRINK_TAIL_WITNESS):4096]
         old_writer = PREFIX + UPDATE + PAYLOAD if punch_mode == "writer" else b"old"
         if placement:
             readable = old_writer = bytes(4096)
@@ -370,7 +373,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
+        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -458,7 +461,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
-        if overwrite_admission == "shrink-tail":
+        if overwrite_admission in ("shrink-tail", "grow-tail"):
             # Populate the exact allocation cache through a real write and
             # sync, without replacing the selected tail chunk.
             with second_path.open("r+b", buffering=0) as f:
