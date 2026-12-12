@@ -165,6 +165,11 @@ Insert another file. The control must evict the 4 KiB file. The new
 build must evict an 8 KiB file and hit on the short file. Check the
 victim by bytes before the next read can refill the cache.
 
+Use `--replacement chances` to check the same scan in text and JSON.
+Check the byte counts before reuse, after one and two hits, after the
+clock ages the survivors, and after reimport. The payload plus table
+bytes must match the Pool charge at each step.
+
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
 clean Linux pages while keeping its descriptor open, then reads one more

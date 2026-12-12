@@ -126,6 +126,9 @@ pub(crate) struct ReadCacheResidency {
     whole_file_bytes: u64,
     windows: u64,
     window_bytes: u64,
+    zero_chance_bytes: u64,
+    one_chance_bytes: u64,
+    two_chance_bytes: u64,
     table_bytes: u64,
 }
 
@@ -135,6 +138,11 @@ impl fmt::Display for ReadCacheResidency {
             f,
             "whole_files={} whole_file_bytes={} windows={} window_bytes={} table_bytes={}",
             self.whole_files, self.whole_file_bytes, self.windows, self.window_bytes, self.table_bytes
+        )?;
+        write!(
+            f,
+            " zero_chance_bytes={} one_chance_bytes={} two_chance_bytes={}",
+            self.zero_chance_bytes, self.one_chance_bytes, self.two_chance_bytes
         )
     }
 }
@@ -154,6 +162,9 @@ impl ReadCacheSample {
         now.windows += mount.residency.windows;
         now.window_bytes += mount.residency.window_bytes;
         now.table_bytes += mount.residency.table_bytes;
+        now.zero_chance_bytes += mount.residency.zero_chance_bytes;
+        now.one_chance_bytes += mount.residency.one_chance_bytes;
+        now.two_chance_bytes += mount.residency.two_chance_bytes;
     }
 }
 
@@ -307,12 +318,20 @@ impl ReadCache {
             ..ReadCacheResidency::default()
         };
         for entry in self.data.values() {
+            let bytes = entry.bytes.len() as u64;
             if entry.complete {
                 residency.whole_files += 1;
-                residency.whole_file_bytes += entry.bytes.len() as u64;
+                residency.whole_file_bytes += bytes;
             } else {
                 residency.windows += if entry.paired { 2 } else { 1 };
-                residency.window_bytes += entry.bytes.len() as u64;
+                residency.window_bytes += bytes;
+            }
+            // Paired ranges share an eviction decision. Count both halves
+            // here, not the table space needed to find them.
+            match entry.chances {
+                0 => residency.zero_chance_bytes += bytes,
+                1 => residency.one_chance_bytes += bytes,
+                _ => residency.two_chance_bytes += bytes,
             }
         }
         ReadCacheSample { activity: self.stats, residency }
@@ -1254,6 +1273,31 @@ mod tests {
         cache.insert(5, b"tail", 4);
         assert_eq!(cache.get_range(2, 0, 4, 4), None);
         assert_eq!(cache.used_bytes(), 8);
+    }
+
+    #[test]
+    fn chance_samples_partition_payload_across_mounts_without_aging() {
+        let mut a = ReadCache::new(3);
+        let mut b = ReadCache::new(1);
+        a.insert(1, b"a", 1);
+        a.insert(2, b"bb", 1);
+        a.get(2).unwrap();
+        b.fill(1, Some(0), b"head", 2);
+        b.fill(1, Some(9), b"tail", 2);
+        for _ in 0..2 {
+            b.get_through_eof(1, 0, 4, 2).unwrap();
+        }
+        for _ in 0..2 {
+            let mut total = a.sample();
+            total.include(b.sample());
+            let now = total.residency;
+            assert_eq!(now.zero_chance_bytes, 1);
+            assert_eq!(now.one_chance_bytes, 2);
+            assert_eq!(now.two_chance_bytes, 8);
+            assert_eq!(now.whole_file_bytes + now.window_bytes, 11);
+        }
+        b.invalidate(1);
+        assert_eq!(b.sample().residency.two_chance_bytes, 0);
     }
 
     #[test]

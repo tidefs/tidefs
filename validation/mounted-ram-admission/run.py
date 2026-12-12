@@ -371,7 +371,7 @@ def replacement(cli, scratch, expected):
     # before the byte bound. The total distinguishes the actual victim without
     # probing (and potentially refilling) either of the eviction candidates.
     short, regular, bound = 4096, 8192, 256
-    scan = expected in ('frequent', 'one-bit')
+    scan = expected in ('frequent', 'one-bit', 'chances')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -402,6 +402,14 @@ def replacement(cli, scratch, expected):
                 assert observed == overhead, (want, data)
             return observed
 
+        def check_chances(zero, one, two):
+            if expected != 'chances':
+                return
+            total = zero + one + two
+            now = pool.payload_residency(files=bound if total else 0, file_bytes=total)
+            observed = (now['zero_chance_bytes'], now['one_chance_bytes'], now['two_chance_bytes'])
+            assert observed == (zero, one, two), now
+
         pool.mount('replacement')
         with ExitStack() as reads:
             def read_file(i):
@@ -414,6 +422,7 @@ def replacement(cli, scratch, expected):
             hot = handles[0]
             before = short + (bound - 1) * regular
             table = retained(before)
+            check_chances(before, 0, 0)
             if expected == 'protect':
                 pool.activity(hits=0, misses=bound, fills=bound, fill_bytes=before,
                               hit_bytes=0, refused_fills=0, evictions=0)
@@ -421,6 +430,7 @@ def replacement(cli, scratch, expected):
             # drop this file's clean Linux page before the reuse read.
             os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
             assert os.pread(hot.fileno(), short, 0) == contents(0)
+            check_chances(before - short, short, 0)
             if scan:
                 # Give each resident one hit, but the short oldest file two.
                 for i, handle in enumerate(handles):
@@ -428,16 +438,19 @@ def replacement(cli, scratch, expected):
                     os.posix_fadvise(handle.fileno(), 0, len(want), os.POSIX_FADV_DONTNEED)
                     assert os.pread(handle.fileno(), len(want), 0) == want
                 pool.activity(hits=bound + 1, misses=bound, hit_bytes=before + short)
+                check_chances(0, before - short, short)
             retained(before, table)
             read_file(bound)
-            protected = expected in ('protect', 'frequent')
+            protected = expected in ('protect', 'frequent', 'chances')
             retained(before if protected else bound * regular, table)
+            check_chances(before, 0, 0)
             if scan:
                 pool.activity(evictions=1, evicted_bytes=regular if protected else short,
                               fills=bound + 1, refused_fills=0)
                 os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
                 assert os.pread(hot.fileno(), short, 0) == contents(0)
                 pool.activity(hits=bound + 1 + int(protected), misses=bound + 2 - int(protected))
+                check_chances(before - short, short, 0)
             if expected == 'protect':
                 counters = pool.activity(hits=1, misses=bound + 1, hit_bytes=short,
                                          fills=bound + 1, fill_bytes=before + regular,
@@ -455,6 +468,7 @@ def replacement(cli, scratch, expected):
         pool.export()
         pool.mount('reopen')
         retained(0, 0)
+        check_chances(0, 0, 0)
         if expected == 'protect':
             assert not any(pool.activity().values())
         assert paths[0].read_bytes() == changed and paths[bound].read_bytes() == contents(bound)
@@ -1845,7 +1859,7 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit'],
+    mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

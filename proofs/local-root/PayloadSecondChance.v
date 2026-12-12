@@ -83,3 +83,27 @@ Print Assumptions repeated_hits_are_bounded.
 Print Assumptions no_fuel_fallback_needed.
 Print Assumptions two_turns_cover_all_chances.
 Print Assumptions frequent_survives_once_then_ages.
+
+(* The reporter counts a queued copy's payload bytes once, including
+   both halves of a paired entry. Table charge is a separate gauge. *)
+Definition at_chance (level : nat) (xs : list entry) :=
+  weight (filter (fun e => snd e =? level) xs).
+
+Theorem chance_bytes_partition_payload xs :
+  Forall (fun e : entry => snd e <= 2) xs ->
+  at_chance 0 xs + at_chance 1 xs + at_chance 2 xs = weight xs.
+Proof.
+  intro H. unfold at_chance. induction H as [|[n c] xs Bound _ IH].
+  - reflexivity.
+  - destruct c as [|[|[|c]]]; simpl in *; lia.
+Qed.
+
+Theorem chance_bytes_add_across_mounts level xs ys :
+  at_chance level (xs ++ ys) = at_chance level xs + at_chance level ys.
+Proof.
+  unfold at_chance. induction xs as [|[n c] xs IH]; [reflexivity|].
+  simpl. destruct (c =? level); simpl; [rewrite IH, Nat.add_assoc|apply IH].
+  reflexivity.
+Qed.
+Print Assumptions chance_bytes_partition_payload.
+Print Assumptions chance_bytes_add_across_mounts.

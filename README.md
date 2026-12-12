@@ -325,6 +325,12 @@ in the eviction queue. An entry can earn up to two turns. A file that
 serves frequent reads can survive a scan that touches the other entries
 once. Without more hits, the file loses that protection.
 
+In `mounted_read_cache.residency`, `zero_chance_bytes` counts payload
+that the queue can evict on its next visit. `one_chance_bytes` and
+`two_chance_bytes` count payload that can skip one or two visits.
+Both halves of a paired entry share the same count. These three values
+add up to `whole_file_bytes` plus `window_bytes`. They exclude tables.
+
 When a managed mount cannot fund a copy, the first refusal leaves all
 datasets untouched. A repeat for the same inode, generation and range
 can take one unreferenced entry from a larger sibling. The entry must
