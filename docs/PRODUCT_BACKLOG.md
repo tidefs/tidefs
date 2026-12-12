@@ -3118,14 +3118,20 @@ physical power-loss behavior.
 
 <a id="clustered-ublk-with-the-packaged-kernel"></a>
 
-**Taken — session four: run the all-voter block recovery gate with the packaged kernel.**
-The shipped kernel builds ublk in, but the clustered recovery runner expects
-an external ublk module. Admit built-in ublk only when Linux exposes its real
-control device, and keep the module path for kernels that need it. Recheck
-minority attachment refusal, exact reads after original-voter restart and
-normal grant return on the disconnected installation. Scope: the clustered
-ublk harness with no RXE. This does not take ownership of RXE reader rejoin,
-Raft or the shipped kernel configuration.
+**Clustered ublk recovery on the packaged kernel.** On December 12, 2026,
+the disconnected install of `tidefs/tidefs@6af5a2d98` ran the three-voter
+block gate on Linux 7.3.8 with built-in ublk. The writer synced and read
+back 1,024 blocks, then returned its grant. After all three voter VMs were
+killed, the lone original voter refused a device and socket. All three
+original members reopened, and a fresh Linux ublk holder read all 1,024
+blocks and the untouched guard exactly. This uses TCP on a private switch,
+not RXE, and does not close cold RXE rejoin or sustained performance.
+Run log SHA-256: `82f1b9f08903b0edeb272c415aebbc16b059d84ea75e95fe40b9c6d76850a250`.
+
+The [startup model](../proofs/host-device/ClusteredGateUblkStartup.v)
+was checked before the harness changes. It assumes Linux's `insmod`,
+character-device test and sysfs observations; it does not prove quorum or
+kernel behavior.
 
 ### Recovery across four carriers on one installed package
 
