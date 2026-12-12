@@ -2043,6 +2043,20 @@ recovery histories on the exact published package. Scope: the receiver in
 [`validation/offline-transfer`](../validation/offline-transfer/README.md), not
 the kernel patch set or native module implementation.
 
+<a id="offline-operator-profile-install"></a>
+
+**Taken — session four: install an authenticated offline pilot profile.**
+The README leads disconnected operators to a test that makes its own signing
+keys and runs guest cuts. The separate verification command stops at staging.
+Provide the operator path from an existing signed bundle and independently
+selected key and revision to a new private profile. Keep signing keys,
+verification policy and QA fixtures outside the installer. Reuse the same
+receiver in the empty-store gate. Refuse an unauthenticated bundle before
+import, and do not install a profile until its full closure, installed bytes
+and both module releases match. Scope: offline installation and its README
+entry, not creating official signatures, changing the trust policy or claiming
+an offline product release.
+
 ### Local recovery and sustained reads on `fc2b756d`
 
 The [same offline-verified package](#installed-first-cold-read-at-the-raft-rejoin-boundary)
