@@ -9161,8 +9161,10 @@ per-close completion and commit ordering. Ready-group log SHA-256:
 **Taken — snajpagent, establish per-close error ownership for ready FUSE closes.**
 The [close design](design/transaction-writeback.md#share-a-content-seal-across-ready-fuse-closes)
 and checked model separate clean refusal, unresolved persistence, and
-per-file completion. Next, expose the typed outcome at the existing Pool
-seal and test the original close ordering before enabling batching.
+per-file completion. A private Pool trial returned exact parent receipts
+in order and distinguished a clean decline from failed member writes,
+barriers, and readback. The trial does not batch mounted closes. Next,
+carry the seal evidence through each ordinary close and test ordering.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a

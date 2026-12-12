@@ -120,6 +120,26 @@ guard and reopen after owner loss; also check exact files after successful
 file and directory sync. Measure saved barriers and tail latency without
 adding a gather delay or moving `fsync` obligations into close.
 
+#### Pool outcome trial
+
+The private prototype `tidefs/tidefs@52b91eb81` used the existing Pool
+seal on Linux with two disposable file-backed members. It declined a
+group that needed more receipt generations without advancing either
+member's append position. An independent write then succeeded. A healthy
+group returned exact parent receipts in the original order; presenting
+the occupied keys again declined without another append.
+
+A member append that returned `ENOSPC`, a member `fdatasync` that
+returned `EIO` after append, and an injected readback error each required
+reopen and refused an inline retry. The previously selected root and
+synced guard bytes remained exact after reopen. These tests exercised the
+Pool result, not mounted close replies, filesystem commit ordering, or
+power-loss recovery. Keep the prototype private until the mounted path
+uses the result and passes those applicable checks.
+
+Pool trial log SHA-256:
+`75e12ea4ac9932072d19235e913d0520c3043aa4c97594056ee5ae37e668ba3f`.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,
