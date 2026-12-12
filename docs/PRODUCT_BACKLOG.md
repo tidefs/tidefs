@@ -5585,13 +5585,20 @@ Evidence manifest SHA-256:
 This covers the bounded data-only range prefix. Writable reopen still
 requires FUSE to fold it; native fold and reclamation remain open.
 
-**Taken — session b851, M3 native VFS writable reopen.**
-Validate the selected pending range prefix during cold kernel mount,
-then continue writing within the existing bound. Preserve the previous
-head until the next complete entry is sealed; handle an unpublished
-staged range without confusing it with acknowledged data. Scope: native
-VFS and the installed singleton recovery fixture, not raw reclamation,
-canonical Pool root publication, or the native block path.
+**Native VFS writable reopen.** The offline install of
+`tidefs/tidefs@119d340e15dbdf3bc8c868007b76292db8f76e63` continued
+from heads 0 and 1 after QEMU failed the next head write and the VM was
+killed. The new native mount verified the old contents before replacing
+the abandoned range. The replacement appended both records before
+advancing the head, leaving the preceding raw log intact. After another
+VM kill, native VFS and FUSE both read the replacement. A faulted live
+import refused remount; a clean remount at capacity read the data and
+refused another write with `ENOSPC` without changing the member.
+`OrdinaryNativeResume.v` checks next-slot selection and preservation of
+the selected prefix. Evidence manifest SHA-256:
+`33a409018162f2623506c414a3247796792ed0801b3f547b23616a68f9ac3774`.
+The 32-range bound still applies across remounts. Native fold and raw
+reclamation remain open; the VM test does not qualify physical power loss.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
