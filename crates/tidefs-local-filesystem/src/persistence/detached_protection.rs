@@ -117,6 +117,62 @@ mod tests {
     use tidefs_pool_runtime::ROOT_DATASET_ID;
 
     #[test]
+    fn detached_pts_held_read_excludes_slot_after_last_root_releases() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(128 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(), std::slice::from_ref(&member), "tidefs", Default::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        for path in ["/first", "/second", "/third"] {
+            fs.create_file(path, crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        }
+        fs.sync_all().unwrap();
+        fs.enable_detached_filesystem_trial().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        let first = vec![0x31; 128 * 1024];
+        let second = vec![0x52; 128 * 1024];
+        let third = vec![0x73; 128 * 1024];
+        let write = |fs: &mut LocalFileSystem, path: &str, data: &[u8]| {
+            fs.write_file(path, 0, data).unwrap();
+            fs.sync_inode(fs.stat(path).unwrap().inode_id).unwrap();
+        };
+        let rows = |fs: &LocalFileSystem| fs.pool_runtime().pool().trial_file_bodies().collect::<Vec<_>>();
+        write(&mut fs, "/first", &first);
+        fs.create_snapshot("hold").unwrap();
+        let record = fs.stat("/first").unwrap();
+        let inode = record.inode_id;
+        let old = rows(&fs)[0];
+        let selected = fs.mounted_content_reader().prepare_trial_chunk(&record, 0, first.len()).unwrap().unwrap();
+        assert!(fs.mounted_content_reader().prepare_trial_chunk(&record, 0, first.len()).unwrap().is_none());
+        std::thread::scope(|scope| {
+            let (release, held) = std::sync::mpsc::channel();
+            let read = scope.spawn(move || {
+                held.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                selected.read().unwrap()
+            });
+            fs.truncate_file("/first", 0).unwrap();
+            fs.sync_inode(inode).unwrap();
+            fs.delete_snapshot("hold").unwrap();
+            assert!(rows(&fs).is_empty());
+            write(&mut fs, "/second", &second);
+            let intervening = rows(&fs)[0];
+            assert_eq!(intervening.slot, old.slot + 1);
+            release.send(()).unwrap();
+            assert_eq!(read.join().unwrap(), first);
+        });
+        write(&mut fs, "/third", &third);
+        let new = rows(&fs).into_iter().find(|row| row.slot == old.slot).unwrap();
+        assert!(new.birth > old.birth);
+        assert!(fs.pool_runtime().pool().trial_read_file_body(old.key, old.file_leaf().generation).is_err());
+        assert_eq!(fs.read_file("/second").unwrap(), second);
+        assert_eq!(fs.read_file("/third").unwrap(), third);
+    }
+
+    #[test]
     fn detached_pts_file_sync_selects_snapshot_and_reuse() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
