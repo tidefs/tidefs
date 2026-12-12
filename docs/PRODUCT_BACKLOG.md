@@ -793,10 +793,25 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
-**Taken — snajpagent, finish a grouped bank move when every slot is occupied.**
-Check an already-sealed group that contains a lower-ranked live local row
-while the preferred candidate has no destination. Preserve exact inode
-custody and test physical reuse with the original Linux ublk attachment.
+**A full authoritative bank can finish a move into a sealed group.**
+When the preferred source has no destination, the Pool tries one local
+row already present in a sealed group. It verifies the named inode and
+frame after the existing barriers. It does not create, unlink, or replace
+a pack on this path. Storage errors still stop the job.
+
+The old job returned `blocked` at generation 11 with both slots occupied
+by permanent packs. The fixed job moved the matching row and the original
+Linux ublk attachment reused byte 1,101,824 after seven writes. After
+owner `SIGKILL`, an independent reader recovered the live and snapshot
+bytes at generation 19. Both pack inodes and contents were unchanged.
+On Linux `7.0.0-44-generic`, optimized source `5464b234c` passed 24 ublk
+pack tests and eight separate QEMU cut/cold-boot pairs covering the
+existing singleton and grouped publication/reuse matrix. Later peer
+changes were documentation only. No ordinary write barrier or format
+changed. Carrier log SHA-256
+`28b5323671e5a321f92df798b26fd53779cb4e9aa56d2c8adfad5931989bfa83`;
+console manifest SHA-256
+`85b317216213e522a92f3c8a59c22f088789ff1c5fd78ab0feb8c5f636d5f459`.
 
 **Bank recycling prefers a source not pinned by a volume snapshot.** In
 an exhausted Linux ublk bank, the old job moved the highest local frame
