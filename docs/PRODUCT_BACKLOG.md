@@ -5459,6 +5459,11 @@ old chunk, syncs its replacement, then submits the verified old result to
 the punch. The filesystem rejects the stale result and reopen preserves
 the replacement bytes outside the punched range.
 
+**Taken — detach clean sparse seek manifests on ordinary FUSE (snajpagent):**
+verify the current layout outside the Pool owner for mounted range queries.
+Keep the live dirty overlay and fenced-owner fallback. Check exact sparse
+seek results and unrelated writer sync during an actual held member read.
+
 **Default FUSE allocation beyond a clean, chunk-aligned EOF verifies the
 old manifest outside the Pool lock.** An unrelated writer synced during
 the held manifest read in both mount directions; both baselines and the
