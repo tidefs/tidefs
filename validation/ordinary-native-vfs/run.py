@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import hashlib
 import mmap
+import re
 import os
 import runpy
 import shutil
@@ -273,7 +274,9 @@ def native_metadata_sync(seed):
 
     def stamps(log, event):
         prefix = f'M3:mtime-ctime-{event}='
-        return [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+        values = [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+        assert all(re.fullmatch(r'-?[0-9]+\.[0-9]{9}:-?[0-9]+\.[0-9]{9}', v) for v in values), values
+        return values
 
     original = selected(seed)
     assert original == [original[0]] * 3

@@ -322,12 +322,18 @@ metasync|metasyncfault)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
-    /bin/check-write "$phase" /native/subdir/ordinary
+    # Kernel printk can interrupt the serial stream in the middle of a
+    # nanosecond timestamp. Keep messages in the ring and print them only
+    # after the userspace records have been sent.
+    $bb dmesg -n 1
+    /bin/check-write "$phase" /native/subdir/ordinary >/meta-observation
     if [ "$phase" = metasyncfault ]; then
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 35; fi
         $bb grep -F 'Structure needs cleaning' /refusal
     fi
+    $bb cat /meta-observation
+    $bb dmesg
     echo "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
 metacold|metarepair|metahandoff)
