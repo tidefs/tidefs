@@ -3564,6 +3564,53 @@ fn overwrites_do_not_grow_committed_logical_space() {
 }
 
 #[test]
+fn allocation_maps_follow_inode_lifetime_on_pool_backed_filesystem() {
+    let root = temp_root("allocation-map-final-release");
+    let mut fs = LocalFileSystem::open_with_allocator_policy(
+        &root, options(), LocalStorageAllocatorPolicy::pool_backed(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let payload = vec![0x51; 2 * content_chunk_size() as usize];
+    let sibling = fs.create_file("/sibling", 0o600).unwrap().inode_id;
+    let closed = fs.create_file("/closed", 0o600).unwrap().inode_id;
+    let held = fs.create_file("/held", 0o600).unwrap().inode_id;
+    for path in ["/sibling", "/closed", "/held"] {
+        fs.write_file(path, 0, &payload).unwrap();
+    }
+    fs.fsync_all().unwrap();
+    let records = [sibling, closed, held].map(|ino| fs.committed_inode_record(ino).unwrap());
+    for record in &records {
+        fs.ensure_content_capacity_with_planned_inode(Some(record.inode_id), BTreeMap::new()).unwrap();
+        assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(record).is_some_and(|map| !map.is_empty()));
+    }
+
+    fs.link_file("/closed", "/alias").unwrap();
+    fs.unlink("/alias").unwrap();
+    assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[1]).is_some());
+    fs.unlink("/closed").unwrap();
+    assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[1]).is_none(),
+            "removed closed inode still owns its allocation map");
+
+    fs.unlink_child_retaining_inode(ROOT_INODE_ID, b"held", "/held").unwrap();
+    assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[2]).is_some());
+    assert_eq!(fs.read_file_range_by_inode(held, 0, payload.len()).unwrap(), payload);
+    assert!(fs.finalize_orphan_inode(held).unwrap());
+    assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[2]).is_none(),
+            "final orphan release still owns its allocation map");
+    assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&records[0]).is_some());
+    fs.fsync_all().unwrap();
+    drop(fs);
+
+    let reopened = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert_eq!(reopened.read_file("/sibling").unwrap(), payload);
+    for path in ["/held", "/closed", "/alias"] {
+        assert!(matches!(reopened.read_file(path), Err(FileSystemError::NotFound { .. })));
+    }
+    drop(reopened);
+    cleanup(&root);
+}
+
+#[test]
 fn content_capacity_projection_preserves_finite_limits_and_target_authentication() {
     let root = temp_root("uncapped-content-capacity-projection");
     let grain = u64::from(content_chunk_size());
