@@ -1005,6 +1005,12 @@ persistence order, or format. Rocq checked the two-member decision, not
 Linux I/O. Integrated console manifest SHA-256:
 `eb633d4c2053fd12cdfac0a4be7dcbfbd10c231c3f39573d4daa64bddeccfd9a`.
 
+**Taken — session 926a, selected Pool root on a complete ordinary raw ublk mirror.**
+Check whether a clean flush can acknowledge corruption of one or both
+selected root frames with all receipts intact. Require the original open
+descriptor to agree with cold admission, and verify exact recovery on
+separate restored copies. Dirty publication and degraded import stay separate.
+
 **Clean ordinary ublk flush refuses a damaged selected mirror receipt body.**
 The old `6d1b02e029d0` Linux build acknowledged the clean flush even when
 one or both selected bodies were corrupt and all selectors were intact.
