@@ -15096,10 +15096,12 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, locate read time after canonical member batching.**
-Compare the saved append-only span build and its unchanged control on Linux
-ublk. Separate the backend interval from dispatch and completion, and time
-fresh frame verification separately. No production or cache change.
+**The bounded member span shortened the backend, not verification.**
+A [separate Linux trace](../validation/auxiliary-pack-zvol/README.md#separate-backend-time-after-batching-member-reads)
+saved 35–71 µs inside the backend across three 128 KiB pairs without
+changing the number of named verifier calls. The span still spent about
+115 µs per request outside the backend. The per-call verifier probe
+cost too much to estimate production CPU time. No runtime change.
 
 **Not shipped — bounded canonical member body reads.** The
 [Linux ublk comparison](../validation/auxiliary-pack-zvol/README.md#compare-bounded-member-body-reads)

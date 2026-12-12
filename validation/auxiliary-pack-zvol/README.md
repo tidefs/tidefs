@@ -239,6 +239,62 @@ TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
 | Candidate CLI | `c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1` |
 | Matched run | `5534b24792cef4059b2fe4fe873ec7c50238f0554ba2cf206dcc250ac8de7d9e` |
 
+#### Separate backend time after batching member reads
+
+Batching shortened the backend call in all three pairs. The span build
+still spent about 115 µs per request outside the backend, while the
+number of frame-verifier calls stayed unchanged. The trace does not
+establish how much uninstrumented CPU time verification takes.
+
+The runner uses the two TideFS binaries from the bounded-read comparison.
+It traces the client syscall and the server's backend entry and exit in
+a private Linux tracefs instance. A separate pass also brackets each
+call to `tidefs_canonical_frame::verify`. The two traced passes alternate
+order, and each has an untraced batch before and after it. Use a disposable
+Linux guest with idle ublk, ext4 scratch, and tracefs with syscall events
+and uprobes. The executables need their symbols and matching virtual and
+file offsets in executable segments. Run as root in a private mount
+namespace:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-phases.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/new-scratch --samples 1024 --trials 3
+```
+
+On Linux `7.0.0-44-generic`, the runner checked 36,864 warm 128 KiB direct
+reads, including 12,288 traced requests, with exact bytes in every reply.
+Each traced request made one backend call. The table shows medians of the
+three batch means in µs per request. Column medians need not sum to the
+median total.
+
+| Backend-only probe | Client syscall | Before backend | Inside backend | After backend | Outside backend total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unchanged member | 405.9 | 49.8 | 247.5 | 102.0 | 151.8 |
+| Bounded span | 318.4 | 47.7 | 203.7 | 67.0 | 114.7 |
+
+Across the pairs, the span saved 74–104 µs of client syscall time and
+35–71 µs inside the backend. Before and after the backend include kernel
+work, scheduling, and handoff; the trace does not isolate those costs.
+There was no observed server switch-out inside the backend in these six
+backend-only batches. That does not measure guest steal or time outside
+the backend. The backend-only probe reduced throughput by 4–12% versus
+its untraced neighbors.
+
+Both builds averaged 37.487 calls to the named verifier per request in the
+separate pass. Those calls include metadata and data; root-sector checks
+and any verifier work outside the named function are not counted. Adding
+per-call probes reduced throughput by 30–38%. Do not subtract these
+instrumented times from the backend-only measurement or use them to
+justify a wider span or cached verification. Use a low-overhead CPU
+sample to rank verifier work and a separate carrier probe to split the
+remaining dispatch and completion time. The runtime and cache policy
+remain unchanged. This is not a new zvol comparison.
+
+The summary SHA-256 is
+`dc1ca8af32d47d3feb2346546e9d12ce97a554be8ff5794847864a42b4310e6a`.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
