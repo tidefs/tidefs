@@ -2313,8 +2313,8 @@ impl ObservedMemberNode {
 
 impl PreparedMemberNodeWalk {
     /// Two paths share six interior slots in addition to the root and two
-    /// span leaves, even when the map has five levels.
-    pub const MAX_PATH_LEVEL: u8 = 4;
+    /// span leaves, regardless of map depth.
+    pub const MAX_PATH_LEVEL: u8 = 5;
     pub const MAX_PATH_INTERIOR: usize = 6;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {

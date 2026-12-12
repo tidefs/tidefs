@@ -8102,7 +8102,7 @@ mod tests {
 
     #[test]
     fn planned_mounted_two_paths_reject_replaced_second_branch() {
-        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2)] {
+        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2), (5, 1)] {
             check_replaced_second_branch(root_level, split_level);
         }
     }
@@ -8151,21 +8151,23 @@ mod tests {
     }
 
     #[test]
-    fn planned_mounted_five_level_edit_over_budget_stays_guarded() {
+    fn planned_mounted_deep_edits_over_budget_stay_guarded() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         let id = DatasetId::from_bytes([7; 16]);
-        let capacity = ((1_u64 << 32) + 1) * u64::from(BLOCKS) * BLOCK as u64;
-        pool.create_volume("vol", id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
-        let mut volume = pool.open_volume_export("vol").unwrap();
-        volume.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
-        volume.flush(&mut pool).unwrap();
-        let boundary = 1_u64 << 24;
-        assert_eq!(mounted_edit_interior_bound(4, boundary - 1, Some(boundary)), 7);
-        let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1,
-            ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]));
-        assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
+        for (name, id, level, split) in [("five", id, 4, 3), ("six", DatasetId::from_bytes([8; 16]), 5, 2)] {
+            let capacity = ((1_u64 << (level * 8)) + 1) * u64::from(BLOCKS) * BLOCK as u64;
+            pool.create_volume(name, id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+            let mut volume = pool.open_volume_export(name).unwrap();
+            volume.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
+            volume.flush(&mut pool).unwrap();
+            let boundary = 1_u64 << (split * 8);
+            assert_eq!(mounted_edit_interior_bound(level, boundary - 1, Some(boundary)), 7);
+            let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1,
+                ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]));
+            assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
+        }
     }
 
     #[test]
