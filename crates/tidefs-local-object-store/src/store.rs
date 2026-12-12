@@ -12784,7 +12784,9 @@ impl LocalObjectStore {
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
         }
-        if self.raw_span_transition_uncertain {
+        if self.raw_span_transition_uncertain
+            || self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.transition_requires_reopen())
+        {
             return Err(StoreError::InvalidOptions {
                 reason: "raw span transition requires reopening the Pool member",
             });

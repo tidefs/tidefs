@@ -74,10 +74,11 @@ impl Pool {
         {
             return Err(StoreError::InvalidOptions { reason: "private append lost its live Pool authority" });
         }
-        self.validate_loaded_receipt_generation_high_water()?;
-        if !self.devices[0].store_mut().collect_private_append(&mut pending.append)? {
+        if !pending.append.poll(&self.config.devices[0].path)? {
             return Ok(Err(pending));
         }
+        self.validate_loaded_receipt_generation_high_water()?;
+        self.devices[0].store_mut().install_private_append(&mut pending.append)?;
         self.next_placement_receipt_generation += 1;
         self.record_device_write_result(0, pending.receipt.payload_len as usize, true);
         Ok(Ok(pending.receipt))

@@ -271,3 +271,26 @@ Proof. reflexivity. Qed.
 
 Print Assumptions positioned_transfer_does_not_authorize_publication.
 Print Assumptions ambiguous_transfer_cannot_be_retried_locally.
+
+Definition may_install_private_prefix f observed transfer tail barrier readback current :=
+  match f with
+  | Writing k Receipt true => (k =? observed) && current && batch_accepted transfer tail barrier readback
+  | _ => false
+  end.
+
+Theorem uncollected_bytes_are_not_a_private_install k seen live tail barrier readback current :
+  may_install_private_prefix (Writing k Receipt live) seen NotSent tail barrier readback current = false.
+Proof. destruct live; simpl; now rewrite ?andb_false_r. Qed.
+
+Theorem private_install_requires_current_ticket k seen live transfer tail barrier readback current :
+  may_install_private_prefix (Writing k Receipt live) seen transfer tail barrier readback current = true ->
+  k = seen /\ live = true /\ transfer = Transferred /\ tail = true /\ barrier = true /\ readback = true /\ current = true.
+Proof.
+  destruct live; simpl; [|discriminate].
+  repeat rewrite andb_true_iff. intros [[Hk Hcurrent] Hbatch].
+  apply Nat.eqb_eq in Hk.
+  apply positioned_transfer_does_not_authorize_publication in Hbatch. tauto.
+Qed.
+
+Print Assumptions uncollected_bytes_are_not_a_private_install.
+Print Assumptions private_install_requires_current_ticket.

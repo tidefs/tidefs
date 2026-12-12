@@ -36,6 +36,11 @@ impl PrivateAppend {
     pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
         self.transfer.readiness()
     }
+
+    pub(crate) fn poll(&mut self, path: &Path) -> Result<bool> {
+        self.transfer.poll().map(|ready| ready.is_some())
+            .map_err(|error| io_error("collect private append", path, error))
+    }
 }
 
 impl LocalObjectStore {
@@ -115,7 +120,7 @@ impl LocalObjectStore {
 
     /// Check the exact old frontier and both persisted frames before changing
     /// any live indexes. Merely receiving the worker result changes nothing.
-    pub(crate) fn collect_private_append(&mut self, pending: &mut PrivateAppend) -> Result<bool> {
+    pub(crate) fn install_private_append(&mut self, pending: &mut PrivateAppend) -> Result<()> {
         if self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| !Arc::ptr_eq(gate, &pending.gate))
             || pending.gate.0.load(Ordering::Acquire) != (RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_RESERVED)
             || self.read_only || self.raw_span_transition_uncertain
@@ -125,9 +130,6 @@ impl LocalObjectStore {
             || !self.ordinary_raw_slots_are_vacant(pending.records[0].0.destination.key, pending.records[1].0.destination.key)
         {
             return Err(changed());
-        }
-        if pending.transfer.poll().map_err(|error| io_error("collect private append", &self.root, error))?.is_none() {
-            return Ok(false);
         }
         self.verify_raw_receipt_selector()?;
         self.verify_block_device_tail_terminator_with_read(pending.tail, RawPositionedIo::SingleAttempt)?;
@@ -158,6 +160,6 @@ impl LocalObjectStore {
         self.next_sequence = pending.sequence + 2;
         self.segment_write_count = self.segment_write_count.saturating_add(2);
         pending.may_have_written = false;
-        Ok(true)
+        Ok(())
     }
 }
