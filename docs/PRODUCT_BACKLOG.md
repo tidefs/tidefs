@@ -6496,25 +6496,35 @@ The row did not pass; no time ratio is credited. Evidence:
 `m3-native-mkdir-exact-row.0IntAu`, checks manifest SHA-256
 `22b21c2cc10b3c039a0cb73027a57ccee899c7bb7e28cc143f347ba428eba41f`.
 
-**M3 ordinary native regular-file create: development evidence.**
-The named native inline mount now accepts `O_CREAT` for an absent regular
-file. It uses the same allocation, authenticated parent update, and Pool
-publication as `mkdir`. The empty file has one link and no data objects;
-creating it does not change the parent's link count. The 19-case KVM run
-passed directory and file creation, cold native and FUSE handoff, injected
-write failure, rejection of a damaged staged table, and exact recovery of
-both selector prefixes. Evidence: `tidefs-dev-b851`,
-`m3-native-create-fixture.dakl5I`, checks manifest SHA-256
-`9c8d36a1105ef8d9e34672b54fbad584ffb38a2cf1870aeaa3ff186e2f59b947`.
-The run used the Ubuntu 7.0.0-44 development kernel, not the pinned package.
-`NativeCreateFile.v` checks the empty-file and recovery transition, not
-Rust, the kernel, or media ordering.
+**M3 ordinary native regular-file create: installed package evidence.**
+The offline package at `tidefs/tidefs@bb25a1640effa43141ac79313acd9ce9c8b28511`
+installed and passed all 100 named native VFS and block cases on pinned Linux
+7.0. The integrated implementation `tidefs/tidefs@adde676b72477adb37c779b73aad129e5f1dfcc8`
+has identical native source, models and fixtures. Evidence: `tidefs-dev-b851`,
+`m3-native-create-package.6lSIG3`, verified manifest SHA-256
+`a20dfc03001cc83a6b66c1156125ac608919bdef64a585af4fd144bbad84fd2e`.
 
-The diagnostic `generic/001` run now opens `small` successfully. Its first
-buffered `write(3, "000000000\n", 10)` returns `EOPNOTSUPP`. The row still
-fails and no timing is credited. Evidence: `m3-native-create-row.kvMsr6`,
-checks SHA-256 `c43e365afecd72792a0ced6516653ba765148830ba7044f1613f56a01871d168`.
-This change does not add growth, existing-file truncation, or buffered writes.
+The native inline mount creates an absent regular file with one link, no data
+objects and no change to the parent's link count. The package checks live
+attributes and EOF, cold native and FUSE handoff, fencing after an injected
+write error, refusal of a damaged staged table, and recovery with neither
+normal selector advanced or one normal advanced on a separately prepared copy.
+The model `NativeCreateFile.v` checks the empty-file and recovery transition;
+it does not prove kernel execution or media ordering.
+
+The diagnostic named-mount run of the pinned upstream `generic/001` opens
+`small` successfully, then its first `write(3, "000000000\n", 10)` returns
+`EOPNOTSUPP`. The row still fails; no timing is credited. Evidence:
+`m3-native-create-exact-row.Xs3CpP`, checks manifest SHA-256
+`2604123d19b918df946760f9219363553e5655b8f5da79adbb040e7875c6e349`.
+
+**Taken — session b851, M3 native buffered file growth.**
+Fix the demonstrated first write to an empty file on the ordinary named native
+inline mount. Use the existing data and extent formats and authenticated Pool
+publication. Check live growth, size and EOF, refusal before publication,
+interrupted publication and cold native-to-FUSE handoff. Keep the upstream row
+unchanged when reproducing what still fails. This claim does not cover FUSE
+writer changes, arbitrary sparse writes, or performance parity.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
