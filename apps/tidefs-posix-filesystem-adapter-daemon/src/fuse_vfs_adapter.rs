@@ -3292,8 +3292,14 @@ struct HostedFsync {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     directory: std::path::PathBuf,
     fence: std::fs::File,
-    pending: Option<HostedFsyncRequest>,
+    pending: Option<(HostedFsyncRequest, tidefs_local_filesystem::PendingFsyncManifest)>,
+    waiting: std::collections::VecDeque<HostedFsyncRequest>,
 }
+
+// The current host carrier has one pending read slot. Keep reply/identity
+// metadata only in the FIFO; its entries do not hold raw pins or dirty images.
+#[cfg(target_os = "linux")]
+const HOSTED_FSYNC_WAIT_LIMIT: usize = 32;
 
 #[cfg(target_os = "linux")]
 struct HostedFsyncRequest {
@@ -3305,7 +3311,24 @@ struct HostedFsyncRequest {
     reply: ReplyEmpty,
     abort: AbortHandle,
     started: std::time::Instant,
-    pending: tidefs_local_filesystem::PendingFsyncManifest,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedFsyncRequest {
+    fn finish(self, result: Result<(), Errno>) {
+        FuseVfsAdapter::reply_file_sync(self.reply, self.ino, self.datasync, self.started, result);
+    }
+
+    fn checked_handle(&self, adapter: &FuseVfsAdapter) -> Result<EngineFileHandle, Errno> {
+        if self.abort.is_aborted() {
+            return Err(Errno::EINTR);
+        }
+        let current = adapter.resolve_file_handle(self.ino, self.fh, 0)?;
+        if current != self.handle {
+            return Err(Errno::EBADF);
+        }
+        Ok(current)
+    }
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -3916,7 +3939,9 @@ impl FuseVfsAdapter {
         mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File,
     ) -> Self {
-        self.hosted_fsync = Some(HostedFsync { owner, directory, fence, pending: None });
+        self.hosted_fsync = Some(HostedFsync {
+            owner, directory, fence, pending: None, waiting: std::collections::VecDeque::new(),
+        });
         self
     }
 
@@ -7452,6 +7477,38 @@ impl FuseVfsAdapter {
         self.dispatch_fsync_file_handle(ctx, ino, &efh, datasync)
     }
 
+    #[cfg(target_os = "linux")]
+    fn start_hosted_fsync(&mut self, request: HostedFsyncRequest) {
+        let current = match request.checked_handle(self) {
+            Ok(handle) => handle,
+            Err(error) => return request.finish(Err(error)),
+        };
+        let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
+        debug_assert!(hosted.pending.is_none());
+        match hosted.owner.post_fsync_manifest(current.inode_id, &hosted.directory, &hosted.fence) {
+            Ok(Some(pending)) => hosted.pending = Some((request, pending)),
+            Ok(None) => {
+                // Not eligible (or an earlier sync already materialized it).
+                // Use the ordinary live path without treating it as hosted I/O.
+                let result = self.dispatch_fsync_file_handle(&request.ctx, request.ino, &current, request.datasync);
+                request.finish(result);
+            }
+            Err(error) => request.finish(Err(error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resume_hosted_fsync_queue(&mut self) {
+        loop {
+            let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
+            if hosted.pending.is_some() {
+                return;
+            }
+            let Some(request) = hosted.waiting.pop_front() else { return; };
+            self.start_hosted_fsync(request);
+        }
+    }
+
     fn complete_shared_writeback_range_after_barrier(
         tracker: &mut tidefs_local_filesystem::dirty_page_tracker::DirtyPageTracker,
         inode: InodeId,
@@ -9776,32 +9833,27 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn pending_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        Some(self.hosted_fsync.as_ref()?.pending.as_ref()?.pending.readiness())
+        Some(self.hosted_fsync.as_ref()?.pending.as_ref()?.1.readiness())
     }
 
     #[cfg(target_os = "linux")]
     fn complete_pending(&mut self) {
         let Some(hosted) = self.hosted_fsync.as_mut() else { return; };
-        let Some(request) = hosted.pending.take() else { return; };
-        let HostedFsyncRequest { ino, fh, handle, ctx, datasync, reply, abort, started, pending } = request;
+        let Some((request, pending)) = hosted.pending.take() else { return; };
         let manifest = match pending.take_ready() {
             Ok(Ok(manifest)) => Ok(manifest),
             Ok(Err(pending)) => {
-                hosted.pending = Some(HostedFsyncRequest { ino, fh, handle, ctx, datasync, reply, abort, started, pending });
+                hosted.pending = Some((request, pending));
                 return;
             }
             Err(error) => Err(error),
         };
-        let result = if abort.is_aborted() {
-            Err(Errno::EINTR)
-        } else {
-            manifest.and_then(|manifest| {
-                let current = self.resolve_file_handle(ino, fh, 0)?;
-                if current != handle { return Err(Errno::EBADF); }
-                self.dispatch_fsync_file_handle_with_manifest(&ctx, ino, &current, datasync, Some(manifest))
-            })
-        };
-        Self::reply_file_sync(reply, ino, datasync, started, result);
+        let result = request.checked_handle(self).and_then(|current| {
+            self.dispatch_fsync_file_handle_with_manifest(&request.ctx, request.ino, &current,
+                request.datasync, Some(manifest?))
+        });
+        request.finish(result);
+        self.resume_hosted_fsync_queue();
     }
 
     fn init(&mut self, _req: &Request<'_>, config: &mut KernelConfig) -> Result<(), libc::c_int> {
@@ -9864,19 +9916,6 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
-        #[cfg(target_os = "linux")]
-        if let Some(mut hosted) = self.hosted_fsync.take() {
-            if let Some(request) = hosted.pending.take() {
-                let HostedFsyncRequest { reply, mut pending, .. } = request;
-                reply.error(libc::EINTR);
-                if !pending.drain(Duration::from_secs(2)) {
-                    // The worker still has the import record lock. Refuse
-                    // mutation, including teardown writeback, on this owner.
-                    hosted.owner.borrow_mut().fence_external_mutation_authority();
-                    return Err(libc::EIO);
-                }
-            }
-        }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -9885,6 +9924,22 @@ impl Filesystem for FuseVfsAdapter {
         match self.lock_dispatch.lock() {
             Ok(mut dispatch) => dispatch.reset(),
             Err(_) => eprintln!("FuseVfsAdapter::destroy: local lock dispatch poisoned"),
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(mut hosted) = self.hosted_fsync.take() {
+            for request in hosted.waiting.drain(..) {
+                request.finish(Err(Errno::EINTR));
+            }
+            if let Some((request, mut pending)) = hosted.pending.take() {
+                request.finish(Err(Errno::EINTR));
+                if !pending.drain(Duration::from_secs(2)) {
+                    // The worker still has the import record lock. Refuse
+                    // mutation, including teardown writeback, on this owner.
+                    hosted.owner.borrow_mut().fence_external_mutation_authority();
+                    return Err(libc::EIO);
+                }
+            }
         }
 
         // Step 2: drain deferred forget entries before teardown
@@ -10471,21 +10526,24 @@ impl Filesystem for FuseVfsAdapter {
         let started = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
         #[cfg(target_os = "linux")]
-        if let (Some(hosted), Some(abort)) = (self.hosted_fsync.as_ref(), req.abort_handle()) {
+        if let (Some(_), Some(abort)) = (self.hosted_fsync.as_ref(), req.abort_handle()) {
             let handle = match self.resolve_file_handle(ino, fh, 0) {
                 Ok(handle) => handle,
                 Err(error) => return Self::reply_file_sync(reply, ino, datasync, started, Err(error)),
             };
-            match hosted.owner.post_fsync_manifest(handle.inode_id, &hosted.directory, &hosted.fence) {
-                Ok(Some(pending)) => {
-                    let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
-                    assert!(hosted.pending.is_none(), "one primary preparation slot");
-                    hosted.pending = Some(HostedFsyncRequest { ino, fh, handle, ctx, datasync, reply, abort, started, pending });
-                    return;
-                }
-                Ok(None) => (),
-                Err(error) => return Self::reply_file_sync(reply, ino, datasync, started, Err(error)),
+            let request = HostedFsyncRequest { ino, fh, handle, ctx, datasync, reply, abort, started };
+            let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
+            if hosted.pending.is_none() {
+                debug_assert!(hosted.waiting.is_empty());
+                self.start_hosted_fsync(request);
+            } else if hosted.waiting.len() == HOSTED_FSYNC_WAIT_LIMIT {
+                // Private carrier: this is a hard metadata bound, not an
+                // inline-I/O escape that can strand the active completion.
+                request.finish(Err(Errno::EBUSY));
+            } else {
+                hosted.waiting.push_back(request);
             }
+            return;
         }
         let result = if datasync {
             self.dispatch_fdatasync(&ctx, ino, fh)
