@@ -98,18 +98,21 @@ impl AdmittedUnit {
         let Ok(unit) = self.verify_range(UNIT..2 * UNIT) else {
             return false;
         };
-        if pool.pool_guid() != self.pool_guid
-            || pool.placement_epoch() != self.placement_epoch
-            || !pool
-                .get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
-                .unwrap()
-                .is_some_and(|(_, root)| root == self.root)
-        {
+        if !self.is_current(pool) {
             return false;
         }
         reply(unit.as_ref().to_vec());
         drop(self);
         true
+    }
+
+    fn is_current(&self, pool: &Pool) -> bool {
+        pool.pool_guid() == self.pool_guid
+            && pool.placement_epoch() == self.placement_epoch
+            && pool
+                .get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
+                .unwrap()
+                .is_some_and(|(_, root)| root == self.root)
     }
 }
 
@@ -182,15 +185,13 @@ fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
     encoded
 }
 
-#[test]
-fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
-    let dir = tempfile::tempdir().unwrap();
-    let image = dir.path().join("member.img");
+fn raw_fixture(dir: &std::path::Path) -> (PoolConfig, File) {
+    let image = dir.join("member.img");
     File::create(&image).unwrap().set_len(64 << 20).unwrap();
     let member = File::options().read(true).write(true).open(&image).unwrap();
     let config = PoolConfig {
         name: "selected-partial-reply".into(),
-        root_path: dir.path().join("metadata"),
+        root_path: dir.join("metadata"),
         devices: vec![DeviceConfig {
             path: image.clone(),
             backing: DeviceBacking::RegularFileDev,
@@ -201,6 +202,13 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
             media_class: Default::default(),
         }],
     };
+    (config, member)
+}
+
+#[test]
+fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, member) = raw_fixture(dir.path());
     let properties = PoolProperties::default();
     let options = StoreOptions::default();
     let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
@@ -355,4 +363,66 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
             .is_err()
     );
     assert!(reopened.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
+}
+
+// Capture real syscalls with strace, not estimated I/O counters. Select the
+// same root, retain the same raw lease and reconfirm it for either mode.
+#[test]
+fn selected_plain_group_member_read_amplification() {
+    use std::io::Write;
+
+    for len in [UNIT, GROUP] {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, _member) = raw_fixture(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"measured plain group");
+        let data: Vec<_> = (0..len)
+            .map(|pos| ((pos ^ (pos >> 17)) % 251) as u8)
+            .collect();
+        let (receipt, witness) = pool
+            .seal_plain_unit_dependency(key, &data)
+            .unwrap()
+            .unwrap();
+        let root = encode_witness(&pool, receipt.clone(), witness);
+        let mut started = false;
+        pool.put_canonical_root_with_dependencies(&[], ROOT_LEN, None, &mut started, |_| root)
+            .unwrap();
+        assert!(started);
+        drop(pool);
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        let mut ranges = vec![("inside", 8192..12288), ("whole", 0..len)];
+        if len > UNIT {
+            ranges.push(("cross", UNIT - 2048..UNIT + 2048));
+        }
+        let location = pool.raw_primary_store().location_of(key).unwrap();
+        for (case, range) in ranges {
+            for partial in [false, true] {
+                let mode = if partial { "unit" } else { "strict" };
+                let marker = format!(
+                    "AMP-BEGIN {len} {case} {mode} {} {} {}\n",
+                    location.record_offset,
+                    location.payload_offset,
+                    range.len()
+                );
+                std::io::stderr().write_all(marker.as_bytes()).unwrap();
+                let read = AdmittedUnit::admit(&pool).unwrap();
+                let reply = if partial {
+                    read.verify_range(range.clone()).unwrap().as_ref().to_vec()
+                } else {
+                    let (whole, current_receipt) = pool
+                        .get_with_current_receipt(IoClass::Data, key)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(current_receipt, receipt);
+                    whole[range.clone()].to_vec()
+                };
+                assert!(read.is_current(&pool));
+                assert_eq!(reply, data[range.clone()]);
+                std::io::stderr().write_all(b"AMP-END\n").unwrap();
+                drop(read);
+            }
+        }
+    }
 }
