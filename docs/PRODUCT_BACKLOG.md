@@ -4599,14 +4599,16 @@ SIGKILL of QEMU, not removal of power. This change exposes no native mount
 or new owner; it does not qualify performance parity. Installed evidence
 SHA-256: `77aa17c74963e9b8d16839e41989c1e90ae62a0db1b557e268f5de502b3c01a2`.
 
-**Taken — session b851, M3 kernel reader shared with native VFS.** Move
-read-only member custody, exact Store index/receipt verification and typed
-catalog resolution out of the volume adapter into `kmod/src/ordinary/`.
-Keep write publication in `crates/tidefs-block-kmod/`. Recheck
-`NativeCheckpointRead.v` and `OrdinaryNativeReadonly.v` and exercise wrong
-kind/name, live-owner refusal, unchanged member and cold checkpoint on
-installed native block. Do not expose a filesystem or a control API from
-this refactor; a native mount still needs the keyed namespace verifier.
+**Shared ordinary kernel reader.** `tidefs/tidefs@8033399210df4161d5d8c86bff9731e4d4020bed`
+moves the held member, Store index and selected receipt checks into shared
+kernel source. The block adapter still owns geometry and write publication.
+The installed package on Linux KVM refused a live writer, an absent name,
+a filesystem at a volume path, and the corrupt inventory and receipt cases.
+The read-only row checked the whole member unchanged. The native and ublk
+cold boots each read all 2,048 blocks correctly after the 4,096-write
+rollover and QEMU kill. The exact-package evidence manifest SHA-256 is
+`71e1d0bdafa1284fc6e01136e436a03b8b07971e5f00402647f537a937c89b28`.
+This does not mount a filesystem or qualify hardware durability or parity.
 
 **Taken — session b851, M3 native named filesystem root and namespace.**
 Use the shared ordinary reader in the native mount path. Share filesystem
