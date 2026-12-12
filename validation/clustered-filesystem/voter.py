@@ -694,9 +694,9 @@ def main():
                 samples = []
                 begin = time.monotonic_ns()
                 for _ in range(256):
-                    start = time.monotonic_ns()
+                    began = time.monotonic_ns()
                     exact_read()
-                    samples.append(time.monotonic_ns() - start)
+                    samples.append(time.monotonic_ns() - began)
                 elapsed = time.monotonic_ns() - begin
                 samples.sort()
                 print(f'256 exact partial FUSE reads: {256e9 / elapsed:.3f} reads/s; '
