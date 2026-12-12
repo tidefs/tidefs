@@ -420,6 +420,35 @@ repeated edits, or a recovery cut. With a writer-tail regression in one
 window, it does not qualify wider admission. Result log SHA-256:
 `a5833e32d9c727b53a3d5c398a6abb48734b3fe5ee41362a108b6cc413ae3be9`.
 
+#### Evict a file at the existing dataset byte limit
+
+Use `--capacity` with the same runner and private build. Between the two
+offered windows, read 171 files in the same dataset. The warm 64 KiB
+reader, an unread-since-fill 80 KiB witness, and 169 distinct 96 KiB files
+leave 16 KiB free under the existing 16 MiB limit. The final 80 KiB fill
+keeps the charge unchanged. Rereading the witness at the first offer of
+the second window returns the exact bytes and reduces the charge by
+16 KiB: the refill replaced a 96 KiB entry. The two charge observations
+distinguish eviction of the witness from bypass of the final fill, or
+eviction of the warm reader instead. The bypass arm retains zero payload.
+
+In four alternating timing pairs, retention lowered reader p95 in all
+eight windows, but raised synced-writer p95 in five. No requests missed
+their slots. All eight read-only imports after clean export matched the
+reader, writer, and 171 pressure files. Combined offered wait plus initial
+fill, pressure reads, and clean export fell by 1.4% in one pair and
+rose by 0.7–3.1% in the others. A separate traced pair counted 219 FUSE
+READs in each arm and 3,987 versus 4,111 member preads without and with
+retention, including writer and other daemon work. This count does not
+measure physical reads or isolate the cost of eviction.
+
+The pressure reads ran between offered waves, not concurrently with the
+writer. The test verifies two replacements at the byte limit, not a
+sustained churn workload. A warm-reader win does not justify wider
+admission when the charged workload and writer tail regress. Keep the
+current policy. Result log SHA-256:
+`c85411697ff721b4302eae7552689400d2a0e6de14e39bfcdb20449c4d6d6df8`.
+
 ### Measure retention with resident Linux file pages
 
 The existing host slot cut cold-page reader p95, but the resident-page
