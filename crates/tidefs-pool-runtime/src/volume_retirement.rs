@@ -8,7 +8,7 @@ const MAX_ROOT_BIRTHS: usize = 1024;
 const MAX_GRAPH_KEYS: usize = 32_768;
 // The mounted owner must return to foreground work. A larger inventory
 // remains on its durable cursor for the existing administrative/reopen path.
-const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
+pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
 
 fn mounted_release_protection(
     runtime: &PoolRuntime,
@@ -240,8 +240,12 @@ fn select(
         let mut next = runtime.root.clone();
         next.generation = next_generation(next.generation)?;
         let candidates: Vec<_> = unowned.into_iter().collect();
-        match runtime.publish_nonempty_volume_reclaim_plan(reference, next, &candidates) {
-            Ok(key) => protected.nominate(key)?,
+        match runtime.publish_nonempty_volume_reclaim_plans(reference, next, &candidates) {
+            Ok(keys) => {
+                for key in keys {
+                    protected.nominate(key)?;
+                }
+            }
             Err(PoolRuntimeError::Store(StoreError::NoSpace)) => return Err(VolumeRetirementScanError::Deferred),
             Err(error) => return Err(error.into()),
         }

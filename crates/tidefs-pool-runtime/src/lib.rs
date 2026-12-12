@@ -3024,39 +3024,53 @@ impl PoolRuntime {
             self.publish_administrative_root(next)?;
             return Ok(0);
         }
-        self.publish_nonempty_volume_reclaim_plan(released_reference, next, &candidates)?;
+        self.publish_nonempty_volume_reclaim_plans(released_reference, next, &candidates)?;
         Ok(candidates.len() as u64)
     }
 
-    fn publish_nonempty_volume_reclaim_plan(
+    fn publish_nonempty_volume_reclaim_plans(
         &mut self,
         reference: DatasetRootRef,
         mut next: CanonicalPoolRoot,
         candidates: &[ObjectKey],
-    ) -> Result<ObjectKey> {
+    ) -> Result<Vec<ObjectKey>> {
         debug_assert!((1..=MAX_VOLUME_RECLAIM_PLAN_KEYS).contains(&candidates.len()));
-        debug_assert!(next.volume_reclaim_cursors.len() < MAX_PENDING_VOLUME_RECLAIM_PLANS);
-        let bytes = encode_volume_reclaim_plan(candidates);
-        let digest = *blake3::hash(&bytes).as_bytes();
-        let plan = ImmutableObjectRef {
-            object_key: volume_reclaim_plan_key(reference, next.generation, digest),
-            digest,
-        };
-        next.volume_reclaim_cursors.push(VolumeReclaimCursor {
-            plan,
-            candidate_count: candidates.len() as u64,
-            next_index: 0,
-        });
-        self.validate_root_publication(&next)?;
-        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
-            self.publish_root_with_required_dependencies(
-                next, &[(plan.object_key, &bytes)], Some(protected),
-            )?;
+        let protected = self.protected_coupled_raw_root_bytes()?;
+        let limit = if protected.is_some() {
+            volume_retirement::MOUNTED_RELEASE_SCAN_LIMIT
         } else {
-            self.stage_immutable_dependencies(&[(plan.object_key, &bytes)])?;
+            MAX_VOLUME_RECLAIM_PLAN_KEYS
+        };
+        let chunks = candidates.chunks(limit);
+        if chunks.len() > MAX_PENDING_VOLUME_RECLAIM_PLANS.saturating_sub(next.volume_reclaim_cursors.len()) {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "released-volume reclaim plan limit reached",
+            ));
+        }
+        let mut plans = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let bytes = encode_volume_reclaim_plan(chunk);
+            let digest = *blake3::hash(&bytes).as_bytes();
+            let plan = ImmutableObjectRef {
+                object_key: volume_reclaim_plan_key(reference, next.generation, digest),
+                digest,
+            };
+            next.volume_reclaim_cursors.push(VolumeReclaimCursor {
+                plan,
+                candidate_count: chunk.len() as u64,
+                next_index: 0,
+            });
+            plans.push((plan.object_key, bytes));
+        }
+        self.validate_root_publication(&next)?;
+        let entries = plans.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect::<Vec<_>>();
+        if protected.is_some() {
+            self.publish_root_with_required_dependencies(next, &entries, protected)?;
+        } else {
+            self.stage_immutable_dependencies(&entries)?;
             self.publish_root(next)?;
         }
-        Ok(plan.object_key)
+        Ok(plans.into_iter().map(|(key, _)| key).collect())
     }
 
     fn finish_volume_reclaim(&mut self, candidate_objects: u64) -> VolumeReclaimOutcome {

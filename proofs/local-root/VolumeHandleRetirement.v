@@ -202,3 +202,54 @@ Proof. now intros ->. Qed.
 Theorem completed_release_is_visible_until_removed count :
   release_debt [(count, count)] = (1, 0) /\ release_debt [] = (0, 0).
 Proof. unfold release_debt. simpl. rewrite Nat.sub_diag. auto. Qed.
+
+Section BoundedReleasePublication.
+Context {Key : Type}.
+
+(* Each split takes exactly one bounded prefix. Instantiating fuel with the
+   input length suffices; the Rust slice iterator terminates at the same end. *)
+Fixpoint release_chunks (fuel width : nat) (keys : list Key) : list (list Key) :=
+  match fuel, keys with
+  | S remaining, _ :: _ =>
+      firstn (S width) keys :: release_chunks remaining width (skipn (S width) keys)
+  | _, _ => []
+  end.
+
+Theorem release_chunks_preserve_candidates fuel width keys :
+  length keys <= fuel -> concat (release_chunks fuel width keys) = keys.
+Proof.
+  revert keys. induction fuel as [|fuel IH]; intros [|k ks] Enough; simpl in *; try reflexivity.
+  - now inversion Enough.
+  - rewrite IH.
+    + exact (firstn_skipn (S width) (k :: ks)).
+    + rewrite length_skipn. apply Nat.le_trans with (m := length ks).
+      * apply Nat.le_sub_l.
+      * now apply Nat.succ_le_mono in Enough.
+Qed.
+
+Theorem release_chunks_fit_scan fuel width keys :
+  Forall (fun plan => length plan <= S width) (release_chunks fuel width keys).
+Proof.
+  revert keys. induction fuel as [|fuel IH]; intros [|k ks].
+  - constructor.
+  - constructor.
+  - constructor.
+  - change (Forall (fun plan => length plan <= S width)
+      (firstn (S width) (k :: ks) :: release_chunks fuel width (skipn (S width) (k :: ks)))).
+    constructor.
+    + rewrite length_firstn. apply Nat.le_min_l.
+    + apply IH.
+Qed.
+
+(* A prepared subset of dependencies cannot authorize a subset of cursor rows. *)
+Definition release_selection (published : bool) (old plans : list (list Key)) :=
+  if published then old ++ plans else old.
+
+Theorem split_release_selects_all_or_none old plans published :
+  release_selection published old plans = old \/
+  release_selection published old plans = old ++ plans.
+Proof. now destruct published; [right | left]. Qed.
+End BoundedReleasePublication.
+Print Assumptions release_chunks_preserve_candidates.
+Print Assumptions release_chunks_fit_scan.
+Print Assumptions split_release_selects_all_or_none.
