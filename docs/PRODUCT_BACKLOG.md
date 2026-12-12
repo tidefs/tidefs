@@ -6841,6 +6841,11 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Taken — detach mounted ublk FLUSH map reads for two branches (snajpagent):**
+use one bounded read lease for the parent and up to two children. Check
+both child identities before publication, and keep three branches guarded.
+Hold the second child read on Linux and verify exact FUSE and ublk reopen.
+
 **Mounted ublk FLUSH can verify one branch of a two-level map outside the
 Pool lock.** An unrelated FUSE file synced while the actual child-node read
 was held. The baseline and the split-branch control waited. Reopen verified
