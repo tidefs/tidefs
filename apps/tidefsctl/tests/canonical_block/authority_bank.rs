@@ -22,11 +22,17 @@ fn retired_bank_slot_retries_sync_on_the_same_writer() {
 fn incompatible_stage_does_not_hide_an_owned_unmarked_bank_slot() {
     exercise(false, BankFault::UnrelatedStage)
 }
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn incompatible_destination_stage_preserves_the_pack_until_retry() {
+    exercise(false, BankFault::DestinationStage)
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BankFault {
     None,
     RetirementSync,
     UnrelatedStage,
+    DestinationStage,
 }
 fn exercise(grouped: bool, fault: BankFault) {
     let obstructed = fault == BankFault::UnrelatedStage;
@@ -122,6 +128,29 @@ fn exercise(grouped: bool, fault: BankFault) {
             assert_eq!(fs::read(&f.member).unwrap(), before);
             assert_eq!(fs::metadata(&one).unwrap().ino(), held.metadata().unwrap().ino());
             eprintln!("bank: unrelated stage and retained predecessor refused as expected; retrying explicit recycle at {}", g + 2);
+        }
+        if fault == BankFault::DestinationStage && i == 0 {
+            let stage = f.tier.join(".tidefs-bank-stage-1");
+            fs::write(&stage, unrelated).unwrap();
+            let foreign = File::open(&stage).unwrap();
+            let prior_member = fs::read(&f.member).unwrap();
+            let prior_pack = fs::read(&one).unwrap();
+            assert_eq!(job("failed"), g + 2);
+            assert_eq!(
+                held.metadata().unwrap().nlink(), 1,
+                "retired before checking its replacement stage"
+            );
+            assert_eq!(fs::metadata(&one).unwrap().ino(), held.metadata().unwrap().ino());
+            assert_eq!(fs::read(&one).unwrap(), prior_pack);
+            assert_eq!(fs::read(&zero).unwrap(), first);
+            assert_eq!(fs::metadata(&stage).unwrap().ino(), foreign.metadata().unwrap().ino());
+            assert_eq!(fs::read(&stage).unwrap(), unrelated);
+            assert!(!tidefs_linux_fsverity::enforced(&foreign).unwrap());
+            assert_eq!(fs::read(&f.member).unwrap(), prior_member);
+            let mut observed = Page([0; 4096]);
+            fd.read_exact_at(&mut observed.0, 0).unwrap();
+            assert_eq!(observed.0, [0x60; 4096]);
+            fs::remove_file(stage).unwrap();
         }
         if fault == BankFault::RetirementSync && i == 0 {
             std::os::unix::fs::symlink(&one, &retiring).unwrap();
