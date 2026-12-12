@@ -223,6 +223,14 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
             .unwrap().unwrap().1, inflight.root);
     });
+    let (_, new_receipt_location) = pool.raw_primary_store()
+        .raw_evidence_locations(new_key, placement_receipt_object_key(new_key))
+        .unwrap();
+    damage(new_receipt_location.payload_offset + 7, &|| {
+        assert!(encode_sealed_dependency(&pool, new_key, &new_data).is_err());
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
+            .unwrap().unwrap().1, inflight.root);
+    });
     assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
     started = false;
     assert_eq!(
