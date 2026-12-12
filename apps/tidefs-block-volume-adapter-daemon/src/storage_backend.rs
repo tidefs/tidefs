@@ -433,13 +433,17 @@ pub type SharedPoolRuntime = Arc<StandalonePoolRuntime>;
 pub struct StandalonePoolRuntime {
     owner: Mutex<PoolRuntime>,
     ready: Mutex<ReadyVolumeFlush>,
+    pack_before_wait: bool,
 }
 
 impl StandalonePoolRuntime {
     pub fn new(runtime: PoolRuntime) -> Self {
+        // An import-time hint for private packing, never publication authority.
+        let pack_before_wait = runtime.can_protect_coupled_raw_root();
         Self {
             owner: Mutex::new(runtime),
             ready: Mutex::new(ReadyVolumeFlush::Idle),
+            pack_before_wait,
         }
     }
 
@@ -1269,6 +1273,22 @@ fn flush_ready_volume(
 ) -> Result<(), BackendError> {
     let volume = slot.as_mut().expect("live export");
     if !volume.can_offer_standalone_flush_pair() {
+        if runtime.pack_before_wait && volume.can_prepare_local_flush() {
+            match runtime.try_lock() {
+                Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if let Some(prepared) = volume.prepare_local_flush() {
+                let mut guard = lock_pool_runtime(runtime)?;
+                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
+                // A closed turn or changed roster keeps the guarded path.
+                drop(prepared);
+                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
+        }
         return flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?);
     }
     match runtime.try_lock() {

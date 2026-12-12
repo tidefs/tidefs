@@ -707,3 +707,19 @@ Theorem serial_flush_keeps_ready_slot {A : Type} (serial left right : A) :
   offer_ready_flush true right
     (offer_ready_flush false serial (offer_ready_flush true left [])) = [left; right].
 Proof. reflexivity. Qed.
+
+(* The opening Pool shape can be a hint to start private work. Only the
+   live owner can consume that result; otherwise redo the guarded path. *)
+Definition serial_pack_after_wait {Image Packed Successor : Type}
+    (pack : Image -> Packed) (finish : Packed -> Successor)
+    (hint live : bool) (image : Image) : Successor :=
+  let prepared := if hint then Some (pack image) else None in
+  match live, prepared with
+  | true, Some packed => finish packed
+  | _, _ => finish (pack image)
+  end.
+
+Theorem serial_pack_hint_never_changes_selection {Image Packed Successor : Type}
+    (pack : Image -> Packed) (finish : Packed -> Successor) hint live image :
+  serial_pack_after_wait pack finish hint live image = finish (pack image).
+Proof. now destruct hint, live. Qed.
