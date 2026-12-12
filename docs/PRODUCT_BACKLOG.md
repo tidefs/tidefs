@@ -10826,6 +10826,11 @@ final unit after reopen. No ordinary manifest or FUSE change.
 builds the same witness without a second member read. A failed seal gives
 no witness and fences retry. No change to ordinary mounted reads or writes.
 
+**Taken — shared execution redesign:** trace actual raw member read
+requests for the selected plain-unit fixture against strict reads of
+the same allocation and a 128 KiB control. Private disposable Linux
+measurement only; no FUSE, manifest or seal policy change.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
