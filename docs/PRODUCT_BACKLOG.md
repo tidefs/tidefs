@@ -27364,6 +27364,24 @@ Captures: `linux-runtime-placement-live-sectors.tar.gz`,
 `linux-runtime-placement-merge-leaves.tar.gz`, and
 `linux-runtime-placement-dense-append.tar.gz` in the same handoff.
 
+**Not shipped — lending placement space to Data gains initial fill only.**
+On the dense-leaf build with a separate selection bank, both loop mounts
+filled 256,638,976 bytes on copy one and 256,245,760 on copy two. The first
+replacement was three 128 KiB chunks short; the other 60 full files fit.
+Two alternatives priced both publications before lending any control space
+to Data: moving whole frames into a free control range, or reserving the
+full recovery floor in a real contiguous gap. Each added those three
+chunks to copy one, but neither increased copy-two bytes. With the contiguous
+floor, the first replacement then stopped six chunks short. At that cut,
+the largest free gap was 8,011,776 bytes, below the unchanged 8,380,416-byte
+floor, and total free space was also below the demand for a full replacement
+plus the floor. All four isolated owner-loss recovery checks passed.
+Closing the previously accepted prefix and retrying an untouched write
+likewise is not a refill fix: after the larger first fill, both isolated
+owner-loss checks hit `ENOSPC` on the first cold truncate. Do not treat
+this as a successful retry path. The next change must reduce live turnover
+cost instead of offering initial Data more of the same workspace.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
