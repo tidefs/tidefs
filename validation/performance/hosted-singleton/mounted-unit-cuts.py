@@ -3,6 +3,7 @@
 """Check real FUSE process-loss cuts for the private content unit pilot."""
 
 import argparse
+import errno
 import hashlib
 import json
 import mmap
@@ -44,7 +45,7 @@ def sync_directory(path):
         os.close(fd)
 
 
-def scenario(cli, scratch, case):
+def scenario(cli, scratch, case, shim):
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_CONTENT_CHUNK_SIZE=str(MIB), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='14' * 32)
     with tempfile.TemporaryDirectory(prefix='qa-unit-cut-', dir=scratch) as root:
@@ -70,6 +71,8 @@ def scenario(cli, scratch, case):
                 cfg['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
             if phase == 'write' and case in ('before-batch', 'after-batch'):
                 cfg['TIDEFS_EXPERIMENT_CONTENT_CUT'] = case
+            if phase == 'write' and case == 'readback-eio':
+                cfg.update(LD_PRELOAD=str(shim), TIDEFS_QA_UNIT_MEMBER=str(member))
             with log.open('xb') as out:
                 owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                                   '-o', 'noatime', *opts, '--devices', member], env=cfg,
@@ -106,7 +109,8 @@ def scenario(cli, scratch, case):
             save(point / 'candidate', b'')
             sync_directory(point)
             os.write(2, f'CUT-BEGIN {case}\n'.encode())
-            actor = sp.Popen([sys.executable, __file__, 'writer', point / 'candidate'], cwd=root)
+            job = 'retry-writer' if case == 'readback-eio' else 'writer'
+            actor = sp.Popen([sys.executable, __file__, job, point / 'candidate'], cwd=root)
             if case in ('before-batch', 'after-batch'):
                 marker = f'content-unit-cut {case}\n'
                 end = time.monotonic() + 10
@@ -115,6 +119,12 @@ def scenario(cli, scratch, case):
                     time.sleep(.01)
                 kill_owner()
                 assert actor.wait(timeout=10) != 0
+            elif case == 'readback-eio':
+                assert actor.wait(timeout=10) == 0, log.read_text()
+                assert log.read_text().count('unit-readback-fault after member fdatasync') == 1, log.read_text()
+                assert owner.poll() is None
+                os.write(2, b'CUT-END\n')
+                kill_owner()
             else:
                 assert actor.wait(timeout=10) == 0
                 os.write(2, b'CUT-END\n')
@@ -128,10 +138,10 @@ def scenario(cli, scratch, case):
                 if raw[pos + 40:pos + 44] == b'NIT2':
                     has_mapping = True
                     break
-            assert has_mapping == (case in ('after-batch', 'after-fsync')), case
+            assert has_mapping == (case in ('after-batch', 'after-fsync', 'readback-eio')), case
             mount('reopen', readonly=True)
             assert 'ro' in command('findmnt', '-rn', '-M', point, '-o', 'OPTIONS').strip().split(',')
-            expected = b'' if case in ('before-batch', 'after-batch') else DATA
+            expected = DATA if case in ('strict', 'after-fsync') else b''
             assert (point / 'guard').read_bytes() == GUARD
             assert (point / 'candidate').read_bytes() == expected
             print(f'{case}: exact recovered candidate={len(expected)} mapping_on_media={int(has_mapping)}', flush=True)
@@ -160,6 +170,16 @@ def scenario(cli, scratch, case):
                     finally:
                         assert os.pwrite(image.fileno(), old, at) == 1
             export()
+            if case == 'readback-eio':
+                mount('retry')
+                save(point / 'candidate', DATA)
+                sync_directory(point)
+                export()
+                mount('check-retry', readonly=True)
+                assert (point / 'guard').read_bytes() == GUARD
+                assert (point / 'candidate').read_bytes() == DATA
+                print('readback-eio: retry after reopen recovered exact bytes', flush=True)
+                export()
         finally:
             for process in (owner, actor):
                 if process is not None and process.poll() is None:
@@ -171,6 +191,25 @@ def scenario(cli, scratch, case):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == 'retry-writer':
+        fd = os.open(sys.argv[2], os.O_WRONLY)
+        try:
+            assert os.write(fd, DATA) == len(DATA)
+            for i in range(2):
+                try:
+                    os.fsync(fd)
+                except OSError as err:
+                    print(f'writer: sync {i + 1} errno={err.errno}', flush=True)
+                    assert err.errno == errno.EIO, err
+                else:
+                    raise AssertionError(f'failed epoch acknowledged on sync {i + 1}')
+        finally:
+            try:
+                os.close(fd)
+            except OSError as err:
+                print(f'writer: close errno={err.errno}', flush=True)
+                assert err.errno == errno.EIO, err
+        return
     if len(sys.argv) == 3 and sys.argv[1] == 'writer':
         try:
             save(Path(sys.argv[2]), DATA)
@@ -182,6 +221,7 @@ def main():
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('sha256')
+    parser.add_argument('--readback-fault', type=Path, help='run only the seal failure case using this compiled shim')
     args = parser.parse_args()
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -189,8 +229,10 @@ def main():
     assert not any(Path('/run/tidefs').iterdir())
     cli = args.cli.resolve(strict=True)
     assert hashlib.sha256(cli.read_bytes()).hexdigest() == args.sha256
-    for case in ('strict', 'before-batch', 'after-batch', 'after-fsync'):
-        scenario(cli, args.scratch.resolve(strict=True), case)
+    cases = ('readback-eio',) if args.readback_fault else ('strict', 'before-batch', 'after-batch', 'after-fsync')
+    shim = args.readback_fault.resolve(strict=True) if args.readback_fault else None
+    for case in cases:
+        scenario(cli, args.scratch.resolve(strict=True), case, shim)
 
 
 if __name__ == '__main__':
