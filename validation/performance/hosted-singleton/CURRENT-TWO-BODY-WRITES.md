@@ -232,12 +232,40 @@ scans passed. The live diagnostic still labels the damaged detached birth
 The implementation, commands and reproducer are on
 `experiment/mounted-root-bound-allocation` in
 `validation/performance/hosted-singleton/MOUNTED-ROOT-ALLOCATION-TRIAL.md`.
-This covers process loss, not power loss. Independent reader lifetime,
-bounded production bookkeeping, host-wide scheduling and matched performance
-remain unqualified.
+This covers process loss, not power loss. The following trial covers one
+scoped reader lifetime. Bounded production bookkeeping, general scheduling,
+and matched performance remain unqualified.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Tested implementation | `dcb04ebc9f5ed289d72190c48ff10637d3a84844` |
 | Reproducer and scrub results | `7f00f5f27bf58dfb5079f85956cde6a60de2de94` |
 | Linux process-cut log | `153e8472d262913b12f7fe1cf17f2c4a3c4da3d8906e8b44be41f8226210225c` |
+
+
+## Shared host reads keep released slots pinned
+
+A host READ worker held one selected detached frame before transfer. Two
+same-mount writes completed `fsync` while the read was held, using other
+slots. A stale completion returned `EAGAIN`. In a second run the read
+returned `EIO` at its deadline while the worker still held custody. The
+writer preserved the old bytes in both cases. After the worker finished,
+the next write reused the original offset at a new birth. Read-only import
+returned the expected bytes from all three live files.
+
+Two separate Pool owners used the same Linux READ service. With one worker,
+Pool B's request waited for Pool A's held transfer. With two workers,
+Pool B completed before A was released. Both payloads matched in full.
+
+The implementation and reproducer are on `experiment/detached-shared-read`.
+The tests cover aligned 128 KiB direct reads on disposable file-backed
+singletons. The writes used ordinary FUSE and the Pool publisher. This does
+not qualify shared detached WRITE, the buffered read path, or a matched
+OpenZFS performance claim.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Implementation | `6035fd0b4b2a07b2a85af7762c1bdf28af3aa418` |
+| Cross-Pool reproducer | `41d252aa2bc44a8a50ebb82a0c02fb40119c5e49` |
+| Linux held-read log | `990e4927475e97255acb382a9a56e9f7d0bbaa41243b03f0b7ee749ca79fb961` |
+| Linux shared width log | `a7d7441dde703892676f55dd989d7793a8270565c94cde54e13516112cc529fc` |

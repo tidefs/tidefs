@@ -12716,10 +12716,12 @@ which ranges recovery could reissue. A [filesystem test](../validation/performan
 verified the exact births that the live file, snapshot and clone retain.
 The [mounted allocation trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#mounted-file-commits-select-detached-space) now selects that evidence with ordinary file sync.
 Both selector cuts recovered the expected allocation, and live and snapshot
-scrub detected body damage. Next, hold an independent read across release
-and prove it cannot observe reused bytes. The format stays on its experiment
-branch. Existing carrier, allocator, repair and membership claims keep
-their current owners.
+scrub detected body damage. The [shared READ trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#shared-host-reads-keep-released-slots-pinned)
+kept a slot pinned across a timed-out reply. It also measured the same READ
+capacity across two Pool owners. Next, route detached-body writes through the
+separate shared WRITE service while the Pool retains allocation and selection.
+The format stays on its experiment branch. Existing carrier, allocator, repair
+and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
