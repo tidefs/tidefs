@@ -13,6 +13,7 @@ import time
 
 MIB = 1 << 20
 PAGE = 4096
+KEEP_SIZE = 0x01
 ZERO_RANGE = 0x10
 
 
@@ -107,7 +108,7 @@ def run(cli, scratch, allocation):
         with target.open('r+b', buffering=0) as f:
             assert fallocate(f.fileno(), 0, MIB, 4 * MIB) == 0, ctypes.get_errno()
             assert state(target) == (5 * MIB, prior[1] + 4 * MIB // 512)
-            assert fallocate(f.fileno(), 1, 6 * MIB, MIB) == 0, ctypes.get_errno()
+            assert fallocate(f.fileno(), KEEP_SIZE, 6 * MIB, MIB) == 0, ctypes.get_errno()
             os.fsync(f.fileno())
         stop()
         start('reopen-after-retry')
@@ -127,45 +128,53 @@ def run(cli, scratch, allocation):
             allocate_fault()
             return
         start('initial')
-        for label in ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap'):
-            path = mount / label
-            with path.open('w+b', buffering=0) as f:
-                assert f.write(data) == len(data)
-                os.fsync(f.fileno())
+        cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
+        for prefix in ('', 'keep-'):
+            for label in cases:
+                with (mount / (prefix + label)).open('xb', buffering=0) as f:
+                    assert f.write(data) == len(data)
+                    os.fsync(f.fileno())
         sync_dir()
-        for label, offset in (('refused-cross', PAGE), ('refused-gap', 4 * MIB)):
-            path = mount / label
-            with (mount / 'sibling').open('w+b', buffering=0) as sibling, path.open('r+b', buffering=0) as f:
-                sibling.write(pending)
-                before = os.fstat(f.fileno())
-                assert fallocate(f.fileno(), ZERO_RANGE, offset, 128 * MIB) == -1
-                assert ctypes.get_errno() == errno.ENOSPC, ctypes.get_errno()
-                after = os.fstat(f.fileno())
-                print(f'{label}: ENOSPC, EOF {before.st_size} -> {after.st_size}', flush=True)
-                assert (after.st_size, after.st_blocks) == (before.st_size, before.st_blocks)
-                assert path.stat().st_size == len(data) and f.read() == data
-                sibling.seek(0)
-                assert sibling.read() == pending
-                os.fsync(sibling.fileno())
-                os.fsync(f.fileno())
-            expected[label] = data
-            expected_blocks[label] = before.st_blocks
+        for prefix, mode in (('', ZERO_RANGE), ('keep-', ZERO_RANGE | KEEP_SIZE)):
+            for case, offset in (('refused-cross', PAGE), ('refused-gap', 4 * MIB)):
+                label = prefix + case
+                path = mount / label
+                with (mount / 'sibling').open('w+b', buffering=0) as sibling, path.open('r+b', buffering=0) as f:
+                    sibling.write(pending)
+                    before = os.fstat(f.fileno())
+                    ctypes.set_errno(0)
+                    result = fallocate(f.fileno(), mode, offset, 128 * MIB)
+                    assert result == -1 and ctypes.get_errno() == errno.ENOSPC, (label, result, ctypes.get_errno())
+                    after = os.fstat(f.fileno())
+                    print(f'{label}: ENOSPC, EOF {before.st_size} -> {after.st_size}', flush=True)
+                    assert (after.st_size, after.st_blocks) == (before.st_size, before.st_blocks)
+                    assert path.stat().st_size == len(data) and f.read() == data
+                    sibling.seek(0)
+                    assert sibling.read() == pending
+                    os.fsync(sibling.fileno())
+                    os.fsync(f.fileno())
+                expected[label] = data
+                expected_blocks[label] = before.st_blocks
+            for case, offset, length in (('funded-cross', PAGE, 8 * PAGE),
+                                         ('funded-gap', 4 * MIB, PAGE)):
+                label = prefix + case
+                path = mount / label
+                with path.open('r+b', buffering=0) as f:
+                    before = os.fstat(f.fileno())
+                    assert fallocate(f.fileno(), mode, offset, length) == 0, (label, ctypes.get_errno())
+                    after = os.fstat(f.fileno())
+                    eof = len(data) if mode & KEEP_SIZE else offset + length
+                    assert after.st_size == eof, (label, after.st_size, eof)
+                    new_charge = offset + length - max(len(data), offset)
+                    assert (after.st_blocks - before.st_blocks) * 512 == new_charge, (label, after.st_blocks)
+                    assert fallocate(f.fileno(), mode, offset, length) == 0, (label, ctypes.get_errno())
+                    assert os.fstat(f.fileno()).st_blocks == after.st_blocks
+                    expected_blocks[label] = after.st_blocks
+                    os.fsync(f.fileno())
+                    expected[label] = data[:offset].ljust(eof, b'\x00')
+                    assert f.read() == expected[label], label
         expected['sibling'] = pending
         expected_blocks['sibling'] = PAGE // 512
-        for label, offset, length in (('funded-cross', PAGE, 8 * PAGE),
-                                      ('funded-gap', 4 * MIB, PAGE)):
-            path = mount / label
-            with path.open('r+b', buffering=0) as f:
-                before = os.fstat(f.fileno())
-                assert fallocate(f.fileno(), ZERO_RANGE, offset, length) == 0, ctypes.get_errno()
-                after = os.fstat(f.fileno())
-                assert after.st_size == offset + length
-                new_charge = offset + length - max(len(data), offset)
-                assert (after.st_blocks - before.st_blocks) * 512 == new_charge
-                expected_blocks[label] = after.st_blocks
-                os.fsync(f.fileno())
-                expected[label] = data[:offset].ljust(offset + length, b'\x00')
-                assert f.read() == expected[label]
         sync_dir()
         stop()
         start('reopen')
@@ -180,7 +189,7 @@ def run(cli, scratch, allocation):
             assert len(data) <= hole < MIB, hole
             assert os.lseek(gap.fileno(), MIB, os.SEEK_HOLE) == MIB
         stop()
-        print('both refusals preserved prior EOF and data; both funded ranges and sibling reopened exactly', flush=True)
+        print('extending and KEEP_SIZE refusals, funded ranges, and sibling reopened exactly', flush=True)
     finally:
         if os.path.ismount(mount):
             sp.run(['umount', mount], timeout=10, check=True)
