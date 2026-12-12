@@ -11,6 +11,22 @@ Definition allowed cut local durable room := forallb (fun c=>match c with
  | Current=>cut | LocalRow=>local | Durable=>durable | Room=>room end) checks.
 Lemma publication_exact c l d r : allowed c l d r=true <-> c=true /\ l=true /\ d=true /\ r=true.
 Proof. unfold allowed,checks;simpl;rewrite andb_true_r,!andb_true_iff;tauto. Qed.
+
+(* Snapshot references survive predecessor rotation. Rank unpinned local
+   rows first for recycle, but leave reuse to the retained-root scanner.
+   "pinned" resolves the exact placement in the admitted snapshot maps. *)
+Definition source_rank pinned (offset:nat) := (negb pinned,offset).
+Definition higher a b := (fst a && negb (fst b)) ||
+                         (Bool.eqb (fst a) (fst b) && Nat.ltb (snd b) (snd a)).
+Theorem unpinned_source_first free pinned :
+  higher (source_rank false free) (source_rank true pinned)=true.
+Proof. reflexivity. Qed.
+Theorem equal_pins_prefer_higher_offset pin a b :
+  higher (source_rank pin a) (source_rank pin b)=Nat.ltb b a.
+Proof. destruct pin; reflexivity. Qed.
+Print Assumptions unpinned_source_first.
+Print Assumptions equal_pins_prefer_higher_offset.
+
 Inductive location := Member (slot:nat) | External.
 Definition row := (nat*location)%type.
 Definition publish (r:row) cut durable room := if allowed cut
@@ -36,6 +52,7 @@ Proof. intros H G;apply granted_slot in G as [_ N];specialize (N Retained);unfol
 Local Open Scope string_scope.
 Definition name c:=match c with Current=>"same_cut"|LocalRow=>"member_row"|Durable=>"durable"|Room=>"metadata_room" end.
 Set Printing Width 1000000.
+Redirect "authority_source_rank" Eval vm_compute in "(!pinned, r.offset)".
 Redirect "authority_publish" Eval vm_compute in (concat " && " (map name checks)).
 
 (* Retirement operates only on the writer's newly minted inode.  The scan

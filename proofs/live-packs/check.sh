@@ -38,6 +38,7 @@ check pack_capacity_cut crates/tidefs-local-member/src/pack_capacity_cut.in
 check external_read crates/tidefs-local-member/src/external_read.in
 check pack_takeover crates/tidefs-local-member/src/pack_takeover.in
 check authority_publish crates/tidefs-local-member/src/authority_publish.in
+check authority_source_rank crates/tidefs-local-member/src/authority_source_rank.in
 check authority_stage_candidate crates/tidefs-local-member/src/authority_stage_candidate.in
 check authority_recycle_candidate crates/tidefs-local-member/src/authority_recycle_candidate.in
 check authority_stage_obsolete crates/tidefs-local-member/src/authority_stage_obsolete.in

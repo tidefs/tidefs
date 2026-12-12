@@ -20,19 +20,37 @@ impl AttachedVolume {
         if p.member.head.map(|h| h.0) != Some(cut) {
             return Ok(PackMove::Blocked);
         }
-        let mut edit = p.begin_edit()?;
-        let g = edit.generation;
-        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&self.id.0) else {
-            return Err(Error::InvalidVolume);
-        };
+        let id = self.id;
         let layout = p.member.member.layout;
-        let Some((&q, &old)) = v
-            .chunks
-            .iter()
-            .filter(|(_, r)| layout.contains_frame(r.offset))
-            .max_by_key(|(_, r)| r.offset)
-        else {
+        let (source, g, retained) = p.inspect_edit(|view| {
+            let v = mount_selection::volume(&view.catalog, id)?;
+            let snapshots = view.snapshots.range((id.0, [0; 16])..=(id.0, [255; 16]));
+            let source = v
+                .chunks
+                .iter()
+                .filter(|(_, r)| layout.contains_frame(r.offset))
+                .max_by_key(|&(&q, r)| {
+                    // A predecessor will age out; a captured local row will
+                    // not. This ranks candidates, never grants a free slot.
+                    let pinned = recycle && snapshots.clone().any(|(_, (_, dataset))| {
+                        matches!(dataset, Dataset::Volume(v) if v.chunks.get(&q) == Some(r))
+                    });
+                    include!("authority_source_rank.in")
+                })
+                .map(|(&q, &r)| (q, r));
+            Ok::<_, Error>((source, view.catalog))
+        })?;
+        let (source, catalog) = source?;
+        let Some((q, old)) = source else {
             return Ok(PackMove::Blocked);
+        };
+        let mut edit = PoolEdit {
+            catalog,
+            generation: g,
+            retained,
+        };
+        let Some(Dataset::Volume(v)) = edit.catalog.get_mut(&id.0) else {
+            return Err(Error::InvalidVolume);
         };
         // Pack creation and retirement both need the complete metadata successor.
         let map = MapEdit::plan(v, std::iter::empty(), &[q..=q]);
