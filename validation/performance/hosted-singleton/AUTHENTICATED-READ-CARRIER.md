@@ -261,3 +261,43 @@ throughput remain unqualified.
 | First trace | `4c83aedbbc5727f714fa4b1d6e7eaf02a007ff236bc89fc5893d4206012da55e` |
 | Trace with corruption checks | `a29fea52223a59910b0bcbe131637134275ee4b3c9a1e7ea837d54b2c9511a6b` |
 | Corruption run log | `f5d593b1c521291b4c0f31f5ec753af3f240d4205cdfee1ea15a9511e88178d7` |
+
+## Publication cuts and scrub
+
+Killing the mounted owner after the leaf seal or after the mapping seal
+recovered the previous empty file. After the mapping cut, the new mapping
+was already on the member but had not become visible. Killing the owner
+after acknowledged `fsync` recovered the exact 1 MiB file. A previously
+synced guard file recovered unchanged in every case. The first two cuts
+failed the writer's pending request. These are owner process-loss tests,
+not power-loss tests.
+
+The trial now reserves space for the 304-byte witness once per buffered
+epoch on opted-in singletons. The completed-write trace counted these
+successful member syscalls from the application write through `fsync` and
+close. The repeat confirmed the call counts; strict write bytes varied.
+
+| Mode | Member writes | Member write bytes | Member `fdatasync` | Member `fsync` |
+| --- | ---: | ---: | ---: | ---: |
+| Strict 1 MiB | 5 | 1,060,559–1,060,593 | 4 | 1 |
+| Unit trial 1 MiB | 6 | 1,061,027 | 5 | 1 |
+
+On the recovered, read-only mount, `tidefsctl pool scrub --json` first
+passed. After a byte flip in an untouched unit, a 4 KiB direct read still
+returned exact bytes. Scrub exited nonzero with one corrupt or unreadable
+block. The fixture restored the byte before export. Scrub retained its
+whole-object check.
+
+The extra barrier remains a cost. These traces do not measure write
+latency or whether a mixed workload earns that cost back. Keep the
+private format off master while measuring that tradeoff and qualifying
+physical relocation, admission under pressure, and power-loss recovery.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `7e62121f33c1c40aa58314a94d652e7d2a909387` |
+| Trial branch with reproducer | `ffb1c95a443eae42425bd4cd507f2463730e4ce7` |
+| Executable | `cc7c44f29c34a44b7e6b892adefe670d142e38d27db0046810b670f1ee076a93` |
+| Repeat log | `2817c41f03658939b8c897748ae34b0002b0afaf9632ebb8c48840155a775207` |
+| First trace | `e63fd767e7d253267279ee4b5b3709610ec29ae2ec475812787196cc9c09b09c` |
+| Repeat trace | `72c65fd07564601036800d4fe29245b4849d25af7121cd72ce148bfdadd2f29d` |
