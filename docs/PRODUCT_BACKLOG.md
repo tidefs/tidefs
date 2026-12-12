@@ -34097,11 +34097,15 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
-**Taken — Pool cache delivery: test scan admission in a two-frame peer
-cache on managed Linux ublk.** Preserve a reused block through a one-off
-cold read while still admitting a repeated miss. Keep fresh witnesses,
-pair authorization, publication and teardown unchanged. Measure peer
-requests before deciding whether to change the shipped policy.
+**Not shipped — protect a reused pair from a cold scan on Linux ublk.**
+With a two-frame reader cap, a one-off cold read evicted a hot pair under
+FIFO. The candidate kept it, saving two peer requests on the next hot
+read, but needed two additional requests after the workload switched
+back. Both made eight peer requests across the eight-read sequence and
+returned exact bytes with fresh voter traffic on each read. The candidate
+still refused a cached read in minority. The code and reproducer are on
+`experiment/peer-cache-scan-admission` (`tidefs/tidefs@cc5fd5c21`). This
+measures request counts, not a latency or throughput gain.
 
 The managed Linux ublk reader now keeps the matching resident fragment
 when it fills the other half of a witnessed block and both fit. In the
