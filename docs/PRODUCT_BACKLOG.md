@@ -12501,6 +12501,11 @@ All 288 files matched on clean reopen; two separate TideFS owner-kill
 runs recovered all 48 files. Keep the path private; the comparison
 does not cover matched crash recovery or power loss.
 
+**Taken — snajpagent, attribute warm fresh-file `fsync` on the private FUSE path.**
+Measure filesystem staging, Pool preparation and selection, and the final
+sync and reply. Keep the mounted overwrite and sealed read work separate;
+do not change default behavior or add another replay mechanism.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
