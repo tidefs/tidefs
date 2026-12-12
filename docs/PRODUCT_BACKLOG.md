@@ -26925,6 +26925,35 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+**Landed — clean export after the mixed copy reaches Data pressure.**
+`ab1ff516` lets a small ordinary singleton filesystem checkpoint carry the
+selected inventory before spending the metadata reserve, only when Data
+credit is exhausted and no payload or file grants are held. The coupled
+publisher still checks the exact closure before staging. The regression
+in `f93874ed` checks usable credit and the selected filesystem root,
+reclaim index, dependency and unrelated receipt after reopen.
+
+The previous build refused clean export in both profiles on the 256 MiB
+Linux loop fixture. The exact landed CLI ran the unmodified pinned row in
+Strict and Writeback: the first copy restored 190 files in each profile,
+and the second restored 72 and 71 of those files, respectively. All 190
+kept their inode, mode, owner and ACL. Clean export and fresh read-only
+import preserved all 231 entries exactly, including their bytes and
+metadata. Rocq checked the conditional carry and refusal rules in
+[CoupledFilesystemFallback](../proofs/local-root/CoupledFilesystemFallback.v).
+Separate 64 MiB loop tests injected I/O errors before inventory selection
+and at the second selector barrier; the old owner fenced and a fresh owner
+verified the previous semantic closure before a successful retry. These
+are not whole-guest power-loss tests.
+
+**The sustained gate remains open.** Both landed profiles passed the
+isolated 128 KiB write after truncate and owner-loss recovery. Both still
+stopped on copy two in the unchanged six-copy companion, with 26 Strict
+and 25 Writeback paths shorter than the first fill. The first replacement
+still stopped at 3 MiB. Clean export does not prove space is reusable for
+the entire copy. Keep the existing recovery reserve and qualify the next
+control workspace independently of the payload claim.
+
 **Not shipped — full truncate acknowledgement and control handoff.** A
 private run published a zero-length inode but left the same FUSE request's
 timestamp edit dirty. The next write ran out of space settling that edit.
