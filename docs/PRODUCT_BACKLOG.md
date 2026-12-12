@@ -16322,15 +16322,35 @@ cut or how to fence a live owner after an uncertain head write. Keep the
 current mounted barrier until the real Pool and FUSE tests cover those
 cases. The model changes no mounted behavior.
 
-**Taken — session four, share the mirror prepare for mounted replacement rename.**
-Try the existing bounded Pool prepare for the exact immutable namespace
-closure and the selecting root on an ordinary local two-member mirror.
-Keep both copies, the final mounted sync, and current reclaim ownership.
-Decline without mutation for unsupported shapes or unfunded credit; never
-try the serial route after an attempted prepare fails. This trial changes
-neither receipt reservation, Store selection, nor singleton/grouped close.
-Check the mirrored cut model, then run real replacement and matched copy-chain
-timing. Keep it off master unless the change survives both.
+### Shared prepare for mirrored mounted replacement: not adopted
+
+The trial `fa1d30cb` used one bounded Pool prepare for the immutable
+namespace closure and selecting root. Its checked model required exact
+prepares on both members and the final mounted barrier before success;
+an attempted prepare error could not take the serial path. The model
+assumed the Pool verified the named dependencies and the two members.
+It did not prove physical persistence or that a rename would qualify.
+
+Against `e71cfc76`, both offline-built default packages passed all eight
+mounted replacement cases on stock Linux `7.0.0-44-generic`. These covered
+Strict and Writeback, surviving hard links and last open links, owner
+loss, and `EIO` at the final member sync. The separately traced pinned
+`generic/001` copy chain reached shared selection in 29 of 200 rename
+callbacks, versus none on the baseline. Three untraced runs per package
+had medians of 44.278 s baseline and 43.321 s trial. The 2.2% difference
+was smaller than the spread within either set. Stock `syncfs` was not
+scored; clean exports and the independent copy check passed in each run.
+
+The trial was not merged. It still folded the full root and did not show
+a repeatable performance gain. The mounted copy-chain performance gate
+stays open. A different approach must cut materially more root or
+reclaim work without weakening two-member recovery or the final barrier.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Checked model source | `4c7dbd99ead3c551cfc4c6aca9fae654a3e21dfa25a85e480a8616dc654d4a4c` |
+| Replacement and copy-chain runs | `40dcd3433c959543760b379dc1af0cd8df90d4343642332cb58e1c10f8447ce3` |
+| Paired path trace summary | `0ca188dc47b928231c3fe5aaa107b928687a851f33caa3cdf90a379d000f3bfe` |
 
 The [mounted replacement control](../validation/mounted-rename-final-sync/README.md)
 passed all eight replacement cases on the offline-verified `1fbc5aed`
