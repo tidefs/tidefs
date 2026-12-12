@@ -74,3 +74,54 @@ Any independent landing range needs recoverable allocation authority;
 | Focused suite and loop timing log | `d019d5c0d5dc413170bc8fee39eba0b7ffa57b5e70c4092848e341d55d43dfb6` |
 | Per-run attribution summary | `4e413a048747414a58cc10a25e0ddcab292cdfafbd522d760999d99af32f2575` |
 | Seven trace checksums | `a2dd263fad24f1b4c5e261bb1378c530a492b842e5bdedb585b5c0d95033f4f6` |
+
+## Hold the first dependency barrier on a mounted owner
+
+An unrelated mounted read waited while the supervised rebake held the
+owner at the first dependency seal. This is separate from the seal
+timing above: it uses the saved private supervised fixture,
+not the in-process two-seal comparison or a released rebake command.
+
+On Linux `7.0.0-44-generic`, use the private CLI from
+`tidefs/tidefs@ffe67e0db` on a fresh 128 MiB loop member, in a disposable
+mount namespace with fresh `/run`. Seed and sync the sparse rebake file
+and an unrelated guard file, take a snapshot, then export and mount
+again. Open the guard with `O_DIRECT` before triggering rebake. Verify
+that an equal 4 KiB guard read finishes with exact bytes before arming
+the hold.
+
+The private preload matches the exact loop-device descriptor and the
+`PoolRuntime::stage_filesystem_replacement_dependencies` frame in the
+pinned CLI stack. It stops before the first matching call enters libc.
+The captured frame also identifies `LocalObjectStore::append_record_once`
+and `File::sync_data`. This is a hold **before** the member's `fdatasync`,
+not a measuring probe for kernel barrier latency. While held, issue the
+same 4 KiB read on the already-open guard descriptor. In all four runs,
+the reader reached `__fuse_simple_request` from `preadv` and did not
+return during a 300 ms observation window.
+
+| Ending | Runs | Foreground read and fresh read-only mount |
+| --- | ---: | --- |
+| Release the hold | 2/2 | The read returned exact bytes, the fixture installed its successor, and the successor reopened exactly. |
+| Kill the owner before the barrier syscall | 2/2 | The blocked read failed, no rebake reply was emitted, and the exact predecessor reopened without an export flush. |
+
+The retained snapshot identity and data, sparse file and guard matched on
+reopen. The owner-cut case is not device or power loss. The trace locates
+a wait in the mounted path; it does not separate dispatch delay from
+owner-lock delay or bound a real barrier. It also does not test the
+successor seal or prove isolation on another backing queue.
+
+Do not treat idle admission or an available worker slot as protection
+against this wait. The [deferred service budget](../../../docs/design/deferred-service-budget.md)
+should refuse the optional seal on a contested route until there is a
+credible blocking bound or proven isolation. To qualify a detached seal,
+show that this disjoint read finishes while the exact same barrier is
+held, then repeat the release and pre-selection cut without weakening
+publication or buffer custody. No runtime or raw allocation change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pinned CLI | `0610c80a75a8e4e707480799f9e026164b9a7749c305b18b258e16e128d303c5` |
+| Private hold driver | `f1d115458ee03de20507422ae6a43ab71be4eacb06dc8c07a08896872de6486a` |
+| Private preload source | `5436a3cef91344377793ed2a727d5e18d97e66a0aa77016c03d869fdf0c725d4` |
+| Four-run summary | `c19ead208a09a459fce0ce70c061269fff4977a0d663b54c3270603a339e847b` |

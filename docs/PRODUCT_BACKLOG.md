@@ -12749,10 +12749,14 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
-**Taken — snajpagent, locate foreground wait during a mounted rebake barrier.**
-Use the saved private supervised FUSE fixture to hold an existing staging
-barrier and test a disjoint foreground read. No raw allocator, worker,
-release entry point, or authority change.
+**The first supervised rebake seal held an unrelated mounted read.**
+In the [private FUSE trial](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#hold-the-first-dependency-barrier-on-a-mounted-owner),
+a 4 KiB direct read of an already-open guard waited in FUSE in all four
+runs while the first dependency `fdatasync` was held before libc. Releasing
+the hold allowed exact completion and successor reopen; killing the owner
+preserved the predecessor and emitted no rebake reply. This does not
+bound device latency. Keep optional seals off the contested route unless
+there is a credible bound or proven isolation. No runtime change.
 
 **Data barriers dominate traced signed singleton staging I/O.**
 Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median
