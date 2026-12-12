@@ -5694,6 +5694,13 @@ FUSE synced during the held read of a range with a pending overwrite and
 zero; on `40516bf6f` it waited. Exact bytes were verified before flush and
 after reopen.
 
+**Taken — session six, one fresh gather read per large leased raw frame.**
+Try one positioned header and tail read using the existing tail allocation.
+Keep indexed bounds, the raw generation lease, all frame checks and current
+Pool receipts. This does not revive the retained-frame or adjacent-receipt
+trials. Use the existing mounted 4 KiB and 32 KiB gate and warmed corruption
+checks before accepting it.
+
 **Mounted ublk reads across two adjacent allocations:** an unedited read of
 up to 64 KiB in one leaf verifies both allocations under one raw pin. In the
 [Linux FUSE/ublk regression](../validation/mounted-volume-preparation/README.md),

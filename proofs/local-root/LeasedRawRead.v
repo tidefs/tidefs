@@ -777,3 +777,29 @@ Theorem expired_turn_preserves_custody g pins :
 Proof. reflexivity. Qed.
 
 Print Assumptions expired_turn_preserves_custody.
+
+(* A current-format indexed record has one contiguous header, payload and
+   framing range. The platform distributes a complete positioned read into
+   the two supplied buffers in order. A short transfer supplies no frame. *)
+Section GatherFrame.
+  Context {Byte : Type}.
+  Variable verify : list Byte -> list Byte -> bool.
+
+  Definition accept_gather (header tail : list Byte) (transferred : nat) :=
+    Nat.eqb transferred (length header + length tail) && verify header tail.
+
+  Theorem gather_matches_split_on_complete_transfer header tail :
+    accept_gather header tail (length (header ++ tail)) = verify header tail.
+  Proof. now unfold accept_gather; rewrite app_length, Nat.eqb_refl. Qed.
+
+  Theorem short_gather_never_reaches_verification header tail n :
+    n < length (header ++ tail) -> accept_gather header tail n = false.
+  Proof.
+    rewrite app_length. unfold accept_gather.
+    intros H. destruct (Nat.eqb n (length header + length tail)) eqn:E; [|reflexivity].
+    apply Nat.eqb_eq in E. lia.
+  Qed.
+End GatherFrame.
+
+Print Assumptions gather_matches_split_on_complete_transfer.
+Print Assumptions short_gather_never_reaches_verification.
