@@ -83,6 +83,32 @@ Theorem single_slot_fills_only_first_open_miss open paired staged frame :
 Proof. destruct open, paired, staged; simpl; try discriminate.
   intros [= <-]. repeat split; eauto. Qed.
 
+(* One insertion into a full cache with unique keys. Each key represents
+   the complete (Pool, FrameRef), not an ordinal or digest. *)
+Definition replace_full (sibling : option nat) (resident : list nat) frame :=
+  match resident with
+  | oldest :: next :: rest =>
+      let keep := match sibling with Some key => Nat.eqb key oldest | None => false end in
+      (if keep then oldest :: rest else next :: rest) ++ [frame]
+  | _ => [frame]
+  end.
+
+Theorem two_slots_keep_oldest_witnessed_sibling sibling next incoming :
+  replace_full (Some sibling) [sibling; next] incoming = [sibling; incoming].
+Proof. unfold replace_full. now rewrite Nat.eqb_refl. Qed.
+
+Theorem witnessed_replacement_preserves_full_count sibling oldest rest frame :
+  length (replace_full sibling (oldest :: rest) frame) = length (oldest :: rest).
+Proof.
+  destruct rest as [|next rest]; [reflexivity|].
+  destruct sibling as [key|]; unfold replace_full;
+    [destruct (Nat.eqb key oldest)|]; rewrite app_length; simpl;
+    now rewrite Nat.add_1_r.
+Qed.
+
+Print Assumptions two_slots_keep_oldest_witnessed_sibling.
+Print Assumptions witnessed_replacement_preserves_full_count.
+
 Theorem complete_block_exact h g root view need present refs :
  complete_block h g root view need present=Some refs <->
  need=Some refs /\ Forall (fun n=>present n=true) refs /\ publishable h g root view=true.

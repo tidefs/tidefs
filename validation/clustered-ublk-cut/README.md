@@ -926,6 +926,16 @@ fragment from the source, and receive a voter response. After the same
 voter cut, the read must fail without sending peer payload. These checks
 cover traffic and authority, not latency or a cluster-wide budget.
 
+To check a two-frame refill, run with `--blocks 2 --source-return
+--zero-blocks local --mixed-zero-tail local --reader-cache-frames 2
+--reader-host-ram free --pair-refill preserve` and `--rxe-root`. A
+mixed-block read displaces one fragment of a previously cached block.
+The first reread fetches the missing fragment; the second reread returns
+exact bytes without opening a peer connection. Both reads still get a
+voter response. The test then checks cold refusal after source return,
+an exact warm read, and a successor write. Use `--pair-refill fifo-control`
+with the old binary to require one peer fetch on each of the two rereads.
+
 Add `--reader-control-cut` to the warm case to drop only the reader's TCP
 routes to the voters before the final kernel cut. The read must return
 EIO without payload, leaving the same managed socket, process, and Linux

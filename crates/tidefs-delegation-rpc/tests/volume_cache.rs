@@ -356,6 +356,27 @@ fn witnessed_block_is_atomic_across_mismatch_and_recall() {
     assert_eq!(mixed_cache.prepare_witnessed_block(&h, o, mixed, never_fetch)
         .unwrap().publish_owned().unwrap(), mixed_reply);
 
+    // A one-fragment read of a different block displaces the older head,
+    // leaving the original tail as the oldest of two retained frames.
+    let other = [mixed[0], mixed[1]].map(|r| {
+        let mut key = r.key;
+        key.ordinal += 2;
+        let data = mixed_reply.chunks(MAX_PAYLOAD).nth((key.ordinal % 2) as usize).unwrap();
+        encode_into(key, data, &mut [0; FRAME_BYTES]).unwrap()
+    });
+    let paired = VolumeCache::default();
+    paired.set_frame_limit(2).unwrap();
+    paired.prepare_witnessed_block(&h, o, refs, fill).unwrap().publish_owned().unwrap();
+    paired.prepare_witnessed_block(&h, o, other, fill).unwrap().publish_owned().unwrap();
+    let mut fetched = Vec::new();
+    assert_eq!(paired.prepare_witnessed_block(&h, o, refs, |r, dst| {
+        fetched.push(r);
+        fill(r, dst)
+    }).unwrap().publish_owned().unwrap(), block);
+    assert_eq!(fetched, [refs[0]]);
+    assert_eq!(paired.prepare_witnessed_block(&h, o, refs, never_fetch)
+        .unwrap().publish_owned().unwrap(), block);
+
     // A zero head needs no peer or retained copy even when the tail is
     // populated. The single available slot must retain the fetched tail.
     let tail_only = [zero[0], refs[1]];

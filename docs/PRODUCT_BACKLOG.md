@@ -33385,10 +33385,15 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
-**Taken — Pool cache delivery: preserve a witnessed block's resident
-fragment when its missing peer fragment fits.** Scope: managed Linux ublk
-sink retention and a two-frame RXE regression after a mixed-block read.
-No source, voter, authority, transport, or cache-limit change.
+The managed Linux ublk reader now keeps the matching resident fragment
+when it fills the other half of a witnessed block and both fit. In the
+[two-frame RXE test](../validation/clustered-ublk-cut/README.md), the
+first reread fetched one fragment on both builds; the next fetched one
+with FIFO and none with the fix. Both returned exact bytes and got voter
+responses. The candidate rejected a cached read in minority; the
+source-return run also completed an exact successor write. The frame
+limit and authority checks did not change. This counts peer traffic,
+not comparative latency or cluster-wide capacity.
 
 **Taken — session nine (within #2719):** trace the cold-read failure in
 `96271eb87` before orderly handoff. The reader got Linux EIO at sector 0

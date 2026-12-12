@@ -36,8 +36,9 @@ struct Entry {
     data: Box<[u8]>,
 }
 
-/// Bounded FIFO of verified immutable payloads, with no lookup by mutable
-/// offset, path or naked digest. Never lends unpinned cache memory to callers.
+/// Bounded FIFO of verified immutable payloads. A witnessed fill preserves
+/// its matching sibling if both fit. No lookup by mutable offset, path or
+/// naked digest, and no loan of unpinned cache memory to callers.
 pub struct VolumeCache {
     state: Mutex<CacheState>,
 }
@@ -54,13 +55,26 @@ impl CacheState {
             .find(|e| e.pool == pool && e.frame == *frame)
             .map(|e| e.data.as_ref())
     }
-    fn insert(&mut self, pool: [u8; 16], frame: FrameRef, data: impl FnOnce() -> Box<[u8]>) {
+    fn insert(
+        &mut self,
+        pool: [u8; 16],
+        frame: FrameRef,
+        sibling: Option<FrameRef>,
+        data: impl FnOnce() -> Box<[u8]>,
+    ) {
         if self.limit == 0 || self.payload(pool, &frame).is_some() {
             return;
         }
         // Drop the sole owner before allocating payload for a replacement.
         if self.frames.len() == self.limit {
-            self.frames.pop_front();
+            let front = &self.frames[0];
+            if self.limit > 1 && front.pool == pool && sibling == Some(front.frame) {
+                // Identities are unique: if the oldest is the sibling, the
+                // next-oldest is the first eligible victim.
+                self.frames.remove(1);
+            } else {
+                self.frames.pop_front();
+            }
         }
         self.frames.push_back(Entry {
             pool,
@@ -306,7 +320,7 @@ impl PreparedRead<'_> {
                 match &mut self.fills {
                     Some(Fills::Mapped(fills)) => {
                         for e in fills.drain(..) {
-                            state.insert(e.pool, e.frame, || e.data);
+                            state.insert(e.pool, e.frame, None, || e.data);
                         }
                     }
                     Some(Fills::Witnessed { pool, refs, missing }) => {
@@ -318,11 +332,11 @@ impl PreparedRead<'_> {
                             e.pool == *pool && refs.contains(&e.frame)
                         });
                         if !keep {
-                            for ((frame, retain), bytes) in
-                                refs.iter().zip(missing.iter()).zip(self.bytes.chunks(MAX_PAYLOAD))
+                            for (part, (retain, bytes)) in
+                                missing.iter().zip(self.bytes.chunks(MAX_PAYLOAD)).enumerate()
                             {
                                 if *retain {
-                                    state.insert(*pool, *frame, || bytes.into());
+                                    state.insert(*pool, refs[part], Some(refs[1 - part]), || bytes.into());
                                     if single {
                                         break;
                                     }
