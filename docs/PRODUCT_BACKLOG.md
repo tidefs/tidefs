@@ -6305,6 +6305,11 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
+**Taken — Pool cache delivery:** charge the ordinary FUSE whole-file cache's
+retained index and eviction queue to its existing per-dataset and Pool RAM
+limits. Keep the read authority and eviction policy unchanged; verify
+refusal, exact replies and credit reuse on mounted FUSE.
+
 **Release drained whole-file cache tables.** On [Linux FUSE](../validation/mounted-ram-admission/#verify-release-of-drained-whole-file-cache-tables),
 closing 64 cached files released the payload charge in both builds. The
 control kept 112 hash-table slots and 64 queue slots after the last close;
