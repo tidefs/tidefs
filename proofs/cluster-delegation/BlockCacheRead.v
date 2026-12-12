@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder CachePublish PairLookup.
 Import ListNotations.
 (* The checked witness supplies the exact fragment identities. None means
@@ -320,3 +320,19 @@ Proof. intros Ne G; cbv zeta. split.
    apply complete_block_exact. split; [reflexivity|]. split; [|exact G].
    constructor; [|constructor;[|constructor]]; unfold captured; simpl;
    rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.
+
+(* One funded table covers every slot. A fill publishes only after evictions
+   leave room for the incoming verified payload; the byte charge is not a
+   count of wire frames. Capture and publication authority are unchanged. *)
+Definition resident_room cell table kept bytes :=
+  (table <=? cell) && (bytes <=? cell - table) &&
+  (kept <=? cell - table - bytes).
+
+Theorem resident_fill_stays_within_cell cell table kept bytes :
+  resident_room cell table kept bytes = true -> table + kept + bytes <= cell.
+Proof.
+  unfold resident_room. repeat rewrite andb_true_iff.
+  intros [[T B] K]. apply Nat.leb_le in T, B, K. lia.
+Qed.
+
+Print Assumptions resident_fill_stays_within_cell.
