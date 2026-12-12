@@ -330,6 +330,7 @@ pub mod receive_merge_planner;
 #[cfg(feature = "replication-io")]
 pub mod receive_persistence;
 mod records;
+mod root_authentication_wire;
 mod reclaim_persistence;
 mod recovery;
 pub mod release_dispatch;

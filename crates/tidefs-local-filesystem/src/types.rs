@@ -2206,10 +2206,6 @@ pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
 pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
 pub(crate) const ROOT_COMMIT_MIN_TRANSACTION_ID: u64 = 1;
 pub(crate) const ROOT_AUTHENTICATION_MAGIC: [u8; 8] = ROOT_AUTHENTICATION_MAGIC_BYTES;
-pub(crate) const ROOT_AUTHENTICATION_ROOT_DOMAIN: &[u8] =
-    // Distinguish the current transcript even from an older root with the
-    // same numeric format version. Recovery accepts only this transcript.
-    b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
 pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.superblock.v1";
 pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =

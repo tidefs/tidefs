@@ -50,21 +50,25 @@ pub(crate) fn root_authentication_code(
     key: RootAuthenticationKey,
 ) -> RootAuthenticationCode {
     let mut hasher = blake3::Hasher::new_keyed(&key.as_bytes32());
-    hasher.update(ROOT_AUTHENTICATION_ROOT_DOMAIN);
-    hasher.update(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-    hasher.update(&authentication.record_version.to_le_bytes());
-    hasher.update(&authentication.algorithm_suite_id.to_le_bytes());
-    hasher.update(&authentication.policy_epoch.to_le_bytes());
-    hasher.update(&root.slot.to_le_bytes());
-    hasher.update(&root.transaction_id.to_le_bytes());
-    hasher.update(&root.generation.to_le_bytes());
-    hasher.update(&root.next_inode_id.to_le_bytes());
-    hasher.update(&root.inode_count.to_le_bytes());
-    hasher.update(&root.superblock_checksum.get().to_le_bytes());
-    hasher.update(&root.manifest_checksum.get().to_le_bytes());
-    hasher.update(&root.manifest_entry_count.to_le_bytes());
-    hasher.update(&authentication.superblock_digest.as_bytes32());
-    hasher.update(&authentication.manifest_digest.as_bytes32());
+    crate::root_authentication_wire::RootTranscript {
+        format_version: FILESYSTEM_FORMAT_VERSION,
+        record_version: authentication.record_version,
+        algorithm_suite: authentication.algorithm_suite_id,
+        policy_epoch: authentication.policy_epoch,
+        slot: root.slot,
+        transaction: root.transaction_id,
+        generation: root.generation,
+        next_inode: root.next_inode_id,
+        inode_count: root.inode_count,
+        superblock_checksum: root.superblock_checksum.get(),
+        manifest_checksum: root.manifest_checksum.get(),
+        manifest_entries: root.manifest_entry_count,
+        superblock_digest: &authentication.superblock_digest.as_bytes32(),
+        manifest_digest: &authentication.manifest_digest.as_bytes32(),
+    }
+    .feed(|bytes| {
+        hasher.update(bytes);
+    });
     RootAuthenticationCode::from_bytes32(*hasher.finalize().as_bytes())
 }
 
