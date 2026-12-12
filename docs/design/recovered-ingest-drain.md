@@ -213,6 +213,71 @@ the import claim; it does not change when cleanup runs or measure mount
 latency. Linux log SHA-256:
 `b924ace776898893dbf1c03e0ff881a1a964b2054ffe19d3cebe03811d7f96a5`.
 
+### Drain before serving on the first protected singleton
+
+For the first carrier, restore one hold and finish its exact assignment
+before serving ordinary mutations. Do not start by reserving credit
+inside an otherwise writable Pool: raw Store entry points, Pool open
+cleanup, and Runtime cleanup do not all enforce that hold. The shared
+residual budget above remains the contract for a later carrier that can
+serve unrelated writers while it drains.
+
+1. **Keep the import claim and member handle.** Use the admitted,
+   non-writing Store replay on that handle. Keep both the Pool namespace
+   and raw mutation gate closed. Admit only the complete plain singleton
+   with one selected, readable root and a converged receipt ceiling.
+   Withhold label or selector repair, roster upgrade, pack attachment,
+   and bootstrap writes on this path. If recovery would need one of them
+   to determine authority, refuse rather than infer an empty hold.
+2. **Verify and reserve on that owner.** The Runtime checks the selected
+   composition and exact ingest dependencies without completing the
+   selector or starting volume reclaim. It binds the hold to that same
+   Pool owner and the selected root birth. A mismatch or underfunded
+   hold returns an error before any write. The ordinary volume probe,
+   a caller-supplied byte count, and a second path-based open are not
+   sources of recovery authority.
+3. **Run only the named completion or retirement.** Use the restored
+   finishing reservation for the assigned operation. Do not return a
+   writable `Pool`, expose unrestricted mutable Store access, or enable
+   labels that admit another serving writer. Both cleanup queues stay
+   pending; committed deletions still hide their old receipts. If an
+   append or its readback is uncertain, fence the owner and resolve the
+   same assignment on a fresh replay under a renewed claim.
+4. **Serve only after exact retirement.** Prove the assigned completion
+   and retirement were selected and that prior I/O custody ended. Then
+   release the hold and enable ordinary writes on this same owner. Resume
+   both queues as bounded work from the resulting frontier. Do not
+   rescan the member or assume the queues finished because open succeeded.
+
+The current raw checkpoint admission refuses while any Pool deletion
+handoff is pending. Reusing that blanket check would deadlock at exact
+fit: completion would wait for cleanup that cannot spend the reserved
+space. The reserved completion must instead prove that its exact
+dependencies, receipt slots, and assigned ranges are disjoint from
+unresolved handoffs in the selected replay view. Refuse an overlap before
+the first replayable reply, and keep later mutations from introducing
+one. Until that is enforced and a reserved completion works with an
+unrelated handoff still pending, keep replayable replies disabled.
+
+Test exact fit with one unrelated committed deletion and one pending
+volume cursor. Require the completion and retirement to select while
+both queues remain pending, then verify both can finish. Repeat with an
+overlapping handoff, a newer receipt for the same bytes, and one byte
+less than the finishing bound. Refuse each before making either queue
+spend space. Cut between completion and retirement: the next owner
+must retire the selected result, not run the completion again.
+
+**Is this good enough?** A first carrier may add restart latency, but
+should not turn recovery into a full-media scan per stream or write
+payload twice when direct placement can keep the exact receipts. Keep
+the pause local to the protected owner. Do not extend this design to a
+wide Pool by making unrelated sites wait on one singleton drain. Measure
+time to writable service, member reads, appended bytes, and exact
+recovery against direct placement and the matched OpenZFS/Ceph durability
+floor. Reject the design for wider use if time to writable service grows
+with unrelated work instead of the bounded assignment. Do not qualify it
+with warm ingest throughput alone.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or

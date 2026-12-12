@@ -214,6 +214,69 @@ Print Assumptions no_startup_write_with_an_unverified_hold.
 Print Assumptions startup_charges_share_one_budget.
 Print Assumptions funded_exact_fit_defers_both_cleanup_queues.
 
+(* First singleton carrier: a verified hold is not a serving capability.
+   A pending handoff blocks the assigned operation only if its keys or
+   ranges overlap. The caller must establish that disjointness. *)
+Inductive protected_open := ProtectedClosed | ProtectedDraining (assignment : reentry) | ProtectedServing.
+
+Definition begin_protected_drain registered assignment :=
+  match registered, assignment with
+  | Funded _, ResumeAssigned => ProtectedDraining ResumeAssigned
+  | Funded _, RetirementOnly => ProtectedDraining RetirementOnly
+  | _, _ => ProtectedClosed
+  end.
+
+Definition permits_startup_work state (_ : startup_work) :=
+  match state with ProtectedServing => true | _ => false end.
+
+Definition permits_assigned_work state funded pending overlap :=
+  match state with
+  | ProtectedDraining ResumeAssigned | ProtectedDraining RetirementOnly =>
+      funded && negb (pending && overlap)
+  | _ => false
+  end.
+
+Definition observe_protected_completion state (exact_completion : bool) :=
+  match state with
+  | ProtectedDraining ResumeAssigned =>
+      if exact_completion then ProtectedDraining RetirementOnly else state
+  | _ => state
+  end.
+
+Definition finish_protected_drain state exact_retirement custody_ended :=
+  match state with
+  | ProtectedDraining RetirementOnly =>
+      if exact_retirement && custody_ended then ProtectedServing else state
+  | _ => state
+  end.
+
+Theorem protected_drain_never_spends_on_unrelated_work registered assignment work :
+  permits_startup_work (begin_protected_drain registered assignment) work = false.
+Proof. destruct registered, assignment; reflexivity. Qed.
+
+Theorem disjoint_pending_handoff_cannot_block_a_funded_assignment remaining :
+  permits_assigned_work (begin_protected_drain (Funded remaining) ResumeAssigned)
+    true true false = true /\
+  permits_assigned_work (begin_protected_drain (Funded remaining) ResumeAssigned)
+    true true true = false.
+Proof. split; reflexivity. Qed.
+
+Theorem selected_completion_only_changes_the_allowed_assignment :
+  let completed := observe_protected_completion (ProtectedDraining ResumeAssigned) true in
+  completed = ProtectedDraining RetirementOnly /\
+  permits_startup_work completed NewWriter = false.
+Proof. split; reflexivity. Qed.
+
+Theorem leaving_protected_drain_requires_retirement_and_custody assignment exact ended :
+  finish_protected_drain (ProtectedDraining assignment) exact ended = ProtectedServing ->
+  assignment = RetirementOnly /\ exact = true /\ ended = true.
+Proof. destruct assignment, exact, ended; simpl; try discriminate; auto. Qed.
+
+Print Assumptions protected_drain_never_spends_on_unrelated_work.
+Print Assumptions disjoint_pending_handoff_cannot_block_a_funded_assignment.
+Print Assumptions selected_completion_only_changes_the_allowed_assignment.
+Print Assumptions leaving_protected_drain_requires_retirement_and_custody.
+
 (* The current singleton has two label witnesses. In this conservative
    reader model, any surviving legacy witness could authorize an old open.
    Actual import may reject some mixed states earlier. *)
