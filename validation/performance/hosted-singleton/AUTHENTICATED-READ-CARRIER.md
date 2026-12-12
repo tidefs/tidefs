@@ -1793,3 +1793,50 @@ write-side concurrency.
 | Transfer worker and verifier binary | `55a07406ebb0c8b5d8daaa445abc73ea05716ccc046ecb39e30de257bee6e3ed` |
 | Timing and routing rows | `955f326191a011ae79455b2f0d5eabd8411758095c2c07d576dd9e388563f3d5` |
 | Validated summary | `5c8a905d46e1306ba74d9c4ab703737935931ec29cbabf024d90440b8f1c56fa` |
+
+## Buffered unit windows
+
+**Keep the four-unit carrier off master.** A wider request reduced host
+submissions but did not meet the OpenZFS target. The pilot only handles
+exact 1 MiB plain files. The portable lesson is that the owner can verify
+a contiguous set of existing unit digests without reading the rest of the
+object. Do not change the default FUSE window to enable this pilot.
+
+| Item | Value |
+| --- | --- |
+| Experimental runtime on `experiment/host-authenticated-first-unit` | `202e5c241` |
+| Mounted fixture on that branch | `e5a28cae6` |
+| Shipped TideFS baseline | `635b547be` with the patch shipped in `886bc12ef` |
+| Linux and OpenZFS | `7.0.0-44-generic`; tools `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+| Workload | Eight distinct 1 MiB files, one buffered 1 MiB `pread` per file, exact bytes and export/reopen |
+| Matched timing rows, SHA-256 | `590afeaa031587a450195ec09dd977909d28e8a1848aa31080e92b4a72ce24f1` |
+
+Six rotated rounds compared the pilot against the shipped read-only
+TideFS path and OpenZFS on disposable file-backed Pools. The pilot used
+a writable, no-atime singleton mount with read-only handles. Its test
+set the per-mount readahead to 512 KiB and restored it before export.
+The baseline used its default. OpenZFS used 128 KiB records, BLAKE3,
+and no compression or deduplication. No timing run used `strace`.
+
+| Arm | MiB/s, median | Per-file p95, median |
+| --- | ---: | ---: |
+| Shipped TideFS | 197.60 | 4.835 ms |
+| Hosted pilot, 512 KiB | 280.04 | 3.521 ms |
+| OpenZFS | 757.95 | 1.480 ms |
+
+Against the shipped baseline the paired throughput gain was 40%, and
+p95 fell by 27%. The pilot remained 63% below OpenZFS throughput and its
+p95 was 2.37× as high. In a separate six-round comparison on the same
+pilot layout, increasing the hosted window from 128 to 512 KiB gained
+14% throughput and cut p95 by 9%.
+
+Separate traces checked all 64 single-unit transfers and all 16
+four-unit transfers. Each transferred the selected receipt, header and
+prefix, requested payload span, and footer and trailer. No unrequested
+payload unit crossed the host interface. When the fixture damaged an
+unselected unit, the first window returned exact bytes, the selected
+window containing the damage returned `EIO`, and scrub reported that
+chunk unreadable. When the fixture killed a stopped worker, the original
+512 KiB FUSE request received a header-only `EIO`. Linux retried with
+ordinary strict 4 KiB requests and returned exact bytes to the caller.
+The fixture restored its modified byte and verified exact reopen.
