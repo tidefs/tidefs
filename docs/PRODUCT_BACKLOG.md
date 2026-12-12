@@ -15122,6 +15122,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, check span CPU placement under independent read load.**
+Keep the foreground reader paced and place a continuously ready peer on
+the carrier CPU. Measure same versus split client placement, without
+changing the carrier, backend, or default affinity.
+
 **Serial span reads were faster with the client and carrier on one guest vCPU.**
 The [pinned comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-for-the-serial-span-handoff)
 improved untraced 128 KiB throughput by 11–28% in eight matched pairs.
