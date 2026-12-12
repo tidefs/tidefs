@@ -15216,11 +15216,35 @@ mod block_device_open_tests {
         image
     }
 
+    fn install_reserved_test_labels(file: &File, id: BlockStoreIdentity, capacity: u64) {
+        use tidefs_types_pool_label_core::{PoolLabelV1, POOL_LABEL_V1_EXT_WIRE_SIZE, encode_label, features};
+        let mut label = PoolLabelV1::new(id.pool_guid, id.device_guid, "qaintentstore");
+        label.device_capacity_bytes = capacity;
+        label.features_incompat = features::POOL_LABEL_V1 | features::RESERVED_INTENT_ARENA_INCOMPAT;
+        let mut bytes = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+        encode_label(&label, &mut bytes).unwrap();
+        for at in [0, capacity - POOL_LABEL_SIZE as u64] {
+            file.write_all_at(&bytes, at).unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
     #[cfg(target_os = "linux")]
     fn stamp_reserved_intent_fixture() {
-        use tidefs_types_pool_label_core::{PoolState, decode_label};
+        use tidefs_types_pool_label_core::{PoolState, POOL_LABEL_V1_CHECKSUM_OFFSET,
+            POOL_LABEL_V1_EXT_WIRE_SIZE, decode_label, features};
+        let state = std::env::var("TIDEFS_QA_INTENT_CUT").unwrap();
+        let (header_on, label_mode) = match state.as_str() {
+            "header-only" => (true, "none"),
+            "labels-only" => (false, "both"),
+            "backup-only-v2" => (false, "backup"),
+            "primary-only" => (true, "primary"),
+            "backup-only" => (true, "backup"),
+            "torn-backup" => (true, "torn"),
+            "complete" => (true, "both"),
+            _ => panic!("unknown fixture cut: {state}"),
+        };
         let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
         let image = root.join("member.img");
         assert_eq!(image.canonicalize().unwrap(), image);
@@ -15252,8 +15276,28 @@ mod block_device_open_tests {
         assert!(old.current_offset < arena.start);
         assert!(old.raw_span.unwrap().epoch() == 0, "fixture needs one unsealed ordinary span");
         drop(old);
-        file.write_all_at(&raw_member_wire::encode_intent_header(id, arena), BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
-        file.write_all_at(&vec![0xa7; (arena.end - arena.start) as usize], arena.start).unwrap();
+        if header_on {
+            file.write_all_at(&raw_member_wire::encode_intent_header(id, arena), BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            file.write_all_at(&vec![0xa7; (arena.end - arena.start) as usize], arena.start).unwrap();
+        }
+        for at in [0, label_end] {
+            let is_backup = at == label_end;
+            if label_mode == "none" || (label_mode == "primary" && is_backup)
+                || (label_mode == "backup" && !is_backup) { continue; }
+            // Patch only the fixed label header. Preserve layout, roster and
+            // the live primary label region's independent system blocks.
+            let mut raw = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut raw, at).unwrap();
+            let before = decode_label(&raw).unwrap();
+            assert_ne!(before.features_compat & features::POOL_REDUNDANCY_POLICY, 0);
+            let flags = before.features_incompat | features::RESERVED_INTENT_ARENA_INCOMPAT;
+            raw[355..363].copy_from_slice(&flags.to_le_bytes());
+            let checksum = blake3::hash(&raw[..POOL_LABEL_V1_CHECKSUM_OFFSET]);
+            raw[POOL_LABEL_V1_CHECKSUM_OFFSET..POOL_LABEL_V1_EXT_WIRE_SIZE].copy_from_slice(checksum.as_bytes());
+            assert_eq!(decode_label(&raw).unwrap().features_incompat, flags);
+            if label_mode == "torn" && is_backup { raw[POOL_LABEL_V1_CHECKSUM_OFFSET] ^= 0x80; }
+            file.write_all_at(&raw[..POOL_LABEL_V1_EXT_WIRE_SIZE], at).unwrap();
+        }
         file.sync_all().unwrap();
         println!("reserved fixture: {} {}", arena.start, arena.end);
     }
@@ -15272,6 +15316,7 @@ mod block_device_open_tests {
         assert_eq!(raw_member_wire::decode(header[..80].try_into().unwrap()),
             Err("block-device store format header has an incompatible version or size"));
         member.write_all_at(&header, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        install_reserved_test_labels(&member, id, arena.end + POOL_LABEL_SIZE as u64);
         let untouched = vec![0xa7; (arena.end - arena.start) as usize];
         member.write_all_at(&untouched, ordinary_end).unwrap();
         member.sync_all().unwrap();
@@ -17411,6 +17456,7 @@ mod block_device_open_tests {
             disk.set_len(end + POOL_LABEL_SIZE as u64).unwrap();
             disk.write_all_at(&raw_member_wire::encode_intent_header(id, arena),
                               BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            install_reserved_test_labels(&disk, id, end + POOL_LABEL_SIZE as u64);
             disk.write_all_at(&vec![0xa7; (end - start) as usize], start).unwrap();
             disk.sync_all().unwrap();
             arena

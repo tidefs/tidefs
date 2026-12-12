@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Exercise the v3 raw Store header under unchanged v2 discovery labels."""
+"""Exercise reserved raw Store import with complete and incomplete activation."""
 
 import argparse
 import hashlib
 import os
 import secrets
+import shutil
 import subprocess as sp
 import tempfile
 import time
@@ -80,20 +81,40 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
         write(entry, payload, 'xb')
         unmount(args.old)
         initial = sha()
-        fixture = sp.run([args.stamper, 'store::block_device_open_tests::stamp_reserved_intent_fixture',
-                          '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=20,
-                         env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root)))
-        assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
-        line, = [line for line in fixture.stdout.splitlines() if line.startswith('reserved fixture: ')]
-        start, end = map(int, line.removeprefix('reserved fixture: ').split())
+        original = root / 'initial.img'
+        shutil.copyfile(image, original)
+
+        def stamp(cut):
+            fixture = sp.run([args.stamper, 'store::block_device_open_tests::stamp_reserved_intent_fixture',
+                              '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=20,
+                             env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root), TIDEFS_QA_INTENT_CUT=cut))
+            assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
+            line, = [line for line in fixture.stdout.splitlines() if line.startswith('reserved fixture: ')]
+            return tuple(map(int, line.removeprefix('reserved fixture: ').split()))
+
+        def refuse(cli, readonly, expected):
+            digest = sha()
+            result = sp.run(import_args(cli, readonly), env=env, capture_output=True, text=True, timeout=12)
+            assert result.returncode != 0 and expected in result.stderr, result
+            assert not os.path.ismount(point) and sha() == digest
+
+        for cut in ('header-only', 'labels-only', 'backup-only-v2', 'primary-only',
+                    'backup-only', 'torn-backup'):
+            assert sha() == initial
+            stamp(cut)
+            for readonly in (True, False):
+                refuse(args.current, readonly, 'reserved intent arena')
+                if cut == 'header-only':
+                    refuse(args.old, readonly, 'incompatible version')
+            print(f'{cut}: RO/RW refused; image unchanged', flush=True)
+            shutil.copyfile(original, image)
+
+        start, end = stamp('complete')
         marked = sha()
         assert marked != initial
-
         for readonly in (True, False):
-            result = sp.run(import_args(args.old, readonly), env=env, capture_output=True, text=True, timeout=12)
-            assert result.returncode != 0 and 'incompatible version' in result.stderr, result
-            assert not os.path.ismount(point) and sha() == marked
-            print(f'old {"RO" if readonly else "RW"}: refused v3, unchanged member SHA {marked}', flush=True)
+            refuse(args.old, readonly, 'incompatible')
+        print('complete: older CLI refused RO/RW; image unchanged', flush=True)
 
         mount(args.current, readonly=True)
         assert entry.read_bytes() == payload
