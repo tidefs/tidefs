@@ -4,6 +4,55 @@
 from pathlib import Path
 import sys
 
+if sys.argv[2:] == ['mixed-credit']:
+    root = Path(sys.argv[1])
+    owner = root / 'crates/tidefs-local-filesystem/src/lib.rs'
+    text = owner.read_text()
+    helper = """
+fn qa_hold_prepared_flush(file: bool) {
+    use std::io::Read as _;
+    let Some(dir) = std::env::var_os("TIDEFS_QA_MIXED_CREDIT") else { return; };
+    let dir = std::path::PathBuf::from(dir);
+    let suffixes: &[&str] = if file { &[".file"] } else { &["", ".second"] };
+    for suffix in suffixes {
+        let named = |name| dir.join(format!("{name}{suffix}"));
+        if std::fs::rename(named("arm"), named("claimed")).is_ok() {
+            let mut gate = std::fs::File::open(named("release")).expect("QA release FIFO");
+            std::fs::File::create(named("held")).expect("QA held marker");
+            let mut byte = [0];
+            gate.read_exact(&mut byte).expect("QA release byte");
+            assert_eq!(byte, [b'g']);
+            return;
+        }
+    }
+}
+"""
+    # Hold after both captures, before either reaches the existing publisher.
+    file = '        let prepared = image.encode();\n'
+    assert text.count(file) == 1
+    text = text.replace(file, file + '        qa_hold_prepared_flush(true);\n')
+    at = text.index('            let mut owner = self.lock_selected();\n            let inventory_retirement_active',
+                    text.index('pub fn flush_mounted_volume('))
+    text = text[:at] + '            qa_hold_prepared_flush(false);\n' + text[at:]
+    owner.write_text(text + helper)
+
+    turn = root / 'crates/tidefs-pool-runtime/src/writeback_preparation.rs'
+    if turn.exists():
+        text = turn.read_text()
+        entry = '        let ticket = state.next;\n'
+        assert text.count(entry) == 1
+        turn.write_text(text.replace(entry, """
+        if state.held == self.limit {
+            if let Some(dir) = std::env::var_os("TIDEFS_QA_MIXED_CREDIT") {
+                let dir = std::path::PathBuf::from(dir);
+                if dir.join("arm.second").exists() {
+                    std::fs::File::create(dir.join("queued.second")).expect("QA queue marker");
+                }
+            }
+        }
+""" + entry))
+    sys.exit(0)
+
 path = Path(sys.argv[1]) / 'crates/tidefs-pool-runtime/src/lib.rs'
 text = path.read_text()
 mode = sys.argv[2:]

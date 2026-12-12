@@ -57,6 +57,7 @@ SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
 PAIR_PREFIX = hashlib.shake_256(b'first volume allocation').digest(4 * BLOCK)
 FILE = b'F' * BLOCK
+MIXED_FILE = b'M' * (2 * 128 * 1024)
 COLD_PREFIX = hashlib.shake_256(b'not the requested range').digest(1 << 20)
 COLD_DATA = hashlib.shake_256(b'cold attached filesystem').digest(1 << 20)
 READ_EDITS = {
@@ -281,6 +282,14 @@ def actor(kind, path):
         finally:
             os.close(fd)
         return
+    if kind == 'mixed-file':
+        with open(path, 'r+b', buffering=0) as file:
+            assert file.write(MIXED_FILE) == len(MIXED_FILE)
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            os.fsync(file.fileno())
+        print('done', flush=True)
+        return
     fd = os.open(path, os.O_RDWR | (os.O_DIRECT if kind != 'file' else 0))
     try:
         if kind == 'plan-dirty':
@@ -413,6 +422,7 @@ def scenario(cli, work, mode):
     assert not list(Path('/sys/class/ublk-char').iterdir())
     destroy_error = mode == 'fuse-destroy-sync-error'
     fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
+    mixed_credit = mode.startswith('mixed-credit-')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
     clean_flush = mode.startswith('cold-clean-')
@@ -492,6 +502,9 @@ def scenario(cli, work, mode):
         env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
         env.pop('TIDEFS_QA_VOLUME_PREPARE', None)
         env.pop('LD_PRELOAD', None)
+        env.pop('TIDEFS_QA_MIXED_CREDIT', None)
+        if mixed_credit:
+            env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(128 * 1024)
         mnt = row / 'mnt'
         mnt.mkdir()
         writer_path = mnt / 'file'
@@ -501,11 +514,11 @@ def scenario(cli, work, mode):
         with image.open('xb') as f:
             f.truncate(256 << 20)
         saturated = mode.startswith('full-')
-        dual = saturated or mode.startswith('dual-')
+        dual = saturated or mixed_credit or mode.startswith('dual-')
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
         suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
-        for suffix in (*suffixes, '.sync') if mixed_read else suffixes:
+        for suffix in (*suffixes, '.sync') if mixed_read else (*suffixes, '.file') if mixed_credit else suffixes:
             path = row / ('release' + suffix)
             os.mkfifo(path, 0o600)
             gates[suffix] = os.open(path, os.O_RDWR | os.O_NONBLOCK)
@@ -552,6 +565,8 @@ def scenario(cli, work, mode):
                     mounted_env.update(TIDEFS_TEST_SYNC_ARM=str(row / 'arm.sync'),
                                        TIDEFS_TEST_SYNC_READY=str(row / 'held.sync'),
                                        TIDEFS_TEST_SYNC_RELEASE=str(row / 'release.sync'))
+            elif instrument and mixed_credit:
+                mounted_env = dict(env, TIDEFS_QA_MIXED_CREDIT=row)
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             if destroy_error and phase == 'live':
@@ -726,6 +741,10 @@ def scenario(cli, work, mode):
                 print(f'{mode}: acknowledged file and block bytes exact after reopen; clean export', flush=True)
                 return
             mount('live', instrument=gated)
+            if mixed_credit:
+                ok('dataset', 'create', 'filesystem', pool + '/peer')
+                assert os.path.ismount(mnt / 'peer')
+                (mnt / 'peer' / 'guard').write_bytes(b'old')
             if not cold or mixed_read:
                 with writer_path.open('xb', buffering=0) as f:
                     assert f.write(b'old') == 3
@@ -862,10 +881,39 @@ def scenario(cli, work, mode):
                 block = start('clean-error' if clean_error else 'clean', disks['volume'])
             else:
                 block = start('large' if fallback else 'volume', disks['volume'])
-            fuse = start('cold' if cold else 'file', file)
+            fuse = start('mixed-file' if mixed_credit else 'cold' if cold else 'file', file)
             if mixed_read:
                 writer = start('file', writer_path)
-            if gated and pending_read:
+            if mixed_credit:
+                (row / 'arm.file').touch(exist_ok=False)
+                go(fuse)
+                wait_until((row / 'held.file').exists, [fuse, owner])
+                (row / 'arm').touch(exist_ok=False)
+                go(block)
+                wait_until((row / 'held').exists, [block, fuse, owner])
+                (row / 'arm.second').touch(exist_ok=False)
+                go(second)
+                queued = mode == 'mixed-credit-shared'
+                observed = 'queued.second' if queued else 'held.second'
+                wait_until((row / observed).exists, [block, fuse, second, owner])
+                assert not (row / ('held.second' if queued else 'queued.second')).exists()
+                assert not select([p.stdout for p in (block, fuse, second)], [], [], 0)[0]
+
+                # The third callback must not hold the Pool owner while it
+                # waits. A small peer fsync needs no detached image slot.
+                writer = start('file', mnt / 'peer' / 'guard')
+                go(writer)
+                done(writer)
+                print(f'{mode}: third flush {observed}; peer fsync completed', flush=True)
+
+                assert os.write(gates['.file'], b'g') == 1
+                done(fuse)
+                wait_until((row / 'held.second').exists, [second, block, owner])
+                assert os.write(gates['.second'], b'g') == 1
+                done(second)
+                assert not select([block.stdout], [], [], 0)[0], 'first volume replied while held'
+                assert os.write(gates[''], b'g') == 1
+            elif gated and pending_read:
                 (row / 'arm').touch(exist_ok=False)
                 go(fuse)
                 wait_until((row / 'held').exists, [fuse, owner])
@@ -1042,12 +1090,14 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, prefix + bytes(BLOCK) + payload + bytes(BLOCK))
                 finally:
                     os.close(fd)
-            assert file.read_bytes() == (COLD_PREFIX + COLD_DATA if cold else FILE)
+            assert file.read_bytes() == (MIXED_FILE if mixed_credit else COLD_PREFIX + COLD_DATA if cold else FILE)
+            if mixed_credit:
+                assert (mnt / 'peer' / 'guard').read_bytes() == FILE
             if mixed_read:
                 assert writer_path.read_bytes() == FILE
             export()
             print('exact FUSE and ublk bytes after reopen', flush=True)
-            if gated:
+            if gated and not mixed_credit:
                 assert overlap == mode.endswith('overlap')
         except Exception:
             for path in sorted(row.glob('*.log')):
@@ -1068,6 +1118,8 @@ def scenario(cli, work, mode):
                     if visible.returncode == 0:
                         sp.run(['umount', target], check=True, timeout=10)
             else:
+                if mixed_credit and os.path.ismount(mnt / 'peer'):
+                    sp.run(['umount', mnt / 'peer'], check=True, timeout=10)
                 if cold and os.path.ismount(file.parent):
                     sp.run(['umount', file.parent], check=True, timeout=10)
                 if os.path.ismount(mnt):
@@ -1084,6 +1136,7 @@ if __name__ == '__main__':
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-destroy-sync-error', 'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
+                                             'mixed-credit-shared', 'mixed-credit-split',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',
                                              'flush-map-two-serial', 'flush-map-two-overlap',
