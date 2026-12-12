@@ -11603,9 +11603,11 @@ measured about 34 µs for manifest and receipt preparation with two
 clients and held-open files. Submission and completion cost more.
 Test those boundaries before expanding the worker's metadata role.
 
-**Taken — shared execution redesign:** remove redundant first-unit reply
-copies without changing raw frame verification, worker custody, or FUSE
-reply authority. Check the real mounted path before comparing clean builds.
+**Private trial — first-unit reply copies.** The [checked reply window
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#checked-first-unit-reply-window)
+kept seal, receipt, and reply checks. It improved the median held-open
+two-client result in this bracket, but did not show a consistent gain
+for open/read/close. Keep the candidate off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

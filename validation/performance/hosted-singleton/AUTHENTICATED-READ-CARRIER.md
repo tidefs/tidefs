@@ -1127,3 +1127,49 @@ reply semantics. It supplies no clean throughput result.
 | Diagnostic read worker | `3c2c08e628f488ce1515bd01ba345242ed1a9c6e7f13f9583c4496b913ddce0a` |
 | Batch results | `64634f9ae23372daa6cd61cb568478149ec18ae0c6025548e50bc38778ec2fc6` |
 | Batch and span checksum manifest | `a21612f250aefc7f71291f8d7336e18b10726eb5d5daa389b63ca1fddfa1b221` |
+
+## Checked first-unit reply window
+
+The candidate avoids moving the first-unit bytes twice before the FUSE
+reply. It keeps the original read buffer and passes a checked slice
+past the record and content prefixes. Collection still reads the
+exact-sized sealed output into memory. The Pool still verifies the
+raw frames, receipt, and unit digest; the filesystem checks the content
+prefix and the adapter checks reply authority. Reclaim can park the
+same buffer without changing slot or generation custody.
+
+With two clients and held-open files, median throughput rose from
+249 to 276 MiB/s, and the candidate won four of six pairs. The ordinary
+open/read/close path did not show a consistent gain. This trial compared
+TideFS against the previous TideFS build, not a simultaneous OpenZFS
+arm. Keep the candidate on the experimental branch.
+
+| Clients | Handles | Baseline median MiB/s | Candidate median MiB/s | Median paired change | Candidate wins |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Open/read/close | 131.55 | 120.61 | −7.0% | 2/5 |
+| 1 | Held open | 177.47 | 183.95 | +0.4% | 3/6 |
+| 2 | Open/read/close | 185.06 | 203.85 | +0.8% | 3/6 |
+| 2 | Held open | 249.26 | 276.15 | +16.0% | 4/6 |
+
+The baseline returned one `EAGAIN` in the one-client open/read/close
+bracket. Its incomplete batch has no rate; the paired change and win
+count exclude that pair. The candidate completed all timed batches.
+Each of the ten separate routing runs confirmed 16 worker replies,
+including the strict whole-record control for each build. Every batch
+passed exact read-only reopen.
+
+Seven mounted lifetime cases passed on the candidate: overlap,
+saturation, dual worker loss, interrupt, deadline with a second Pool's
+append `fsync`, stale reply withdrawal on truncate, and protected-file
+reclaim with two parked reads. These trials did not inject corruption
+into the candidate's output buffer.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `62315118038107e809f8ffc504c062f3e470cf51` |
+| Lifetime instrumentation | `f5464cbc783292ad71e1775ab5162fab81cb3f7c` |
+| Benchmark runner | `bf2f6c529f5f79a2991f9b9d25ba39161a7bff22` |
+| Clean candidate CLI | `770ac1dce49aa37ee31a13416b0b429a02bd6ad7a9cfcae785dba5d78d4174e7` |
+| Diagnostic candidate CLI | `9ca3cac5f79b374a03748c295738af87d41f80e5c36962b216125f845aa74c4f` |
+| Timing and routing batch results | `a793e23c2fe287ea43f1ae30a34c7410a02f04cc971fe559088ed4286d138cc1` |
+| Mounted lifetime log | `2aa1aed17ff2d9dcc041b7b4778945e51ddf4d61b5a878521fe00f27cb3f6d9c` |
