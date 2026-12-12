@@ -25400,6 +25400,12 @@ exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
 **Shipped — retry failed writes or syncs on unnamed auxiliary packs.**
+**Taken — Pool cache delivery:** test append-only auxiliary `--pack-follow`
+source reads outside the volume owner lock. Preserve exact frame verification,
+cut checks before seal and install, and current-cut fencing. Hold a real
+worker source read and check foreground Linux ublk progress and stale discard.
+Do not change reclaimable sources, authority placement, or destination quota.
+
 On Linux, `--pack-follow` retries `EIO` before link with the existing
 backoff. It drops the failed inode, preserves the installed placements,
 and checks the current cut before staging again. An error after link
