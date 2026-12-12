@@ -39,40 +39,6 @@ pub(super) use ordinary_volume::Disk;
 unsafe extern "C" {
     fn tidefs_block_ordinary_write() -> bool;
     fn tidefs_block_ordinary_target() -> *const core::ffi::c_char;
-    fn tidefs_write_ordinary_member(
-        file: *mut c_void,
-        at: u64,
-        buf: *const u8,
-        len: usize,
-    ) -> isize;
-    fn tidefs_sync_ordinary_member(file: *mut c_void) -> i32;
-}
-
-impl Member {
-    fn write_exact(&mut self, at: u64, buf: &[u8]) -> Result<()> {
-        if at
-            .checked_add(buf.len() as u64)
-            .is_none_or(|end| end > self.byte_len())
-        {
-            return Err(code::EIO);
-        }
-        // SAFETY: only the ordered owner lends a live claimed file and this
-        // immutable, bounded slice. Short writes are never retried here.
-        let n = unsafe { tidefs_write_ordinary_member(self.as_raw(), at, buf.as_ptr(), buf.len()) };
-        if n != buf.len() as isize {
-            return Err(code::EIO);
-        }
-        Ok(())
-    }
-
-    fn sync(&mut self) -> Result<()> {
-        // SAFETY: the unique claim survives this synchronous call.
-        let n = unsafe { tidefs_sync_ordinary_member(self.as_raw()) };
-        if n != 0 {
-            return Err(code::EIO);
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn write_requested() -> bool {

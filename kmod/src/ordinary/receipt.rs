@@ -98,7 +98,7 @@ pub(crate) fn verify_record(
     Ok(())
 }
 
-fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write: bool) -> Result<Choice> {
+pub(crate) fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write: bool) -> Result<Choice> {
     let mut copies = [None; 3];
     let mut raw = [0; raw_receipt_wire::LEN];
     for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(&mut copies) {

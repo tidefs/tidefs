@@ -4,13 +4,14 @@ mod content;
 mod directory;
 mod envelope;
 mod namespace;
+mod write;
 
 use crate::{
     blake3,
     ordinary::{self, catalog::TargetKind, receipt::admit_pool_root, Member},
     root_authentication_wire as wire,
 };
-use core::{ffi::c_void, slice, str};
+use core::{cell::UnsafeCell, ffi::c_void, slice, str};
 use kernel::{alloc::KBox, error::code, prelude::*};
 
 unsafe extern "C" {
@@ -30,16 +31,21 @@ fn split_target(target: &str) -> Result<(&str, &str)> {
     Ok((pool, name))
 }
 
-fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespace::Namespace> {
+fn verify_root(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    writable: bool,
+) -> Result<(namespace::Namespace, Option<write::Writer>)> {
     let (pool, name) = split_target(target)?;
-    let held = admit_pool_root(member, pool, false)?;
+    let held = admit_pool_root(member, pool, writable)?;
     let (_, reference) = ordinary::catalog::resolve(
         held.bytes.as_slice(),
         name,
         held.id.device_guid,
         held.next,
         TargetKind::Filesystem,
-        false,
+        writable,
     )?;
     let object = held
         .objects()
@@ -73,11 +79,34 @@ fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespac
     {
         return Err(ordinary::dirty());
     }
-    envelope::verify(&held.objects(), reference.id, &root, auth)
+    let namespace = envelope::verify(&held.objects(), reference.id, &root, auth)?;
+    let writer = if writable {
+        let objects = held.objects();
+        for name in [
+            &wire::intent_entry_name(0)[..],
+            &wire::intent_data_name(0)[..],
+        ] {
+            if objects
+                .read_raw_optional(envelope::metadata_key(reference.id, name), 4096)?
+                .is_some()
+            {
+                return Err(ordinary::unsupported());
+            }
+        }
+        Some(write::Writer::new(
+            ordinary::append::RawAppend::from_held(&held)?,
+            reference.id,
+            &root,
+        ))
+    } else {
+        None
+    };
+    Ok((namespace, writer))
 }
 
 unsafe extern "C" {
     fn tidefs_ordinary_owner_release(owner: *mut c_void);
+    fn tidefs_ordinary_owner_require_recovery(owner: *mut c_void);
 }
 
 struct OwnedMount(*mut c_void);
@@ -91,9 +120,30 @@ impl Drop for OwnedMount {
 
 struct Mount {
     namespace: namespace::Namespace,
-    // Never used for I/O after verification; sole custody until kill_sb.
+    // An owned member pointer is pinned by _owned until kill_sb. Only the
+    // writable view uses it for I/O after verification; the C mutex orders
+    // all access to writer, including reads of its published data.
+    borrowed: *const Member,
+    writer: UnsafeCell<Option<write::Writer>>,
     _member: Option<Member>,
     _owned: Option<OwnedMount>,
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        if let Some(owner) = &self._owned {
+            if self
+                .writer
+                .get_mut()
+                .as_ref()
+                .is_some_and(write::Writer::needs_recovery)
+            {
+                // SAFETY: this mount still owns the reservation. Record the
+                // fence before its destructor releases the final borrow.
+                unsafe { tidefs_ordinary_owner_require_recovery(owner.0) };
+            }
+        }
+    }
 }
 
 #[no_mangle]
@@ -101,6 +151,7 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
     input: *mut c_void,
     name: *const u8,
     len: usize,
+    writable: bool,
     out: *mut *mut c_void,
 ) -> i32 {
     // SAFETY: the C worker pins the file, name and writable output.
@@ -108,8 +159,8 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
         (|| {
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
-            let member = Member::claim_file(input)?;
-            admit_pool_root(&member, name, false)?;
+            let member = Member::claim_file(input, writable)?;
+            admit_pool_root(&member, name, writable)?;
             *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
             Ok(())
         })()
@@ -130,6 +181,7 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
     name: *const u8,
     len: usize,
     key: *const [u8; 32],
+    writable: bool,
     out: *mut *mut c_void,
 ) -> i32 {
     // Construct the guard before any fallible operation. The caller transfers
@@ -139,10 +191,13 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
         (move || {
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
-            let namespace = verify_root(&*member.cast::<Member>(), name, &*key)?;
+            let borrowed = member.cast::<Member>();
+            let (namespace, writer) = verify_root(&*borrowed, name, &*key, writable)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
+                    borrowed,
+                    writer: UnsafeCell::new(writer),
                     _member: None,
                     _owned: Some(owned),
                 },
@@ -168,11 +223,13 @@ unsafe extern "C" fn tidefs_ordinary_open(
         (|| {
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
-            let member = Member::claim_file(input)?;
-            let namespace = verify_root(&member, name, &*key)?;
+            let member = Member::claim_file(input, false)?;
+            let (namespace, writer) = verify_root(&member, name, &*key, false)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
+                    borrowed: core::ptr::null(),
+                    writer: UnsafeCell::new(writer),
                     _member: Some(member),
                     _owned: None,
                 },
@@ -263,11 +320,56 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     len: usize,
     ptr: *mut *const u8,
 ) -> isize {
-    match unsafe { view(mount) }.segment(n, offset, len) {
+    // SAFETY: C pins the superblock and holds its ordinary writable I/O
+    // lock when there is a writer. Published bytes are never changed.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let result = match unsafe { &*state.writer.get() } {
+        Some(writer) => writer.segment(&state.namespace, n, offset, len),
+        None => state.namespace.segment(n, offset, len),
+    };
+    match result {
         Ok((data, n)) => {
             unsafe { *ptr = data.map_or(core::ptr::null(), |b| b.as_ptr()) };
             n as isize
         }
         Err(e) => e.to_errno() as isize,
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_write(
+    mount: *const c_void,
+    inode: u64,
+    offset: u64,
+    bytes: *const u8,
+    len: usize,
+    timestamp: u64,
+) -> i32 {
+    // SAFETY: the C caller pins the bounded buffer and the exclusive mount
+    // reservation, and orders every writer access under its I/O mutex.
+    let result = unsafe {
+        let state = &*mount.cast::<Mount>();
+        match &mut *state.writer.get() {
+            Some(writer) => writer.overwrite(
+                &*state.borrowed,
+                &state.namespace,
+                inode,
+                offset,
+                slice::from_raw_parts(bytes, len),
+                timestamp,
+            ),
+            None => Err(code::EROFS),
+        }
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_check(mount: *const c_void, datasync: bool) -> i32 {
+    // SAFETY: C pins the superblock and orders access under the I/O mutex.
+    let writer = unsafe { &*(*mount.cast::<Mount>()).writer.get() };
+    writer
+        .as_ref()
+        .map_or(Ok(()), |writer| writer.sync(datasync))
+        .map_or_else(|e| e.to_errno(), |()| 0)
 }

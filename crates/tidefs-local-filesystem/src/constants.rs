@@ -115,10 +115,7 @@ pub const POSIX_SUBSET_POLICY_VERSION: u16 = 1;
 
 pub use crate::root_authentication_wire::FILESYSTEM_INTENT_LOG_OBJECT_PREFIX;
 pub const INTENT_LOG_MAGIC_ASCII: &str = "VFSILOG1";
-pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
-/// Version 3 binds replayable data to its exact committed-root base and inode
-/// predecessor version. Pre-release version 2 records are rejected, not migrated.
-pub const INTENT_LOG_ENTRY_VERSION: u16 = 3;
+pub use crate::root_authentication_wire::{INTENT_LOG_ENTRY_VERSION, INTENT_LOG_MAGIC_BYTES};
 
 pub const FORMAT_VERSION_EXTENSION_MAGIC_ASCII: &str = "VFSFMTV1";
 pub use crate::root_authentication_wire::FORMAT_VERSION_EXTENSION_MAGIC_BYTES;

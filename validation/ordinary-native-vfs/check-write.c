@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define REQUIRE(expr) do { \
+    if (!(expr)) { fprintf(stderr, "%s at line %d (errno=%d: %s)\n", \
+            #expr, __LINE__, errno, strerror(errno)); exit(1); } \
+} while (0)
+
+static void content(int fd, const char *want)
+{
+    char data[32];
+    ssize_t n = pread(fd, data, sizeof(data), 0);
+    REQUIRE(n == (ssize_t)strlen(want));
+    REQUIRE(!memcmp(data, want, n));
+}
+
+int main(int argc, char **argv)
+{
+    static const char old[] = "ordinary named filesystem\n";
+    static const char new[] = "ordinary fresh filesystem\n";
+    int fd, buffered;
+
+    REQUIRE(argc == 3);
+    buffered = open(argv[2], O_RDONLY | O_CLOEXEC);
+    REQUIRE(buffered >= 0);
+    if (!strcmp(argv[1], "check")) {
+        content(buffered, new);
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
+    REQUIRE(!strcmp(argv[1], "write"));
+    content(buffered, old);
+    fd = open(argv[2], O_RDWR | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == EOPNOTSUPP);
+    REQUIRE(ftruncate(fd, 0) == -1 && errno == EOPNOTSUPP);
+    REQUIRE(close(fd) == 0);
+    fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    REQUIRE(pwrite(fd, "bad", 3, sizeof(old) - 2) == -1 && errno == EOPNOTSUPP);
+    content(buffered, old);
+    REQUIRE(pwrite(fd, "fresh", 5, 9) == 5);
+    REQUIRE(fdatasync(fd) == 0);
+    content(buffered, new);
+    REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == ENOSPC);
+    REQUIRE(fsync(fd) == -1 && errno == EOPNOTSUPP);
+    content(buffered, new);
+    REQUIRE(close(fd) == 0 && close(buffered) == 0);
+    return 0;
+}

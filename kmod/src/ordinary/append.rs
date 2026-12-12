@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Bounded append of raw caller authority; does not replace the Pool root.
+//! Selectors and inventories are never retargeted here.
+use super::{
+    dirty,
+    frame::Frame,
+    object::MAX_RECORDS,
+    raw_receipt_wire::{self, BlockStoreIdentity, Choice},
+    raw_span_wire,
+    receipt::{read_receipt_choice, VerifiedPoolRoot},
+    record_wire::{self as wire, RECORD_HEADER_LEN, RECORD_HEADER_LEN_U64},
+    Member,
+};
+use kernel::{error::code, prelude::*};
+
+pub(crate) struct RawAppend {
+    id: BlockStoreIdentity,
+    choice: Choice,
+    receipt_key: [u8; 32],
+    position: u64,
+    sequence: u64,
+    epoch: u64,
+    end: u64,
+    space_end: u64,
+    records: usize,
+}
+
+impl RawAppend {
+    pub(crate) fn from_held(held: &VerifiedPoolRoot<'_>) -> Result<Self> {
+        let write = held.write.as_ref().ok_or(code::EROFS)?;
+        Ok(Self {
+            id: held.id,
+            choice: write.choice,
+            receipt_key: held.canonical_receipt_key,
+            position: write.stop,
+            sequence: held.next,
+            epoch: write.window_epoch,
+            end: write.append_end,
+            space_end: write.space_end,
+            records: write.records,
+        })
+    }
+
+    /// One overwrite from an empty head. Reserve both writes and all
+    /// replacement buffers before starting, then seal payload and entry
+    /// before writing the 8-byte head. Once [started], any error fences the
+    /// caller until recovery. The caller must not append through this cursor twice.
+    #[inline(never)]
+    pub(crate) fn publish_one(
+        &self,
+        member: &Member,
+        objects: [([u8; 32], &[u8]); 3],
+        started: &mut bool,
+    ) -> Result<()> {
+        if self.records > MAX_RECORDS - objects.len() {
+            return Err(code::ENOSPC);
+        }
+        let [data, entry, head] = objects;
+        if data.0 == entry.0
+            || data.0 == head.0
+            || entry.0 == head.0
+            || objects.iter().any(|(key, _)| *key == self.receipt_key)
+        {
+            return Err(code::EINVAL);
+        }
+        let seq = self.sequence;
+        seq.checked_add(3).ok_or(code::EOVERFLOW)?;
+        let a = Frame::put(self.position, seq, self.epoch, data.0, None, data.1)?;
+        let b = Frame::put(
+            a.range.end_offset,
+            seq + 1,
+            self.epoch,
+            entry.0,
+            None,
+            entry.1,
+        )?;
+        let c = Frame::put(
+            b.range.end_offset,
+            seq + 2,
+            self.epoch,
+            head.0,
+            None,
+            head.1,
+        )?;
+        let end = c
+            .range
+            .end_offset
+            .checked_add(RECORD_HEADER_LEN_U64)
+            .ok_or(code::ENOSPC)?;
+        if end > self.end
+            || end - self.position
+                > raw_span_wire::data_append_credit(
+                    member
+                        .byte_len()
+                        .saturating_sub(raw_receipt_wire::DATA_START),
+                    self.space_end.saturating_sub(self.position),
+                )
+        {
+            return Err(code::ENOSPC);
+        }
+        let left = (b.range.end_offset - self.position) as usize;
+        let right = (c.range.end_offset - c.at) as usize;
+        let split = (b.at - self.position) as usize;
+        let mut prefix = KVVec::from_elem(0, left + RECORD_HEADER_LEN, GFP_KERNEL)?;
+        let mut publication = KVVec::from_elem(0, right + RECORD_HEADER_LEN, GFP_KERNEL)?;
+        let mut readback = KVVec::from_elem(0, prefix.len().max(publication.len()), GFP_KERNEL)?;
+        a.copy(&mut prefix[..split])?;
+        b.copy(&mut prefix[split..left])?;
+        c.copy(&mut publication[..right])?;
+        if read_receipt_choice(member, self.id, true)? != self.choice {
+            return Err(dirty());
+        }
+        let mut stop = [0; wire::RECORD_HEADER_LEN];
+        member.read_exact(self.position, &mut stop)?;
+        if stop != [0; RECORD_HEADER_LEN] {
+            return Err(dirty());
+        }
+        *started = true;
+        synchronize(member, self.position, &prefix, &mut readback)?;
+        synchronize(member, c.at, &publication, &mut readback)
+    }
+}
+
+fn synchronize(member: &Member, at: u64, staged: &[u8], readback: &mut [u8]) -> Result<()> {
+    let readback = &mut readback[..staged.len()];
+    member.write_exact(at, staged)?;
+    member.sync()?;
+    member.read_exact(at, readback)?;
+    if staged != readback {
+        return Err(dirty());
+    }
+    Ok(())
+}

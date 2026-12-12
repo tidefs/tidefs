@@ -21,6 +21,55 @@ pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.manifest.v1";
 pub const FILESYSTEM_INTENT_LOG_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.intent-log";
 pub(crate) const INTENT_HEAD_NAME: &[u8] = b"tidefs.local-filesystem.v1.intent-log/head";
+pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
+/// Version 3 binds a data intent to the committed root and inode predecessor.
+pub const INTENT_LOG_ENTRY_VERSION: u16 = 3;
+pub(crate) const KIND_SYNC_WRITE_RANGE: u8 = 1;
+
+pub(crate) fn intent_object_name<const N: usize>(lane: &[u8], entry: u64) -> [u8; N] {
+    let prefix = FILESYSTEM_INTENT_LOG_OBJECT_PREFIX.as_bytes();
+    let start = prefix.len() + lane.len();
+    assert!(start + 16 == N);
+    let mut name = [0; N];
+    name[..prefix.len()].copy_from_slice(prefix);
+    name[prefix.len()..start].copy_from_slice(lane);
+    write_content_hex(&mut name, start, entry);
+    name
+}
+
+pub(crate) fn intent_entry_name(entry: u64) -> [u8; 60] {
+    intent_object_name(b"/entry/", entry)
+}
+
+pub(crate) fn intent_data_name(entry: u64) -> [u8; 59] {
+    intent_object_name(b"/data/", entry)
+}
+
+/// Encode the existing synchronous range record without an allocator.
+pub(crate) fn sync_range_intent(
+    entry: u64,
+    timestamp: u64,
+    root: [u64; 3],
+    range: [u64; 4],
+    generations: [u64; 2],
+) -> [u8; 101] {
+    let mut out = [0; 101];
+    out[..8].copy_from_slice(&INTENT_LOG_MAGIC_BYTES);
+    out[8..10].copy_from_slice(&INTENT_LOG_ENTRY_VERSION.to_le_bytes());
+    for (field, value) in out[12..52].chunks_exact_mut(8)
+        .zip([entry, timestamp].into_iter().chain(root))
+    {
+        field.copy_from_slice(&value.to_le_bytes());
+    }
+    out[52] = KIND_SYNC_WRITE_RANGE;
+    for (field, value) in out[53..].chunks_exact_mut(8)
+        .zip(range.into_iter().chain(generations))
+    {
+        field.copy_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
 pub(crate) const INODE_MAGIC: [u8; 8] = *b"VFSINOD1";
 pub(crate) const DIRECTORY_MAGIC: [u8; 8] = *b"VFSDIRS1";
 pub(crate) const INODE_PAGE_MAGIC: [u8; 8] = *b"VFSIPAGE";

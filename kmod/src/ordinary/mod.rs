@@ -10,10 +10,12 @@ use kernel::{
     prelude::*,
 };
 
+pub(crate) mod append;
 pub(crate) mod catalog;
 #[path = "../../../crates/tidefs-dataset-catalog/src/catalog_wire.rs"]
 pub(crate) mod catalog_wire;
 pub(crate) mod checkpoint;
+pub(crate) mod frame;
 #[path = "../../../crates/tidefs-types-pool-label-core/src/label_wire.rs"]
 pub(crate) mod label_wire;
 pub(crate) mod object;
@@ -46,6 +48,13 @@ unsafe extern "C" {
     fn tidefs_claim_ordinary_file(input: *mut c_void, bytes: *mut u64, write: bool) -> *mut c_void;
     fn tidefs_release_ordinary_member(file: *mut c_void);
     fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
+    fn tidefs_write_ordinary_member(
+        file: *mut c_void,
+        at: u64,
+        buf: *const u8,
+        len: usize,
+    ) -> isize;
+    fn tidefs_sync_ordinary_member(file: *mut c_void) -> i32;
 }
 
 pub(crate) struct Member {
@@ -72,10 +81,10 @@ impl Member {
     }
 
     /// The caller must pin a valid struct file for the duration of this call.
-    pub(crate) unsafe fn claim_file(input: *mut c_void) -> Result<Self> {
+    pub(crate) unsafe fn claim_file(input: *mut c_void, write: bool) -> Result<Self> {
         let mut bytes = 0;
         // SAFETY: the C caller pins the original file and we supply a valid out parameter.
-        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_file(input, &mut bytes, false) })?;
+        let file = from_err_ptr(unsafe { tidefs_claim_ordinary_file(input, &mut bytes, write) })?;
         Ok(Self {
             file: NonNull::new(file).ok_or(code::EIO)?,
             bytes,
@@ -94,6 +103,32 @@ impl Member {
             tidefs_read_ordinary_member(self.file.as_ptr(), at, out.as_mut_ptr(), out.len())
         };
         if n != out.len() as isize {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+
+    /// The carrier serializes writes under its sole writable reservation.
+    pub(crate) fn write_exact(&self, at: u64, buf: &[u8]) -> Result<()> {
+        if at
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > self.bytes)
+        {
+            return Err(code::EIO);
+        }
+        // SAFETY: the live exclusive claim borrows a bounded immutable slice.
+        let n = unsafe {
+            tidefs_write_ordinary_member(self.file.as_ptr(), at, buf.as_ptr(), buf.len())
+        };
+        if n != buf.len() as isize {
+            return Err(code::EIO);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> Result<()> {
+        // SAFETY: the claim survives the synchronous barrier.
+        if unsafe { tidefs_sync_ordinary_member(self.file.as_ptr()) } != 0 {
             return Err(code::EIO);
         }
         Ok(())

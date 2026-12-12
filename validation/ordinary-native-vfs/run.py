@@ -7,6 +7,7 @@ import runpy
 import shutil
 import subprocess as sp
 import struct
+import time
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
     shutil.copyfile(source, tree / dest)
     (tree / dest).chmod(0o755)
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse'):
+for helper in ('check-root', 'check-sparse', 'check-write'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 for library in runtime(cli):
@@ -45,12 +46,30 @@ def boot(disk, shape, phase, evidence_name=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     with console.open('xb') as f:
-        sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
+        if phase != 'cut':
+            sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
+        else:
+            with sp.Popen(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT) as vm:
+                try:
+                    deadline = time.monotonic() + 100
+                    while time.monotonic() < deadline and vm.poll() is None:
+                        if b'M3:ordinary-native-write-ack\r\n' in console.read_bytes():
+                            break
+                        time.sleep(0.02)
+                    else:
+                        raise RuntimeError(console.read_text(errors='replace')[-6000:])
+                finally:
+                    vm.kill()
+                    vm.wait(timeout=10)
     output = console.read_text(errors='replace')
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
-    assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
-    assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
+    if phase == 'cut':
+        assert output.splitlines().count('M3:ordinary-native-write-ack') == 1, output[-6000:]
+        assert 'M3:exit=' not in output, output[-6000:]
+    else:
+        assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
+        assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
     return output
 
@@ -140,3 +159,12 @@ for shape in ('inline', 'indexed', 'sparse'):
                 os.fsync(fh.fileno())
             assert hashlib.sha256(image).digest() == original
     boot(disk, shape, 'reopen')
+
+    if shape == 'inline':
+        for phase in ('write', 'cut'):
+            changed = work / f'{phase}.raw'
+            sp.run(['cp', '--sparse=always', disk, changed], check=True)
+            boot(changed, shape, phase)
+            boot(changed, shape, 'pending', phase + '-pending')
+            boot(changed, shape, 'replay', phase + '-replay')
+            boot(changed, shape, 'folded', phase + '-folded')

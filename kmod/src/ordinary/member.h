@@ -16,6 +16,9 @@ struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool wri
 void tidefs_release_ordinary_member(struct file *member);
 ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size_t len);
 
+ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len);
+int tidefs_sync_ordinary_member(struct file *member);
+
 /* Linux permits multiple claims with the same holder address. Serialize
  * acquisitions from this carrier and reject a nested claim for that disk. */
 static DEFINE_MUTEX(tidefs_ordinary_claim_mutex);
@@ -118,6 +121,24 @@ ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size
 	if (len > MAX_RW_COUNT || at > S64_MAX - len)
 		return -EINVAL;
 	return kernel_read(member, out, len, &pos);
+}
+
+ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len)
+{
+	loff_t pos = at;
+
+	if (!(member->f_mode & FMODE_WRITE))
+		return -EROFS;
+	if (len > MAX_RW_COUNT || at > S64_MAX - len)
+		return -EINVAL;
+	return kernel_write(member, buf, len, &pos);
+}
+
+int tidefs_sync_ordinary_member(struct file *member)
+{
+	if (!(member->f_mode & FMODE_WRITE))
+		return -EROFS;
+	return vfs_fsync(member, 1);
 }
 
 #endif

@@ -192,7 +192,7 @@ pub enum PoolCommand {
         #[arg(value_parser = parse_pool_name)]
         pool_name: String,
 
-        /// Select the owner when importing; kernel/native is not available
+        /// Select the userspace or native kernel owner.
         #[arg(long, value_enum, default_value = "userspace")]
         owner: ImportOwner,
 
@@ -230,6 +230,10 @@ pub enum PoolCommand {
         /// Import read-only; refuses if the pool already has a writable owner
         #[arg(long = "read-only")]
         read_only: bool,
+
+        /// Allow one bounded synchronous overwrite in a kernel-owned filesystem.
+        #[arg(long, conflicts_with = "read_only")]
+        single_overwrite: bool,
 
         /// Import lock directory to pass to the owner
         #[arg(long = "lock-dir")]
@@ -472,6 +476,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             lease,
             read_only,
+            single_overwrite,
             lock_dir,
             encryption_envelope,
             json,
@@ -488,6 +493,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             lease,
             read_only,
+            single_overwrite,
             lock_dir,
             encryption_envelope,
             json,
@@ -989,6 +995,7 @@ fn handle_pool_import(
     #[cfg(feature = "cluster")]
     lease: super::mount::ClusterImportArgs,
     read_only: bool,
+    single_overwrite: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
     json: bool,
@@ -996,21 +1003,22 @@ fn handle_pool_import(
     let _guard = super::authz::require_local_only("pool import");
 
     if matches!(owner, ImportOwner::Kernel) {
-        let result = if no_mount && read_only && !foreground && !exit_on_unmount && !rebuild_only
+        let result = if no_mount && (read_only || single_overwrite) && !foreground && !exit_on_unmount && !rebuild_only
             && mountpoint.is_none() && lock_dir.is_none() && encryption_envelope.is_none() {
             match devices.as_deref() {
-                Some([member]) => super::kernel_pool::import(&pool_name, member),
+                Some([member]) => super::kernel_pool::import(&pool_name, member, single_overwrite),
                 _ => Err(std::io::Error::other("kernel Pool import requires exactly one block device")),
             }
         } else {
-            Err(std::io::Error::other("kernel Pool import requires --read-only --no-mount and no userspace options"))
+            Err(std::io::Error::other("kernel Pool import requires --no-mount and either --read-only or --single-overwrite, without userspace options"))
         };
         match result {
             Ok(()) => {
                 if json {
-                    println!("{}", serde_json::json!({"ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": true}));
+                    println!("{}", serde_json::json!({"ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": read_only}));
                 } else {
-                    println!("pool imported read-only by kernel: {pool_name}");
+                    let mode = if read_only { "read-only" } else { "single-overwrite" };
+                    println!("pool imported {mode} by kernel: {pool_name}");
                 }
                 return;
             }
@@ -1023,6 +1031,11 @@ fn handle_pool_import(
                 process::exit(1);
             }
         }
+    }
+
+    if single_overwrite {
+        eprintln!("tidefsctl pool import: --single-overwrite requires --owner kernel");
+        process::exit(1);
     }
 
     let live_args = super::live_owner::live_admin_args([

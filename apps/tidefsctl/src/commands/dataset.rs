@@ -84,6 +84,9 @@ pub enum FilesystemCommand {
         owner: super::pool::ImportOwner,
         #[arg(long)]
         read_only: bool,
+        /// Use the native single-overwrite mode on a kernel-owned Pool.
+        #[arg(long, conflicts_with = "read_only")]
+        single_overwrite: bool,
         #[arg(long)]
         json: bool,
     },
@@ -653,20 +656,21 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
         }
         FilesystemCommand::ProbeCanonicalFuse(args) => super::mount::run_canonical_fuse_probe(args),
         FilesystemCommand::ProbeSelectedRoot(args) => super::mount::run_selected_root_fixture(args),
-        FilesystemCommand::Mount { target, mountpoint, read_only, json, owner } => {
+        FilesystemCommand::Mount { target, mountpoint, read_only, single_overwrite, json, owner } => {
             if matches!(owner, super::pool::ImportOwner::Kernel) {
                 let _guard = super::authz::require_local_only("filesystem mount");
-                let result = if read_only {
-                    super::kernel_pool::mount(&target, &mountpoint)
+                let result = if read_only || single_overwrite {
+                    super::kernel_pool::mount(&target, &mountpoint, single_overwrite)
                 } else {
-                    Err(std::io::Error::other("kernel filesystem mount requires --read-only"))
+                    Err(std::io::Error::other("kernel filesystem mount requires --read-only or --single-overwrite"))
                 };
                 match result {
                     Ok(()) => {
                         if json {
-                            println!("{}", serde_json::json!({"ok": true, "target": target, "owner": "kernel", "read_only": true}));
+                            println!("{}", serde_json::json!({"ok": true, "target": target, "owner": "kernel", "read_only": read_only}));
                         } else {
-                            println!("mounted {target} read-only by kernel at {}", mountpoint.display());
+                            let mode = if read_only { "read-only" } else { "single-overwrite" };
+                            println!("mounted {target} {mode} by kernel at {}", mountpoint.display());
                         }
                     }
                     Err(error) => {
@@ -679,6 +683,11 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
                     }
                 }
                 return;
+            }
+
+            if single_overwrite {
+                eprintln!("tidefsctl filesystem mount: --single-overwrite requires --owner kernel");
+                process::exit(1);
             }
 
             let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {

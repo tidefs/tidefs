@@ -7619,6 +7619,7 @@ struct tidefs_ordinary_job {
 	struct tidefs_ordinary_owner *owner;
 	const char *name;
 	u8 key[TIDEFS_ORDINARY_KEY_BYTES];
+	bool writable;
 	void *state;
 	int result;
 };
@@ -7630,7 +7631,7 @@ static void tidefs_ordinary_job_run(struct work_struct *work)
 
 	if (job->owner)
 		job->result = tidefs_ordinary_open_owned(job->owner->member, job->owner, job->name,
-				strlen(job->name), job->key, &job->state);
+				strlen(job->name), job->key, job->writable, &job->state);
 	else
 		job->result = tidefs_ordinary_open(job->input, job->name,
 				strlen(job->name), job->key, &job->state);
@@ -7645,7 +7646,8 @@ static int tidefs_ordinary_get_tree(struct fs_context *fc)
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (!(fc->sb_flags & SB_RDONLY))
+	job.writable = !(fc->sb_flags & SB_RDONLY);
+	if (job.writable && !ctx->ordinary_owned)
 		return -EROFS;
 	if (fc->source || ctx->canonical || ctx->legacy_option ||
 	    (!!ctx->ordinary_member == ctx->ordinary_owned) ||
@@ -7657,7 +7659,7 @@ static int tidefs_ordinary_get_tree(struct fs_context *fc)
 	if (rc)
 		goto out;
 	if (ctx->ordinary_owned) {
-		job.owner = tidefs_ordinary_owner_take(ctx->ordinary_name);
+		job.owner = tidefs_ordinary_owner_take(ctx->ordinary_name, job.writable);
 		if (IS_ERR(job.owner)) {
 			rc = PTR_ERR(job.owner);
 			goto out;

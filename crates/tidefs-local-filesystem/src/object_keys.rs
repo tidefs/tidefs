@@ -211,16 +211,12 @@ pub fn transaction_directory_object_key(transaction_id: u64, inode_id: InodeId) 
 }
 
 pub fn intent_log_entry_object_key(entry_id: u64) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_INTENT_LOG_OBJECT_PREFIX}/entry/{entry_id:016x}"
-    ))
+    ObjectKey::from_name(crate::root_authentication_wire::intent_entry_name(entry_id))
 }
 
 /// Intent-log data payload for a given entry (stores write data for crash replay).
 pub fn intent_log_data_object_key(entry_id: u64) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_INTENT_LOG_OBJECT_PREFIX}/data/{entry_id:016x}"
-    ))
+    ObjectKey::from_name(crate::root_authentication_wire::intent_data_name(entry_id))
 }
 
 pub fn intent_log_head_object_key() -> ObjectKey {

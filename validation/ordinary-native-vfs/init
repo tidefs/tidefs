@@ -146,6 +146,46 @@ owned)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-owned-verified;;
+write|cut)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --single-overwrite --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --single-overwrite
+    $bb grep -q ' /native rw.* - tidefs ' /proc/self/mountinfo
+    if tidefsctl filesystem mount "$target" /child --owner kernel --read-only; then exit 7; fi
+    /bin/check-write write /native/subdir/ordinary
+    echo M3:ordinary-native-write-ack
+    if [ "$phase" = cut ]; then
+        while :; do $bb sleep 1; done
+    fi
+    $bb umount /native
+    if tidefsctl filesystem mount "$target" /native --owner kernel --single-overwrite; then exit 8; fi
+    tidefsctl pool export "$p" --owner kernel
+    echo M3:ordinary-named-write-verified;;
+pending)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 9; fi
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-pending-verified;;
+replay)
+    import
+    /bin/check-write check /child/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /child/subdir/ordinary)" = '640:26:0:0:1' ]
+    export_pool
+    echo M3:ordinary-named-replay-verified;;
+folded)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write check /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-folded-verified;;
 corrupt)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

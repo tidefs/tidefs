@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-/* Kernel ownership for a clean, read-only ordinary singleton Pool. */
+/* Kernel ownership for a clean ordinary singleton Pool. */
 #define TIDEFS_ORDINARY_OWNER_MAX 16
 #define TIDEFS_ORDINARY_POOL_NAME 64
 
@@ -11,13 +11,15 @@ struct tidefs_ordinary_owner_request {
 
 /* Fixed-size compat-neutral requests. Export requires member == -1. */
 #define TIDEFS_ORDINARY_IMPORT_RO _IOW('T', 0x70, struct tidefs_ordinary_owner_request)
-#define TIDEFS_ORDINARY_EXPORT_RO _IOW('T', 0x71, struct tidefs_ordinary_owner_request)
+#define TIDEFS_ORDINARY_EXPORT _IOW('T', 0x71, struct tidefs_ordinary_owner_request)
+#define TIDEFS_ORDINARY_IMPORT_RW _IOW('T', 0x72, struct tidefs_ordinary_owner_request)
 
-int tidefs_ordinary_claim_pool(struct file *input, const char *name, size_t len, void **out);
+int tidefs_ordinary_claim_pool(struct file *input, const char *name, size_t len, bool writable, void **out);
 void tidefs_ordinary_release_pool(void *member);
 int tidefs_ordinary_open_owned(const void *member, void *owner, const char *name,
-			       size_t len, const u8 *key, void **out);
+			       size_t len, const u8 *key, bool writable, void **out);
 void tidefs_ordinary_owner_release(void *owner);
+void tidefs_ordinary_owner_require_recovery(void *owner);
 
 struct tidefs_ordinary_owner {
 	struct work_struct work;
@@ -27,6 +29,8 @@ struct tidefs_ordinary_owner {
 	void *member;
 	void *prepared;
 	unsigned int users;
+	bool writable;
+	bool needs_recovery;
 	int result;
 	char name[TIDEFS_ORDINARY_POOL_NAME];
 };
@@ -46,7 +50,7 @@ static struct tidefs_ordinary_owner *tidefs_ordinary_owner_find(const char *name
 	return NULL;
 }
 
-static struct tidefs_ordinary_owner *tidefs_ordinary_owner_take(const char *target)
+static struct tidefs_ordinary_owner *tidefs_ordinary_owner_take(const char *target, bool writable)
 {
 	const char *slash = strchr(target, '/');
 	struct tidefs_ordinary_owner *owner;
@@ -57,6 +61,12 @@ static struct tidefs_ordinary_owner *tidefs_ordinary_owner_take(const char *targ
 	owner = tidefs_ordinary_owner_find(target, slash - target);
 	if (!owner || !owner->member)
 		owner = ERR_PTR(-ENODEV);
+	else if (writable && !owner->writable)
+		owner = ERR_PTR(-EROFS);
+	else if (owner->needs_recovery)
+		owner = ERR_PTR(-EUCLEAN);
+	else if (owner->writable && owner->users)
+		owner = ERR_PTR(-EBUSY);
 	else if (owner->users == UINT_MAX)
 		owner = ERR_PTR(-EOVERFLOW);
 	else
@@ -74,19 +84,30 @@ void tidefs_ordinary_owner_release(void *token)
 	mutex_unlock(&tidefs_ordinary_owners_mutex);
 }
 
+void tidefs_ordinary_owner_require_recovery(void *token)
+{
+	struct tidefs_ordinary_owner *owner = token;
+
+	mutex_lock(&tidefs_ordinary_owners_mutex);
+	owner->needs_recovery = true;
+	mutex_unlock(&tidefs_ordinary_owners_mutex);
+}
+
 static void tidefs_ordinary_pool_import_run(struct work_struct *work)
 {
 	struct tidefs_ordinary_owner *owner = container_of(work, struct tidefs_ordinary_owner, work);
 	const struct cred *old = override_creds(owner->cred);
 	void *member = NULL;
 
-	owner->result = tidefs_ordinary_claim_pool(owner->input, owner->name, strlen(owner->name), &member);
+	owner->result = tidefs_ordinary_claim_pool(owner->input, owner->name, strlen(owner->name),
+						   owner->writable, &member);
 	revert_creds(old);
 	/* The import caller publishes member after flush_work, under the lock. */
 	owner->prepared = member;
 }
 
-static long tidefs_ordinary_pool_import(const struct tidefs_ordinary_owner_request *request)
+static long tidefs_ordinary_pool_import(const struct tidefs_ordinary_owner_request *request,
+					bool writable)
 {
 	struct tidefs_ordinary_owner *owner;
 	struct file *file;
@@ -101,6 +122,7 @@ static long tidefs_ordinary_pool_import(const struct tidefs_ordinary_owner_reque
 		return -ENOMEM;
 	}
 	strscpy(owner->name, request->name);
+	owner->writable = writable;
 	mutex_lock(&tidefs_ordinary_owners_mutex);
 	if (tidefs_ordinary_owner_find(owner->name, strlen(owner->name)))
 		rc = -EBUSY;
@@ -174,7 +196,8 @@ static long tidefs_ordinary_control_ioctl(struct file *file, unsigned int comman
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (command != TIDEFS_ORDINARY_IMPORT_RO && command != TIDEFS_ORDINARY_EXPORT_RO)
+	if (command != TIDEFS_ORDINARY_IMPORT_RO && command != TIDEFS_ORDINARY_IMPORT_RW &&
+	    command != TIDEFS_ORDINARY_EXPORT)
 		return -ENOTTY;
 	if (copy_from_user(&request, (void __user *)arg, sizeof(request)))
 		return -EFAULT;
@@ -182,8 +205,9 @@ static long tidefs_ordinary_control_ioctl(struct file *file, unsigned int comman
 	if (!len || len == sizeof(request.name) || request.reserved || strchr(request.name, '/') ||
 	    memchr_inv(request.name + len, 0, sizeof(request.name) - len))
 		return -EINVAL;
-	if (command == TIDEFS_ORDINARY_IMPORT_RO)
-		return request.member < 0 ? -EINVAL : tidefs_ordinary_pool_import(&request);
+	if (command != TIDEFS_ORDINARY_EXPORT)
+		return request.member < 0 ? -EINVAL :
+			tidefs_ordinary_pool_import(&request, command == TIDEFS_ORDINARY_IMPORT_RW);
 	return request.member != -1 ? -EINVAL : tidefs_ordinary_pool_export(request.name);
 }
 

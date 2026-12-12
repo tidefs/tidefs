@@ -17,7 +17,7 @@ mod linux {
     use tidefs_linux_fsverity::pool_control;
     use zeroize::Zeroizing;
 
-    pub(super) fn import(pool: &str, member: &Path) -> io::Result<()> {
+    pub(super) fn import(pool: &str, member: &Path, writable: bool) -> io::Result<()> {
         let file = File::from(rustix::fs::open(
             member,
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK,
@@ -28,14 +28,14 @@ mod linux {
                 "kernel Pool import requires one whole block device",
             ));
         }
-        pool_control::import_read_only(pool, &file)
+        pool_control::import(pool, &file, writable)
     }
 
     pub(super) fn export(pool: &str) -> io::Result<()> {
         pool_control::export(pool)
     }
 
-    pub(super) fn mount(target: &str, path: &Path) -> io::Result<()> {
+    pub(super) fn mount(target: &str, path: &Path, writable: bool) -> io::Result<()> {
         let original = rustix::fs::open(
             path,
             rustix::fs::OFlags::RDONLY
@@ -64,7 +64,9 @@ mod linux {
             SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
         )?;
         let ctx = mount::fsopen("tidefs", FsOpenFlags::FSOPEN_CLOEXEC)?;
-        mount::fsconfig_set_flag(&ctx, "ro")?;
+        if !writable {
+            mount::fsconfig_set_flag(&ctx, "ro")?;
+        }
         mount::fsconfig_set_flag(&ctx, "ordinary_owned")?;
         mount::fsconfig_set_string(&ctx, "ordinary_name", target)?;
         mount::fsconfig_set_fd(&ctx, "ordinary_key", &sealed)?;
@@ -89,23 +91,23 @@ mod linux {
     fn not_linux() -> io::Result<()> {
         Err(io::Error::other("kernel Pool requires Linux"))
     }
-    pub(super) fn import(_: &str, _: &Path) -> io::Result<()> {
+    pub(super) fn import(_: &str, _: &Path, _: bool) -> io::Result<()> {
         not_linux()
     }
     pub(super) fn export(_: &str) -> io::Result<()> {
         not_linux()
     }
-    pub(super) fn mount(_: &str, _: &Path) -> io::Result<()> {
+    pub(super) fn mount(_: &str, _: &Path, _: bool) -> io::Result<()> {
         not_linux()
     }
 }
 
-pub(super) fn import(pool: &str, member: &Path) -> io::Result<()> {
-    linux::import(pool, member)
+pub(super) fn import(pool: &str, member: &Path, writable: bool) -> io::Result<()> {
+    linux::import(pool, member, writable)
 }
 pub(super) fn export(pool: &str) -> io::Result<()> {
     linux::export(pool)
 }
-pub(super) fn mount(target: &str, path: &Path) -> io::Result<()> {
-    linux::mount(target, path)
+pub(super) fn mount(target: &str, path: &Path, writable: bool) -> io::Result<()> {
+    linux::mount(target, path, writable)
 }

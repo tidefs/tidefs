@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-/* Linux projection of an immutable checked ordinary Pool namespace. */
+/* Linux projection of a checked ordinary Pool namespace. */
 struct tidefs_ordinary_attr {
 	u32 mode, uid, gid, links;
 	u64 size, blocks;
@@ -16,6 +16,25 @@ int tidefs_ordinary_dirent(const void *mount, u64 parent, size_t index, u64 *ino
 ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				const u8 **bytes);
 
+int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
+			  u64 timestamp);
+int tidefs_ordinary_check(const void *mount, bool datasync);
+
+struct tidefs_ordinary_sb {
+	struct mutex io;
+	void *state;
+};
+
+static struct tidefs_ordinary_sb *tidefs_ordinary_fs(struct super_block *sb)
+{
+	return sb->s_fs_info;
+}
+
+static const void *tidefs_ordinary_state(struct super_block *sb)
+{
+	return tidefs_ordinary_fs(sb)->state;
+}
+
 static const struct inode_operations ordinary_dir_iops;
 static const struct inode_operations ordinary_file_iops;
 static const struct file_operations ordinary_dir_fops;
@@ -31,7 +50,7 @@ static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	rc = tidefs_ordinary_attr(sb->s_fs_info, n, &a);
+	rc = tidefs_ordinary_attr(tidefs_ordinary_state(sb), n, &a);
 	if (rc) {
 		iget_failed(inode);
 		return ERR_PTR(rc);
@@ -56,7 +75,7 @@ static struct dentry *tidefs_ordinary_find(struct inode *parent, struct dentry *
 {
 	struct super_block *sb = parent->i_sb;
 	u64 n;
-	int rc = tidefs_ordinary_lookup(sb->s_fs_info, parent->i_ino,
+	int rc = tidefs_ordinary_lookup(tidefs_ordinary_state(sb), parent->i_ino,
 					dentry->d_name.name, dentry->d_name.len, &n);
 
 	if (rc)
@@ -80,7 +99,7 @@ static int tidefs_ordinary_list(struct file *f, struct dir_context *ctx)
 
 		if ((u64)ctx->pos - 2 > SIZE_MAX)
 			return 0;
-		len = tidefs_ordinary_dirent(dir->i_sb->s_fs_info, dir->i_ino,
+		len = tidefs_ordinary_dirent(tidefs_ordinary_state(dir->i_sb), dir->i_ino,
 					    ctx->pos - 2, &child, &kind, &name);
 		if (len <= 0)
 			return len;
@@ -100,7 +119,7 @@ static int tidefs_ordinary_stat(struct mnt_idmap *idmap, const struct path *path
 	generic_fillattr(idmap, mask, inode, stat);
 	if (!(mask & STATX_BTIME))
 		return 0;
-	rc = tidefs_ordinary_attr(inode->i_sb->s_fs_info, inode->i_ino, &attr);
+	rc = tidefs_ordinary_attr(tidefs_ordinary_state(inode->i_sb), inode->i_ino, &attr);
 	if (rc)
 		return rc;
 	stat->btime = ns_to_timespec64(attr.times[3]);
@@ -108,7 +127,7 @@ static int tidefs_ordinary_stat(struct mnt_idmap *idmap, const struct path *path
 	return 0;
 }
 
-static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
+static ssize_t tidefs_ordinary_read_locked(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
 	ssize_t total = 0;
@@ -118,7 +137,7 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 	while (iov_iter_count(to)) {
 		const u8 *bytes;
 		size_t copied;
-		ssize_t n = tidefs_ordinary_segment(inode->i_sb->s_fs_info, inode->i_ino,
+		ssize_t n = tidefs_ordinary_segment(tidefs_ordinary_state(inode->i_sb), inode->i_ino,
 						   iocb->ki_pos, iov_iter_count(to), &bytes);
 
 		if (n <= 0)
@@ -132,12 +151,95 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 	return total;
 }
 
+static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct super_block *sb = file_inode(iocb->ki_filp)->i_sb;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	ssize_t rc;
+
+	if (sb_rdonly(sb))
+		return tidefs_ordinary_read_locked(iocb, to);
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_read_locked(iocb, to);
+	mutex_unlock(&view->io);
+	return rc;
+}
+
+/* The single-range writer commits data synchronously. It neither grows a
+ * file nor allocates a hole, and the recoverer owns fold/retirement. */
+static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	struct super_block *sb = inode->i_sb;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	size_t len = iov_iter_count(from);
+	u8 *bytes;
+	u64 now;
+	ssize_t rc;
+
+	if (sb_rdonly(sb))
+		return -EROFS;
+	if (iocb->ki_pos < 0 || !(iocb->ki_flags & IOCB_DSYNC) ||
+	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)) ||
+	    len > 4096)
+		return -EOPNOTSUPP;
+	if (!len)
+		return 0;
+	inode_lock(inode);
+	rc = generic_write_checks(iocb, from);
+	inode_unlock(inode);
+	if (rc < 0)
+		return rc;
+	if (rc != len)
+		return -EOPNOTSUPP;
+	bytes = kmalloc(len, GFP_KERNEL);
+	if (!bytes)
+		return -ENOMEM;
+	if (!copy_from_iter_full(bytes, len, from)) {
+		kfree(bytes);
+		return -EFAULT;
+	}
+	mutex_lock(&view->io);
+	now = ktime_get_real_ns();
+	rc = tidefs_ordinary_write(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now);
+	if (!rc) {
+		inode_set_mtime_to_ts(inode, ns_to_timespec64(now));
+		inode_set_ctime_to_ts(inode, ns_to_timespec64(now));
+		iocb->ki_pos += len;
+	}
+	mutex_unlock(&view->io);
+	kfree(bytes);
+	return rc ? rc : (ssize_t)len;
+}
+
+static int tidefs_ordinary_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+{
+	struct super_block *sb = file_inode(file)->i_sb;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	int rc;
+
+	if (sb_rdonly(sb))
+		return 0;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_check(view->state, datasync != 0);
+	mutex_unlock(&view->io);
+	return rc;
+}
+
+static int tidefs_ordinary_refuse_setattr(struct mnt_idmap *idmap,
+					 struct dentry *dentry, struct iattr *attrs)
+{
+	return -EOPNOTSUPP;
+}
+
 static const struct inode_operations ordinary_dir_iops = {
 	.lookup = tidefs_ordinary_find,
 	.getattr = tidefs_ordinary_stat,
+	.setattr = tidefs_ordinary_refuse_setattr,
 };
 static const struct inode_operations ordinary_file_iops = {
 	.getattr = tidefs_ordinary_stat,
+	.setattr = tidefs_ordinary_refuse_setattr,
 };
 static const struct file_operations ordinary_dir_fops = {
 	.owner = THIS_MODULE,
@@ -149,7 +251,8 @@ static const struct file_operations ordinary_file_fops = {
 	.owner = THIS_MODULE,
 	.llseek = generic_file_llseek,
 	.read_iter = tidefs_ordinary_read,
-	.fsync = noop_fsync,
+	.write_iter = tidefs_ordinary_write_iter,
+	.fsync = tidefs_ordinary_fsync,
 };
 static const struct super_operations tidefs_ordinary_sops = {
 	.statfs = simple_statfs,
@@ -159,11 +262,16 @@ static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)
 {
 	struct tidefs_posix_vfs_fs_context *args = fc->fs_private;
 	struct inode *root;
+	struct tidefs_ordinary_sb *view = kzalloc(sizeof(*view), GFP_KERNEL);
 
-	sb->s_op = &tidefs_ordinary_sops;
-	sb->s_fs_info = args->ordinary_state;
+	if (!view)
+		return -ENOMEM;
+	mutex_init(&view->io);
+	view->state = args->ordinary_state;
 	args->ordinary_state = NULL;
-	sb->s_flags |= SB_RDONLY | SB_NOATIME;
+	sb->s_op = &tidefs_ordinary_sops;
+	sb->s_fs_info = view;
+	sb->s_flags |= SB_NOATIME;
 	sb->s_magic = 0x54494445;
 	sb->s_blocksize = 4096;
 	sb->s_blocksize_bits = 12;
@@ -178,8 +286,9 @@ static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)
 
 static void tidefs_ordinary_kill(struct super_block *sb)
 {
-	void *state = sb->s_fs_info;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
 
 	kill_anon_super(sb);
-	tidefs_ordinary_close(state);
+	tidefs_ordinary_close(view->state);
+	kfree(view);
 }

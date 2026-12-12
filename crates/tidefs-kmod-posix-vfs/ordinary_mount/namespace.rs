@@ -370,6 +370,18 @@ impl Edge {
 }
 
 impl Namespace {
+    pub(super) fn overwrite_base(&self, n: u64, start: u64, len: usize) -> Result<u64> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        // This lane allocates no new extents and cannot clear privilege bits.
+        if inode.kind != FILE || inode.attr.mode & 0o6000 != 0 {
+            return Err(unsupported());
+        }
+        match self.segment(n, start, len)? {
+            (Some(_), count) if count == len => Ok(inode.data_version),
+            _ => Err(unsupported()),
+        }
+    }
+
     pub(super) fn attr(&self, n: u64) -> Result<Attr> {
         self.0.get(&n).map(|inode| inode.attr).ok_or_else(dirty)
     }
