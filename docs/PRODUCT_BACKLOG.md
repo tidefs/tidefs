@@ -7372,10 +7372,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — mounted ublk edit reads for two fresh leaves sharing a branch (snajpagent):**
-use one bounded lease for the two-level root, shared branch, and two leaves.
-Check all births before combined admission. Hold the second leaf on Linux;
-keep cross-branch and standalone behavior unchanged.
+**Mounted ublk edits can verify two fresh leaves sharing a branch outside the
+Pool lock.** One pin covers the two-level root, shared branch, and both leaves.
+A stale observation discards both preparations before guarded admission.
+On Linux, FUSE synced while the second leaf read was held. It waited on the
+baseline and when the edit crossed a branch boundary. All rows reopened
+with the expected bytes and holes. Standalone admission is unchanged.
 
 **Mounted ublk edits can verify one fresh leaf in a two-level map outside
 the Pool lock.** One pin covers the root, branch, and leaf. Every observed

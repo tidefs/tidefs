@@ -682,9 +682,11 @@ the exact write and surrounding holes after reopen.
 
 For a 256 KiB edit across two fresh leaves, use
 `plan-wide-committed-leaf-serial` and `plan-wide-committed-leaf-overlap`.
-The gate holds the second leaf's physical read. The two-level control,
-`plan-wide-committed-leaf-deep-serial`, still waits. No source instrumentation
-is needed.
+The gate holds the second leaf's physical read. For a pair that shares one
+branch in a two-level map, use `plan-wide-committed-leaf-deep-serial` on the
+baseline and `plan-wide-committed-leaf-deep-overlap` on the candidate. A pair
+that crosses a branch boundary (`plan-wide-committed-leaf-cross-branch-serial`)
+still waits. No source instrumentation is needed.
 
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
