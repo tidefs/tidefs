@@ -234,7 +234,7 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_positions(image, allocation, level=0, leaf_only=False):
+def map_positions(image, allocation, level=0, leaf_only=False, bottom=False):
     # Each node on this seeded path has one child at digit zero.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
@@ -253,6 +253,8 @@ def map_positions(image, allocation, level=0, leaf_only=False):
         key = leaf
         for depth in range(level + 1):
             at, key = parent(b'TFSVMAP1\x01\0' + bytes([depth, 1, 0, 0]) + key)
+            if bottom:
+                return at, leaf_at
         return at, leaf_at
 
 
@@ -603,13 +605,15 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=bool(pair_boundary))
+            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=bool(pair_boundary),
+                                            bottom=flush_primary and edit_map_level != 0)
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            held_read = 'second volume leaf' if pair_boundary else 'volume leaf' if hold_leaf else 'volume map'
+            held_read = ('second volume leaf' if pair_boundary else 'volume leaf' if hold_leaf
+                         else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if edit_primary:
@@ -852,6 +856,8 @@ if __name__ == "__main__":
                             help='hold a fresh overwrite during the committed leaf read')
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
+        parser.add_argument('--flush-map-level', type=int, choices=(1, 2, 3), default=0,
+                            help='hold the bottom predecessor map at the given root level (zero-based)')
         parser.add_argument('--edit-pair-boundary', choices=EDIT_PAIR_BOUNDARIES,
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         args = parser.parse_args()
@@ -861,6 +867,8 @@ if __name__ == "__main__":
             parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
+        if args.flush_map_level and not args.flush_primary:
+            parser.error('--flush-map-level requires --flush-primary')
         if args.edit_primary and (not args.hold_volume_leaf or not args.write_sibling
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
@@ -901,5 +909,6 @@ if __name__ == "__main__":
             args.require_overlap, 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level,
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
+            args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary)
