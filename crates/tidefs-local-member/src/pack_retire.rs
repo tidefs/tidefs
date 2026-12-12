@@ -127,6 +127,10 @@ impl PackDirectory {
             if !include!("pack_unlink.in") {
                 return Ok(Retirement::Refused);
             }
+            // The marker is part of the admission for a new unlink. A retry
+            // after unlink only syncs the completed edit.
+            #[cfg(target_os = "linux")]
+            self.check_directory_owner()?;
             unlinkat(&self.dir, name, AtFlags::empty()).map_err(|error| match error {
                 rustix::io::Errno::ROFS => Error::ReadOnlyPackUnlink(error.into()),
                 _ => io::Error::from(error).into(),
