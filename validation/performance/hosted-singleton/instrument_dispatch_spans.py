@@ -69,6 +69,54 @@ def main(root):
             Ok(bytes) => {'''),
     ])
 
+    patch(root, 'crates/tidefs-local-object-store/src/host_manifest_read.rs', [
+        ('''    let stream = connect_lane(directory, READ_LANE)?;
+    let output: File = memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();''',
+         '''    let started = std::time::Instant::now();
+    let (stream, setup) = connect_read_lane_measured(directory)?;
+    let connected = std::time::Instant::now();
+    let output: File = memfd_create("tidefs-read-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
+    let allocated = std::time::Instant::now();'''),
+        ('''    if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
+    Ok(PendingReadFrames''',
+         '''    if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
+    let sent = std::time::Instant::now();
+    if matches!(kind, FrameReadKind::FirstUnit) {
+        eprintln!("QA_DIRECT post_wire {} {} {} {} {} {} {}", ranges[1].0,
+            setup[0], setup[1], setup[2], allocated.duration_since(connected).as_nanos(),
+            sent.duration_since(allocated).as_nanos(), sent.duration_since(started).as_nanos());
+    }
+    Ok(PendingReadFrames'''),
+        ('''fn connect_lane(directory: &Path, lane: &str) -> io::Result<UnixStream> {''',
+         '''fn connect_read_lane_measured(directory: &Path) -> io::Result<(UnixStream, [u128; 3])> {
+    let start = std::time::Instant::now();
+    let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+    let made = std::time::Instant::now();
+    connect(&fd, &SocketAddrUnix::new(directory.join(READ_LANE))?)?;
+    let joined = std::time::Instant::now();
+    let stream = UnixStream::from(fd);
+    root_peer(&stream)?;
+    Ok((stream, [made.duration_since(start).as_nanos(), joined.duration_since(made).as_nanos(), joined.elapsed().as_nanos()]))
+}
+
+fn connect_lane(directory: &Path, lane: &str) -> io::Result<UnixStream> {'''),
+        ('''    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_tail(ranges)?))
+}''',
+         '''    let started = std::time::Instant::now();
+    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_tail(ranges)?))?;
+    let elapsed = started.elapsed();
+    if matches!(kind, FrameReadKind::FirstUnit) {
+        eprintln!("QA_DIRECT sealed {}", ranges[1].0);
+        eprintln!("QA_DIRECT worker_copy {} {}", ranges[1].0, elapsed.as_nanos());
+    }
+    Ok(())
+}'''),
+    ])
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
