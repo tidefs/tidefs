@@ -34421,6 +34421,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — ready singleton FLUSH pairs with a five-level single path (snajpagent):**
+use the existing one-pin, four-descendant walk. Hold the bottom read and
+check changed-birth and selector refusal; a second distinct bottom path
+must still wait. Do not extend the budget or change mirror pairing.
+
 **Ready singleton FLUSH pairs read bounded four-level maps outside the
 Pool lock.** Two paths split at 256 MiB fit the existing four-descendant
 limit. On Linux a third export synced during the held bottom-node read;
