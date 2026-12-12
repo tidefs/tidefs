@@ -168,13 +168,14 @@ def pool_root_generations(image):
         return found
 
 
-def direct_write(path, data, offset=0):
+def direct_write(path, data, offset=0, *, sync=True):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, len(data)) as buf:
             buf[:] = data
             assert os.pwritev(fd, [buf], offset) == len(data)
-        os.fsync(fd)
+        if sync:
+            os.fsync(fd)
     finally:
         os.close(fd)
 
@@ -311,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -476,6 +477,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 continue
             direct_write(devices[volume], payload(volume))
             direct_check(devices[volume], payload(volume))
+        if pair_map_split:
+            direct_write(devices['primary'], payload('primary-right')[:BLOCK], pair_map_split)
         stop(devices)
 
         probed_env = dict(
@@ -610,6 +613,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_write(devices['guard'], payload('guard'))
             mode = 'flush-fenced' if fault else 'flush'
             first = start_actor('primary', devices['primary'], 1, mode=mode)
+            if pair_map_split:
+                direct_write(devices['primary'], payload('primary-right-overwrite')[:BLOCK],
+                             pair_map_split, sync=False)
             second = start_actor('sibling', devices['sibling'], 1, mode=mode)
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
             before = [max(pool_root_generations(path)) for path in images]
@@ -701,6 +707,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if volume != 'guard' and successor:
                         expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
                     direct_check(devices[volume], expected)
+                if pair_map_split:
+                    label = 'primary-right-overwrite' if successor else 'primary-right'
+                    direct_check(devices['primary'], payload(label)[:BLOCK], pair_map_split)
 
             if flush_pair == 'fault-one':
                 # Selection on one member may be enough for recovery to
@@ -1008,7 +1017,11 @@ if __name__ == "__main__":
                             help='hold the exact primary map during a populated singleton FLUSH pair')
         parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3), default=0,
                             help='seed the pair with two to four map levels; a map hold targets the bottom node')
+        parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
+                            help='stage a second primary edit within or beyond the four-level walk budget')
         args = parser.parse_args()
+        if args.pair_map_split and (args.pair_map_level != 3 or args.first_flush_pair or args.pair_mirror):
+            parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3')
         if args.pair_map_level and not args.flush_pair:
             parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
@@ -1089,4 +1102,5 @@ if __name__ == "__main__":
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
-            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level)
+            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
+            PAIR_BOUNDARIES.get(args.pair_map_split))
