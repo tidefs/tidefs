@@ -12967,6 +12967,10 @@ show why first debt must wait for both label copies: either marked copy
 alone refused writable open, but a surviving legacy copy ran cleanup.
 No bit allocated; other writable carriers remain unqualified.
 
+**Taken — snajpagent, audit ingest compatibility through label rewrites.**
+Trace native and userspace admission, repair and export. No changes to
+native mount ownership or on-disk features.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
