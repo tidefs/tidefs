@@ -191,3 +191,30 @@ not power loss, physical media reads, scrub, or throughput.
 | First successful trace | `cdbf71ad1ae25c44ae37e9abc8a9f47888098be83c4155fb707095b2c5724ed3` |
 | Second successful trace | `3bac68c9818f3b6ad7b73f1dfd7fc72422dd88fc61e6e3e4a1caea80875dcd92` |
 | Identical counts CSV | `2a2792efcb986078f033815ab7bef48c7448130d071ca27a22ec00e47f691118` |
+
+## Verify logical units after the content header
+
+The raw fixture sealed a v6-shaped plain content frame with a 44-byte
+prefix and 1 MiB of logical data. It hashed the exact prefix with the
+raw envelope and derived the eight file-aligned unit digests from the
+existing verified seal buffer. The selected fixture root chose the
+layout explicitly. The read path did not infer it from unverified bytes.
+
+After read-only reopen, the fixture returned the exact authenticated
+prefix and exact bytes from a range crossing a unit boundary. It rejected
+an out-of-bounds request and a damaged prefix. A fault in the byte before
+the second logical unit broke the crossing read and the strict whole-frame
+read. A request wholly in the second unit still returned exact bytes.
+Five focused Linux tests passed, including the unprefixed control.
+
+This test uses the v6 byte shape without calling the filesystem encoder
+or serving a FUSE request. The filesystem must check the authenticated
+prefix against its selected inode, data version, chunk index, logical
+length, and codec. It must also obtain the expected digests from committed
+authority. Do not warm the trial by reading and blessing the target body;
+keep scrub and recovery on the strict full-read path.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Focused Linux trial | `46aa1972ab67c4a5967f0364ffe0dc5e7adbd8c4` |
+| Focused Linux log | `9c7fd6010daf13d2467d88bfc41c41559b2674e0f82bfe3631e7c948a0e9fda1` |

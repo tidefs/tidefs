@@ -10885,10 +10885,11 @@ requested 1,051,172 member bytes at 1 MiB versus 134,228 at 128 KiB.
 A full 1 MiB read used 6 member reads instead of 34. No mounted
 partial-unit route or throughput claim.
 
-**Taken — shared execution redesign:** authenticate the plain content
-header separately from file-aligned units. Use the existing raw seal
-readback. Private Linux trial only; no ordinary manifest or FUSE change
-until the mounted publication contract is ready.
+**Private trial — file-aligned verification units.** The
+[Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#verify-logical-units-after-the-content-header)
+authenticates the 44-byte content header and verifies file-aligned units
+inside a 1 MiB allocation. It uses the existing seal readback. There is
+no mounted consumer or ordinary manifest change.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
