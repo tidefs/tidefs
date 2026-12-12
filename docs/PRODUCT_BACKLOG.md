@@ -34796,6 +34796,11 @@ all three volumes reopened byte-for-byte. A stale map forces a guarded
 reread. An injected selector failure fenced both requests and preserved
 both predecessors. Over-budget walks and mirrors remain guarded.
 
+**Taken — standalone serial FLUSH packing without a map pin (snajpagent):**
+use the bounded pack when the committed walk exceeds the pin budget; keep
+the predecessor and publication guarded. Hold packing for a split map and
+check sibling sync, guarded map refusal and exact reopen.
+
 **Ready populated singleton FLUSHes pack dirty leaves outside the Pool
 lock.** On Linux a third export synced during the held payload hash; the
 baseline and mirror control waited. Held pairs did not select a root or
