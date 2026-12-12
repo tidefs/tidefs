@@ -38275,6 +38275,14 @@ seven overwrites (108). Each recovered after two interruptions before
 selection and another between root copies. These were VM stops, not
 physical power losses. Existing journals retain their recorded limits.
 
+**Taken — session 6952, bound the reclaimable filesystem voter's peak.**
+Check the smallest reusable voter against both retained views, takeover
+and edit scratch. Prevent a fresh quorum from promising more than a
+returning member can replay. Scope: `tidefs-local-member` filesystem
+binding, `tidefs-pool-log` bootstrap, cluster proofs and protocol, mounted
+and VM clustered filesystem tests. No credit renewal or general allocator
+changes.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Prove a peak live-space bound on reclaimable
