@@ -879,6 +879,14 @@ reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
 jobs remain open. No change to the foreground sync contract, and no claim
 of OpenZFS throughput or p95 parity.
 
+**Taken — session 926a, native owner refusal for a selected named-pack root.**
+Check the authenticated root shape before a headless native Pool import
+retains member custody. An unsupported selected pack directory must refuse
+both read-only and writable imports, leave the member unchanged, and let
+the ordinary userspace owner read the exact bytes. Keep native import of an
+ordinary local root working. Scope: the VFS owner's admission through
+`pool import --owner kernel`; no new pack support or mirror publisher work.
+
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl
 block reclaim retire-one --socket PATH --instance ID` and poll the existing
