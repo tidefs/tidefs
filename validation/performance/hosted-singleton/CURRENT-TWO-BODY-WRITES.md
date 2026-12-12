@@ -177,3 +177,34 @@ commit and keep mounted snapshots and readers on their exact births.
 | Linux test executable | `686ecbb0ae73c86cda1352b65d412b90f001713a98778eeb26a88df0bff93a56` |
 | Linux selector-cut log | `2f474964269ef8592371442cea44362885ccb986ae56b91fe7cd025dfaa11619` |
 | Pool runtime suite, 133 passed and 3 ignored | `1643b38912f0023c21d6262e571cf5b7cbc4fe4b3677ea27b88ca618de1e207c` |
+
+
+## Filesystem roots identify the exact birth to retain
+
+The follow-up used a real filesystem on a disposable Linux file-backed
+Pool. It checked the bounded candidate set against the signed successor
+manifest and the typed snapshot sources in the proposed Pool composition.
+The parent content layout had to name each tracked chunk's exact placement
+birth and checksum. The test rejected a stale birth, a changed checksum,
+and a wrong root authentication key.
+
+After truncation and snapshot deletion, a clone still protected the exact
+old chunk births and returned the original bytes. Staging removal of the
+last clone changed the proposed protection set. The selected generation
+and clone still existed, and discarding the proposal restored the same
+protection. After the real deletion committed, a cold read-only open found
+no remaining source for the old chunks.
+
+This test used ordinary append-backed chunks. It proved where the prototype
+can obtain protection evidence; it did not free detached ranges or route
+FUSE reads. An allocator must not spend that proposal before the same
+selector commits it with the file root. The test walks bounded fixtures;
+production must maintain changed references without scanning all retained
+manifests for each transaction.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private exact-birth projection and test | `1c8cdd2cc38358f2091036a1ec50312061a2b155` |
+| Rocq retained-source and tentative release checks | `50ee86b4aae75e9462b94db032003a65c6562679` |
+| Linux test executable | `094eeb9bc9fc75c8c1379a232c46f0cd43b8265400ee3b7aef5485927a3dedce` |
+| Linux test log | `c8851e90e6b790700551e6f7898989d965f35edf0f3b548dbd7f73f87e3aa8c7` |
