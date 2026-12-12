@@ -649,9 +649,12 @@ evidence that it used combined file preparation.
 1. **One policy per dataset.** After the shared quote and publisher work,
    use the [mixed-policy cutover](design/mixed-dataset-recovery.md). Prepare
    the following together. Do not ship a new property with old readers.
-   - **Taken — session six, design only:** separate discovery from dataset
-     layout in the label and scan handoff, including refusal by old readers.
-     No claim on label codecs, import implementations or native publication.
+   - **Labels and scan:** [separate bootstrap from data layout](design/mixed-dataset-recovery.md#discover-the-common-decision-without-choosing-a-data-layout).
+     Check every label copy and both installed readers. Test a valid but
+     conflicting backup and refusal without repair. Exchange the private
+     widths on the same roster. Verify receipt targets and unchanged common
+     placement after export and cold import. After a supported replacement,
+     check the same rule against the new roster, not the old member IDs.
    - **CLI and live owner:** implement the [create and query contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#create-and-inspect-the-same-dataset-online-and-offline)
      with one catalog decision. Create the scratch filesystem offline and
      the mirrored volume online, then exchange routes on fresh members.

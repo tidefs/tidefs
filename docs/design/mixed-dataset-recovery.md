@@ -54,6 +54,58 @@ refuse before exposing a mount or block device. Do not retry a failed parse
 as a uniform Pool. Preserve supported uniform operations through the same
 new path. No second decoder or persistent compatibility switch.
 
+### Discover the common decision without choosing a data layout
+
+At `dd33a0697`, both the [userspace label decoder](../../crates/tidefs-types-pool-label-core/src/label_wire.rs)
+and the [kernel decoder](../../kmod/src/kernel_types.rs) default to one
+copy if the policy extension is absent. With the extension present they
+accept only replicated and erasure layouts. [Scan assembly](../../crates/tidefs-pool-scan/src/lib.rs)
+also uses `unwrap_or_default()` on the optional policy and can write the
+assembled value back to labels. Removing the field or copying the root
+filesystem's policy there would still give the Pool a data policy.
+
+**Proposed encoding for the fixed local roster below.** Keep the extended
+header, health fields, checksum boundary and ordered topology roster.
+Use the extension presence bit at its existing position (compat bit 9).
+Replace the four allocation-policy bytes at offsets 404–407 with a
+bootstrap rule. For this case use `(2, 0, 0, 0)` to mean **the whole
+listed roster carries the common decision**. The zeros are reserved and
+must be checked. The rule has no width parameter: read member identities
+from the verified roster. The two decoders above reject kind `2` as an
+allocation layout. Require an incompatible feature for dataset-bound
+placement as well; check it before admitting even a read-only owner.
+Keep the existing label version. Do not retain a uniform-policy decoder.
+
+This rule is for a small fixed roster. It neither puts every private
+object on every member nor requires all disks in a datacenter to agree on
+each write. A smaller control group needs a separately proved way to find
+its members and protect all dependent datasets. Do not silently substitute
+a subset of the roster. Preserve supported uniform workloads through the
+same catalog binding and verify their control placement before cutover.
+
+| Stage | What the implementation must carry forward |
+| --- | --- |
+| Discover | Use one wire definition for the two decoders and the [VFS size check](../../crates/tidefs-kmod-posix-vfs/src/mount.rs). Keep scan, [import](../../crates/tidefs-pool-import/src/lib.rs) and [kernel projection](../../crates/tidefs-kernel-storage-io/src/pool_superblock.rs) in agreement. Preserve the bootstrap rule, required features, topology and lifecycle evidence through export, relabel and replacement. No default when evidence is missing. |
+| Select | Check the exact ordered roster and each member's own identity. Apply the existing lifecycle and selector rules, including the missing-member decision below. The bootstrap rule identifies where to look, not which candidate won. |
+| Open | Authenticate the selected catalog and each requested policy binding. Only then derive data placement, read eligibility and repair obligations. A scan without this evidence reports topology, not a dataset's protection. |
+
+Use fresh media for the cutover. Check **every** primary and backup label
+before publishing a usable Pool. Reject a recognizable conflicting family;
+do not treat it as a damaged redundant copy and repair it away. An old
+reader could skip an unfamiliar primary and follow an intact old backup.
+Never leave such a backup on a released image. Do not infer safety from
+one decoder rejecting a tag or from a checksum failure.
+
+For acceptance, preserve the pre-change installed CLI and kernel on a
+separate guest. Give each a copy of the complete new images with correct
+checksums. Require refusal without a mount, block endpoint or member
+mutation. On the new build also try an absent extension, a nonzero
+reserved byte, a missing required feature, a conflicting backup and a
+reordered roster. Reseal each test image so the intended check runs.
+Finally, with the same roster and bootstrap rule, exchange the file and
+volume protection requests. After export and cold import the verified
+private receipt widths must exchange too. The common placement must not.
+
 ## Make the first mixed Pool recoverable
 
 Use the existing label, receipt and selector authorities. This example
