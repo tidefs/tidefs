@@ -1496,6 +1496,9 @@ persisted reservation after mirror replacement.
 The [installed `ea1c26be` repeat](#installed-indexed-vfs-and-local-volume-lifecycle)
 verified native read-only handoff, the local ublk lifecycle, and necessary
 physical reuse after deleting a volume on a full mirror.
+The [installed `0a10e5b9` repeat](#installed-owner-drain-and-four-carrier-recovery)
+verified local owner drain and handoff alongside clustered FUSE and ublk
+recovery. This repeat did not run performance or refill acceptance.
 
 **Verified — full-width joined root close.** With the default package from
 `tidefs/tidefs@c8232d20` on Linux `7.0.0-44-generic`, `filesystem umount`
@@ -1648,6 +1651,35 @@ check](#default-package-second-manifest-receipt) on an accepted default
 package. The [named virtiofs handoff](#ordinary-local-virtiofs-handoff)
 covered clean handback, inherited read-only access, and VMM loss. Guest
 POSIX coverage and matched performance remain open.
+
+### Installed owner drain and four-carrier recovery
+
+One default Nix install from `tidefs/tidefs@0a10e5b9` passed these checks:
+
+- During mixed local shutdown, the owner refused new status requests and a
+  property edit sent over an already accepted stream. Busy FUSE and ublk
+  clients still synced; fresh import verified their data and the original
+  property. The foreign FUSE alias and ublk deadline controls passed.
+- Accepted export replies survived local FUSE and standalone ublk owner
+  handoff. Successors served, exported, and reopened the exact data in
+  separate boots. The packaged Linux 7.0 native reader also recovered the
+  inline, indexed, and sparse layouts, refusing selected damaged data.
+- Clustered FUSE refused reads, writes, and both syncs with one voter left,
+  then recovered exact data and handed back its grant. The clustered ublk
+  run read all 1,024 blocks over software RXE after all three voter guests
+  were killed and restarted. Both the reader and source returned their grants.
+
+The local owner model separates socket acceptance from request admission:
+shutdown does not admit a late request, but it can finish a request it
+already admitted. Rocq checked seven closed statements. The carrier runs
+check this boundary with real sockets and mounts; neither qualifies physical
+power loss, RNICs, sustained throughput, or reservation spending after rebuild.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b353ad17ae65d1171f60d2e994ffbacdaa130fa226cb3533991fc31a292e441b` |
+| Combined run and console checksums | `73bda233dfcb8d13053b13eed29f036d0f15ebd3b391c868114b0f0e39ce8fb1` |
+| Owner endpoint proof log | `68842fc80f589bb583cf4916a7401c359d1e235988e35f686ccf4605c8211ae0` |
 
 ### Installed pre-fold flush and four-carrier repeat
 
