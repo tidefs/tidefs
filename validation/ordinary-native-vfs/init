@@ -146,13 +146,18 @@ owned)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-owned-verified;;
-write|cut)
+write|cut|fault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --single-overwrite --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --single-overwrite
     $bb grep -q ' /native rw.* - tidefs ' /proc/self/mountinfo
     if tidefsctl filesystem mount "$target" /child --owner kernel --read-only; then exit 7; fi
+    if [ "$phase" = fault ]; then
+        /bin/check-write fault /native/subdir/ordinary
+        echo M3:ordinary-native-write-fenced
+        while :; do $bb sleep 1; done
+    fi
     /bin/check-write write /native/subdir/ordinary
     echo M3:ordinary-native-write-ack
     if [ "$phase" = cut ]; then

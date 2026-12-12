@@ -34,6 +34,19 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "fault")) {
+        char byte;
+        content(buffered, old);
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(pwrite(fd, "fresh", 5, 9) == -1 && errno == EIO);
+        REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
+        REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == EIO);
+        REQUIRE(fdatasync(fd) == -1 && errno == EIO);
+        REQUIRE(fsync(fd) == -1 && errno == EIO);
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
     REQUIRE(!strcmp(argv[1], "write"));
     content(buffered, old);
     fd = open(argv[2], O_RDWR | O_CLOEXEC);

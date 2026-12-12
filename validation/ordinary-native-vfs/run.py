@@ -35,25 +35,27 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-def boot(disk, shape, phase, evidence_name=None):
+def boot(disk, shape, phase, evidence_name=None, fault=None):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
             '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
             '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0 '
                        f'tidefs_phase={phase} tidefs_shape={shape}',
-            '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
+            '-drive', f'if=none,id=member,format=raw,file={fault or disk},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
+    marker = {'cut': 'M3:ordinary-native-write-ack',
+              'fault': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
-        if phase != 'cut':
+        if marker is None:
             sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
         else:
             with sp.Popen(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT) as vm:
                 try:
                     deadline = time.monotonic() + 100
                     while time.monotonic() < deadline and vm.poll() is None:
-                        if b'M3:ordinary-native-write-ack\r\n' in console.read_bytes():
+                        if (marker + '\r\n').encode() in console.read_bytes():
                             break
                         time.sleep(0.02)
                     else:
@@ -64,8 +66,11 @@ def boot(disk, shape, phase, evidence_name=None):
     output = console.read_text(errors='replace')
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
-    if phase == 'cut':
-        assert output.splitlines().count('M3:ordinary-native-write-ack') == 1, output[-6000:]
+    if marker is not None:
+        assert output.splitlines().count(marker) == 1, output[-6000:]
+        if phase == 'fault':
+            assert 'M3:ordinary-native-write-ack' not in output, output[-6000:]
+            assert 'I/O error, dev vda' in output, output[-6000:]
         assert 'M3:exit=' not in output, output[-6000:]
     else:
         assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
@@ -135,6 +140,54 @@ def fixture_targets(image, shape):
             yield tag, payload
 
 
+def fault_arms(disk):
+    before = disk.read_bytes()
+    for phase in ('prefix', 'head'):
+        arm = work / f'fault-{phase}.raw'
+        sp.run(['cp', '--sparse=always', disk, arm], check=True)
+        # The writer does not touch the member before the ordered append.
+        # After the first fsync reaches the backing disk, fail every write
+        # in the head arm, including retries of that same lower write.
+        rules = evidence / f'fault-{phase}.conf'
+        state = ('[set-state]\nevent = "flush_to_disk"\nstate = "1"\n'
+                 'new_state = "2"\n\n') if phase == 'head' else ''
+        rules.write_text(state + '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                         + ('state = "2"\n' if phase == 'head' else ''))
+        boot(arm, 'inline', 'fault', f'fault-{phase}', fault=f'blkdebug:{rules}:{arm}')
+        after = arm.read_bytes()
+        if phase == 'prefix':
+            assert before == after, 'prefix rejection changed the member'
+        else:
+            # Confirm we exercised the head barrier, not the first write or an
+            # unrelated flush. Check the exact VLOSREC1 range, and absence of
+            # any published frame after the existing-format entry.
+            differs = (i for i in range(0, len(before), 4096)
+                       if before[i:i + 4096] != after[i:i + 4096])
+            page = next(differs)
+            pos = next(i for i in range(page, page + 4096) if before[i] != after[i])
+            assert before[pos:pos + 96] == bytes(96)
+            assert after[pos:pos + 8] == b'VLOSREC1'
+            assert u64(after, pos + 24) == 5
+            assert after[pos + 96:pos + 101] == b'fresh'
+            entry = pos + 96 + 5 + 16 + 112
+            assert after[entry:entry + 8] == b'VLOSREC1'
+            assert u64(after, entry + 24) == 101
+            assert after[entry + 96:entry + 104] == b'VFSILOG1'
+            assert u64(after, entry + 108) == 0
+            assert u64(after, entry + 157) == 9
+            assert u64(after, entry + 165) == 5
+            assert u64(after, entry + 16) == u64(after, pos + 16) + 1
+            end = entry + 96 + 101 + 16 + 112
+            assert after[end:end + 96] == bytes(96)
+            assert before[:pos] == after[:pos] and before[end + 96:] == after[end + 96:]
+            (evidence / 'fault-head-prefix.txt').write_text(
+                f'data={pos} entry={entry} unpublished-head={end}\n')
+        (evidence / f'fault-{phase}-member.sha256').write_text(
+            f'{hashlib.sha256(before).hexdigest()} before\n'
+            f'{hashlib.sha256(after).hexdigest()} after\n')
+        boot(arm, 'inline', 'reopen', f'fault-{phase}-reopen')
+
+
 for shape in ('inline', 'indexed', 'sparse'):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
@@ -161,6 +214,7 @@ for shape in ('inline', 'indexed', 'sparse'):
     boot(disk, shape, 'reopen')
 
     if shape == 'inline':
+        fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'
             sp.run(['cp', '--sparse=always', disk, changed], check=True)
