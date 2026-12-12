@@ -24,10 +24,9 @@ static int fsconfig(int ctx, unsigned int command, const char *key,
 	return syscall(SYS_fsconfig, ctx, command, key, value, aux);
 }
 
-static void probe(int member, const char *name, int keyfd, int ro, int expected)
+static int configure(int member, const char *name, int keyfd, int ro)
 {
 	int ctx = syscall(SYS_fsopen, "tidefs", FSOPEN_CLOEXEC);
-	int rc;
 
 	check(ctx >= 0, "fsopen");
 	if (ro)
@@ -36,7 +35,14 @@ static void probe(int member, const char *name, int keyfd, int ro, int expected)
 	check(!fsconfig(ctx, FSCONFIG_SET_STRING, "ordinary_name", name, 0), "name");
 	if (keyfd >= 0)
 		check(!fsconfig(ctx, FSCONFIG_SET_FD, "ordinary_key", NULL, keyfd), "key descriptor");
-	rc = fsconfig(ctx, FSCONFIG_CMD_CREATE, NULL, NULL, 0);
+	return ctx;
+}
+
+static void probe(int member, const char *name, int keyfd, int ro, int expected)
+{
+	int ctx = configure(member, name, keyfd, ro);
+	int rc = fsconfig(ctx, FSCONFIG_CMD_CREATE, NULL, NULL, 0);
+
 	if (rc != -1 || errno != expected) {
 		fprintf(stderr, "%s: wanted errno=%d, got rc=%d errno=%d\n", name, expected, rc, errno);
 		exit(1);
@@ -47,7 +53,7 @@ static void probe(int member, const char *name, int keyfd, int ro, int expected)
 int main(int argc, char **argv)
 {
 	unsigned char good[32], bad[32];
-	int member, key, wrong, ctx, writer;
+	int member, key, wrong, ctx, writer, mountfd;
 	const int seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
 
 	check(argc == 2 || (argc == 3 && !strcmp(argv[2], "corrupt")),
@@ -86,9 +92,15 @@ int main(int argc, char **argv)
 	probe(member, "nativeqa/volume", key, 1, EOPNOTSUPP);
 	probe(member, "nativeqa/home", wrong, 1, EKEYREJECTED);
 	check(lseek(key, 1, SEEK_SET) == 1, "move shared key offset");
-	probe(member, "nativeqa/home", key, 1, EOPNOTSUPP);
+	ctx = configure(member, "nativeqa/home", key, 1);
+	check(!fsconfig(ctx, FSCONFIG_CMD_CREATE, NULL, NULL, 0), "create native mount");
 	check(lseek(key, 0, SEEK_CUR) == 1, "key offset unchanged");
-	writer = open(argv[1], O_RDWR | O_EXCL | O_CLOEXEC);
-	check(writer >= 0, "release exclusive custody with no namespace");
+	mountfd = syscall(SYS_fsmount, ctx, FSMOUNT_CLOEXEC, 0);
+	check(mountfd >= 0, "fsmount");
+	check(!syscall(SYS_move_mount, mountfd, "", AT_FDCWD, "/native", MOVE_MOUNT_F_EMPTY_PATH),
+	      "publish mount");
+	check(!close(ctx) && !close(mountfd) && !close(member), "close mount inputs");
+	writer = open(argv[1], O_RDWR | O_CLOEXEC);
+	check(writer < 0 && errno == EBUSY, "reject live write open");
 	return 0;
 }

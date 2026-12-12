@@ -47,8 +47,17 @@ native)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
     /bin/check-root "$f"
-    $bb dmesg | $bb grep -Fq "ordinary filesystem: verified rooted namespace metadata; file reads unavailable"
-    echo M3:ordinary-native-namespace-metadata-verified
+    $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    [ "$($bb ls -A /native)" = subdir ]
+    [ "$($bb ls -A /native/subdir)" = ordinary ]
+    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
+    [ "$($bb stat -c '%a:%h' /native/subdir)" = '701:2' ]
+    [ "$($bb dd if=/native/subdir/ordinary bs=1 skip=9 count=5 2>/dev/null)" = named ]
+    if $bb touch /native/refused 2>/dev/null; then exit 3; fi
+    if $bb mount -o remount,rw /native 2>/dev/null; then exit 4; fi
+    $bb umount /native
+    echo M3:ordinary-native-mounted-and-read
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-native-verified;;

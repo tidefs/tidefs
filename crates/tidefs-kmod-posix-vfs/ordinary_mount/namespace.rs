@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Verify the ordinary named filesystem's selected namespace before exposing it.
-use super::envelope::{metadata_key, u16_at, u64_at};
+use super::{
+    content::{self, File, Manifest},
+    envelope::{metadata_key, u16_at, u64_at},
+};
 use crate::{
     ordinary::{dirty, object::Objects, record_wire, unsupported},
     root_authentication_wire as wire,
@@ -17,7 +20,24 @@ const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
 const MAX_INODE_BYTES: usize = 128 * 1024;
 
+pub(super) struct Namespace(RBTree<u64, Inode>);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Attr {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    links: u32,
+    size: u64,
+    blocks: u64,
+    times: [i64; 4],
+}
+
 struct Inode {
+    attr: Attr,
+    data_version: u64,
+    file: Option<File>,
     kind: u32,
     size: u64,
     version: u64,
@@ -30,9 +50,11 @@ struct Inode {
 struct Edge {
     target: u64,
     kind: u32,
+    name_len: u8,
+    name: [u8; 255],
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
+pub(super) fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
     let part = bytes.get(at..at + 4).ok_or_else(dirty)?;
     Ok(u32::from_le_bytes(part.try_into().map_err(|_| dirty())?))
 }
@@ -77,11 +99,33 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
     if bytes.len() != 144 || bytes[118..128] != [0; 10] {
         return Err(dirty());
     }
+    let uid = u32_at(bytes, 36)?;
+    let gid = u32_at(bytes, 40)?;
+    if n > usize::MAX as u64 || uid == u32::MAX || gid == u32::MAX {
+        return Err(unsupported());
+    }
+    let size = u64_at(bytes, 52)?;
     Ok((
         n,
         Inode {
+            attr: Attr {
+                mode: modes,
+                uid,
+                gid,
+                links,
+                size,
+                blocks: 0,
+                times: [
+                    u64_at(bytes, 80)? as i64,
+                    u64_at(bytes, 88)? as i64,
+                    u64_at(bytes, 96)? as i64,
+                    u64_at(bytes, 104)? as i64,
+                ],
+            },
             kind,
-            size: u64_at(bytes, 52)?,
+            data_version: u64_at(bytes, 60)?,
+            file: None,
+            size,
             version: u64_at(bytes, 68)?,
             links,
             incoming: 0,
@@ -211,7 +255,17 @@ fn load_directory(
             }
             child_dirs += 1;
         }
-        edges.push(Edge { target, kind }, GFP_KERNEL)?;
+        let mut stored = [0; 255];
+        stored[..len].copy_from_slice(name);
+        edges.push(
+            Edge {
+                target,
+                kind,
+                name_len: len as u8,
+                name: stored,
+            },
+            GFP_KERNEL,
+        )?;
         rows = &rest[20..];
     }
     let parent = inodes.get_mut(&owner).ok_or_else(dirty)?;
@@ -275,7 +329,8 @@ pub(super) fn load(
     root: &wire::Commit,
     superblock: &[u8],
     manifest: &[u8],
-) -> Result<()> {
+    entries: &Manifest,
+) -> Result<Namespace> {
     if let Some(head) = objects.read_raw_optional(metadata_key(id, wire::INTENT_HEAD_NAME), 8)? {
         if head.len() != 8 {
             return Err(dirty());
@@ -314,5 +369,83 @@ pub(super) fn load(
             _ => (),
         }
     }
-    validate_graph(&mut inodes, count)
+    validate_graph(&mut inodes, count)?;
+    let mut budget = content::RESIDENT_BUDGET;
+    // Use the signed versioned keys, not a scan of arbitrary records.
+    for (&inode_id, inode) in inodes.iter_mut() {
+        if inode.kind == FILE {
+            let file = content::load(
+                objects,
+                entries,
+                id,
+                inode_id,
+                inode.data_version,
+                inode.size,
+                &mut budget,
+            )?;
+            inode.attr.blocks = file
+                .iter()
+                .map(|x| (x.bytes.len() - x.payload).div_ceil(512) as u64)
+                .sum();
+            inode.file = Some(file);
+        }
+    }
+    Ok(Namespace(inodes))
+}
+
+impl Edge {
+    fn name(&self) -> &[u8] {
+        &self.name[..usize::from(self.name_len)]
+    }
+}
+
+impl Namespace {
+    pub(super) fn attr(&self, n: u64) -> Result<Attr> {
+        self.0.get(&n).map(|inode| inode.attr).ok_or_else(dirty)
+    }
+
+    pub(super) fn lookup(&self, parent: u64, name: &[u8]) -> Result<u64> {
+        let edges = self
+            .0
+            .get(&parent)
+            .and_then(|i| i.edges.as_ref())
+            .ok_or_else(dirty)?;
+        Ok(edges
+            .binary_search_by(|edge| edge.name().cmp(name))
+            .ok()
+            .map_or(0, |i| edges[i].target))
+    }
+
+    pub(super) fn dirent(&self, parent: u64, index: usize) -> Result<Option<(u64, u32, &[u8])>> {
+        let edges = self
+            .0
+            .get(&parent)
+            .and_then(|i| i.edges.as_ref())
+            .ok_or_else(dirty)?;
+        Ok(edges
+            .get(index)
+            .map(|edge| (edge.target, edge.kind, edge.name())))
+    }
+
+    // Return at most one authenticated extent or one hole, clipped to EOF.
+    pub(super) fn segment(&self, n: u64, at: u64, limit: usize) -> Result<(Option<&[u8]>, usize)> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        let file = inode.file.as_ref().ok_or_else(dirty)?;
+        let end = inode.size.min(at.saturating_add(limit as u64));
+        if end <= at {
+            return Ok((None, 0));
+        }
+        let index = file.partition_point(|extent| extent.start <= at);
+        if let Some(extent) = index.checked_sub(1).map(|i| &file[i]) {
+            let data = &extent.bytes[extent.payload..];
+            let offset = at - extent.start;
+            if offset < data.len() as u64 {
+                let offset = offset as usize;
+                let len = (data.len() - offset).min((end - at) as usize);
+                return Ok((Some(&data[offset..offset + len]), len));
+            }
+        }
+        let stop = file.get(index).map_or(end, |extent| end.min(extent.start));
+        Ok((None, (stop - at) as usize))
+    }
 }

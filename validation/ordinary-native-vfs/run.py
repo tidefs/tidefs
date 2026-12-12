@@ -50,7 +50,7 @@ def boot(phase, evidence_name=None):
         sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
     output = console.read_text(errors='replace')
     if phase == 'native':
-        assert output.splitlines().count('M3:ordinary-native-namespace-metadata-verified') == 1, output[-6000:]
+        assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
     assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
@@ -64,7 +64,7 @@ def u64(image, at):
 
 def fixture_targets(image):
     # The fixture has a unique three-inode filesystem. Find its last signed
-    # root; use its recorded checksums to select the exact two dependency
+    # root; use its recorded checksums to select the exact dependency
     # payloads. This is intentionally not an alternate admission reader.
     candidates = []
     at = image.find(b'VLOSREC1')
@@ -88,7 +88,8 @@ def fixture_targets(image):
     yield 'superblock', superblock
     yield 'manifest', manifest
     end = manifest + u64(image, manifest_at + 24)
-    for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1')]:
+    for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1'),
+                             ('content-layout', 4, b'VFSCMAN2'), ('content-chunk', 5, b'VFSCHNK1')]:
         row = next(i for i in range(manifest + 36, end, 44) if image[i:i + 2] == bytes((role, 0)))
         _, payload = current_dep(magic, u64(image, row + 36), image[row + 4:row + 36])
         yield tag, payload

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select and authenticate an ordinary named filesystem and examine its namespace.
+mod content;
 mod envelope;
 mod namespace;
 
@@ -9,7 +10,7 @@ use crate::{
     root_authentication_wire as wire,
 };
 use core::{ffi::c_void, slice, str};
-use kernel::{error::code, prelude::*};
+use kernel::{alloc::KBox, error::code, prelude::*};
 
 unsafe extern "C" {
     fn tidefs_ordinary_mac_matches(expected: *const u8, recorded: *const u8) -> bool;
@@ -19,7 +20,7 @@ fn key_rejected() -> Error {
     Error::from_errno(-(kernel::bindings::EKEYREJECTED as i32))
 }
 
-fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<()> {
+fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<namespace::Namespace> {
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
     if pool.is_empty() || pool.len() > 63 || name.contains('@') {
         return Err(code::EINVAL);
@@ -69,26 +70,124 @@ fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<()> {
     envelope::verify(&held.objects(), reference.id, &root, auth)
 }
 
+struct Mount {
+    namespace: namespace::Namespace,
+    // Never used for I/O after verification; sole custody until kill_sb.
+    _member: Member,
+}
+
 #[no_mangle]
-unsafe extern "C" fn tidefs_ordinary_vfs_check_root(
+unsafe extern "C" fn tidefs_ordinary_open(
     input: *mut c_void,
     name: *const u8,
     len: usize,
     key: *const [u8; 32],
+    out: *mut *mut c_void,
 ) -> i32 {
-    // SAFETY: this synchronous job's C caller pins the file, the immutable
-    // mount-context name, and a 32-byte key until the worker has joined.
+    // SAFETY: the synchronous job pins its inputs and owns a writable out slot.
     let rc: Result<()> = unsafe {
         (|| {
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input)?;
-            verify_root(&member, name, &*key)?;
+            let namespace = verify_root(&member, name, &*key)?;
+            *out = KBox::into_raw(KBox::new(
+                Mount {
+                    namespace,
+                    _member: member,
+                },
+                GFP_KERNEL,
+            )?)
+            .cast();
             Ok(())
         })()
     };
-    match rc {
-        Ok(()) => 0,
-        Err(error) => error.to_errno(),
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_close(mount: *mut c_void) {
+    // SAFETY: only the superblock destructor (or failed context) owns this
+    // pointer after VFS quiesces. Exactly one close owns the original KBox.
+    if !mount.is_null() {
+        unsafe { drop(KBox::from_raw(mount.cast::<Mount>())) };
+    }
+}
+
+// All VFS readers borrow immutable namespace storage. They hold a superblock
+// reference until consumption of any returned slice; teardown cannot race.
+unsafe fn view<'a>(mount: *const c_void) -> &'a namespace::Namespace {
+    unsafe { &(*mount.cast::<Mount>()).namespace }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_attr(
+    mount: *const c_void,
+    n: u64,
+    out: *mut namespace::Attr,
+) -> i32 {
+    match unsafe { view(mount) }.attr(n) {
+        Ok(attr) => {
+            unsafe { *out = attr };
+            0
+        }
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_lookup(
+    mount: *const c_void,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    out: *mut u64,
+) -> i32 {
+    match unsafe { view(mount).lookup(parent, slice::from_raw_parts(name, len)) } {
+        Ok(n) => {
+            unsafe { *out = n };
+            0
+        }
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_dirent(
+    mount: *const c_void,
+    parent: u64,
+    index: usize,
+    n: *mut u64,
+    kind: *mut u32,
+    ptr: *mut *const u8,
+) -> i32 {
+    match unsafe { view(mount) }.dirent(parent, index) {
+        Ok(Some((target, ty, name))) => {
+            unsafe {
+                *n = target;
+                *kind = ty;
+                *ptr = name.as_ptr();
+            }
+            name.len() as i32
+        }
+        Ok(None) => 0,
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_segment(
+    mount: *const c_void,
+    n: u64,
+    offset: u64,
+    len: usize,
+    ptr: *mut *const u8,
+) -> isize {
+    match unsafe { view(mount) }.segment(n, offset, len) {
+        Ok((data, n)) => {
+            unsafe { *ptr = data.map_or(core::ptr::null(), |b| b.as_ptr()) };
+            n as isize
+        }
+        Err(e) => e.to_errno() as isize,
     }
 }

@@ -12,7 +12,7 @@ pub const ROOT_PATH: &str = "/";
 pub const MAX_NAME_BYTES: usize = 255;
 pub const PATH_MAX_BYTES: usize = 4096;
 pub const DEFAULT_FILE_PERMISSIONS: u32 = 0o644;
-pub const CONTENT_INLINE_CHECKSUM_ENCODING_VERSION: u16 = 1;
+pub use crate::root_authentication_wire::CONTENT_INLINE_CHECKSUM_ENCODING_VERSION;
 pub const DEFAULT_DIRECTORY_PERMISSIONS: u32 = 0o755;
 pub const DEFAULT_SYMLINK_PERMISSIONS: u32 = 0o777;
 pub(crate) const RETIRED_V0390_FIXED_SUPERBLOCK_OBJECT_NAME: &str =
@@ -25,7 +25,7 @@ pub const DATASET_CATALOG_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.datase
 pub const POOL_PROPERTIES_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.pool-properties";
 pub const FILESYSTEM_INODE_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.inode";
 pub const FILESYSTEM_DIRECTORY_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.directory";
-pub const FILESYSTEM_CONTENT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.content";
+pub use crate::root_authentication_wire::FILESYSTEM_CONTENT_OBJECT_PREFIX;
 pub const FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.orphan-index";
 
 // Chunk size is now runtime-configurable via content_chunk_size() below.

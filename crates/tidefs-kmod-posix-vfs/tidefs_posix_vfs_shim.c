@@ -813,6 +813,7 @@ enum {
 };
 
 struct tidefs_posix_vfs_fs_context {
+	void *ordinary_state;
 	struct file *ordinary_member;
 	struct file *ordinary_key;
 	char *ordinary_name;
@@ -6998,6 +6999,7 @@ static void tidefs_posix_vfs_umount_begin(struct super_block *sb)
 }
 
 #include "canonical_mount.h"
+#include "ordinary_mount.h"
 
 static void tidefs_posix_vfs_kill_sb(struct super_block *sb)
 {
@@ -7006,6 +7008,10 @@ static void tidefs_posix_vfs_kill_sb(struct super_block *sb)
 	bool block_backed;
 	if (sb->s_op == &tidefs_canon_sops) {
 		tidefs_canon_kill(sb);
+		return;
+	}
+	if (sb->s_op == &tidefs_ordinary_sops) {
+		tidefs_ordinary_kill(sb);
 		return;
 	}
 	engine_backed = ctx && ctx->engine_backed;
@@ -7562,8 +7568,6 @@ out_free:
 }
 
 #define TIDEFS_ORDINARY_KEY_BYTES 32
-int tidefs_ordinary_vfs_check_root(struct file *input, const char *name,
-				   size_t len, const u8 *key);
 bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded);
 
 bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded)
@@ -7610,6 +7614,7 @@ struct tidefs_ordinary_job {
 	struct file *input;
 	const char *name;
 	u8 key[TIDEFS_ORDINARY_KEY_BYTES];
+	void *state;
 	int result;
 };
 
@@ -7618,15 +7623,15 @@ static void tidefs_ordinary_job_run(struct work_struct *work)
 	struct tidefs_ordinary_job *job = container_of(work, struct tidefs_ordinary_job, work);
 	const struct cred *old = override_creds(job->cred);
 
-	job->result = tidefs_ordinary_vfs_check_root(job->input, job->name,
-						    strlen(job->name), job->key);
+	job->result = tidefs_ordinary_open(job->input, job->name,
+					 strlen(job->name), job->key, &job->state);
 	revert_creds(old);
 }
 
 static int tidefs_ordinary_get_tree(struct fs_context *fc)
 {
 	struct tidefs_posix_vfs_fs_context *ctx = fc->fs_private;
-	struct tidefs_ordinary_job job;
+	struct tidefs_ordinary_job job = {};
 	int rc;
 
 	if (!capable(CAP_SYS_ADMIN))
@@ -7650,10 +7655,12 @@ static int tidefs_ordinary_get_tree(struct fs_context *fc)
 	destroy_work_on_stack(&job.work);
 	put_cred(job.cred);
 	rc = job.result;
-	/* Metadata admission alone does not provide verified file reads. */
 	if (!rc) {
-		pr_info("ordinary filesystem: verified rooted namespace metadata; file reads unavailable\n");
-		rc = -EOPNOTSUPP;
+		ctx->ordinary_state = job.state;
+		rc = get_tree_nodev(fc, tidefs_ordinary_fill);
+		/* fill() transfers ownership to the superblock, even if it fails. */
+		tidefs_ordinary_close(ctx->ordinary_state);
+		ctx->ordinary_state = NULL;
 	}
 out:
 	memzero_explicit(job.key, sizeof(job.key));
@@ -7811,7 +7818,7 @@ static int tidefs_posix_vfs_reconfigure(struct fs_context *fc)
 	if (fc && fc->root)
 		sb = fc->root->d_sb;
 
-	if (sb && sb->s_op == &tidefs_canon_sops)
+	if (sb && (sb->s_op == &tidefs_canon_sops || sb->s_op == &tidefs_ordinary_sops))
 		return -EROFS;
 	return tidefs_posix_vfs_refuse_remount(sb);
 }

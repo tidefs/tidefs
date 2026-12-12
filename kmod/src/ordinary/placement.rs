@@ -9,6 +9,7 @@ pub(crate) const MAX_ROOT_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct RootAuthority {
     pub(crate) len: u64,
+    pub(crate) generation: u64,
     pub(crate) digest: [u8; 32],
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn decode(
     );
     (seal.finish() == persisted).then_some(RootAuthority {
         len: p.payload_len,
+        generation: p.generation,
         digest: p.digest,
     })
 }

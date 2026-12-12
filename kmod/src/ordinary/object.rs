@@ -235,7 +235,17 @@ impl Objects<'_> {
     /// The caller still has to bind this exact current payload to an
     /// authenticated graph edge. A receipt proves placement, not membership.
     pub(crate) fn read_receipted(&self, key: [u8; 32], max: usize) -> Result<KVVec<u8>> {
-        self.locate_impl(key, None, true)?.read(self.member, max)
+        self.read_receipted_at(key, max, None)
+    }
+
+    pub(crate) fn read_receipted_at(
+        &self,
+        key: [u8; 32],
+        max: usize,
+        generation: Option<u64>,
+    ) -> Result<KVVec<u8>> {
+        self.locate_impl(key, None, true, generation)?
+            .read(self.member, max)
     }
 
     #[inline(never)]
@@ -245,7 +255,7 @@ impl Objects<'_> {
         digest: [u8; 32],
         require_receipt: bool,
     ) -> Result<Object> {
-        self.locate_impl(key, Some(digest), require_receipt)
+        self.locate_impl(key, Some(digest), require_receipt, None)
     }
 
     #[inline(never)]
@@ -254,6 +264,7 @@ impl Objects<'_> {
         key: [u8; 32],
         expected: Option<[u8; 32]>,
         require_receipt: bool,
+        generation: Option<u64>,
     ) -> Result<Object> {
         let receipt_key = pool_keys_wire::placement_receipt_key(key);
         if key == self.canonical_receipt_key
@@ -282,7 +293,9 @@ impl Objects<'_> {
             )?;
             placement::decode(wire.as_slice(), key, self.device, self.epoch, self.reserved)
                 .filter(|a| {
-                    expected.is_none_or(|digest| a.digest == digest) && a.len == record.payload_len
+                    expected.is_none_or(|digest| a.digest == digest)
+                        && a.len == record.payload_len
+                        && generation.is_none_or(|g| g == a.generation)
                 })
                 .ok_or_else(|| {
                     corrupt(

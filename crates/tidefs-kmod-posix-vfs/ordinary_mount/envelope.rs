@@ -143,7 +143,7 @@ fn verify_manifest(
     root: &wire::Commit,
     auth: &wire::Authentication,
     superblock_key: [u8; 32],
-) -> Result<()> {
+) -> Result<super::content::Manifest> {
     if !matches_digest(
         wire::ROOT_AUTHENTICATION_MANIFEST_DOMAIN,
         bytes,
@@ -171,9 +171,9 @@ fn verify_manifest(
         {
             return Err(dirty());
         }
-        seen.insert(RBTreeNode::new(key, (), GFP_KERNEL)?);
+        seen.insert(RBTreeNode::new(key, (role, u64_at(row, 36)?), GFP_KERNEL)?);
     }
-    Ok(())
+    Ok(seen)
 }
 
 #[inline(never)]
@@ -182,7 +182,7 @@ pub(super) fn verify(
     id: [u8; 16],
     root: &wire::Commit,
     auth: &wire::Authentication,
-) -> Result<()> {
+) -> Result<super::namespace::Namespace> {
     let logical_len = usize::try_from(root.manifest_entries)
         .ok()
         .and_then(|n| n.checked_mul(wire::MANIFEST_ROW_BYTES))
@@ -195,6 +195,6 @@ pub(super) fn verify(
     let stored_key = metadata_key(id, &wire::manifest_name(root.transaction));
     let stored = objects.read_receipted(stored_key, wire::MANIFEST_INLINE_BYTES)?;
     let logical = reassemble(objects, id, root, stored, logical_len)?;
-    verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
-    super::namespace::load(objects, id, root, &superblock, &logical)
+    let entries = verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
+    super::namespace::load(objects, id, root, &superblock, &logical, &entries)
 }

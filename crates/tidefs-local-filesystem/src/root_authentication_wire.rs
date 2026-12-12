@@ -85,6 +85,64 @@ pub(crate) fn page_name(manifest_key: &[u8; 32], index: u64) -> [u8; 48] {
     name
 }
 
+pub const FILESYSTEM_CONTENT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.content";
+pub const CONTENT_INLINE_CHECKSUM_ENCODING_VERSION: u16 = 1;
+pub(crate) const CONTENT_MAGIC: [u8; 8] = *b"VFSDATA1";
+pub(crate) const CONTENT_MANIFEST_MAGIC: [u8; 8] = *b"VFSCMAN1";
+pub(crate) const CONTENT_MANIFEST_SPARSE_MAGIC: [u8; 8] = *b"VFSCMAN2";
+pub(crate) const CONTENT_CHUNK_MAGIC: [u8; 8] = *b"VFSCHNK1";
+const HEX_WIDTH: usize = 16;
+const CONTENT_INODE_START: usize = FILESYSTEM_CONTENT_OBJECT_PREFIX.len() + 1;
+const CONTENT_VERSION_START: usize = CONTENT_INODE_START + HEX_WIDTH + 2;
+const CONTENT_NAME_LEN: usize = CONTENT_VERSION_START + HEX_WIDTH;
+const CONTENT_CHUNK_SEPARATOR: &[u8] = b"/chunk/";
+const CONTENT_CHUNK_START: usize = CONTENT_NAME_LEN + CONTENT_CHUNK_SEPARATOR.len();
+const CONTENT_CHUNK_NAME_LEN: usize = CONTENT_CHUNK_START + HEX_WIDTH;
+
+const fn content_name_template<const N: usize>() -> [u8; N] {
+    let mut name = [0; N];
+    let prefix = FILESYSTEM_CONTENT_OBJECT_PREFIX.as_bytes();
+    let mut i = 0;
+    while i < prefix.len() {
+        name[i] = prefix[i];
+        i += 1;
+    }
+    name[CONTENT_INODE_START - 1] = b'/';
+    name[CONTENT_VERSION_START - 2] = b'/';
+    name[CONTENT_VERSION_START - 1] = b'v';
+    if N == CONTENT_CHUNK_NAME_LEN {
+        let mut i = 0;
+        while i < CONTENT_CHUNK_SEPARATOR.len() {
+            name[CONTENT_NAME_LEN + i] = CONTENT_CHUNK_SEPARATOR[i];
+            i += 1;
+        }
+    }
+    name
+}
+
+fn write_content_hex(name: &mut [u8], start: usize, mut value: u64) {
+    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+    for digit in name[start..start + HEX_WIDTH].iter_mut().rev() {
+        *digit = LOWER_HEX[(value & 0xf) as usize];
+        value >>= 4;
+    }
+}
+
+pub(crate) fn content_name(inode: u64, version: u64) -> [u8; CONTENT_NAME_LEN] {
+    let mut name = const { content_name_template::<CONTENT_NAME_LEN>() };
+    write_content_hex(&mut name, CONTENT_INODE_START, inode);
+    write_content_hex(&mut name, CONTENT_VERSION_START, version);
+    name
+}
+
+pub(crate) fn chunk_name(inode: u64, version: u64, index: u64) -> [u8; CONTENT_CHUNK_NAME_LEN] {
+    let mut name = const { content_name_template::<CONTENT_CHUNK_NAME_LEN>() };
+    write_content_hex(&mut name, CONTENT_INODE_START, inode);
+    write_content_hex(&mut name, CONTENT_VERSION_START, version);
+    write_content_hex(&mut name, CONTENT_CHUNK_START, index);
+    name
+}
+
 pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
 pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
 pub(crate) const AUTH_MAGIC: [u8; 8] = *b"VFSRATH1";
