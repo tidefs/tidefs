@@ -98,10 +98,10 @@ Add `--overwrite` to replace bytes in an existing file without extending it.
 The workload checks an identical-byte write, an out-of-range write refusal,
 and unchanged file identity. It can also drop the encrypted write reply
 with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extending `pwrite` with zero fill, `truncate`, atomic
-`O_TRUNC`, and `ftruncate` across reply loss and voter restart. After a lost
-size-changing reply, `fsync` resolves the selected edit but the attachment
-refuses further mutation because Linux still has the old inode size; a clean
-remount obtains the committed size. The flat file profile caps size at 4,032
+`O_TRUNC`, and `ftruncate` across reply loss and voter restart. If `fsync`
+confirms a size change whose reply was lost, the attachment refuses further
+mutation because Linux can still have the old inode size. A clean remount
+obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
@@ -275,8 +275,10 @@ Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
 any member bytes. Existing file descriptors, sync, cold readback and grant
 return must still work. Add `--exhaust-reply-cut` to drop the protected
-reply for the first refused write and resolve the exact result through
-`fsync`. The admission check uses the leader's verified append budget;
+reply for a refused extension and resolve the exact result through
+`fsync`. The file size must stay unchanged, and the next write on the
+same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
+The admission check uses the leader's verified append budget;
 it does not yet verify follower capacity before an edit is committed.
 
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member

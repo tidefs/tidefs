@@ -37284,12 +37284,15 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
-**Taken — session 6952, clustered FUSE after a lost growth refusal.**
-Exercise a size-changing edit at capacity through `voter.py`. After exact
-retry proves `NoSpace`, the same mount should admit the next request for
-a fresh decision. Keep mutations fenced after a committed size change
-whose reply never reached Linux. Scope: the FUSE adapter, filesystem queue
-sync result, `FilesystemMount.v` and mounted retry checks.
+**Clustered FUSE after a lost growth refusal.** With three Linux voter
+processes, `voter.py --mounted --exhaust-overwrite --exhaust-reply-cut`
+lost the reply to an extension at capacity. On `721450e0b`, even after
+`fsync` resolved the refusal, the next write returned `EIO`. The fix let
+that write reach a new `ENOSPC` decision on the same descriptor. The file
+size, member bytes, cold readback and grant return all checked out. A
+separate lost **committed** resize still blocked writes after two syncs.
+Overwrite and rename retry passed too. This tests process restart on one
+host, not independent machine loss or follower space admission.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

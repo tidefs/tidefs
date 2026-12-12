@@ -537,8 +537,10 @@ def main():
                     images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
                     if args.exhaust_reply_cut and i == 7:
                         cutting.set()
-                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, 7),
-                                  'a cut refusal reached Linux')
+                        # The lost reply could have advanced EOF. Once fsync
+                        # proves refusal, the next edit needs a fresh decision.
+                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, len(expected)),
+                                  'a cut growth refusal reached Linux')
                         cutting.clear()
                         wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
                                  'cut refusal did not commit exactly once')
@@ -546,6 +548,8 @@ def main():
                         fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
                                   'unknown refusal did not keep the holder pinned')
                         os.fsync(opened.fileno())
+                        require(os.fstat(opened.fileno()).st_size == len(expected),
+                                'a refused extension changed the file size')
                         require(all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
                                 'resolving the lost refusal proposed another record')
                         previous += 1
@@ -789,6 +793,9 @@ def main():
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
                 if args.resize:
+                    os.fsync(opened.fileno())
+                    fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'X', 0),
+                              'a second sync cleared the committed resize fence')
                     fail_with(errno.EIO,
                               lambda: os.pwritev(opened.fileno(), [b'APP'], 0, os.RWF_APPEND),
                               'append used the stale kernel EOF after resize recovery')
