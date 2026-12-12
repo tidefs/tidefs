@@ -4,6 +4,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import errno
 import hashlib
 import json
@@ -59,46 +60,61 @@ def direct_counters(pool):
             if (row := line.split()) and row[0] in ('direct_read_count', 'direct_read_bytes')}
 
 
-def timed(rows, clients, trace=False):
+def timed(rows, clients, trace=False, preopen=False):
     gate = Barrier(clients + 1)
 
     def read_batch(batch):
-        phases = []
-        with mmap.mmap(-1, CHUNK) as buf:
+        samples = []
+        with ExitStack() as cleanup, mmap.mmap(-1, CHUNK) as buf:
+            if preopen:
+                files = []
+                for path, _ in batch:
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+                    cleanup.callback(os.close, fd)
+                    files.append(fd)
+            else:
+                files = [None] * len(batch)
             gate.wait(timeout=10)
-            for path, data in batch:
+            for fd, (path, data) in zip(files, batch):
                 start = time.monotonic_ns()
-                fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+                if fd is None:
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
                 opened = time.monotonic_ns()
                 try:
                     assert os.preadv(fd, [buf], 0) == CHUNK
                     read = time.monotonic_ns()
                     assert buf[:] == data[:CHUNK], path
-                    exact = True
+                    checked = time.monotonic_ns()
                 except BlockingIOError as error:
                     if error.errno != errno.EAGAIN:
                         raise
-                    exact = False
+                    samples.append(None)
+                    continue
                 finally:
-                    os.close(fd)
-                phases.append((time.monotonic_ns() - start, opened - start, read - opened) if exact else None)
-        return phases
+                    if not preopen:
+                        os.close(fd)
+                samples.append((time.monotonic_ns() - start, opened - start, read - opened,
+                                checked - read, 0 if preopen else time.monotonic_ns() - checked))
+        return samples
 
     with ThreadPoolExecutor(clients) as pool:
         jobs = [pool.submit(read_batch, rows[i::clients]) for i in range(clients)]
         before = cpu_ticks()
-        start = time.monotonic_ns()
+        started = time.monotonic_ns()
         gate.wait(timeout=10)
         samples = [sample for job in jobs for sample in job.result(timeout=30)]
-        elapsed = (time.monotonic_ns() - start) / 1e9
+        elapsed = (time.monotonic_ns() - started) / 1e9
         ticks = [a - b for a, b in zip(cpu_ticks(), before)]
     exact = [sample for sample in samples if sample is not None]
     result = {'exact_reads': len(exact), 'eagain_reads': len(samples) - len(exact)}
     if not trace:
-        result.update(MiB_s=CHUNK * len(exact) / (1 << 20) / elapsed,
-                      p95_ms={key: sorted(point[i] for point in exact)[ceil(.95 * len(exact)) - 1] / 1e6
-                              for i, key in enumerate(('file', 'open', 'pread'))} if exact else None,
+        phases = ('file', 'open', 'pread', 'compare', 'close')
+        result.update(p95_ms={key: sorted(point[i] for point in exact)[ceil(.95 * len(exact)) - 1] / 1e6
+                              for i, key in enumerate(phases)} if exact else None,
+                      sum_ms={key: sum(point[i] for point in exact) / 1e6 for i, key in enumerate(phases)},
                       steal_pct=100 * ticks[7] / max(1, sum(ticks)), operations=len(samples))
+        if not preopen:
+            result['MiB_s'] = CHUNK * len(exact) / (1 << 20) / elapsed
     return result
 
 
@@ -147,7 +163,8 @@ def run(args):
         owner = provider = None
         imported = False
         result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
-                  'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
+                  'phases': args.phases is not None,
+                  'preopen': args.preopen, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
                 options = ['--read-only'] if readonly else []
@@ -216,7 +233,8 @@ def run(args):
                 before = direct_counters(name) if imported else None
                 log.flush()
                 start = log.tell()
-                result['first_read'] = timed(rows, args.clients, trace=args.trace is not None)
+                result['first_read'] = timed(rows, args.clients, trace=args.trace is not None or args.phases is not None,
+                                             preopen=args.preopen)
                 if args.phases:
                     log.flush()
                     with (root / 'mount.log').open('rb') as markers:
@@ -271,7 +289,11 @@ def run(args):
             expected = 'unit' if use_units else 'strict' if args.mode == 'hosted' else None
             assert all(n == 0 for key, n in result['worker_requests'].items() if key != expected), result
             assert result['worker_frames'] == sum(result['worker_requests'].values()), result
-            if expected and args.clients == 1:
+            if expected == 'unit' and args.preopen:
+                # Preopening all files deliberately exceeds the private
+                # ordinary root's two distinct clean inode views.
+                assert result['worker_frames'] == 2, result
+            elif expected and args.clients == 1:
                 assert result['worker_frames'] == ROWS, result
             elif expected:
                 assert 0 < result['worker_frames'] <= ROWS, result
@@ -284,11 +306,16 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
+    parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
     args = parser.parse_args()
+    if args.trace and args.phases:
+        parser.error('collect syscall traces and internal phase data in separate runs')
+    if args.preopen and args.mode not in ('native', 'hosted-unit', 'zfs'):
+        parser.error('the preopen bracket uses native, hosted-unit, and OpenZFS')
     if args.trace and args.mode == 'zfs':
         parser.error('the trace counts TideFS read-worker completions')
     run(args)
