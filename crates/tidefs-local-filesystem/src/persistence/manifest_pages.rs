@@ -10,14 +10,12 @@ use crate::Result;
 
 // The root and send/receive still authenticate exactly the logical VLFSPLAN
 // bytes. Only the local storage representation uses a page directory.
-const MAGIC: &[u8; 8] = b"VLFSMPG1";
-const MAX_PAGE: usize = 256 * 1024;
-const MIN_PAGE: usize = 64 * 1024;
-const INLINE_BYTES: usize = 2 * MAX_PAGE;
-const LOGICAL_HEADER: usize = 36;
-const ROW_BYTES: usize = 44;
-const REF_BYTES: usize = 16;
-const MARKER_HEADER: usize = 16;
+use crate::root_authentication_wire::{
+    page_name, MANIFEST_HEADER as LOGICAL_HEADER, MANIFEST_INLINE_BYTES as INLINE_BYTES,
+    MANIFEST_MARKER_HEADER as MARKER_HEADER, MANIFEST_MAX_PAGE as MAX_PAGE,
+    MANIFEST_MIN_PAGE as MIN_PAGE, MANIFEST_PAGE_MAGIC as MAGIC, MANIFEST_REF_BYTES as REF_BYTES,
+    MANIFEST_ROW_BYTES as ROW_BYTES,
+};
 
 pub(crate) fn requires_pages(entries: u64) -> bool {
     entries > ((INLINE_BYTES - LOGICAL_HEADER) / ROW_BYTES) as u64
@@ -31,11 +29,10 @@ pub(super) struct PageRef {
 
 impl PageRef {
     pub(super) fn key(self, keyspace: FilesystemObjectKeyspace) -> ObjectKey {
-        let mut name = [0; 48];
-        name[..8].copy_from_slice(MAGIC);
-        name[8..40].copy_from_slice(keyspace.transaction_manifest(self.tx).as_bytes());
-        name[40..].copy_from_slice(&self.index.to_le_bytes());
-        ObjectKey::from_name(name)
+        ObjectKey::from_name(page_name(
+            keyspace.transaction_manifest(self.tx).as_bytes(),
+            self.index,
+        ))
     }
 }
 

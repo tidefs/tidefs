@@ -222,11 +222,27 @@ impl Object {
 }
 
 impl Objects<'_> {
+    /// The caller still has to bind this exact current payload to an
+    /// authenticated graph edge. A receipt proves placement, not membership.
+    pub(crate) fn read_receipted(&self, key: [u8; 32], max: usize) -> Result<KVVec<u8>> {
+        self.locate_impl(key, None, true)?.read(self.member, max)
+    }
+
     #[inline(never)]
     pub(crate) fn locate(
         &self,
         key: [u8; 32],
         digest: [u8; 32],
+        require_receipt: bool,
+    ) -> Result<Object> {
+        self.locate_impl(key, Some(digest), require_receipt)
+    }
+
+    #[inline(never)]
+    fn locate_impl(
+        &self,
+        key: [u8; 32],
+        expected: Option<[u8; 32]>,
         require_receipt: bool,
     ) -> Result<Object> {
         let receipt_key = pool_keys_wire::placement_receipt_key(key);
@@ -240,7 +256,7 @@ impl Objects<'_> {
             .index
             .current(self.member, self.end, self.canonical_receipt_key, key)?
             .ok_or_else(|| corrupt(self.end, "missing referenced immutable object"))?;
-        if let Some((receipt, placement)) = self.index.current(
+        let digest = if let Some((receipt, placement)) = self.index.current(
             self.member,
             self.end,
             self.canonical_receipt_key,
@@ -255,19 +271,24 @@ impl Objects<'_> {
                 placement::SINGLETON_V3_BYTES,
             )?;
             placement::decode(wire.as_slice(), key, self.device, self.epoch, self.reserved)
-                .filter(|a| a.digest == digest && a.len == record.payload_len)
+                .filter(|a| {
+                    expected.is_none_or(|digest| a.digest == digest) && a.len == record.payload_len
+                })
                 .ok_or_else(|| {
                     corrupt(
                         placement.payload_offset,
                         "placement disagrees with immutable object reference",
                     )
-                })?;
+                })?
+                .digest
         } else if require_receipt {
             return Err(corrupt(
                 self.end,
                 "missing placement receipt for referenced dataset root",
             ));
-        }
+        } else {
+            expected.ok_or_else(dirty)?
+        };
         // Ordinary Pool reads also allow an absent conventional receipt.
         // Still require the active raw record, verified framing and the full
         // caller's expected digest. A present invalid receipt never falls back.

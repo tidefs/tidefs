@@ -50,7 +50,8 @@ int main(int argc, char **argv)
 	int member, key, wrong, ctx, writer;
 	const int seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
 
-	check(argc == 2, "usage: check-root member");
+	check(argc == 2 || (argc == 3 && !strcmp(argv[2], "corrupt")),
+	      "usage: check-root member [corrupt]");
 	memset(good, 0x42, sizeof(good)); /* Public fixture, not a deployed key. */
 	memcpy(bad, good, sizeof(bad));
 	bad[31] ^= 1;
@@ -62,6 +63,12 @@ int main(int argc, char **argv)
 	check(write(key, good, sizeof(good)) == sizeof(good), "write fixture key");
 	check(write(wrong, bad, sizeof(bad)) == sizeof(bad), "write wrong fixture key");
 	check(!fcntl(wrong, F_ADD_SEALS, seals), "seal wrong key");
+	if (argc == 3) {
+		check(!fcntl(key, F_ADD_SEALS, seals), "seal fixture key");
+		probe(member, "nativeqa/home", wrong, 1, EKEYREJECTED);
+		probe(member, "nativeqa/home", key, 1, EUCLEAN);
+		return 0;
+	}
 	ctx = syscall(SYS_fsopen, "tidefs", FSOPEN_CLOEXEC);
 	check(ctx >= 0, "fsopen text refusal");
 	check(fsconfig(ctx, FSCONFIG_SET_STRING, "ordinary_key", "0", 0) < 0 &&

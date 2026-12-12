@@ -14,8 +14,8 @@ creates its own 96 MiB disposable image and passes it to a KVM guest without a
 NIC. The FUSE boot creates and exports an ordinary named filesystem and a block
 volume on that whole member. A fresh boot exercises native `fsopen` admission:
 no key, text key, unsealed key, writable mount, live writer, absent name, wrong
-kind, and wrong MAC must be refused. The correct key reaches the authenticated
-root boundary but still cannot produce a mount. Releasing the context releases
+kind, and wrong MAC must be refused. The correct key verifies the authenticated
+superblock and transaction manifest but still cannot produce a mount. Releasing the context releases
 custody; the test compares the full member before and after the probes. The last
 boot reopens the same filesystem through FUSE and checks bytes and modes.
 

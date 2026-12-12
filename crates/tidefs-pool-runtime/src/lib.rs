@@ -71,14 +71,7 @@ pub const ROOT_DATASET_ID: DatasetId = DatasetId::from_bytes([0_u8; 16]);
 
 /// Apply the durable per-filesystem key domain used by the Pool and the filesystem.
 pub fn filesystem_object_key(id: DatasetId, key: ObjectKey) -> ObjectKey {
-    if id == ROOT_DATASET_ID {
-        return key;
-    }
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"tidefs.local-filesystem.dataset-object-key.v1");
-    hasher.update(id.as_bytes());
-    hasher.update(key.as_bytes());
-    ObjectKey::from_bytes32(*hasher.finalize().as_bytes())
+    ObjectKey::from_bytes32(pool_root_wire::scope_filesystem_key(*id.as_bytes(), *key.as_bytes()))
 }
 
 /// Errors from the shared Pool runtime.

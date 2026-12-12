@@ -14,6 +14,67 @@ pub const ROOT_AUTHENTICATION_RECORD_VERSION: u16 = 1;
 pub const ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID: u16 = 1;
 pub const ROOT_AUTHENTICATION_POLICY_EPOCH: u64 = 1;
 
+pub const FILESYSTEM_TRANSACTION_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.transaction";
+pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
+    b"tidefs.local-filesystem.root-authentication.superblock.v1";
+pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =
+    b"tidefs.local-filesystem.root-authentication.manifest.v1";
+pub(crate) const SUPERBLOCK_MAGIC: [u8; 8] = *b"VLFSHEAD";
+pub(crate) const TRANSACTION_MANIFEST_MAGIC: [u8; 8] = *b"VLFSPLAN";
+pub const FORMAT_VERSION_EXTENSION_MAGIC_BYTES: [u8; 8] = *b"VFSFMTV1";
+pub(crate) const MANIFEST_PAGE_MAGIC: &[u8; 8] = b"VLFSMPG1";
+pub(crate) const MANIFEST_MAX_PAGE: usize = 256 * 1024;
+pub(crate) const MANIFEST_MIN_PAGE: usize = 64 * 1024;
+pub(crate) const MANIFEST_INLINE_BYTES: usize = 2 * MANIFEST_MAX_PAGE;
+pub(crate) const MANIFEST_HEADER: usize = 36;
+pub(crate) const MANIFEST_ROW_BYTES: usize = 44;
+pub(crate) const MANIFEST_REF_BYTES: usize = 16;
+pub(crate) const MANIFEST_MARKER_HEADER: usize = 16;
+
+pub(crate) const fn transaction_object_name<const N: usize>(
+    transaction: u64,
+    suffix: &[u8],
+) -> [u8; N] {
+    let prefix = FILESYSTEM_TRANSACTION_OBJECT_PREFIX.as_bytes();
+    let mut name = [0; N];
+    assert!(N == prefix.len() + 1 + 16 + suffix.len());
+    let mut i = 0;
+    while i < prefix.len() {
+        name[i] = prefix[i];
+        i += 1;
+    }
+    name[i] = b'/';
+    i += 1;
+    let mut j = 0;
+    while j < 16 {
+        name[i + j] = b"0123456789abcdef"[((transaction >> (60 - j * 4)) & 15) as usize];
+        j += 1;
+    }
+    i += 16;
+    j = 0;
+    while j < suffix.len() {
+        name[i + j] = suffix[j];
+        j += 1;
+    }
+    name
+}
+
+pub(crate) const fn superblock_name(transaction: u64) -> [u8; 66] {
+    transaction_object_name(transaction, b"/superblock")
+}
+
+pub(crate) const fn manifest_name(transaction: u64) -> [u8; 64] {
+    transaction_object_name(transaction, b"/manifest")
+}
+
+pub(crate) fn page_name(manifest_key: &[u8; 32], index: u64) -> [u8; 48] {
+    let mut name = [0; 48];
+    name[..8].copy_from_slice(MANIFEST_PAGE_MAGIC);
+    name[8..40].copy_from_slice(manifest_key);
+    name[40..].copy_from_slice(&index.to_le_bytes());
+    name
+}
+
 pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
 pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
 pub(crate) const AUTH_MAGIC: [u8; 8] = *b"VFSRATH1";
@@ -185,6 +246,23 @@ impl RootTranscript<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durable_dependency_names() {
+        let tx = 0x0012_3456_789a_bcde;
+        assert_eq!(
+            &superblock_name(tx),
+            b"tidefs.local-filesystem.v1.transaction/00123456789abcde/superblock"
+        );
+        assert_eq!(
+            &manifest_name(tx),
+            b"tidefs.local-filesystem.v1.transaction/00123456789abcde/manifest"
+        );
+        let page = page_name(&[0x5a; 32], 0x0102_0304_0506_0708);
+        assert_eq!(&page[..8], b"VLFSMPG1");
+        assert_eq!(&page[8..40], &[0x5a; 32]);
+        assert_eq!(&page[40..], &[8, 7, 6, 5, 4, 3, 2, 1]);
+    }
 
     #[test]
     fn commit_frame_retains_error_and_legacy_boundaries() {

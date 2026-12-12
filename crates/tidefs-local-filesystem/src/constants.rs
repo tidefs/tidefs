@@ -73,7 +73,7 @@ pub const DEFAULT_LOCAL_FILESYSTEM_CONTENT_CAPACITY_BYTES: u64 = 64 * 1024 * 102
 // A default local pool must accommodate a source tree of more than 100,000 inodes.
 pub const DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY: u64 = 1_048_576;
 pub const FILESYSTEM_ROOT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.root-slot";
-pub const FILESYSTEM_TRANSACTION_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.transaction";
+pub use crate::root_authentication_wire::FILESYSTEM_TRANSACTION_OBJECT_PREFIX;
 pub const PRODUCTION_RECOVERY_DOCTRINE: &str = "automatic previous-or-new committed-root selection; production recovery never requires an operator fsck repair pass";
 pub const FORMAL_NO_PRODUCTION_FSCK_FAILURE_MODEL: &str = "TideFS storage item 004 formal failure model: sync semantics, write reordering, torn writes, lost writes, media corruption, and explicit-error behavior all converge to previous root, new root, or explicit integrity/media error without production fsck";
 pub const RECOVERY_AUDIT_IS_NOT_FSCK: &str = "recovery audit reports validation only; it must not guess repairs, rewrite namespace truth, or become a production fsck requirement";
@@ -121,7 +121,7 @@ pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
 pub const INTENT_LOG_ENTRY_VERSION: u16 = 3;
 
 pub const FORMAT_VERSION_EXTENSION_MAGIC_ASCII: &str = "VFSFMTV1";
-pub const FORMAT_VERSION_EXTENSION_MAGIC_BYTES: [u8; 8] = *b"VFSFMTV1";
+pub use crate::root_authentication_wire::FORMAT_VERSION_EXTENSION_MAGIC_BYTES;
 
 pub const DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD: f64 = 0.25;
 /// Default cap on deferred (non-auto-commit) mutations before the

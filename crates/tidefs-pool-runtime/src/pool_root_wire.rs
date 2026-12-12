@@ -2,6 +2,17 @@
 //! Checked framing for the ordinary catalog-bearing Pool root.
 use super::blake3;
 
+pub(crate) fn scope_filesystem_key(id: [u8; 16], key: [u8; 32]) -> [u8; 32] {
+    if id == [0; 16] {
+        return key;
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"tidefs.local-filesystem.dataset-object-key.v1");
+    hasher.update(&id);
+    hasher.update(&key);
+    *hasher.finalize().as_bytes()
+}
+
 pub(crate) const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 pub(crate) const POOL_ROOT_VERSION: u16 = 2;
 pub(crate) const POOL_ROOT_VERSION_RECLAIM: u16 = 3;

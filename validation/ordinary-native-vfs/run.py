@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import hashlib
+import mmap
+import os
 import runpy
 import shutil
 import subprocess as sp
+import struct
 import sys
 from pathlib import Path
 
@@ -17,7 +21,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
     (tree / dest).chmod(0o755)
 (tree / 'bin/sh').symlink_to('busybox')
 sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
-        src / 'validation/ordinary-native-vfs/check-root.c', '-o', tree / 'bin/check-root'], check=True)
+        init.with_name('check-root.c'), '-o', tree / 'bin/check-root'], check=True)
 for library in runtime(cli):
     target = tree / library.relative_to('/')
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -38,15 +42,64 @@ argv = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp
         '-append', 'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0',
         '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
         '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
-for phase in ('seed', 'native', 'reopen'):
+def boot(phase, evidence_name=None):
     args = argv.copy()
     args[args.index('-append') + 1] += f' tidefs_phase={phase}'
-    console = evidence / f'{phase}.console'
+    console = evidence / f'{evidence_name or phase}.console'
     with console.open('xb') as f:
         sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
     output = console.read_text(errors='replace')
     if phase == 'native':
-        assert output.splitlines().count('M3:ordinary-native-root-authenticated') == 1, output[-6000:]
+        assert output.splitlines().count('M3:ordinary-native-envelope-authenticated') == 1, output[-6000:]
     assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
     assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
+
+    return output
+
+
+def u64(image, at):
+    return struct.unpack_from('<Q', image, at)[0]
+
+
+def fixture_targets(image):
+    # The fixture has a unique three-inode filesystem. Find its last signed
+    # root; use its recorded checksums to select the exact two dependency
+    # payloads. This is intentionally not an alternate admission reader.
+    candidates = []
+    at = image.find(b'VLOSREC1')
+    while at >= 0:
+        body = at + 96
+        if image[at + 12:at + 16] == b'\x60\0\0\0' and body + 192 <= len(image):
+            candidates.append((at, body))
+        at = image.find(b'VLOSREC1', at + 8)
+    roots = [(at, body) for at, body in candidates
+             if image[body:body + 8] == b'VFSROOT1' and u64(image, at + 24) == 192
+             and u64(image, body + 44) == 3]
+    _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
+    for tag, magic, field in [('superblock', b'VLFSHEAD', 52), ('manifest', b'VLFSPLAN', 60)]:
+        matching = [(at, body) for at, body in candidates
+                    if image[body:body + 8] == magic and u64(image, at + 32) == u64(image, root + field)]
+        _, payload = max(matching, key=lambda row: u64(image, row[0] + 16))
+        yield tag, payload
+
+
+boot('seed')
+boot('native')
+with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+    original = hashlib.sha256(image).digest()
+    targets = list(fixture_targets(image))
+    for tag, payload in targets:
+        previous = image[payload]
+        try:
+            image[payload] ^= 0x80
+            image.flush()
+            os.fsync(fh.fileno())
+            output = boot('corrupt', tag + '-damaged')
+            assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+        finally:
+            image[payload] = previous
+            image.flush()
+            os.fsync(fh.fileno())
+        assert hashlib.sha256(image).digest() == original
+boot('reopen')

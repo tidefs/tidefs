@@ -222,15 +222,11 @@ pub fn root_slot_object_key(slot: u64) -> ObjectKey {
 }
 
 pub fn transaction_superblock_object_key(transaction_id: u64) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_TRANSACTION_OBJECT_PREFIX}/{transaction_id:016x}/superblock"
-    ))
+    ObjectKey::from_name(crate::root_authentication_wire::superblock_name(transaction_id))
 }
 
 pub fn transaction_manifest_object_key(transaction_id: u64) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_TRANSACTION_OBJECT_PREFIX}/{transaction_id:016x}/manifest"
-    ))
+    ObjectKey::from_name(crate::root_authentication_wire::manifest_name(transaction_id))
 }
 
 pub fn transaction_inode_object_key(transaction_id: u64, inode_id: InodeId) -> ObjectKey {

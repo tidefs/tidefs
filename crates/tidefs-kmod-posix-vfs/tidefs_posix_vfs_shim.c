@@ -7650,11 +7650,11 @@ static int tidefs_ordinary_get_tree(struct fs_context *fc)
 	destroy_work_on_stack(&job.work);
 	put_cred(job.cred);
 	rc = job.result;
-	/* Provisional admission: an authenticated envelope is not a namespace.
+	/* An authenticated envelope is not a namespace.
 	 * Never publish a root dentry from this check alone.
 	 */
 	if (!rc) {
-		pr_info("ordinary filesystem: authenticated root; namespace verification unavailable\n");
+		pr_info("ordinary filesystem: authenticated transaction envelope; namespace verification unavailable\n");
 		rc = -EOPNOTSUPP;
 	}
 out:

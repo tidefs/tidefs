@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select and authenticate an ordinary named filesystem root. No namespace
 //! can be published from this envelope alone.
+mod envelope;
+
 use crate::{
     blake3,
     ordinary::{self, catalog::TargetKind, receipt::admit_pool_root, Member},
@@ -17,7 +19,7 @@ fn key_rejected() -> Error {
     Error::from_errno(-(kernel::bindings::EKEYREJECTED as i32))
 }
 
-fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<wire::Commit> {
+fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<()> {
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
     if pool.is_empty() || pool.len() > 63 || name.contains('@') {
         return Err(code::EINVAL);
@@ -64,7 +66,7 @@ fn verify_root(member: &Member, target: &str, key: &[u8; 32]) -> Result<wire::Co
     {
         return Err(ordinary::dirty());
     }
-    Ok(root)
+    envelope::verify(&held.objects(), reference.id, &root, auth)
 }
 
 #[no_mangle]
