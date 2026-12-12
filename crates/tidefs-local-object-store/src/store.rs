@@ -971,6 +971,14 @@ impl RawReadLease {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn forfeit_until_reopen(&mut self) {
+        // A dropped request may still be reading asynchronously. Leave
+        // its admission charged, without retaining its file or its Arc.
+        debug_assert!(self.held);
+        self.held = false;
+    }
+
     pub(crate) fn resume(&mut self) -> bool {
         debug_assert!(!self.held);
         self.held = self.generation.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {

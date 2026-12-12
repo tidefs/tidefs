@@ -2455,7 +2455,79 @@ pub struct PreparedMemberReads {
     plans: Vec<PreparedMemberRead>,
 }
 
+/// One submitted read of a pinned plain file record and its exact receipt.
+#[must_use = "collect the read before releasing its raw generation"]
+#[cfg(target_os = "linux")]
+pub struct PendingMemberFileRead {
+    plan: PreparedMemberReads,
+    frames: crate::host_manifest_read::PendingReadFrames,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingMemberFileRead {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.frames.readiness()
+    }
+
+    /// The worker transfers bytes only. Verify the raw frames and the same
+    /// receipt observed during selection before returning the encoded leaf.
+    pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(mut frames) = self.frames.poll().map_err(|error| {
+            crate::store::io_error("collect hosted file read", "host read lane", error)
+        })? else { return Ok(None); };
+        let plan = &self.plan.plans[0];
+        let PreparedReadReceipt::Observed(expected) = &plan.receipt else { unreachable!("strict selection") };
+        let len = self.plan.lease.host_frame_len(&plan.copy);
+        let (raw, bytes) = frames.split_at_checked(len).ok_or(StoreError::InvalidOptions {
+            reason: "host file output omits its exact receipt frame",
+        })?;
+        let raw = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.copy, raw))?;
+        confirm_observed_read_receipt(raw, expected)?;
+        let payload = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.payload, bytes))?;
+        verify_detached_payload(payload, expected)?;
+        let payload_len = payload.len();
+        let start = len + crate::RECORD_HEADER_LEN;
+        frames.copy_within(start..start + payload_len, 0);
+        frames.truncate(payload_len);
+        Ok(Some(frames))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PendingMemberFileRead {
+    fn drop(&mut self) {
+        if !self.frames.has_terminal_status() {
+            // Deliberately keep this reader charged until Pool reopen. The
+            // delegated import claim prevents takeover while the read drains.
+            self.plan.lease.forfeit_until_reopen();
+        }
+    }
+}
+
+fn confirm_observed_read_receipt(bytes: &[u8], expected: &PlacementReceipt) -> Result<()> {
+    if PlacementReceipt::decode(bytes).as_ref() != Some(expected) {
+        return Err(StoreError::InvalidOptions { reason: "detached read placement receipt copy changed" });
+    }
+    Ok(())
+}
+
 impl PreparedMemberReads {
+    /// Lend only one exact checked chunk and its small receipt to the host
+    /// service. The current Pool continues to own the read generation.
+    #[cfg(target_os = "linux")]
+    pub fn post_single_file(self, directory: &Path, fence: &fs::File) -> Result<Option<PendingMemberFileRead>> {
+        let [plan] = self.plans.as_slice() else { return Ok(None); };
+        if !matches!(plan.receipt, PreparedReadReceipt::Observed(_))
+            || !(4096..=132 * 1024 - 512).contains(&plan.payload.stored_len())
+            || plan.copy.stored_len() > 4096 || !plan.payload.precedes(&plan.copy)
+        {
+            return Ok(None);
+        }
+        let frames = self.lease.host_frames(directory, fence,
+            crate::host_manifest_read::FrameReadKind::File, [&plan.copy, &plan.payload])?;
+        Ok(Some(PendingMemberFileRead { plan: self, frames }))
+    }
+
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -2522,11 +2594,7 @@ impl PreparedMemberReads {
             verify_detached_payload(&payload, receipt)?;
             if observed.is_some() {
                 let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
-                if PlacementReceipt::decode(&copy).as_ref() != Some(receipt) {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "detached read placement receipt copy changed",
-                    });
-                }
+                confirm_observed_read_receipt(&copy, receipt)?;
             }
             Ok(Some(consume(index, payload, receipt)))
         };

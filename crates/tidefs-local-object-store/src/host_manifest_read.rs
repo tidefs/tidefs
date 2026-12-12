@@ -143,6 +143,10 @@ impl PendingReadFrames {
         self.status.read_until(timeout).map(|_| ())
     }
 
+    pub(crate) fn has_terminal_status(&self) -> bool {
+        self.status.received == self.status.bytes.len()
+    }
+
     /// Receive both exact frames, with no retry on media when custody was lent.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
         if self.status.poll()?.is_none() {
@@ -172,8 +176,10 @@ pub(crate) fn post(
         row[..8].copy_from_slice(&offset.to_le_bytes());
         row[8..].copy_from_slice(&(len as u32).to_le_bytes());
     }
+    // A positive short send may already have handed off the descriptors.
+    // Let the server observe the incomplete request and retire its custody.
     if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
-        return Err(invalid("partial host manifest request"));
+        let _ = stream.shutdown(std::net::Shutdown::Write);
     }
     Ok(PendingReadFrames { status: HostStatus::new(stream), output, len })
 }
