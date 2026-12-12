@@ -65,6 +65,19 @@ def read_actor(path, mode):
         os.close(fd)
 
 
+def read_again(path, mode):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+    try:
+        print('open', flush=True)
+        with mmap.mmap(-1, LENGTH) as block:
+            while (command := sys.stdin.buffer.read(1)) == b'g':
+                assert os.preadv(fd, [block], 0) == LENGTH and block[:] == OLD
+                print('read exact bytes', flush=True)
+            assert command == b'x'
+    finally:
+        os.close(fd)
+
+
 def mutate_actor(path, mode):
     with open(path, 'r+b', buffering=0) as writer:
         print('open', flush=True)
@@ -87,7 +100,7 @@ def scenario(cli, probe, scratch, mode):
         point = root / 'mount'
         member = root / 'member'
         runtime = root / 'io'
-        held, release = root / 'held', root / 'release'
+        held, release, released = [root / name for name in ('held', 'release', 'released')]
         point.mkdir()
         runtime.mkdir(mode=0o700)
         os.mkfifo(release, 0o600)
@@ -130,7 +143,8 @@ def scenario(cli, probe, scratch, mode):
                 assert writer.write(OLD) == LENGTH
                 os.fsync(writer.fileno())
             unmount(owner)
-            marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held), QA_READ_RELEASE=str(release))
+            marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held), QA_READ_RELEASE=str(release),
+                         QA_READ_RELEASED=str(released))
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, '1'], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
@@ -155,7 +169,7 @@ def scenario(cli, probe, scratch, mode):
                       ('request_wait_answer', 'fuse_simple_request'), read, timeout=.5)
                 read.send_signal(signal.SIGUSR1)
                 assert not select([read.stdout], [], [], .1)[0]
-                # The retry must not hit the gate, but still uses this live owner.
+                # Allow both transfers; the retry must hit the same service.
                 held.unlink()
                 os.write(gate, b'gg')
                 line(read, b'error EINTR')
@@ -169,8 +183,24 @@ def scenario(cli, probe, scratch, mode):
                 assert owner.poll() is None
             elif mode == 'deadline':
                 line(read, b'error EIO')
-                assert worker.poll() is None and owner.poll() is None
-                os.write(gate, b'g')
+                assert worker.poll() is None and owner.poll() is None and not released.exists()
+                retry = actor('retry', point / 'file')
+                step(retry, b'g')
+                line(retry, b'read exact bytes')
+                assert not released.exists()
+                held.unlink()
+                os.write(gate, b'g' * 64)
+                until(released.is_file, worker)
+                # Normal FUSE traffic may win before collection. Remove the
+                # held marker once, then wait for a new worker admission.
+                end = time.monotonic() + 1.5
+                while not held.exists():
+                    assert time.monotonic() < end, 'read slot not rearmed'
+                    step(retry, b'g')
+                    line(retry, b'read exact bytes')
+                step(retry, b'x')
+                assert retry.wait(timeout=2) == 0
+                print('deadline: verified another worker admission on the same live owner', flush=True)
             else:
                 raise AssertionError(mode)
             assert read.wait(timeout=3) == 0
@@ -195,8 +225,8 @@ def scenario(cli, probe, scratch, mode):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 4 and sys.argv[1] in ('read', 'mutate'):
-        (read_actor if sys.argv[1] == 'read' else mutate_actor)(*sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] in ('read', 'mutate', 'retry'):
+        {'read': read_actor, 'mutate': mutate_actor, 'retry': read_again}[sys.argv[1]](*sys.argv[2:])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         for arg in ('cli', 'probe', 'scratch'):
