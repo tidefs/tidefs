@@ -7096,7 +7096,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
 
         let (mut fs, mut retained) = if attr.valid & FATTR_SIZE != 0 {
-            self.fs.borrow_for_shrink(inode, attr.size)
+            self.fs.borrow_for_resize(inode, attr.size)
         } else {
             (self.fs.borrow_mut(), None)
         };

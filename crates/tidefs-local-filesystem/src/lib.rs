@@ -3004,7 +3004,7 @@ impl SharedPoolDatasetOwner {
         })
     }
 
-    fn borrow_for_shrink(
+    fn borrow_for_resize(
         &self,
         inode: InodeId,
         size: u64,
@@ -3015,22 +3015,29 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || size >= record.size {
+            if !Self::plain_member_file(&owner, &record) || size == record.size {
                 return None;
             }
             let base = if owner.has_buffered_file_state(inode) {
-                owner.buffered_patch_base(&record)?
+                if size >= record.size {
+                    return None;
+                }
+                let base = owner.buffered_patch_base(&record)?;
+                if size >= base.size {
+                    return None;
+                }
+                base
             } else {
+                let grain = u64::from(content_chunk_size());
                 if owner.inode_has_pending_sync_work(inode) || record.nlink == 0
-                    || record.size < u64::from(content_chunk_size())
+                    || record.size < grain
+                    || (size > record.size
+                        && (record.size % grain == 0 || size / grain == record.size / grain))
                 {
                     return None;
                 }
                 &record
             };
-            if size >= base.size {
-                return None;
-            }
             owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
         })();
         let Some(read) = prepared else { return (owner, None); };
