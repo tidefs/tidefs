@@ -27599,6 +27599,18 @@ variants increased initial fill without increasing refill. None reached
 copy three. Rocq checked expansion back to both exact lookup values, not
 the Rust codec, native import, or media. Keep the wire change private.
 
+**Not shipped — choosing the larger single production append window.**
+On `7e97f6369`, a Store-only trial compared eligible scattered placement
+with the packed candidate for a blocked grant, preferring the wider
+window. It kept the on-disk format and reserve. On fresh 256 MiB Linux
+loops, both the control and candidate passed isolated truncate/write,
+`fsync`, and cold reopen in Strict and Writeback. Both filled 257,687,552
+bytes on copy one. On copy two the candidate fell from 210,501,632 bytes
+and 41 complete files to 190,185,472 bytes and 37 complete files in both
+profiles. Neither reached copy three. A larger immediately payable range
+is not a cost model for the next turnover. The Rocq ranking check says
+nothing about candidate completeness, sustained progress, or device I/O.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
