@@ -81,8 +81,8 @@ pub(crate) trait ContentWriteStore {
     fn put_with_receipt(&mut self, key: ObjectKey, payload: &[u8]) -> Result<PlacementReceipt>;
 
     #[cfg(target_os = "linux")]
-    fn seal_pilot_units(&mut self, _key: ObjectKey, _frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
-        Ok(None)
+    fn supports_pilot_units(&self) -> bool {
+        false
     }
 
 
@@ -221,8 +221,8 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
     }
 
     #[cfg(target_os = "linux")]
-    fn seal_pilot_units(&mut self, key: ObjectKey, frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
-        self.inner.seal_pilot_units(self.keyspace.scope(key), frame)
+    fn supports_pilot_units(&self) -> bool {
+        self.inner.supports_pilot_units()
     }
 
     fn put_prepublication_batch_with_receipts(
@@ -287,8 +287,8 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         Ok(PoolStoreMut::put_with_receipt(self, key, payload)?.1)
     }
     #[cfg(target_os = "linux")]
-    fn seal_pilot_units(&mut self, key: ObjectKey, frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
-        Ok(self.seal_experimental_content_units(key, frame)?)
+    fn supports_pilot_units(&self) -> bool {
+        self.supports_experimental_content_units()
     }
 
     fn put_prepublication_batch_with_receipts(
@@ -1604,8 +1604,8 @@ impl<'a> MountedContentReadAuthority<'a> {
             let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, row.data_version, row.chunk_index));
             let request = offset as usize..offset as usize + len;
             if let Some((prefix, reply)) = self.pool.read_experimental_content_units(key, row.placement_receipt_generation, row.checksum, &units, request)? {
-                // The raw layer authenticated these bytes. This check binds
-                // the v6 codec and identity to the selected filesystem row.
+                // Bind the prefix byte-for-byte to the selected filesystem row;
+                // the unit reader only verified the payload units.
                 let mut expected = [0; 44];
                 expected[..8].copy_from_slice(&CONTENT_CHUNK_MAGIC);
                 expected[8..10].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
@@ -3845,32 +3845,29 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
     >,
 ) -> Result<ContentWriteOutcome> {
     #[cfg(target_os = "linux")]
-    if pilot_content_units_enabled() && chunks.is_empty() {
-        use tidefs_local_object_store::pool::EXPERIMENT_CONTENT_GROUP_BYTES;
-        if let [chunk] = chunk_batch.as_slice() {
-            if grain as usize == EXPERIMENT_CONTENT_GROUP_BYTES
-                && record.size == u64::from(grain) && chunk.index == 0 && chunk.len == grain
-                && crate::encoding::decode_content_chunk_frame(&chunk.encoded).is_ok_and(|f| {
-                    f.algorithm == ContentCompressionAlgorithm::None && f.payload.len() == grain as usize
-                    && f.inode_id == record.inode_id && f.data_version == record.data_version && f.chunk_index == 0
+    let pilot_units = if pilot_content_units_enabled() && chunks.is_empty() && store.supports_pilot_units() {
+        use tidefs_local_object_store::pool::{ExperimentalContentUnits, EXPERIMENT_CONTENT_GROUP_BYTES, EXPERIMENT_CONTENT_UNIT_BYTES};
+        match chunk_batch.as_slice() {
+            [chunk] if grain as usize == EXPERIMENT_CONTENT_GROUP_BYTES
+                && record.size == u64::from(grain) && chunk.index == 0 && chunk.len == grain => {
+                crate::encoding::decode_content_chunk_frame(&chunk.encoded).ok().filter(|frame| {
+                    frame.algorithm == ContentCompressionAlgorithm::None
+                        && frame.payload.len() == grain as usize
+                        && frame.inode_id == record.inode_id
+                        && frame.data_version == record.data_version && frame.chunk_index == 0
+                }).map(|frame| ExperimentalContentUnits {
+                    payload_digest: *blake3::hash(&chunk.encoded).as_bytes(),
+                    units: std::array::from_fn(|i| {
+                        let start = i * EXPERIMENT_CONTENT_UNIT_BYTES;
+                        *blake3::hash(&frame.payload[start..start + EXPERIMENT_CONTENT_UNIT_BYTES]).as_bytes()
+                    }),
                 })
-            {
-                if let Some((leaf, units)) = store.seal_pilot_units(chunk.key, &chunk.encoded)? {
-                    hold_pilot_publication_cut("after-leaf");
-                    let manifest = sparse_manifest_with_placement(grain, record, BTreeMap::new(), &chunk_batch, &[leaf]);
-                    let bytes = crate::encoding::encode_pilot_manifest(&manifest, &units);
-                    let key = content_object_key_for_version(record.inode_id, record.data_version);
-                    let mut receipts = store.put_prepublication_batch_with_receipts(&[(key, &bytes)])?;
-                    if receipts.len() != 1 || receipts[0].object_key != store.physical_key(key) {
-                        return Err(FileSystemError::CorruptState { reason: "experimental mapping seal returned the wrong receipt" });
-                    }
-                    hold_pilot_publication_cut("after-mapping");
-                    dedup_index.record_chunks_written(1);
-                    return Ok(ContentWriteOutcome::chunked(manifest, receipts.remove(0)));
-                }
             }
+            _ => None,
         }
-    }
+    } else {
+        None
+    };
     let payloads: Vec<_> = chunk_batch
         .iter()
         .map(|chunk| (chunk.key, chunk.encoded.as_slice()))
@@ -3886,10 +3883,21 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 &chunk_batch,
                 leaves,
             );
+            // The mapping is not live when this callback runs. The Pool
+            // returns only after verifying both submitted byte strings.
             let bytes = encode_content_manifest_sparse(&manifest);
+            #[cfg(target_os = "linux")]
+            let bytes = pilot_units.as_ref().map_or(bytes, |units| {
+                hold_pilot_publication_cut("before-batch");
+                crate::encoding::encode_pilot_manifest(&manifest, units)
+            });
             prepared = Some(manifest);
             bytes
         })?;
+    #[cfg(target_os = "linux")]
+    if pilot_units.is_some() {
+        hold_pilot_publication_cut("after-batch");
+    }
     dedup_index.record_chunks_written(chunk_batch.len() as u64);
     let manifest = prepared.expect("publishing content encodes its manifest");
     #[cfg(feature = "quorum-write")]

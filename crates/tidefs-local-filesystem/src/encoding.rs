@@ -1339,9 +1339,9 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
 
 // A single full-chunk private pilot. A previous decoder rejects the reserved
 // format word instead of silently mounting a layout it does not understand.
-const PILOT_MANIFEST_FLAG: u32 = 0x3154_494e;
+const PILOT_MANIFEST_FLAG: u32 = 0x3254_494e;
 const PILOT_FLAG_OFFSET: usize = 40;
-pub(super) const PILOT_TRAILER_BYTES: usize = 16 + 32 + 8 * 32;
+pub(super) const PILOT_TRAILER_BYTES: usize = 32 + 8 * 32;
 
 fn split_pilot_manifest(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
     if !bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)
@@ -1365,9 +1365,7 @@ pub(crate) fn encode_pilot_manifest(
 ) -> Vec<u8> {
     let mut bytes = encode_content_manifest_sparse(manifest);
     bytes[PILOT_FLAG_OFFSET..PILOT_FLAG_OFFSET + 4].copy_from_slice(&PILOT_MANIFEST_FLAG.to_le_bytes());
-    bytes.extend_from_slice(&units.offset.to_le_bytes());
-    bytes.extend_from_slice(&units.sequence.to_le_bytes());
-    bytes.extend_from_slice(&units.envelope);
+    bytes.extend_from_slice(&units.payload_digest);
     for unit in &units.units {
         bytes.extend_from_slice(unit);
     }
@@ -1378,10 +1376,8 @@ pub(crate) fn encode_pilot_manifest(
 pub(crate) fn read_pilot_units(bytes: &[u8]) -> Result<Option<tidefs_local_object_store::pool::ExperimentalContentUnits>> {
     use tidefs_local_object_store::pool::ExperimentalContentUnits;
     Ok(split_pilot_manifest(bytes)?.1.map(|tail| ExperimentalContentUnits {
-        offset: u64::from_le_bytes(tail[..8].try_into().unwrap()),
-        sequence: u64::from_le_bytes(tail[8..16].try_into().unwrap()),
-        envelope: tail[16..48].try_into().unwrap(),
-        units: std::array::from_fn(|i| tail[48 + i*32..80 + i*32].try_into().unwrap()),
+        payload_digest: tail[..32].try_into().unwrap(),
+        units: std::array::from_fn(|i| tail[32 + i * 32..64 + i * 32].try_into().unwrap()),
     }))
 }
 

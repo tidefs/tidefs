@@ -3,6 +3,7 @@
 //! Private raw reader for the selected plain-unit carrier trial.
 use std::ops::Range;
 
+#[cfg(test)]
 use crate::ObjectKey;
 
 use super::{
@@ -47,12 +48,13 @@ impl PlainUnitLayout {
 pub(crate) struct PlainUnitWitness<'a> {
     pub(crate) layout: PlainUnitLayout,
     pub(crate) location: ObjectLocation,
-    pub(crate) envelope: blake3::Hash,
+    pub(crate) envelope: Option<blake3::Hash>,
     pub(crate) units: &'a [blake3::Hash],
 }
 
 /// Witness for the exact submitted bytes as verified after dependency sealing.
 /// The publisher must still bind the Pool receipt and select the parent.
+#[cfg(test)]
 pub(crate) struct SealedPlainUnits {
     pub(crate) layout: PlainUnitLayout,
     pub(crate) location: ObjectLocation,
@@ -60,6 +62,7 @@ pub(crate) struct SealedPlainUnits {
     pub(crate) units: Vec<blake3::Hash>,
 }
 
+#[cfg(test)]
 impl LocalObjectStore {
     /// Call only after strict batch verification of this exact payload and
     /// receipt. Missing readback is not permission to read the member again.
@@ -112,6 +115,7 @@ impl LocalObjectStore {
     }
 }
 
+#[cfg(test)]
 impl SealedPlainUnits {
     fn from_verified_frame(
         layout: PlainUnitLayout,
@@ -253,7 +257,7 @@ impl RawReadLease {
         };
         read(header, at.record_offset)?;
         read(tail, range.footer_offset)?;
-        if blake3::hash(envelope) != witness.envelope {
+        if witness.envelope.is_some_and(|expected| blake3::hash(envelope) != expected) {
             return Err(corrupt(
                 "plain record envelope differs from selected mapping",
             ));

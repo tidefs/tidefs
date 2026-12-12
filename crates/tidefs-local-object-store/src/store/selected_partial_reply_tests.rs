@@ -91,7 +91,7 @@ impl AdmittedUnit {
             &PlainUnitWitness {
                 layout: self.layout,
                 location: self.location,
-                envelope: self.envelope,
+                envelope: Some(self.envelope),
                 units: &self.digests,
             },
             range,
