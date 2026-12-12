@@ -66,3 +66,24 @@ Proof. split; reflexivity. Qed.
 
 Print Assumptions no_new_client_after_listener_close.
 Print Assumptions listener_close_preserves_replies_and_claim.
+
+(* Connection admission and request admission are different steps. An open
+   stream may carry no decoded request when the owner starts to drain.
+   The shutdown flag is monotone. Request admission observes it only after
+   decoding; once admitted, the request may finish on the same stream. *)
+Inductive RequestProgress := AwaitingRequest | ExecutingRequest | ReplyReady.
+
+Inductive RequestStep (draining : bool) : RequestProgress -> RequestProgress -> Prop :=
+  | begin_request : draining = false -> RequestStep draining AwaitingRequest ExecutingRequest
+  | finish_request : RequestStep draining ExecutingRequest ReplyReady.
+
+Theorem no_late_request_dispatch next :
+  ~ RequestStep true AwaitingRequest next.
+Proof. intro H. now inversion H. Qed.
+
+Theorem drain_preserves_admitted_reply :
+  RequestStep true ExecutingRequest ReplyReady.
+Proof. constructor. Qed.
+
+Print Assumptions no_late_request_dispatch.
+Print Assumptions drain_preserves_admitted_reply.

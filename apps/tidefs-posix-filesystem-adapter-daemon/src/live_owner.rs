@@ -1357,6 +1357,11 @@ fn dispatch_request(
     if let Err(response) = validate_request_pool_identity(&request, manifest) {
         return response;
     }
+    // Accepting a stream does not admit its request. Check after reading and
+    // validating the request, without interrupting dispatch already underway.
+    if shutdown.load(Ordering::Acquire) {
+        return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+    }
 
     #[cfg(target_os = "linux")]
     let mounted_mutation = match request.command {
