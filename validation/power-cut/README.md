@@ -930,6 +930,26 @@ failure, plus the same guard page and zeros in every unwritten page. This
 exercises the synchronous-write path, not native FUA. It does not require
 a late failed barrier to roll back a publication that already reached media.
 
+### Recover an interrupted receipt reservation on an ordinary ublk mirror
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings mirror-ceiling
+```
+
+The fixture lets the first member append its new receipt ceiling, but fails
+before writing the second marker. The synchronous ublk write returns `EIO`.
+The fixture forces the first member's marker to disk and cuts the guest with
+the writer still open. On the next boot it holds the lagging member's repair
+sync and cuts the guest before a new ublk device is served. A fresh attach
+checks the full prior 8 MiB image, including a guard page and sparse zeros,
+then acknowledges a new write. The final boot checks the new pages and
+exports cleanly. The older build refuses the deliberately split markers.
+
+This gate tests ordinary named attachment to a complete two-member mirror
+with an exact prior root on both members. It does not authorize reconstruction
+from missing or corrupt markers, or test host power loss.
+
 <a id="standalone-ublk-admin-close"></a>
 
 ### Keep the Pool claim until standalone admin I/O stops
