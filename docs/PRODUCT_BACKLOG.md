@@ -12,6 +12,10 @@ unchanged.
 
 <a id="ordinary-local-virtiofs-handoff"></a>
 
+**Taken — restore the non-cluster FUSE build (snajpagent):** gate the
+cluster-only dataset field from shared mount preparation. Preserve its
+value for cluster builds and verify the ordinary Linux mount path.
+
 **M4: ordinary local named virtiofs works in the installed test.**
 The default Nix package from `tidefs/tidefs@ed68a42d38c4ba5e98aaaa554e3c5ff609009bda`
 passed the [ordinary named filesystem handback](../validation/guest-virtiofs/README.md#ordinary-named-pool-filesystem-handback)
