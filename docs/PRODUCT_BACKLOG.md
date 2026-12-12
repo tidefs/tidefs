@@ -12828,6 +12828,10 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
+**Taken — snajpagent, distinguish fresh funded rebake issue from reuse.**
+Trace the existing raw singleton staging path for fresh, mixed, all-existing
+and pre-issue refusal cases. No mounted admission or allocator change.
+
 **Designed — keep unrelated rebake read views only during a proved append.**
 The [scope design](design/rebake-read-view-scope.md) binds the moved inode
 to the exact owner and attempt, and refuses scoped admission on unknown
