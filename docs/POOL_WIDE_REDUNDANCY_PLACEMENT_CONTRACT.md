@@ -110,7 +110,9 @@ of separation. If the allocator, selector, shared replay, or writer fence is
 uncertain, block mutation across that scope. If even read independence
 cannot be established, refuse the affected import. Until recovery can make
 this distinction, **refuse mixed-policy creation** rather than promise
-isolation it cannot deliver.
+isolation it cannot deliver. See the [three-member cutover](design/mixed-dataset-recovery.md)
+for the catalog and receipt binding, missing selector cases and what a
+read-only inspector can establish when a disk disappears during selection.
 
 [DatasetProtection.v](../proofs/local-root/DatasetProtection.v) uses the
 [existing loss and distinct-index model](../proofs/local-root/EcFailureEnvelope.v).

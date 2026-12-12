@@ -549,19 +549,31 @@ framework is a deliverable.
 
 #### Cut over protection and distribution
 
-1. **One policy per dataset.**
-   **Taken — session six, design and model only:** specify mixed-policy
-   creation, binding and cold recovery across the catalog, Pool and readers.
-   No claim on singleton import, rebuild or carrier code.
-   After the shared quote and publisher work,
-   bind the [catalog](../crates/tidefs-dataset-catalog/src/lib.rs) value to
-   every file and volume placement, receipt, sync, recovery, scrub and repair
-   decision. Replace Pool data-policy selection in one coordinated cutover.
-   Extend [named identity](../validation/local-dataset-identity/README.md)
-   with create, rename, delete and same-name recreation. Exercise two matrices
-   on three disks: one-copy files and two-copy volume, then the reverse.
-   Inspect actual independent copies, accounting and common metadata, not
-   just `get` output. Refuse an impossible width without mutating members.
+1. **One policy per dataset.** After the shared quote and publisher work,
+   use the [mixed-policy cutover](design/mixed-dataset-recovery.md). Prepare
+   the following together. Do not ship a new property with old readers.
+   - **Catalog and encoders:** replace the Pool data-policy override across
+     create, write, receipt, scrub, repair and recovery. Extend [named
+     identity](../validation/local-dataset-identity/README.md) with a copied
+     policy, rename, delete and recreation. Swap receipts for equal payloads
+     in different scopes, then substitute an older receipt in the same scope.
+     Both must fail verification.
+     Repeat the supported [file](../validation/fuse-to-native/README.md) and
+     [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
+     before exposure where a mode cannot honor the policy.
+   - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
+     to repeated prepares, sector tears, abort and witness reuse. Cut on
+     either side of the first activation. Hide that member on both boots.
+     Require the same refusal for a changed view, unchanged member images
+     on read-only inspection, and the correct **different** choices after
+     restoring the missing member. Never infer selection from a prepare.
+   - **Both carriers:** extend the [mixed sync case](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+     on three disks with one-copy files and two-copy volume, then reverse.
+     Check actual placement, shared metadata and accounting. Refuse an
+     impossible width before mutation. After durable success remove the
+     only copy of a weaker object. Check the protected view, explicit loss
+     of the other, degraded scrub counts and no writable open. Repeat with
+     damaged common evidence and require refusal, not rollback.
 2. **Preserve promises through loss and policy change.** Requires the first
    task. Extend [protection coverage](../proofs/local-root/DatasetProtection.v)
    through activation and retirement. Cut each migration phase with a snapshot
