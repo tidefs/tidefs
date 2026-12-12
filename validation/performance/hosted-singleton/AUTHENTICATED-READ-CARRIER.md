@@ -1700,3 +1700,44 @@ hash implementation instead.
 | Linux probe binary | `c26a3ba09c336d502e95c19bc6a29113baf5f3e9d3ae8390ffd4408e085585dd` |
 | Six paired-run archive | `a5d5dc13b014d78f40b7b3c813bd2020a8c89eee5e4a1304f55bf71f423becbc` |
 | Validated summary | `5bc63dc7a15d3f0bf3c27ddab234b05812b2f97ce99cc333312f4ca8218dfca7` |
+
+## First mounted asynchronous verifier trial
+
+In three disposable Linux trials, two mounted Pools shared four read
+workers while a separate verifier process was stopped. One read worker
+finished a transfer for the first Pool and took the second Pool's
+request. All five transfers sealed while both Pools still waited for
+verification. The first Pool refused a fifth local read with `EAGAIN`.
+Resuming the verifier let the five pending reads return exact bytes.
+
+In three more trials, killing the verifier returned `EIO` to all five
+callers. A new read reached a transfer worker but also returned `EIO`;
+the owner did not fall back to inline hashing. Both Pools in every trial
+reopened and returned exact retained bytes. These runs show transfer
+progress, not sustained verifier fairness or a throughput gain.
+
+The opt-in prototype submits only after the read worker reports terminal
+status. The verifier receives one sealed file descriptor and fixed byte
+range. It never receives a member or import fence. The Pool uses its
+original descriptor and still checks the receipt, framing, selected unit
+digest, logical prefix, and live handle before replying. The fixture
+starts a separate verifier under a dedicated non-root UID with no
+effective capabilities. The owner checks both the configured PID and
+UID and tracks process lifetime with a pidfd. The fixture supervises
+bootstrap; this is not a production service identity or sandbox.
+
+The prototype has a fixed verifier thread count and socket backlog.
+The Pool charges the existing read slot while verification is pending.
+Before considering promotion, test wrong service identity, wrong result
+and incomplete status through the mount. Test caller deadline, reclaim,
+and ownership changes while the verifier holds a request. Then compare
+clean throughput and p95 to both inline verification and OpenZFS.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `74f24d0f99a26faa09fdfed1bf2eceb244637e5f` |
+| Mounted fixture | `dc7d2e1c9644763077ef4999f321e98c5fc0ad43` |
+| Candidate CLI | `5980cd288f7ddf277299593672e67d62ea1df0aa253515dd4f70be65d432da87` |
+| Verifier service | `55a07406ebb0c8b5d8daaa445abc73ea05716ccc046ecb39e30de257bee6e3ed` |
+| Gated transfer worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
+| Six mounted trials | `5037fa208e35b0f577ee068ac3ca54f76e9989d96f784091e81b4d8a28134cd4` |

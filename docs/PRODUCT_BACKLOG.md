@@ -11951,9 +11951,11 @@ added 93 µs median at one outstanding job. Do not put that round trip
 on the serial completion path. Test overlap and verifier identity before
 considering a mounted change.
 
-**Taken — shared execution redesign:** try a bounded asynchronous
-verifier after read transfer retirement. Pin a separate service instance,
-keep final reply checks with the Pool, and test actual mounted overlap.
+**Private trial — verifier wait leaves read workers available.** The
+[mounted trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-mounted-asynchronous-verifier-trial)
+showed cross-Pool read transfer progress while the verifier was stopped.
+Verifier loss failed pending reads without inline fallback. Keep the
+prototype off master pending identity, lifetime, and performance tests.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
