@@ -109,10 +109,8 @@ either build; two cuts per build after syncing the parent and root
 directories recovered all 24 exactly. These runs verified the existing
 mounted path, not the pilot path or physical power-loss recovery.
 
-A follow-up should first attribute the separate target and receipt
-writes and test whether the existing mirror batch can fund them, without
-changing when directory sync promises recovery. An atomic durable
-namespace create would need its own recovery and acknowledgment design.
+The [content batch](#batch-the-target-and-manifest-on-a-local-mirror)
+below targets these writes instead of forcing a namespace checkpoint.
 
 | Artifact | Revision or SHA-256 |
 | --- | --- |
@@ -120,3 +118,36 @@ namespace create would need its own recovery and acknowledgment design.
 | Timing and clean-reopen log | `9b7549b92cc27197e2226d9972280a3becc7c134a32625fec5413c7303ab058e` |
 | Owner-cut log | `1d14302a415235dcdfeb432d5878906dd8f57d59c9ae0e5f10102be84a96bc77` |
 | Writer and member syscall traces | `f4b64e9497c97df9962007f70fbb7eed3c5914f0abb0602515e180bccdabbce9` |
+
+## Batch the target and manifest on a local mirror
+
+Before a new short symlink enters the namespace, the complete local
+mirror writes and verifies its target and manifest in one Pool batch.
+The manifest uses the batch's exact target checksum and receipt
+generation. The batch does not select a filesystem root. Empty and
+multi-chunk targets, deduplication, quorum, and non-admitted pools keep
+the existing path.
+
+On Linux `7.0.0-44-generic`, a non-root caller created 24 links under a
+setgid directory with a default ACL on fresh two-member file-backed
+mirrors. Across three untraced pairs, the median of the run medians
+fell from 9.12 ms to 2.74 ms. In a separate trace of eight creates,
+each member went from 35 to 11 `pwrite64` calls, 35 to 11 `fdatasync`
+calls, and 18 to 2 `fsync` calls. Clean reopen preserved targets,
+inode numbers, modes, and ownership. Linux did not expose the links'
+access ACLs for verification.
+
+Neither build recovered unsynced links in the owner-cut trial. After
+syncing the parent and root directories, both recovered all 24 links
+exactly. Two injected member sync failures on the integrated candidate
+returned `EIO`, left the failed link absent before and after reopen,
+and preserved the previously synced link. Further creates were refused
+until reopen. This is not a physical power-loss test or a matched
+OpenZFS or Ceph comparison.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched source pair | `tidefs/tidefs@88b5585ab`, `tidefs/tidefs@5238aa8c3` |
+| Matched timing and owner-cut log | `87a864d0070fc0ac6d96425f6a240f1bd0eed5b69bb1d8640eaff5ddf05` |
+| Matched writer and member syscall traces | `057018e101e26d8ba27ac4121bf5ec7fb218b49fb371f8f9c786e514281d86b3` |
+| Integrated candidate retest and fault log | `5514f2548a24a604730d8e127b9eadedcc9670064e0142eea3dd72d6c6a1bfee` |
