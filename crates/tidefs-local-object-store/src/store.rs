@@ -6652,6 +6652,14 @@ impl LocalObjectStore {
         self.history.get(&key).map_or(&[], Vec::as_slice)
     }
 
+    /// No current slot and no historical birth without a replayed raw
+    /// retirement. Ordinary deletes leave history but do not prove this.
+    pub(crate) fn raw_slot_retired_or_missing(&self, key: ObjectKey) -> bool {
+        self.location_of(key).is_none()
+            && self.version_locations(key).iter()
+                .all(|birth| self.retired_raw_births.contains(&birth.sequence))
+    }
+
     /// Receipt births admissible as historical Pool evidence on this member.
     /// A staged canonical receipt is not evidence, even with a durable frame.
     /// Stop at a reclaimed or corrupt ancestor rather than interpreting an

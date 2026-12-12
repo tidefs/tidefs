@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool Lia List.
 
 (* One already-unheld key.  Every phase installs an ordered prefix on each
    member.  These bits describe a persisted prefix, not submission or I/O. *)
@@ -72,3 +72,28 @@ Qed.
 
 Print Assumptions mounted_release_requires_both_budgets.
 Print Assumptions first_member_cut_preserves_cursor.
+
+(* Exact retirement removes the current index but can leave historical
+   frames until a later inventory. It is not a peer-omission witness:
+   skip a named nomination only when all four slots independently settle. *)
+Definition slot_settled live (retirements : list bool) :=
+  negb live && List.forallb (fun retired => retired) retirements.
+
+Theorem settled_slot_has_no_live_or_unretired_birth live retirements :
+  slot_settled live retirements = true ->
+  live = false /\ forall retired, List.In retired retirements -> retired = true.
+Proof.
+  unfold slot_settled. rewrite andb_true_iff, negb_true_iff, List.forallb_forall.
+  auto.
+Qed.
+
+Definition named_pair_already_retired left_payload left_receipt right_payload right_receipt :=
+  left_payload && left_receipt && right_payload && right_receipt.
+
+Theorem skip_named_requires_all_slots lp lr rp rr :
+  named_pair_already_retired lp lr rp rr = true ->
+  lp = true /\ lr = true /\ rp = true /\ rr = true.
+Proof. unfold named_pair_already_retired. now destruct lp, lr, rp, rr. Qed.
+
+Print Assumptions settled_slot_has_no_live_or_unretired_birth.
+Print Assumptions skip_named_requires_all_slots.

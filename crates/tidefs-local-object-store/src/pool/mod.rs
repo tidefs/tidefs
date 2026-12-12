@@ -17353,6 +17353,7 @@ impl Pool {
         }
         let files: BTreeSet<_> = files.iter().copied().filter(|&key| admissible(key)).collect();
         let mut candidates = Vec::new();
+        let mut already_retired = BTreeSet::new();
         let mut file_absence = [BTreeSet::new(), BTreeSet::new()];
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
@@ -17368,6 +17369,19 @@ impl Pool {
             }
         }
         for &key in named.union(&files) {
+            let receipt = placement_receipt_object_key(key);
+            // A completed cursor step can leave retired physical history in
+            // both inventories. This is not a split inventory or permission
+            // to omit history: the Store will still check exact pins and keep
+            // any retained retired births. Never infer one member's absence
+            // from the other's retirement.
+            if named.contains(&key) && !files.contains(&key) && self.devices.iter().all(|member| {
+                member.store().raw_slot_retired_or_missing(key)
+                    && member.store().raw_slot_retired_or_missing(receipt)
+            }) {
+                already_retired.insert(key);
+                continue;
+            }
             let a = self.read_raw_mirror_pair(0, key)?;
             let b = self.read_raw_mirror_pair(1, key)?;
             let pair = match (&a, &b) {
@@ -17403,7 +17417,7 @@ impl Pool {
                     if absent { file_absence[idx].insert(key); }
                 }
             }
-            candidates.push((key, placement_receipt_object_key(key)));
+            candidates.push((key, receipt));
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
@@ -17413,7 +17427,9 @@ impl Pool {
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
                 &candidates, store.location_of(ceiling), false, omissions, None)? else { continue; };
-            if !named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok()) {
+            if !named.iter().all(|key| already_retired.contains(key)
+                || plan.omitted_keys().binary_search(key).is_ok())
+            {
                 continue;
             }
             plans.push((idx, attempt, plan));
