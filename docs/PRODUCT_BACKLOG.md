@@ -10643,11 +10643,12 @@ selection. Exact evidence for one operation cannot answer another policy
 or cut. Compare through the same recoverable cut and charge the deferred
 work. No close batching, intent, or runtime behavior changed.
 
-**Taken — shared execution redesign:** exercise a reusable bounded raw
-reader for authenticated plain units. Scope: a private Linux singleton
-fixture with selected witnesses, an exact source pin, and a reply check.
-Keep ordinary FUSE, receipt verification, whole-record scrub, and write
-publication unchanged until the mounted mapping is ready.
+**Private trial — authenticated plain-unit reads.** The [Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md)
+returned exact bytes across a unit boundary. It refused damage in touched
+units or framing and refused an old reply after root selection moved on.
+Untouched damage still failed strict whole-record verification. Connect
+this reader to a selected mounted mapping before measuring throughput.
+Ordinary FUSE, scrub, and the write publisher are unchanged.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
