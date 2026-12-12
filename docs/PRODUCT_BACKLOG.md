@@ -2701,6 +2701,9 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
+**Taken — snajpagent, batch one mirrored symlink target and manifest.**
+Keep directory-sync recovery and the content acknowledgment floor.
+
 **The initial-attribute pilot did not reach ordinary mounted symlink creation.**
 The [FUSE trial](../validation/source-tree-slice/README.md#check-the-mounted-symlink-publication-boundary)
 used the old path because the mount defers auto-commit. It removed no
