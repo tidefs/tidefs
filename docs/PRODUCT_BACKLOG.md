@@ -11761,6 +11761,10 @@ Pools [shared one host read service](../validation/performance/hosted-singleton/
 When one Pool filled both workers, the other waited and then reused the
 first freed worker. General fairness and scaling remain open.
 
+**Taken — shared execution redesign:** trace the hosted read depth
+ceiling through FUSE, owner registration, and raw pins. Qualify an
+opt-in four-request path on disposable media before measuring scale.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
