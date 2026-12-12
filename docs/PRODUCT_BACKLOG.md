@@ -15654,6 +15654,12 @@ widely. This verifies activation and refusal, not a general speedup.
 Foreground admission still waits for the owner, and repair, snapshot scrub,
 and transformed or redundant members are unchanged.
 
+**Taken — snajpagent, locate foreground wait during a held mounted scrub.**
+On the existing singleton FUSE scrub path, hold one scrub worker before a
+member read. Compare an already-open eligible direct read with fresh
+foreground admission on that mount, then verify the scrub and exact reopen.
+This does not change read routing, reclaim, or rebake admission.
+
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct
 read pins the raw generation, selects its own range, and checks the exact
