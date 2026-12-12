@@ -147,3 +147,37 @@ Definition reserve_named_attachment (safe_stop : bool) (active : nat) :=
 Theorem unsupported_owner_probe_keeps_attachment_roster active :
   reserve_named_attachment false active = active.
 Proof. reflexivity. Qed.
+
+(* The standalone Pool owner counts dispatches that can touch the shared
+   runtime. Opening a connection is not admission. Export itself, and the
+   attach and detach paths already covered by disk custody, are not counted.
+   After closing admission, a successful handoff needs zero counted requests
+   as well as a clean carrier close. This does not assume I/O can be timed out. *)
+Inductive admin_gate := Accepting | AdmissionClosed.
+
+Definition admit_admin gate (running : nat) : option nat :=
+  match gate with
+  | Accepting => Some (Datatypes.S running)
+  | AdmissionClosed => None
+  end.
+
+Definition can_release_pool gate (running : nat) (carriers_clean : bool) :=
+  match gate, running with
+  | AdmissionClosed, O => carriers_clean
+  | _, _ => false
+  end.
+
+Theorem no_admin_admission_after_close running :
+  admit_admin AdmissionClosed running = None.
+Proof. reflexivity. Qed.
+
+Theorem standalone_handoff_requires_closed_empty_admission gate running clean :
+  can_release_pool gate running clean = true ->
+  gate = AdmissionClosed /\ running = O /\ clean = true.
+Proof. destruct gate, running; simpl; intuition discriminate. Qed.
+
+Theorem one_admitted_admin_holds_pool_until_terminal clean :
+  admit_admin Accepting O = Some (Datatypes.S O) /\
+  can_release_pool AdmissionClosed (Datatypes.S O) clean = false /\
+  can_release_pool AdmissionClosed (pred (Datatypes.S O)) clean = clean.
+Proof. repeat split. Qed.
