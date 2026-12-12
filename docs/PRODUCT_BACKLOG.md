@@ -25607,11 +25607,26 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
-**Taken — Pool cache delivery:** compare append-only auxiliary source unlock
-under real rebuild load. Rotate matched old runtime, prototype, member-only
-TideFS and a local OpenZFS zvol while exact QD1 reads overlap durable 4 KiB
-updates that rebuild one 8 MiB pack. Include rebuild completion, reader
-throughput and p95; keep the runtime experimental unless the gate passes.
+**Not qualified — auxiliary source unlock under full rebuilds.** Four
+rotated runs per arm on Linux `7.0.0-44-generic` overlapped 4 KiB direct
+reads with five synced updates per run. Each update in the pack arms
+replaced the single pack for an 8 MiB volume before the next update.
+All 304,260 timed reads returned exact bytes, and the final data checked
+out after detach on TideFS and pool sync on OpenZFS.
+
+| Arm | Median reads/s | Median p95 (µs) |
+| --- | ---: | ---: |
+| TideFS, old pack worker | 4,533 | 247 |
+| TideFS, unlocked source | 4,637 | 250 |
+| TideFS, member only | 5,375 | 209 |
+| OpenZFS zvol | 12,337 | 95 |
+
+Run-to-run variation exceeded 5%. The held-read test shows foreground
+progress, but ordinary rebuilds did not establish a performance gain or
+meet the OpenZFS target. OpenZFS had no auxiliary pack to build; this is a
+local foreground-service reference, not a comparison of copy mechanisms
+or physical media. The runner is on
+`experiment/append-auxiliary-rebuild-comparison` (`tidefs/tidefs@1d349fe6f`).
 
 **Not shipped — stage append-only auxiliary sources outside the owner lock.**
 On Linux ublk, a held member read blocked foreground I/O on the old build.
