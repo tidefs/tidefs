@@ -195,6 +195,16 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                         assert actual.read(end - start) == expected
                     shutil.copyfile(baseline, image)
                 assert sha() == before
+            baseline = root / 'before-head.img'
+            shutil.copyfile(image, baseline)
+            head = sp.run([args.bindings, 'reserved_intent_head::tests::head_cut_fixture',
+                           '--exact', '--ignored', '--nocapture'], capture_output=True, text=True,
+                          timeout=45, env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root), TIDEFS_QA_INTENT_POOL=name))
+            assert head.returncode == 0, (head.stdout, head.stderr)
+            print(head.stdout, flush=True)
+            shutil.copyfile(baseline, image)
+            baseline.unlink()
+            assert sha() == before
         exported = sha()
         mount(args.current, readonly=True)
         assert entry.read_bytes() == successor

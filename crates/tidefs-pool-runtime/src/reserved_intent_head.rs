@@ -172,3 +172,108 @@ impl ReservedIntentLog<'_> {
         result
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{PoolRedundancyPolicy, StoreOptions};
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
+    fn head_cut_fixture() {
+        let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
+        let member = root.join("member.img");
+        assert_eq!(member.canonicalize().unwrap(), member);
+        assert!(member.metadata().unwrap().is_file());
+        assert_ne!(fs::read_link("/proc/self/ns/mnt").unwrap(), fs::read_link("/proc/1/ns/mnt").unwrap());
+        let name = std::env::var("TIDEFS_QA_INTENT_POOL").unwrap();
+        assert!(name.starts_with("qaintent"));
+        let devices = std::slice::from_ref(&member);
+        let metadata = root.join("extent-metadata");
+        let opts = StoreOptions::default();
+        let policy = PoolRedundancyPolicy::replicated(1);
+        let open = || PoolRuntime::open_block_devices(&metadata, devices, &name, policy, &opts).unwrap();
+        let mut pool = open();
+        let mut extents: Vec<_> = pool.root.intent_extents.values().copied().collect();
+        extents.sort_by_key(|extent| extent.offset);
+        let [a, b]: [ReservedIntentExtent; 2] = extents.try_into().unwrap();
+        let (a_id, a_birth) = (a.dataset_id, a.creation_txg);
+        let (b_id, b_birth) = (b.dataset_id, b.creation_txg);
+        let write_at = |pool: &mut PoolRuntime, extent: ReservedIntentExtent, offset, bytes: &Sector| {
+            pool.write_sync_reserved_intent(extent.dataset_id, extent.creation_txg, offset, bytes).unwrap();
+        };
+        let read_at = |pool: &PoolRuntime, extent: ReservedIntentExtent, offset| {
+            let mut bytes = [0; SECTOR];
+            pool.read_reserved_intent(extent.dataset_id, extent.creation_txg, offset, &mut bytes).unwrap();
+            bytes
+        };
+        let root_before = pool.generation();
+        assert!(pool.open_reserved_intent_log(a_id, a_birth).is_err()); // nonzero, not formatted
+        for extent in [a, b] {
+            write_at(&mut pool, extent, 0, &[0; SECTOR]);
+            write_at(&mut pool, extent, SECTOR as u64, &[0; SECTOR]);
+        }
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 0);
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().append(b"first in a").unwrap(), 1);
+        assert_eq!(pool.open_reserved_intent_log(b_id, b_birth).unwrap().append(b"first in b").unwrap(), 1);
+        let b_head = read_at(&pool, b, 0);
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().append(b"second in a").unwrap(), 2);
+        let newer = read_at(&pool, a, head_offset(2));
+        let second = read_at(&pool, a, record_offset(2));
+        assert_eq!(&second[HEADER..HEADER + 11], b"second in a");
+
+        // The record is already durable. Model a cut before its head was written.
+        write_at(&mut pool, a, head_offset(2), &[0; SECTOR]);
+        drop(pool);
+        let mut pool = open();
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 1);
+        assert_eq!(pool.open_reserved_intent_log(b_id, b_birth).unwrap().selected_records(), 1);
+        assert_eq!(read_at(&pool, a, record_offset(2)), second);
+
+        let mut torn = [0; SECTOR];
+        torn[..1024].copy_from_slice(&newer[..1024]);
+        write_at(&mut pool, a, head_offset(2), &torn);
+        drop(pool);
+        let mut pool = open();
+        assert!(matches!(pool.open_reserved_intent_log(a_id, a_birth), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(pool.open_reserved_intent_log(b_id, b_birth).unwrap().selected_records(), 1);
+        write_at(&mut pool, a, head_offset(2), &newer);
+        drop(pool);
+        let mut pool = open();
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), 2);
+        let mut corrupt_record = second;
+        corrupt_record[HEADER] ^= 0x80;
+        write_at(&mut pool, a, record_offset(2), &corrupt_record);
+        drop(pool);
+        let mut pool = open();
+        assert!(matches!(pool.open_reserved_intent_log(a_id, a_birth), Err(PoolRuntimeError::CorruptRoot(_))));
+        write_at(&mut pool, a, record_offset(2), &second);
+        let first = read_at(&pool, a, 0);
+        write_at(&mut pool, a, 0, &b_head);
+        drop(pool);
+        let mut pool = open();
+        assert!(pool.open_reserved_intent_log(a_id, a_birth).is_err());
+        write_at(&mut pool, a, 0, &first);
+        assert!(pool.open_reserved_intent_log(a_id, a_birth + 1).is_err());
+
+        let mut log = pool.open_reserved_intent_log(a_id, a_birth).unwrap();
+        let capacity = log.capacity();
+        for seq in 3..=capacity {
+            assert_eq!(log.append(&seq.to_le_bytes()).unwrap(), seq);
+        }
+        let before = fs::read(&member).unwrap();
+        assert!(matches!(log.append(b"does not fit"), Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::NoSpace))));
+        assert_eq!(fs::read(&member).unwrap(), before);
+        assert_eq!(read_at(&pool, b, 0), b_head);
+        assert_eq!(pool.open_reserved_intent_log(b_id, b_birth).unwrap().append(b"still writable in b").unwrap(), 2);
+        drop(pool);
+        let mut pool = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+        assert_eq!(pool.generation(), root_before);
+        assert_eq!(pool.open_reserved_intent_log(a_id, a_birth).unwrap().selected_records(), capacity);
+        let mut log = pool.open_reserved_intent_log(b_id, b_birth).unwrap();
+        assert_eq!(log.selected_records(), 2);
+        assert!(matches!(log.append(b"read-only"), Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::ReadOnly { .. }))));
+        println!("head cuts: staged tail ignored; torn head, selected corruption and foreign head refused; {capacity} records full in A while B advances");
+    }
+}
