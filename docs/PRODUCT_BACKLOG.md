@@ -510,11 +510,18 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — session 926a, show fenced pack jobs on the original ublk attachment.**
-When a pack publication error fences the Pool writer, keep its existing job
-endpoint observable, but refuse all job and snapshot changes and expose no
-reuse grant. Test the original Linux attachment after a publication error
-and exact cold recovery. No change to write barriers or pack placement.
+**Fenced local ublk pack jobs remain observable.** The original attachment's
+`block reclaim status` now reports `fenced`, zero reusable slots, and the last
+confirmed generation, not a cold-recovery prediction. Job changes and snapshot
+capture still refuse. The old build stopped returning status when the second
+root descriptor write failed. Linux release source `64c9d9486` reported the
+fence on the original socket; direct writes and flushes on the original disk
+returned `EIO`. A separate QEMU cold boot accepted the exact successor digest,
+synced a new allocation and verified live and snapshot bytes and the sealed
+pack. All 14 crash and cold pairs passed. The checked `JobInstance` guard
+permits observation only once fenced; it does not assert persistence. Console
+manifest SHA-256 `ac5843770eb35a03980263f0ff0460b543c444a15652fbccb2bf8d28358bb797`.
+No change to write barriers, pack placement or on-disk format.
 
 **Local ublk full-tail recovery with one missing root copy.** An exact-digest
 writable attach now repairs one missing descriptor, checks that the same
