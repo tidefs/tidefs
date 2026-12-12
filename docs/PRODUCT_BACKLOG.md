@@ -18020,6 +18020,25 @@ was not an empty offline receiver. Combined verification is separate.
 | Healthy arm | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
 | Rebuilt resume console | `ea4a9c3608cded934c49397de5f0dda92d967e3adda115da416f426a748331a4` |
 
+The fresh default package at published `tidefs/tidefs@01d65ff7` includes
+both `698a70a3` and `72f013dc`. Both arms reopened with the exact first-cut
+file and 63-block ublk prefixes and 4 MiB unspent, but neither completed the
+second write phase. The healthy pair returned `EIO` on the first resumed
+write (file 0, byte 4,194,304); mounted reclaim reported `ENOSPC` and
+required reopen. The replaced pair returned `EIO` on file 1 at byte
+4,202,496; mounted reclaim still reported a missing target receipt copy.
+No second cut ran. The healthy failure is new relative to `d6020596` under
+the same fixture and stock kernel. The combined run does not attribute it
+to an individual commit. Next compare the healthy arm immediately before
+and after the queue-credit guard while retaining the held grants; do not
+relax strict receipt checks or reclaim the reserved space to get a pass.
+
+| Published `01d65ff7` run | SHA-256 |
+| --- | --- |
+| Installed CLI | `70daba0b8b9ea792460e0a3eff8f93d2ab5c1cf72b1c40e323024c336e8b7213` |
+| Healthy resume console | `c4a5f9be267b4117fa1ed82a19d2863edeccd782918b533cf145a85d820da184` |
+| Rebuilt resume console | `282fb0ec32b24e88063ccef576c98874262a6ba40836181b9af12691049da999` |
+
 The nine checked statements in `MissingRebuildRead.v` constrain retirement
 under verified evidence. They do not prove that the installed rebuilt pair
 can supply each receipt copy or fulfil its advertised grants.
