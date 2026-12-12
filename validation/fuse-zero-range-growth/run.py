@@ -16,7 +16,7 @@ PAGE = 4096
 ZERO_RANGE = 0x10
 
 
-def run(cli, scratch):
+def run(cli, scratch, allocation):
     row = Path(tempfile.mkdtemp(prefix='fuse-zero-range-growth-', dir=scratch))
     print(f'fixture: {row}', flush=True)
     member = row / 'member'
@@ -33,11 +33,11 @@ def run(cli, scratch):
     def ctl(*args):
         return sp.check_output([cli, *args], env=env, text=True, timeout=30)
 
-    def start(phase):
+    def start(phase, fault_env=None):
         nonlocal owner
         with (row / f'{phase}.log').open('xb') as log:
             owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--exit-on-unmount',
-                              '--mountpoint', mount, '--devices', member], env=env,
+                              '--mountpoint', mount, '--devices', member], env=env | (fault_env or {}),
                              stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         until = time.monotonic() + 20
         while time.monotonic() < until and owner.poll() is None:
@@ -61,12 +61,71 @@ def run(cli, scratch):
         finally:
             os.close(fd)
 
+    def allocate_fault():
+        witness = b'tidefs:allocate:short-tail-rewrite-witness'
+        accepted = witness + hashlib.shake_256(b'committed allocated file').digest(PAGE - len(witness))
+        sibling_data = hashlib.shake_256(b'earlier accepted sibling').digest(PAGE)
+        so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
+        sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o',
+                so, Path(__file__).with_name('fail-tail.c'), '-ldl'], check=True, timeout=30)
+        target = mount / 'target'
+        sibling = mount / 'sibling'
+        start('initial')
+        with target.open('xb', buffering=0) as f:
+            assert f.write(accepted) == len(accepted)
+            os.fsync(f.fileno())
+        sync_dir()
+        stop()
+        start('fault', {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
+                        'TIDEFS_TEST_ALLOCATE_HIT': str(hit)})
+
+        def state(path):
+            info = path.stat()
+            return info.st_size, info.st_blocks
+
+        prior = state(target)
+        with target.open('r+b', buffering=0) as f, sibling.open('xb', buffering=0) as g:
+            assert g.write(sibling_data) == len(sibling_data)
+            arm.touch()
+            try:
+                assert fallocate(f.fileno(), 0, MIB, 4 * MIB) == -1
+                assert ctypes.get_errno() == errno.EIO and hit.exists(), ctypes.get_errno()
+            finally:
+                arm.unlink()
+            assert state(target) == prior and target.read_bytes() == accepted
+            assert sibling.read_bytes() == sibling_data
+            os.fsync(g.fileno())
+            os.fsync(f.fileno())
+        sync_dir()
+        stop()
+        start('reopen-after-eio')
+        assert state(target) == prior, ('refused allocation changed reopened EOF or blocks', prior, state(target))
+        assert target.read_bytes() == accepted and sibling.read_bytes() == sibling_data
+        stop()
+        print('EIO preserved allocation, EOF, exact bytes and sibling after export and reopen', flush=True)
+        start('retry')
+        with target.open('r+b', buffering=0) as f:
+            assert fallocate(f.fileno(), 0, MIB, 4 * MIB) == 0, ctypes.get_errno()
+            assert state(target) == (5 * MIB, prior[1] + 4 * MIB // 512)
+            assert fallocate(f.fileno(), 1, 6 * MIB, MIB) == 0, ctypes.get_errno()
+            os.fsync(f.fileno())
+        stop()
+        start('reopen-after-retry')
+        assert state(target) == (5 * MIB, prior[1] + 5 * MIB // 512)
+        assert target.read_bytes() == accepted.ljust(5 * MIB, b'\x00')
+        assert sibling.read_bytes() == sibling_data
+        stop()
+        print('funded allocation and KEEP_SIZE both survived reopen with exact block charge', flush=True)
+
     data = hashlib.shake_256(b'committed short tail').digest(3 * PAGE)
     pending = hashlib.shake_256(b'pending sibling bytes').digest(PAGE)
     expected = {}
     expected_blocks = {}
     try:
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
+        if allocation:
+            allocate_fault()
+            return
         start('initial')
         for label in ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap'):
             path = mount / label
@@ -134,5 +193,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Check FUSE ZERO_RANGE growth and capacity refusal')
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--allocate-eio', action='store_true',
+                        help='check ordinary allocation with an injected member read error')
     args = parser.parse_args()
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.allocate_eio)

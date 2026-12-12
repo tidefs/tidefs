@@ -13,3 +13,9 @@ write. Two funded requests use the same shapes and verify the resulting
 zeroes, EOF, and block charges. After clean export and reopen, the fixture
 checks all files again and verifies the sparse gap. It tests a real
 FUSE mount, not physical power loss.
+
+Use `--allocate-eio` to inject a member read error during ordinary allocation
+past an existing short tail. This arm also requires a C compiler and dynamic
+linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and
+reopen to verify there is no leaked reservation. A funded retry and a
+`KEEP_SIZE` allocation check the exact block charges after another reopen.
