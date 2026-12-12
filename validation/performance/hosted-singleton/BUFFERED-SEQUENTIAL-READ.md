@@ -266,3 +266,26 @@ independently, and scrub still verifies the full stored frame.
 | TideFS CLI | `110e8572de4cc613db2a670b0ef451a0c506cbaf7c6fb5d98780bebf38bdc947` |
 | Timing and wire-trace archive manifest | `025d6669ac32f2c6f33e4190633cad9b6da208e3d416822c5a8ece14c56c4f50` |
 | Validated summary | `d233e9a5b41e9056985dd282d605e9de34d0506efba13156baeb72bbfb311156` |
+
+## Default-path fix
+
+`886bc12ef` shipped the single-entry manifest reuse for local read-only
+singleton FUSE imports without requiring an environment switch. It leaves
+writes, chunk verification, and the media format unchanged.
+
+Six rotated Linux rounds repeated the 64 MiB fixture with release builds
+from `635b547be` with and without the fix, plus OpenZFS. All 36 timed and
+four separate traced passes matched bytes, length, and EOF. The paired
+throughput gain was 24.0% on the first pass and 25.0% on repeat. Paired
+p95 fell by 20.3% and 19.2%. Member calls fell from 4,096 per pass to
+2,052 on the first pass and 2,048 on repeat.
+
+| Arm | First MiB/s | Repeat MiB/s | First p95 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS control | 191.31 | 192.52 | 5.475 ms | 5.284 ms |
+| TideFS with fix | 232.58 | 239.44 | 4.396 ms | 4.284 ms |
+| OpenZFS | 1,370.94 | 2,358.18 | 0.908 ms | 0.462 ms |
+
+Three fault trials plus a run of the committed fixture checked cold
+manifest refusal, chunk refusal with metadata retained, eviction, and
+exact reopen after restoration. The fixture landed at `3128744d9`.

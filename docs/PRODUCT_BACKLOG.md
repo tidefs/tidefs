@@ -12247,11 +12247,12 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
-**Private trial — bounded manifest reuse halves member read calls.** The
-[matched buffered run](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#retain-one-verified-manifest)
-improved paired throughput by 26–29%. The read-only singleton still
-trailed OpenZFS by 83–90%. Keep the prototype off master and measure the
-remaining chunk verification before widening the route.
+**Shipped — reuse one verified manifest on read-only singleton FUSE.** The
+[delivery comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#default-path-fix)
+cut member read calls roughly in half and raised paired throughput by
+24–25%. A damaged chunk still returned `EIO` with metadata retained.
+Writable mounts and chunk verification did not change. OpenZFS remains
+well ahead; this fix does not qualify a wider carrier.
 
 **Three integrity scopes dominate retained-manifest reads.** The
 [buffered chunk trace](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#where-the-remaining-read-time-goes)
