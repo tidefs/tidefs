@@ -988,6 +988,17 @@ new block. This verifies the built-in harness path, not rejoin acceptance.
 Run log SHA-256: `0ba7718071ad955203efc976f807d5caa400cff598b5634191c626c7022421f1`.
 Switch trace SHA-256: `287d95c37fc050aa4b91f1f71af59790bfc9d06a57cfad97ef600d932cd412d1`.
 
+The matched `until-warm` run on the same installed CLI and kernel also
+passed. After the warm block and hole, the switch restored the source's
+Raft link and forwarded source Raft traffic during the first cold read.
+Voter 2 reported a fresh majority before the read completed. The first
+attempt returned exact bytes over RXE, with no retry. The sink drained
+before return, the source returned its grant, and the next writer synced
+and verified a new block. This is one passing rejoin run, not closure of
+the earlier intermittent `EIO` or evidence of equivalent performance.
+Run log SHA-256: `70280bd035749b8cb3c5c695a8ecb47d5f957dc56a9a056a4df56ac49bb5b5ba`.
+Switch trace SHA-256: `b8ce339c8b3108fcb541318cf8db59ae6fdbe87507e3dad4418c4cd1e9b20a16`.
+
 The [startup model](../../proofs/host-device/ClusteredGateUblkStartup.v)
 was checked with Coq 8.18 before implementation. Its nine theorems have
 no added axiom. It assumes the runner's observations of the Linux link,

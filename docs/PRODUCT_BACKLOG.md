@@ -2098,8 +2098,10 @@ Both [96 MiB mixed mirror arms](#mixed-file-grants-after-mirror-rebuild)
 failed to spend recovered reservations on `6af5a2d98`. The offline install of
 `5432ceb5` [passed both arms](../validation/power-cut/README.md#both-mirror-arms-on-the-disconnected-738-install),
 including a member replacement, both guest cuts, and the final exact readback.
-The TCP pass does not close cold RXE rejoin. Sustained performance and an
-official distribution signature are still unqualified. The table includes
+One [matched RXE rejoin](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+also passed on `5432ceb5` with the packaged kernel. Repeat the first read
+before closing the earlier intermittent `EIO`. Sustained performance and
+an official distribution signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
