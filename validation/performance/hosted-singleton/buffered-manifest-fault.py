@@ -4,6 +4,7 @@
 
 import argparse
 import errno
+import json
 import hashlib
 import mmap
 import os
@@ -44,12 +45,21 @@ def stop(process):
             process.wait(timeout=5)
 
 
-def run(cli, scratch):
+def run(cli, scratch, admission):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
     assert not command('zpool', 'list', '-Ho', 'name')
-    assert command('findmnt', '-rn', '-M', '/run/tidefs', '-o', 'FSTYPE') == 'tmpfs'
+    mounts = {'/run'} if admission != 'not_configured' else {'/run', '/run/tidefs'}
+    found = command('findmnt', '-rn', '-T', '/run/tidefs', '-o', 'TARGET,FSTYPE')
+    assert all(kind == 'tmpfs' and mount in mounts
+               for mount, kind in (line.split() for line in found.splitlines())), found
     assert not any(Path('/run/tidefs').iterdir())
+    if admission != 'not_configured':
+        policy = Path('/run/tidefs/cache-ram')
+        policy.mkdir()
+        (policy / 'limit').write_text('1\n' if admission == 'reserved' else '0\n')
+        if admission == 'reserved':
+            (policy / 'slot-0').touch()
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32, TIDEFS_CONTENT_CHUNK_SIZE=str(CHUNK))
     name = 'qamanifest' + secrets.token_hex(4)
@@ -84,6 +94,14 @@ def run(cli, scratch):
         def export():
             command(cli, 'pool', 'export', name, env=env)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(point)
+
+        def charge():
+            status = json.loads(command(cli, 'pool', 'status', name, '--json', env=env))
+            assert status['mounted_cache_host_admission'] == admission, status
+            data = status['mounted_read_cache']
+            used = data['retained_bytes']
+            assert data['datasets'] == ([{'dataset_id': '0' * 32, 'retained_bytes': used}] if used else []), data
+            return used
 
         def probe(path, chunk, damaged=False):
             fd = os.open(path, os.O_RDONLY)
@@ -138,18 +156,39 @@ def run(cli, scratch):
                     manifest = candidates[0] + 52 + 24
                     body = unique(media, files[a][4 * CHUNK:4 * CHUNK + 32])
                 owner = mount('faults')
+                assert charge() == 0
                 flip(disk.fileno(), manifest)
                 probe(a, 0, damaged=True)
                 flip(disk.fileno(), manifest)
                 probe(a, 1)
-                flip(disk.fileno(), manifest)
-                probe(a, 2)
-                flip(disk.fileno(), body)
-                probe(a, 4, damaged=True)
-                flip(disk.fileno(), body)
-                probe(b, 1)
-                probe(a, 6, damaged=True)
-                flip(disk.fileno(), manifest)
+                retained = charge()
+                print(f'{admission}: retained {retained} bytes after verified read', flush=True)
+                if admission == 'bypassed':
+                    assert retained == 0
+                    flip(disk.fileno(), manifest)
+                    try:
+                        probe(a, 2, damaged=True)
+                    finally:
+                        flip(disk.fileno(), manifest)
+                    assert charge() == 0
+                else:
+                    if admission == 'reserved':
+                        assert 0 < retained <= 32 << 10
+                    flip(disk.fileno(), manifest)
+                    try:
+                        probe(a, 2)
+                        assert charge() == retained
+                        flip(disk.fileno(), body)
+                        try:
+                            probe(a, 4, damaged=True)
+                        finally:
+                            flip(disk.fileno(), body)
+                        probe(b, 1)
+                        assert charge() == retained
+                        probe(a, 6, damaged=True)
+                        assert charge() == 0
+                    finally:
+                        flip(disk.fileno(), manifest)
                 probe(a, 7)
             export()
             owner = mount('recovery')
@@ -157,7 +196,10 @@ def run(cli, scratch):
                 assert path.read_bytes() == data
             export()
             owner = None
-            print('cold damaged manifest EIO; retained metadata exact; damaged body EIO; eviction EIO; exact reopen')
+            if admission == 'bypassed':
+                print('PASS: bypass retained no manifest; damaged member refused; exact reopen')
+            else:
+                print('PASS: cold damaged manifest EIO; retained metadata exact; damaged body EIO; eviction EIO; exact reopen')
         finally:
             stop(owner)
             if os.path.ismount(point):
@@ -168,5 +210,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('cli', 'scratch'):
         parser.add_argument(key, type=lambda s: Path(s).resolve(strict=True))
+    parser.add_argument('--admission', choices=('not_configured', 'reserved', 'bypassed'), default='not_configured')
     args = parser.parse_args()
-    run(args.cli, args.scratch)
+    run(args.cli, args.scratch, args.admission)
