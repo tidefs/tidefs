@@ -5793,6 +5793,15 @@ check both sides of publication with a VM cut or lower I/O failure.
 No alternate format, userspace writer, or raw window reclamation in
 this slice. Coordinate before changing the native block publisher.
 
+**Taken — session b851, M3 shared ordinary Pool publication.**
+Extract the existing singleton root publication from
+`crates/tidefs-block-kmod/src/ordinary_publish.rs` into `kmod/src/ordinary/`
+so the native block and VFS can use the same receipt and selector protocol.
+Keep the current block behavior, rollover and canonical block-member
+publication unchanged. Re-run the installed ordinary native block success
+and failure paths before using the shared publisher for a filesystem fold.
+This does not cover the mounted ublk Pool workers.
+
 **Native read-only admission after root selection and before head retirement.**
 The offline-installed package at `tidefs/tidefs@b9c0b688556827a9493e7f78a68206325cb0a6ff`
 read the exact folded file through Linux 7.0 native VFS and left the
