@@ -57,11 +57,11 @@ Proof.
   intro R. apply copy_read_sound in R. tauto.
 Qed.
 
-(* One rejected header can be remembered in a request. A failed transfer or
-   body check cannot condemn a different frame, and the next request is fresh. *)
-Inductive pack_failure := HeaderRejected | ReadFailed | FrameRejected.
+(* Only an unreadable or rejected exact header can rule out a receipt
+   for this request. A wide transfer or body failure is not header evidence. *)
+Inductive pack_failure := HeaderRejected | HeaderUnreadable | WideReadFailed | BodyFailed.
 Definition remember_rejection (key : nat * nat) failure :=
-  match failure with HeaderRejected => Some key | _ => None end.
+  match failure with HeaderRejected | HeaderUnreadable => Some key | _ => None end.
 Definition skip_header (rejected : option (nat * nat)) pin pack :=
   match rejected with
   | Some (p, id) => (pin =? p) && (pack =? id)
@@ -70,12 +70,12 @@ Definition skip_header (rejected : option (nat * nat)) pin pack :=
 
 Theorem skip_only_same_rejected_header key failure pin pack :
   skip_header (remember_rejection key failure) pin pack = true <->
-  key = (pin, pack) /\ failure = HeaderRejected.
+  key = (pin, pack) /\ (failure = HeaderRejected \/ failure = HeaderUnreadable).
 Proof.
   destruct key as [p id], failure; simpl; try (split; intuition discriminate).
-  rewrite andb_true_iff, !Nat.eqb_eq. split.
-  - intros [-> ->]. auto.
-  - intros [H _]. now inversion H.
+  all: rewrite andb_true_iff, !Nat.eqb_eq; split.
+  all: try (intros [-> ->]; auto).
+  all: intros [H _]; now inversion H.
 Qed.
 
 Theorem fresh_request_rechecks_header pin pack : skip_header None pin pack = false.
