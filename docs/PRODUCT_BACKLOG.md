@@ -17057,6 +17057,13 @@ cover abstract admission and selection, not the allocator's available space.
 | Rebuilt-pair refusal console | `515ed4582b922058aae13ff72901ab279ea24204c865259120d928c74d8cd3fd` |
 | Healthy mirror run | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
 
+After a committed rebuild, the surviving member can retain one payload with
+receipts from both the old and new pair. Reclaim now checks the member IDs,
+receipt order and payload digest before dropping that history. A snapshot
+pin on either member keeps the pair, as does an unexpected third receipt.
+This fixes which obsolete objects a checkpoint can retire; it does not make
+an interrupted new write complete or guarantee space to spend a reservation.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
