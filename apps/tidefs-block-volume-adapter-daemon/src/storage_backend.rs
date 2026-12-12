@@ -868,21 +868,19 @@ impl PoolVolumeBackend {
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         let block_count = u64::try_from(block_count).map_err(|_| BackendError::OutOfBounds)?;
         match (&self.owner, self.volume.as_mut().expect("live export")) {
-            (PoolVolumeOwner::Standalone(runtime), volume) => {
+            (PoolVolumeOwner::Standalone(runtime), volume)
+                if self.clustered_authority.is_some() =>
+            {
                 admit_standalone_volume_edit(runtime, |runtime| {
-                    if preserve_mappings {
-                        volume.zero_mapped_blocks(runtime, start_block, block_count)
-                    } else {
-                        volume.zero_blocks(runtime, start_block, block_count)
-                    }
+                    volume.zero_blocks(runtime, start_block, block_count)
                 })
             }
+            (PoolVolumeOwner::Standalone(runtime), volume) => {
+                let zero = plan_zero(volume, start_block, block_count, preserve_mappings);
+                apply_standalone_volume_edit(runtime, zero)
+            }
             (PoolVolumeOwner::Mounted(owner), volume) => {
-                let zero = if preserve_mappings {
-                    volume.plan_mounted_zero_mapped(start_block, block_count)
-                } else {
-                    volume.plan_mounted_zero(start_block, block_count)
-                };
+                let zero = plan_zero(volume, start_block, block_count, preserve_mappings);
                 apply_mounted_volume_edit(owner, zero, self.clustered_authority.is_none(), "zero Pool volume blocks")
             }
         }
@@ -1076,14 +1074,21 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         }
         let start_block = u64::try_from(start_block).map_err(|_| BackendError::OutOfBounds)?;
         match (&self.owner, self.volume.as_mut().expect("live export")) {
-            (PoolVolumeOwner::Standalone(runtime), volume) => {
+            (PoolVolumeOwner::Standalone(runtime), volume)
+                if self.clustered_authority.is_some() =>
+            {
                 admit_standalone_volume_edit(runtime, |runtime| {
                     volume.write_blocks(runtime, start_block, payload)
                 })?;
             }
+            (PoolVolumeOwner::Standalone(runtime), volume) => {
+                let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
+                let edit = volume.plan_local_write(start_block, write);
+                apply_standalone_volume_edit(runtime, edit)?;
+            }
             (PoolVolumeOwner::Mounted(owner), volume) => {
                 let write = tidefs_pool_runtime::ClassifiedVolumeWrite::classify(payload);
-                let write = volume.plan_mounted_write(start_block, write);
+                let write = volume.plan_local_write(start_block, write);
                 apply_mounted_volume_edit(owner, write, self.clustered_authority.is_none(), "write Pool volume blocks")?;
             }
         }
@@ -1152,15 +1157,68 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
     }
 }
 
-// Every admission closure reserves all required space before staging any edit.
-fn admit_standalone_volume_edit(
+fn plan_zero(
+    volume: &mut PoolVolume,
+    start: u64,
+    count: u64,
+    preserve_mappings: bool,
+) -> tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, 'static> {
+    if preserve_mappings {
+        volume.plan_local_zero_mapped(start, count)
+    } else {
+        volume.plan_local_zero(start, count)
+    }
+}
+
+fn apply_standalone_volume_edit(
     runtime: &SharedPoolRuntime,
-    mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+    edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
 ) -> Result<(), BackendError> {
+    let mut guard = standalone_edit_owner(runtime)?;
+    use tidefs_pool_runtime::LocalVolumeLeafAdmission;
+    let mut edit = match edit
+        .pin_fresh_leaf(&guard)
+        .map_err(map_pool_runtime_error)?
+    {
+        LocalVolumeLeafAdmission::Guarded(edit) => edit,
+        LocalVolumeLeafAdmission::Pinned(pinned) => {
+            let admission = guard.standalone_checkpoint_admission();
+            drop(guard);
+            let read = pinned.read();
+            // Its pin is gone. Wake a blocked checkpoint before waiting for
+            // open admission, then revalidate the edit against live births.
+            admission.read_stage_finished();
+            guard = lock_standalone_media(runtime)?;
+            read.finish(&guard).map_err(map_pool_runtime_error)?
+        }
+    };
+    admit_with_checkpoint_turn(runtime, guard, |runtime| edit.stage_under_owner(runtime))
+}
+
+fn standalone_edit_owner(
+    runtime: &SharedPoolRuntime,
+) -> Result<MutexGuard<'_, PoolRuntime>, BackendError> {
     let mut guard = lock_standalone_media(runtime)?;
     guard
         .checkpoint_standalone_raw_retirement()
         .map_err(map_pool_runtime_error)?;
+    Ok(guard)
+}
+
+fn admit_standalone_volume_edit(
+    runtime: &SharedPoolRuntime,
+    admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+) -> Result<(), BackendError> {
+    admit_with_checkpoint_turn(runtime, standalone_edit_owner(runtime)?, admit)
+}
+
+// Both paths reserve all required space before staging any edit. No
+// speculative read or reservation survives into a retry after retirement.
+fn admit_with_checkpoint_turn<'a>(
+    runtime: &'a SharedPoolRuntime,
+    mut guard: MutexGuard<'a, PoolRuntime>,
+    mut admit: impl FnMut(&PoolRuntime) -> tidefs_pool_runtime::Result<()>,
+) -> Result<(), BackendError> {
     let error = match admit(&guard) {
         Err(error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })
             if guard.standalone_checkpoint_turn_needed() =>
@@ -1284,7 +1342,7 @@ fn flush_standalone_volume<'a>(
 
 fn apply_mounted_volume_edit(
     owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
-    edit: tidefs_pool_runtime::PlannedMountedVolumeWrite<'_, '_>,
+    edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
     local: bool,
     operation: &'static str,
 ) -> Result<(), BackendError> {
@@ -1294,10 +1352,10 @@ fn apply_mounted_volume_edit(
         guard.checkpoint_before_mounted_volume_write().map_err(map_filesystem_error)?;
     }
     let edit = if local {
-        use tidefs_pool_runtime::MountedVolumeLeafAdmission;
+        use tidefs_pool_runtime::LocalVolumeLeafAdmission;
         match edit.pin_fresh_leaf(guard.pool_runtime()).map_err(map_pool_runtime_error)? {
-            MountedVolumeLeafAdmission::Guarded(edit) => edit,
-            MountedVolumeLeafAdmission::Pinned(pinned) => {
+            LocalVolumeLeafAdmission::Guarded(edit) => edit,
+            LocalVolumeLeafAdmission::Pinned(pinned) => {
                 drop(guard);
                 let read = pinned.read();
                 guard = owner.borrow();
