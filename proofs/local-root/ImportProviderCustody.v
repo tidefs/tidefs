@@ -24,3 +24,15 @@ Proof. destruct remaining; [contradiction | intros _; apply no_takeover_with_liv
 Theorem a_dead_owner_with_drained_io_can_be_replaced :
   may_replace true 0 = true.
 Proof. reflexivity. Qed.
+
+(* Discovery proposes a copy and state. Only the held member's selection
+   under custody can validate those inputs to deferred admission. *)
+Definition admits_singleton_label claimed proposed selected before_state held_state :=
+  claimed && (proposed =? selected) && (before_state =? held_state).
+
+Theorem singleton_admission_uses_current_copy_and_state claimed p s before held :
+  admits_singleton_label claimed p s before held = true ->
+  claimed = true /\ p = s /\ before = held.
+Proof. unfold admits_singleton_label. now rewrite !andb_true_iff, !Nat.eqb_eq; tauto. Qed.
+
+Print Assumptions singleton_admission_uses_current_copy_and_state.

@@ -2774,18 +2774,40 @@ impl PoolImport {
             });
         }
 
-        // A pre-lock scan may have picked an exported primary just before
-        // destroy persisted a backup tombstone. Recheck the opened copies
-        // under custody before recovery or activation can write anything.
-        for member in &mut self.devices {
-            if tidefs_pool_scan::PoolLabelReader::matching_open_tombstone(
-                &mut member.file,
-                &member.device_path,
-                member.label_offset,
+        let deferred_singleton = check_roster && self.pool_config.device_count == 1;
+        if deferred_singleton {
+            // Discovery is not custody. Revalidate the chosen copy on the
+            // open member before passing its bytes to the deferred writer.
+            let selected = tidefs_pool_scan::scan_open_labels_with_offsets(
+                self.devices.iter_mut().map(|member| (member.device_path.as_path(), &mut member.file)),
             )
-            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?
-            {
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+            if selected.entries.iter().any(|entry| {
+                entry.pool_state == Some(tidefs_types_pool_label_core::PoolState::Destroyed)
+            }) {
                 return Err(ImportError::BadPoolState { state: "DESTROYED".into() });
+            }
+            for member in &self.devices {
+                if selected.offsets.get(&member.device_path) != Some(&member.label_offset) {
+                    return Err(ImportError::Assembly {
+                        msg: "singleton label selection changed before import custody".into(),
+                    });
+                }
+            }
+        } else {
+            // A pre-lock scan may have picked an exported primary just before
+            // destroy persisted a backup tombstone. Recheck the opened copies
+            // under custody before recovery or activation can write anything.
+            for member in &mut self.devices {
+                if tidefs_pool_scan::PoolLabelReader::matching_open_tombstone(
+                    &mut member.file,
+                    &member.device_path,
+                    member.label_offset,
+                )
+                .map_err(|error| ImportError::Assembly { msg: error.to_string() })?
+                {
+                    return Err(ImportError::BadPoolState { state: "DESTROYED".into() });
+                }
             }
         }
 
@@ -2795,6 +2817,12 @@ impl PoolImport {
             verify_opened_roster(&self.pool_config, &report)?;
         }
         let first = &report.members[0];
+
+        if deferred_singleton && first.pool_state != self.pool_config.state {
+            return Err(ImportError::Assembly {
+                msg: "singleton label state changed before import custody".into(),
+            });
+        }
 
         if first.redundancy_policy != self.pool_config.redundancy_policy {
             return Err(ImportError::SuperblockDisagreement {
@@ -3915,6 +3943,83 @@ mod tests {
         assert!(!lock.exists());
         let exported = fs::read(&member).unwrap();
         assert_eq!(tidefs_types_pool_label_core::decode_label(&exported).unwrap().pool_state, PoolState::Exported);
+    }
+
+    #[test]
+    fn deferred_singleton_refuses_preclaim_selection_after_activation_cut() {
+        for backup_only in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("member");
+            let paths = std::slice::from_ref(&path);
+            let lock_dir = dir.path().join("locks");
+            let size = 4 << 20;
+            File::create(&path).unwrap().set_len(size).unwrap();
+            crate::create::PoolCreator::create_pool(paths, &crate::create::PoolCreateConfig {
+                pool_name: "preclaim".into(),
+                pool_guid: Some([0xAA; 16]),
+                redundancy: PoolRedundancyPolicy::replicated(1),
+                encryption_key: None,
+                clustered: false,
+            }).unwrap();
+            let backup = size - POOL_LABEL_SIZE as u64;
+            let original = read_label_bytes_at(&path, 0);
+            let label = tidefs_types_pool_label_core::decode_label(&original).unwrap();
+            let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(&original)
+                .unwrap().unwrap();
+            let roster = [label.device_guid];
+            let encode = |label| {
+                let sealed = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+                let mut bytes = vec![0; POOL_LABEL_SIZE];
+                encode_label_with_all_extensions(&sealed, Some(&layout), Some(&roster), None, &mut bytes).unwrap();
+                bytes
+            };
+            let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+            let write_at = |file: &mut File, offset, bytes: &[u8]| {
+                file.seek(SeekFrom::Start(offset)).unwrap();
+                file.write_all(bytes).unwrap();
+            };
+            let mut label = label;
+            label.pool_state = PoolState::Exported;
+            label.topology_generation = 1;
+            let exported = encode(label);
+            write_at(&mut file, 0, &exported);
+            write_at(&mut file, backup, &exported);
+            file.sync_all().unwrap();
+            let selected = tidefs_pool_scan::scan_labels_with_offsets(paths).unwrap();
+            let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None).unwrap();
+            assert_eq!(config.state, PoolState::Exported);
+            assert_eq!(selected.offsets.get(&path), Some(&0));
+
+            let mut label = tidefs_types_pool_label_core::decode_label(&exported).unwrap();
+            label.pool_state = PoolState::Active;
+            let active = encode(label);
+            write_at(&mut file, backup, &active);
+            if !backup_only {
+                write_at(&mut file, 0, &active);
+            }
+            file.sync_all().unwrap();
+            drop(file);
+
+            let before = fs::read(&path).unwrap();
+            let guid = config.pool_uuid;
+            let mut stale = PoolImport::new(config, &lock_dir, None, None)
+                .with_label_offsets(selected.offsets);
+            let error = stale.admit_owned(false, ImportClaim::Ordinary, true).unwrap_err();
+            let reason = if backup_only { "selection changed" } else { "state changed" };
+            assert!(matches!(error, ImportError::Assembly { msg } if msg.contains(reason)));
+            assert!(!stale.lock_path.exists());
+            assert_eq!(fs::read(&path).unwrap(), before);
+
+            let owner = pool_import_owned_for_block_service(paths, &lock_dir, guid).unwrap();
+            assert_eq!(owner.imported().config.state, PoolState::Active);
+            assert!(matches!(
+                pool_import_owned_for_block_service(paths, &lock_dir, guid),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid
+            ));
+            owner.export().unwrap();
+            assert!(!stale.lock_path.exists());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]

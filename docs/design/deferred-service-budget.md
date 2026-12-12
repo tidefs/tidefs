@@ -234,6 +234,11 @@ floor. It is not a fallback for mounted requests.
    release of the import claim. Report a failed release separately from
    a failed move so the operator does not repeat a selected operation.
 
+Deferred singleton admission now reselects the label copies on the open
+member under the import claim. A change in the selected offset or Pool
+state refuses admission. This prevents a stale exported observation in
+these cases; it does not yet admit an offline rebake.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained
