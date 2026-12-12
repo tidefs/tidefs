@@ -52,6 +52,8 @@ def main():
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     p.add_argument('--rename-preflight', action='store_true', help='check alias and occupied target before a rename')
+    p.add_argument('--measure-observation-read', action='store_true',
+                   help='time 256 exact partial reads without syscall tracing')
     p.add_argument('--observation-member-reads', action='store_true',
                    help='trace member preads during exact partial reads on the mounted descriptor')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
@@ -86,11 +88,14 @@ def main():
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
         p.error('--rename-preflight requires a mounted rename workload')
-    if args.observation_member_reads and (not args.mounted or args.rename_preflight
+    observe_reads = args.observation_member_reads or args.measure_observation_read
+    if args.observation_member_reads and args.measure_observation_read:
+        p.error('trace and time observations in separate runs')
+    if observe_reads and (not args.mounted or args.rename_preflight
             or args.observe_stream or args.reply_cut or args.shared_directories
             or args.overwrite or args.resize or args.exhaust_overwrite or args.measure_overwrite
             or args.reclaim_follower or args.virtiofs):
-        p.error('--observation-member-reads requires its own mounted rename scenario')
+        p.error('observation measurement requires its own mounted rename scenario')
     if args.shared_directories and (not args.mounted or any((args.overwrite, args.resize,
             args.exhaust_overwrite, args.measure_overwrite, args.reclaim_follower, args.reply_cut))):
         p.error('--shared-directories requires an ordinary mounted rename workload')
@@ -128,7 +133,7 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', DATA)
-            if args.rename_preflight or args.observation_member_reads:
+            if args.rename_preflight or observe_reads:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
         root = lab.seed(i)
@@ -640,7 +645,7 @@ def main():
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)
             return
-        guards = ['alias', 'occupied'] if args.rename_preflight or args.observation_member_reads else []
+        guards = ['alias', 'occupied'] if args.rename_preflight or observe_reads else []
         initial = sorted([*guards, 'source'])
         renamed = sorted([*guards, 'destination'])
         captured = None
@@ -680,6 +685,23 @@ def main():
         with (mount / 'source').open('r+b' if writable else 'rb', buffering=0) as opened:
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.measure_observation_read:
+                def exact_read():
+                    require(os.pread(opened.fileno(), 17, 7) == DATA[7:24], 'wrong partial read')
+
+                for _ in range(16):
+                    exact_read()
+                samples = []
+                begin = time.monotonic_ns()
+                for _ in range(256):
+                    start = time.monotonic_ns()
+                    exact_read()
+                    samples.append(time.monotonic_ns() - start)
+                elapsed = time.monotonic_ns() - begin
+                samples.sort()
+                print(f'256 exact partial FUSE reads: {256e9 / elapsed:.3f} reads/s; '
+                      f'p95 {samples[243] / 1e6:.3f} ms', flush=True)
+
             if args.observation_member_reads:
                 def counts():
                     return tuple(sum(f'<{lab.member(slot)[0]}>' in row and 'pread64(' in row
