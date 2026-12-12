@@ -317,6 +317,46 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+dircreate|dirfault)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-directory "$phase" /native
+    if [ "$phase" = dirfault ]; then
+        $bb umount /native
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 36; fi
+        $bb grep -F 'Structure needs cleaning' /refusal
+    fi
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
+dirold|dirrepair|dirhandoff|dirinvalid)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    access=read-only
+    case "$phase" in dirrepair|dirinvalid) access=range-writes;; esac
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+    if [ "$phase" = dirinvalid ]; then
+        $bb sha256sum "$f" >/before
+        if tidefsctl filesystem mount "$target" /native --owner kernel "--$access" >/refusal 2>&1; then exit 37; fi
+        $bb cat /refusal
+        $bb sha256sum -c /before
+    else
+        tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+        /bin/check-directory "$phase" /native
+        if [ "$phase" = dirrepair ]; then
+            echo M3:ordinary-dirrepair-cut
+            while :; do $bb sleep 1; done
+        fi
+        $bb umount /native
+    fi
+    tidefsctl pool export "$p" --owner kernel
+    if [ "$phase" = dirhandoff ]; then
+        import
+        /bin/check-directory dirfuse /child
+        export_pool
+    fi
+    echo "M3:ordinary-named-$phase-verified";;
 metasync|metasyncfault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

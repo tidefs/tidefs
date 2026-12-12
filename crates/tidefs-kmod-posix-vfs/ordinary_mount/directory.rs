@@ -20,7 +20,7 @@ use kernel::{
 const HEADER: usize = 33;
 type Key = [u8; 32];
 
-fn name(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
+pub(super) fn name(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
     let len = u32_at(bytes, 0)? as usize;
     let (name, rest) = bytes[4..].split_at_checked(len).ok_or_else(dirty)?;
     if len == 0

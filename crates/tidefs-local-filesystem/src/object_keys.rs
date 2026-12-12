@@ -198,14 +198,15 @@ pub fn transaction_manifest_object_key(transaction_id: u64) -> ObjectKey {
 
 pub fn transaction_inode_object_key(transaction_id: u64, inode_id: InodeId) -> ObjectKey {
     ObjectKey::from_name(crate::root_authentication_wire::inode_name(
-        transaction_id, inode_id.get(),
+        transaction_id,
+        inode_id.get(),
     ))
 }
 
 pub fn transaction_directory_object_key(transaction_id: u64, inode_id: InodeId) -> ObjectKey {
-    ObjectKey::from_name(format!(
-        "{FILESYSTEM_TRANSACTION_OBJECT_PREFIX}/{transaction_id:016x}/directory/{:016x}",
-        inode_id.get()
+    ObjectKey::from_name(crate::root_authentication_wire::directory_name(
+        transaction_id,
+        inode_id.get(),
     ))
 }
 

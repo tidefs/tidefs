@@ -17,7 +17,7 @@ use kernel::{
 const ROOT: u64 = 1;
 const DIR: u32 = 1;
 const FILE: u32 = 2;
-const MAX_INODES: u64 = 65536;
+pub(super) const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
 const MAX_INODE_BYTES: usize = 128 * 1024;
 
@@ -454,6 +454,19 @@ impl Namespace {
             .binary_search_by(|edge| edge.name().cmp(name))
             .ok()
             .map_or(0, |i| edges[i].target))
+    }
+
+    pub(super) fn check_directory_edge_budget(&self) -> Result<()> {
+        let count = self
+            .0
+            .iter()
+            .filter_map(|(_, inode)| inode.edges.as_ref())
+            .map(|e| e.len())
+            .sum::<usize>();
+        if count >= MAX_EDGES {
+            return Err(unsupported());
+        }
+        Ok(())
     }
 
     pub(super) fn dirent(&self, parent: u64, index: usize) -> Result<Option<(u64, u32, &[u8])>> {

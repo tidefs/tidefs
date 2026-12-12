@@ -21,13 +21,13 @@ use crate::{
 };
 use kernel::{error::code, prelude::*};
 
-fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
+pub(super) fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
     let mut out = KVVec::new();
     out.extend_from_slice(bytes, GFP_KERNEL)?;
     Ok(out)
 }
 
-fn push(graph: &mut KVVec<NewObject>, bytes: KVVec<u8>, key: [u8; 32]) -> Result<()> {
+pub(super) fn push(graph: &mut KVVec<NewObject>, bytes: KVVec<u8>, key: [u8; 32]) -> Result<()> {
     let digest = *blake3::hash(&bytes).as_bytes();
     graph.push(
         NewObject {
@@ -39,11 +39,11 @@ fn push(graph: &mut KVVec<NewObject>, bytes: KVVec<u8>, key: [u8; 32]) -> Result
     Ok(())
 }
 
-fn set64(bytes: &mut [u8], at: usize, value: u64) {
+pub(super) fn set64(bytes: &mut [u8], at: usize, value: u64) {
     bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-fn replace_edge(row: &mut [u8], key: [u8; 32], bytes: &[u8]) {
+pub(super) fn replace_edge(row: &mut [u8], key: [u8; 32], bytes: &[u8]) {
     row[4..36].copy_from_slice(&key);
     set64(row, 36, checksum64(bytes));
 }
@@ -119,8 +119,7 @@ fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn successor(
-    root: &wire::Commit,
+pub(super) fn successor(
     tx: u64,
     generation: u64,
     sb: &[u8],
@@ -131,11 +130,11 @@ fn successor(
         slot: tx % wire::FILESYSTEM_ROOT_SLOT_COUNT,
         transaction: tx,
         generation,
-        next_inode: root.next_inode,
-        inode_count: root.inode_count,
+        next_inode: u64_at(sb, 12)?,
+        inode_count: u64_at(sb, 28)?,
         superblock_checksum: checksum64(sb),
         manifest_checksum: checksum64(manifest),
-        manifest_entries: root.manifest_entries,
+        manifest_entries: u64_at(manifest, 28)?,
         authentication: None,
     };
     let mut auth = wire::Authentication {
@@ -293,7 +292,7 @@ fn prepare(
     if found != [true; 5] {
         return Err(unsupported());
     }
-    let signed = successor(root, tx, generation, &sb, &manifest, key)?;
+    let signed = successor(tx, generation, &sb, &manifest, key)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let mut result = KVVec::new();
     push(&mut result, chunk, chunk_key)?;
@@ -395,6 +394,27 @@ pub(super) fn recover(
     if graph.len() != OBJECTS {
         return Err(dirty());
     }
+    verify_prepared_graph(held, row, reference, &graph)?;
+    prepared.seal(held, started)
+}
+
+/// Bind every planned immutable object to the exact vacant prefix, staged
+/// sequence and placement generation of the named filesystem's witness.
+#[inline(never)]
+pub(super) fn verify_prepared_graph(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+    graph: &[NewObject],
+) -> Result<()> {
+    let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
+    let n = graph.len() as u64;
+    let first = prepared.sequence.checked_sub(2 * n).ok_or_else(dirty)?;
+    let birth = prepared
+        .placement
+        .checked_sub(n)
+        .filter(|&n| n > 0)
+        .ok_or_else(dirty)?;
     let old = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let (row, frontier_row) = old
         .singleton_dataset_offsets(row, reference.kind)
@@ -429,7 +449,7 @@ pub(super) fn recover(
             return Err(dirty());
         }
     }
-    prepared.seal(held, started)
+    Ok(())
 }
 
 pub(super) fn plan(

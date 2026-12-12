@@ -174,6 +174,35 @@ pub(crate) fn inode_name(transaction: u64, inode: u64) -> [u8; INODE_NAME_LEN] {
     name
 }
 
+const DIRECTORY_DIGITS: usize =
+    FILESYSTEM_TRANSACTION_OBJECT_PREFIX.len() + 1 + 16 + b"/directory/".len();
+const DIRECTORY_NAME_LEN: usize = DIRECTORY_DIGITS + 16;
+
+pub(crate) fn directory_name(transaction: u64, inode: u64) -> [u8; DIRECTORY_NAME_LEN] {
+    let mut name = transaction_object_name(transaction, b"/directory/0000000000000000");
+    write_content_hex(&mut name, DIRECTORY_DIGITS, inode);
+    name
+}
+
+pub(crate) fn directory_header(layout: u16, inode: u64, version: u64, len: u64) -> [u8; 36] {
+    let mut out = [0; 36];
+    out[..8].copy_from_slice(&DIRECTORY_MAGIC);
+    out[8..10].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+    out[10..12].copy_from_slice(&layout.to_le_bytes());
+    out[12..20].copy_from_slice(&inode.to_le_bytes());
+    out[20..28].copy_from_slice(&version.to_le_bytes());
+    out[28..].copy_from_slice(&len.to_le_bytes());
+    out
+}
+
+pub(crate) fn directory_entry_fields(inode: u64, generation: u64, kind: u32) -> [u8; 20] {
+    let mut out = [0; 20];
+    out[..8].copy_from_slice(&inode.to_le_bytes());
+    out[8..16].copy_from_slice(&generation.to_le_bytes());
+    out[16..].copy_from_slice(&kind.to_le_bytes());
+    out
+}
+
 pub(crate) const fn superblock_name(transaction: u64) -> [u8; 66] {
     transaction_object_name(transaction, b"/superblock")
 }
@@ -463,6 +492,33 @@ mod tests {
         assert_eq!(&page[..8], b"VLFSMPG1");
         assert_eq!(&page[8..40], &[0x5a; 32]);
         assert_eq!(&page[40..], &[8, 7, 6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn directory_records_retain_existing_bytes() {
+        let tx = 0x0012_3456_789a_bcde;
+        let ino = 0x0102_0304_0506_0708;
+        assert_eq!(
+            &directory_name(tx, ino),
+            b"tidefs.local-filesystem.v1.transaction/00123456789abcde/directory/0102030405060708"
+        );
+        let mut header = b"VFSDIRS1\x06\0\x01\0".to_vec();
+        for field in [ino, tx, 3] {
+            header.extend_from_slice(&field.to_le_bytes());
+        }
+        assert_eq!(
+            directory_header(DIRECTORY_INLINE, ino, tx, 3),
+            header.as_slice()
+        );
+        header[10] = 2;
+        assert_eq!(
+            directory_header(DIRECTORY_INDEXED, ino, tx, 3),
+            header.as_slice()
+        );
+        assert_eq!(
+            directory_entry_fields(ino, tx, 1),
+            [8, 7, 6, 5, 4, 3, 2, 1, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12, 0, 1, 0, 0, 0]
+        );
     }
 
     #[test]

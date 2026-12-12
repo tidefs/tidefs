@@ -6446,15 +6446,30 @@ The separate install/extraction record `m3-native-xfstests-package.7ko8x9`
 finished `0:0`, manifest SHA-256
 `b61e48f6974ed25676b4fd039f7df84d144422e393c1f30a785aa03380059a72`.
 
-**Taken — session b851, M3 ordinary native `mkdir`.**
-Resolve the first namespace failure above. Start by modeling one directory
-creation under the held native writer: atomic authenticated parent/child
-publication, rejection without mutation, and recovery on the shared Pool
-format. Reuse shared namespace encodings and publication authority. Validate
-live lookup/listing and cold native and FUSE readback of that member after
-an acknowledged create; test interrupted publication and no double entry.
-This does not claim regular-file create, FUSE replay changes, or a full
-`generic/001` pass. Keep the row fixed to expose its next failure.
+**M3 ordinary native `mkdir`: bounded implementation and development test.**
+On a named singleton Pool, native `mkdir` accepts a UTF-8 component in an
+inline directory with no pending writes. The shared Pool publisher commits
+one new child, its allocation, and the changed parent. The mount acknowledges
+only after verifying the selected root again. If publication fails after it
+starts, the live mount rejects cached and uncached namespace access. Writable
+cold recovery verifies the exact staged graph before changing the selectors.
+
+The 10-case development run passed acknowledged native/FUSE reopen, a real
+lower write fault, read-only predecessor selection, rejection of a damaged
+staged table without media changes, and recovery from both the real fault
+image and a separately constructed one-normal prefix. The test checks the
+same child inode and unchanged sibling data. Evidence: authorized guest
+`tidefs-dev-b851`, `m3-native-mkdir-fixture.NLgh3K`, checks SHA-256
+`e8e8d07735cdfa9f3dc4758064514632dbb23c9043a605845ed8aaec87a482a5`.
+The development module used Ubuntu Linux 7.0.0-44; this is not pinned-package
+or physical power-loss acceptance. The model `NativeMkdir.v` checks the
+atomic transition and acknowledgement boundary, not the implementation.
+
+In the diagnostic upstream `generic/001` run, `mkdir` succeeded and `fill`
+then failed creating `small` with `Permission denied`. The real named mount
+still needs regular-file create/write and later row operations; no timing
+result is credited. Indexed parent mutation, byte names, ACLs, reservations
+and snapshots are not supported by this bounded native create path.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the

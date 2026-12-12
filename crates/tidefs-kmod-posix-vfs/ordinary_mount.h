@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /* Linux projection of a checked ordinary Pool namespace. */
+#include <linux/security.h>
+
 struct tidefs_ordinary_attr {
 	u32 mode, uid, gid, links;
 	u64 size, blocks;
@@ -19,6 +21,11 @@ ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
+int tidefs_ordinary_namespace_ready(const void *mount);
+int tidefs_ordinary_mkdir(const void *mount, u64 parent, const u8 *name, size_t len,
+			 u32 mode, u32 uid, u32 gid, s64 stamp, u64 *child,
+			 struct tidefs_ordinary_attr *child_attr,
+			 struct tidefs_ordinary_attr *parent_attr);
 
 struct tidefs_ordinary_sb {
 	struct mutex io;
@@ -40,6 +47,21 @@ static const struct inode_operations ordinary_file_iops;
 static const struct file_operations ordinary_dir_fops;
 static const struct file_operations ordinary_file_fops;
 
+static void tidefs_ordinary_apply(struct inode *inode, const struct tidefs_ordinary_attr *a)
+{
+	inode->i_mode = a->mode;
+	i_uid_write(inode, a->uid);
+	i_gid_write(inode, a->gid);
+	set_nlink(inode, a->links);
+	i_size_write(inode, a->size);
+	inode->i_blocks = a->blocks;
+	inode_set_atime_to_ts(inode, ns_to_timespec64(a->times[0]));
+	inode_set_mtime_to_ts(inode, ns_to_timespec64(a->times[1]));
+	inode_set_ctime_to_ts(inode, ns_to_timespec64(a->times[2]));
+	inode->i_op = S_ISDIR(a->mode) ? &ordinary_dir_iops : &ordinary_file_iops;
+	inode->i_fop = S_ISDIR(a->mode) ? &ordinary_dir_fops : &ordinary_file_fops;
+}
+
 static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
 {
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
@@ -58,17 +80,7 @@ static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
 		iget_failed(inode);
 		return ERR_PTR(rc);
 	}
-	inode->i_mode = a.mode;
-	i_uid_write(inode, a.uid);
-	i_gid_write(inode, a.gid);
-	set_nlink(inode, a.links);
-	i_size_write(inode, a.size);
-	inode->i_blocks = a.blocks;
-	inode_set_atime_to_ts(inode, ns_to_timespec64(a.times[0]));
-	inode_set_mtime_to_ts(inode, ns_to_timespec64(a.times[1]));
-	inode_set_ctime_to_ts(inode, ns_to_timespec64(a.times[2]));
-	inode->i_op = S_ISDIR(a.mode) ? &ordinary_dir_iops : &ordinary_file_iops;
-	inode->i_fop = S_ISDIR(a.mode) ? &ordinary_dir_fops : &ordinary_file_fops;
+	tidefs_ordinary_apply(inode, &a);
 	unlock_new_inode(inode);
 	return inode;
 }
@@ -77,36 +89,84 @@ static struct dentry *tidefs_ordinary_find(struct inode *parent, struct dentry *
 					  unsigned int flags)
 {
 	struct super_block *sb = parent->i_sb;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
 	u64 n;
-	int rc = tidefs_ordinary_lookup(tidefs_ordinary_state(sb), parent->i_ino,
-					dentry->d_name.name, dentry->d_name.len, &n);
+	int rc;
+
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_lookup(view->state, parent->i_ino, dentry->d_name.name,
+				   dentry->d_name.len, &n);
+	mutex_unlock(&view->io);
 
 	if (rc)
 		return ERR_PTR(rc);
 	return d_splice_alias(n ? tidefs_ordinary_iget(sb, n) : NULL, dentry);
 }
 
+static int tidefs_ordinary_ready(struct super_block *sb)
+{
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	int rc;
+
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_namespace_ready(view->state);
+	mutex_unlock(&view->io);
+	return rc;
+}
+
+static int tidefs_ordinary_revalidate(struct inode *parent, const struct qstr *name,
+				      struct dentry *entry, unsigned int flags)
+{
+	int rc;
+
+	if (flags & LOOKUP_RCU)
+		return -ECHILD;
+	rc = tidefs_ordinary_ready(entry->d_sb);
+	return rc ? rc : 1;
+}
+
+static const struct dentry_operations tidefs_ordinary_dops = {
+	.d_revalidate = tidefs_ordinary_revalidate,
+};
+
+static int tidefs_ordinary_open_inode(struct inode *inode, struct file *file)
+{
+	return tidefs_ordinary_ready(inode->i_sb);
+}
+
 static int tidefs_ordinary_list(struct file *f, struct dir_context *ctx)
 {
 	struct inode *dir = file_inode(f);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(dir->i_sb);
+	int rc;
 
 	if (ctx->pos < 0)
 		return -EINVAL;
+	rc = tidefs_ordinary_ready(dir->i_sb);
+	if (rc)
+		return rc;
 	if (!dir_emit_dots(f, ctx))
 		return 0;
 	for (;;) {
 		const u8 *name;
+		u8 local[NAME_MAX];
 		u64 child;
 		u32 kind;
 		int len;
 
 		if ((u64)ctx->pos - 2 > SIZE_MAX)
 			return 0;
-		len = tidefs_ordinary_dirent(tidefs_ordinary_state(dir->i_sb), dir->i_ino,
-					    ctx->pos - 2, &child, &kind, &name);
+		mutex_lock(&view->io);
+		len = tidefs_ordinary_dirent(view->state, dir->i_ino, ctx->pos - 2,
+					     &child, &kind, &name);
+		if (len > 0 && len <= sizeof(local))
+			memcpy(local, name, len);
+		mutex_unlock(&view->io);
 		if (len <= 0)
 			return len;
-		if (!dir_emit(ctx, name, len, child, kind == 1 ? DT_DIR : DT_REG))
+		if (len > sizeof(local))
+			return -EIO;
+		if (!dir_emit(ctx, local, len, child, kind == 1 ? DT_DIR : DT_REG))
 			return 0;
 		ctx->pos++;
 	}
@@ -120,17 +180,17 @@ static int tidefs_ordinary_stat(struct mnt_idmap *idmap, const struct path *path
 	struct tidefs_ordinary_attr attr;
 	int rc;
 
-	generic_fillattr(idmap, mask, inode, stat);
-	if (!(mask & STATX_BTIME))
-		return 0;
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_attr(view->state, inode->i_ino, &attr);
+	if (!rc) {
+		generic_fillattr(idmap, mask, inode, stat);
+		if (mask & STATX_BTIME) {
+			stat->btime = ns_to_timespec64(attr.times[3]);
+			stat->result_mask |= STATX_BTIME;
+		}
+	}
 	mutex_unlock(&view->io);
-	if (rc)
-		return rc;
-	stat->btime = ns_to_timespec64(attr.times[3]);
-	stat->result_mask |= STATX_BTIME;
-	return 0;
+	return rc;
 }
 
 static ssize_t tidefs_ordinary_read_locked(struct kiocb *iocb, struct iov_iter *to)
@@ -239,7 +299,59 @@ static int tidefs_ordinary_refuse_setattr(struct mnt_idmap *idmap,
 	return -EOPNOTSUPP;
 }
 
+static int tidefs_ordinary_refuse_security_xattrs(struct inode *inode,
+						   const struct xattr *xattrs, void *data)
+{
+	return xattrs[0].name ? -EOPNOTSUPP : 0;
+}
+
+static struct dentry *tidefs_ordinary_mkdir_inode(struct mnt_idmap *idmap,
+						  struct inode *parent, struct dentry *dentry,
+						  umode_t mode)
+{
+	struct super_block *sb = parent->i_sb;
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
+	struct tidefs_ordinary_attr child, prior;
+	struct inode *inode;
+	u64 number;
+	int rc;
+
+	if (sb_rdonly(sb))
+		return ERR_PTR(-EROFS);
+	/* Reserve the Linux inode before the durable operation. The VFS
+	 * holds the parent's exclusive lock until this dentry is installed. */
+	inode = new_inode(sb);
+	if (!inode)
+		return ERR_PTR(-ENOMEM);
+	inode_init_owner(idmap, inode, parent, S_IFDIR | mode);
+	rc = security_inode_init_security(inode, parent, &dentry->d_name,
+					  tidefs_ordinary_refuse_security_xattrs, NULL);
+	if (rc)
+		goto fail;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_mkdir(view->state, parent->i_ino, dentry->d_name.name,
+				  dentry->d_name.len, inode->i_mode, i_uid_read(inode),
+				  i_gid_read(inode), ktime_get_real_ns(), &number, &child, &prior);
+	if (!rc) {
+		inode->i_ino = number;
+		tidefs_ordinary_apply(inode, &child);
+		set_nlink(parent, prior.links);
+		i_size_write(parent, prior.size);
+		inode_set_mtime_to_ts(parent, ns_to_timespec64(prior.times[1]));
+		inode_set_ctime_to_ts(parent, ns_to_timespec64(prior.times[2]));
+		insert_inode_hash(inode);
+		d_instantiate(dentry, inode);
+	}
+	mutex_unlock(&view->io);
+	if (!rc)
+		return NULL;
+fail:
+	iput(inode);
+	return ERR_PTR(rc);
+}
+
 static const struct inode_operations ordinary_dir_iops = {
+	.mkdir = tidefs_ordinary_mkdir_inode,
 	.lookup = tidefs_ordinary_find,
 	.getattr = tidefs_ordinary_stat,
 	.setattr = tidefs_ordinary_refuse_setattr,
@@ -250,12 +362,14 @@ static const struct inode_operations ordinary_file_iops = {
 };
 static const struct file_operations ordinary_dir_fops = {
 	.owner = THIS_MODULE,
+	.open = tidefs_ordinary_open_inode,
 	.llseek = generic_file_llseek,
 	.iterate_shared = tidefs_ordinary_list,
 	.read = generic_read_dir,
 };
 static const struct file_operations ordinary_file_fops = {
 	.owner = THIS_MODULE,
+	.open = tidefs_ordinary_open_inode,
 	.llseek = generic_file_llseek,
 	.read_iter = tidefs_ordinary_read,
 	.write_iter = tidefs_ordinary_write_iter,
@@ -284,6 +398,8 @@ static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize_bits = 12;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
+	if (!sb_rdonly(sb))
+		set_default_d_op(sb, &tidefs_ordinary_dops);
 	root = tidefs_ordinary_iget(sb, 1);
 	if (IS_ERR(root))
 		return PTR_ERR(root);

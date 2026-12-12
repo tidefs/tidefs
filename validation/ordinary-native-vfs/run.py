@@ -27,7 +27,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write'):
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -65,6 +65,9 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'repairseal': 'M3:ordinary-repairseal-cut',
               'partfault': 'M3:ordinary-partfault-cut',
               'partnext': 'M3:ordinary-partnext-cut',
+              'dircreate': 'M3:ordinary-dircreate-cut',
+              'dirfault': 'M3:ordinary-dirfault-cut',
+              'dirrepair': 'M3:ordinary-dirrepair-cut',
               'metasync': 'M3:ordinary-metasync-cut',
               'metasyncfault': 'M3:ordinary-metasyncfault-cut',
               'metarepair': 'M3:ordinary-metarepair-cut',
@@ -263,6 +266,80 @@ def selected_payload_damage(disk):
         os.fsync(fh.fileno())
     output = boot(arm, 'inline', 'pendingbad')
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_directory_create(seed):
+    slots = (282624, 286720, 290816)
+
+    def selectors(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def inode(log):
+        return re.findall(r'^M3:ordinary-directory-inode=(\d+)$', log, flags=re.MULTILINE)
+
+    original = selectors(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    first = (generation + 1) & 1
+    for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
+        path = work / f'mkdir-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, path], check=True)
+        fault = None
+        if fail is not None:
+            conf = evidence / f'mkdir-{label}.conf'
+            conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                            f'sector = "{slots[fail] // 512}"\n')
+            fault = f'blkdebug:{conf}:{path}'
+        live = boot(path, 'inline', 'dircreate' if fault is None else 'dirfault', label, fault=fault)
+        stage = selectors(path)
+        new = stage[2]
+        assert u64(new, 0) == generation + 1 and u64(new, 8) > birth
+        if fault is None:
+            assert stage == [new] * 3
+            expected = inode(live)
+        else:
+            assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live, live[-6000:]
+            assert stage[:2] == original[:2]
+            boot(path, 'inline', 'dirold', 'mkdir-read-old')
+            assert selectors(path) == stage
+            damaged = work / 'mkdir-damaged.raw'
+            sp.run(['cp', '--sparse=always', path, damaged], check=True)
+            with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+                # Damage a name in the staged parent table, not a selector.
+                edge = media.rfind(b'mkdir-new')
+                assert edge >= 40 and media[edge - 40:edge - 32] == b'VFSDIRS1'
+                media[edge] ^= 0x80
+                media.flush()
+                os.fsync(f.fileno())
+            rejected = boot(damaged, 'inline', 'dirinvalid')
+            assert f'payload checksum mismatch at {edge - 40}' in rejected
+            assert selectors(damaged) == stage
+            damaged.unlink()
+            # The normals share a writeback batch. A fault on its second
+            # block need not persist the first. Construct just that verified
+            # receipt-prefix image separately from the real fault above.
+            partial = work / 'mkdir-one-normal.raw'
+            sp.run(['cp', '--sparse=always', path, partial], check=True)
+            with partial.open('r+b') as f:
+                f.seek(slots[first])
+                assert f.write(new) == len(new)
+                f.flush()
+                os.fsync(f.fileno())
+            partial_selectors = selectors(partial)
+            assert partial_selectors[first] == new
+            assert partial_selectors[first ^ 1] == original[first ^ 1]
+            partial_inode = inode(boot(partial, 'inline', 'dirrepair', 'mkdir-repair-one-normal'))
+            assert len(partial_inode) == 1 and selectors(partial) == [new] * 3
+            assert inode(boot(partial, 'inline', 'dirhandoff', 'mkdir-handoff-one-normal')) == partial_inode * 2
+            assert selectors(partial) == [new] * 3
+            partial.unlink()
+            expected = inode(boot(path, 'inline', 'dirrepair', f'mkdir-repair-{label}'))
+        assert len(expected) == 1
+        assert selectors(path) == [new] * 3
+        assert inode(boot(path, 'inline', 'dirhandoff', f'mkdir-handoff-{label}')) == expected * 2
+        assert selectors(path) == [new] * 3
+        path.unlink()
 
 
 def native_metadata_sync(seed):
@@ -693,6 +770,7 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_whole_fold(disk)
         native_live_fold(disk)
         native_metadata_sync(disk)
+        native_directory_create(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'

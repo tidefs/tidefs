@@ -4,6 +4,7 @@ mod content;
 mod directory;
 mod envelope;
 mod fold;
+mod mkdir;
 mod namespace;
 mod write;
 
@@ -45,6 +46,7 @@ fn verify_root_once(
     writable: bool,
     owned: bool,
     fold: Option<(write::Checkpoint, &mut bool)>,
+    create: Option<(&mkdir::Create<'_>, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = if writable {
@@ -102,10 +104,24 @@ fn verify_root_once(
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     if held.prepared.is_some() {
         let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
-        let file = ranges
-            .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
-            .ok_or_else(ordinary::unsupported)?;
-        fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
+        if ranges.is_empty() {
+            mkdir::recover(&held, row, reference, &root, &state, key, started)?;
+        } else {
+            let file = ranges
+                .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
+                .ok_or_else(ordinary::unsupported)?;
+            fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
+        }
+        return Ok(None);
+    }
+    if let Some((request, started)) = create {
+        if !owned || !writable || !ranges.is_empty() {
+            return Err(ordinary::unsupported());
+        }
+        let graph = mkdir::plan(&held, reference, &root, &state, request, key, None)?;
+        use ordinary::publish::{self, WriteBase};
+        let mut base = WriteBase::from_held(held, row, reference)?;
+        publish::publish(member, &mut base, &graph, started, &mut false, |_| Ok(()))?;
         return Ok(None);
     }
     if let Some((mode, started)) = fold {
@@ -159,13 +175,14 @@ fn verify_root(
         writable,
         owned,
         writable.then_some(fold),
+        None,
     )? {
         return Ok(mount);
     }
     // Re-admit the selected image through the same receipt, object and
     // authentication checks used by cold native reads. The old head stays
     // in place until the first eligible overwrite reuses its slots.
-    verify_root_once(member, target, key, writable, owned, None)?.ok_or_else(ordinary::dirty)
+    verify_root_once(member, target, key, writable, owned, None, None)?.ok_or_else(ordinary::dirty)
 }
 
 unsafe extern "C" {
@@ -194,9 +211,8 @@ struct Mount {
     _owned: Option<OwnedMount>,
 }
 
-/// The C I/O mutex protects this state including the lifetime of borrowed
-/// data slices. Namespace lookups never refer to it; they use the original
-/// mounted namespace, whose names a bounded file checkpoint cannot change.
+/// The C I/O mutex protects this state and every borrow from its live graph.
+/// Read-only mounts use only the immutable initial namespace.
 struct Live {
     current: Option<namespace::Namespace>,
     writer: write::Writer,
@@ -405,10 +421,93 @@ unsafe extern "C" fn tidefs_ordinary_close(mount: *mut c_void) {
     }
 }
 
-// All VFS readers borrow immutable namespace storage. They hold a superblock
-// reference until consumption of any returned slice; teardown cannot race.
-unsafe fn view<'a>(mount: *const c_void) -> &'a namespace::Namespace {
-    unsafe { &(*mount.cast::<Mount>()).namespace }
+impl Mount {
+    // C owns the I/O mutex for every call and consumption of borrowed data.
+    fn current(&self) -> Result<&namespace::Namespace> {
+        let ns = match unsafe { &*self.live.get() } {
+            Some(live) if live.writer.is_fenced() => return Err(code::EIO),
+            Some(live) => live.current.as_ref().unwrap_or(&self.namespace),
+            None => &self.namespace,
+        };
+        Ok(ns)
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_namespace_ready(mount: *const c_void) -> i32 {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    state.current().err().map_or(0, |e| e.to_errno())
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_mkdir(
+    mount: *const c_void,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    stamp: i64,
+    child_out: *mut u64,
+    child_attr: *mut namespace::Attr,
+    parent_attr: *mut namespace::Attr,
+) -> i32 {
+    // C pins the inputs and serializes the writer and namespace readers.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let request = mkdir::Create {
+                parent,
+                name: slice::from_raw_parts(name, len),
+                mode,
+                uid,
+                gid,
+                stamp,
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    Some((&request, &mut started)),
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let child = ns.lookup(parent, request.name)?;
+                let attr = ns.attr(child)?;
+                let parent_metadata = ns.attr(parent)?;
+                live.current = Some(ns);
+                live.writer = writer;
+                *child_out = child;
+                *child_attr = attr;
+                *parent_attr = parent_metadata;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
 }
 
 #[no_mangle]
@@ -421,6 +520,7 @@ unsafe extern "C" fn tidefs_ordinary_attr(
     // writable inode can be evicted and re-instantiated after a checkpoint.
     let state = unsafe { &*mount.cast::<Mount>() };
     let attr = match unsafe { &*state.live.get() } {
+        Some(live) if live.writer.is_fenced() => Err(code::EIO),
         Some(live) => live
             .current
             .as_ref()
@@ -451,7 +551,9 @@ unsafe extern "C" fn tidefs_ordinary_lookup(
     len: usize,
     out: *mut u64,
 ) -> i32 {
-    match unsafe { view(mount).lookup(parent, slice::from_raw_parts(name, len)) } {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let name = unsafe { slice::from_raw_parts(name, len) };
+    match state.current().and_then(|ns| ns.lookup(parent, name)) {
         Ok(n) => {
             unsafe { *out = n };
             0
@@ -469,7 +571,8 @@ unsafe extern "C" fn tidefs_ordinary_dirent(
     kind: *mut u32,
     ptr: *mut *const u8,
 ) -> i32 {
-    match unsafe { view(mount) }.dirent(parent, index) {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    match state.current().and_then(|ns| ns.dirent(parent, index)) {
         Ok(Some((target, ty, name))) => {
             unsafe {
                 *n = target;
