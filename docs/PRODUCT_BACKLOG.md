@@ -26,7 +26,10 @@ after acknowledged syncs withheld clean export. Foreground host FUSE
 recovery reopened the exact acknowledged bytes and modes.
 
 Installed evidence manifest SHA-256:
-`8e48697b86b933395c03ae97b89f24fdd92600cc80e6fab43cf8410c3e208b89`.
+`8e48697b86b933395c03ae97b89f24fdd92600cc80e6fab43cf8410c3e208b89`. The exact published
+`tidefs/tidefs@bd5644228e4bfd5526e93727784c2cf05bbf30d9` installed and passed
+both suites again (manifest SHA-256:
+`db7b40114028dd386f4d9471e4730838952fffa5386cc57481457ed8a183a35b`).
 The [session model](../proofs/virtiofs-worker-handoff/NamedLocalSession.v)
 checked 11 theorems for persona, inherited access, bounded completion,
 and positive drain before clean export (manifest SHA-256:
