@@ -931,8 +931,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                         volume.prepare_level_zero_volume_map(&guard, start_block, block_count)
                     {
                         drop(guard);
-                        let map = map.read();
-                        admission.read_stage_finished();
+                        let map = map.read_with_release(|| admission.read_stage_finished());
                         guard = lock_standalone_media(runtime)?;
                         if let Some(map) = map {
                             if let Ok(Some(read)) = map.finish(&guard) {

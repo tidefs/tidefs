@@ -4267,10 +4267,17 @@ pub struct ResolvedLevelZeroVolumeMap<'a> {
 
 impl<'a> PreparedLevelZeroVolumeMap<'a> {
     pub fn read(self) -> Option<ResolvedLevelZeroVolumeMap<'a>> {
-        let (map, child) = self.read.read(|bytes| {
+        self.read_with_release(|| {})
+    }
+
+    /// Signal the pin release before decoding the owned span leaf.
+    pub fn read_with_release(self, released: impl FnOnce()) -> Option<ResolvedLevelZeroVolumeMap<'a>> {
+        let observed = self.read.read(|bytes| {
             let leaf = select_volume_map_child(bytes, 0, self.digit).ok()?;
             Some(leaf.map(|leaf| (leaf.object_key, leaf.digest)))
-        })?;
+        });
+        released();
+        let (map, child) = observed?;
         let leaf = match child {
             Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),
             None => None,
