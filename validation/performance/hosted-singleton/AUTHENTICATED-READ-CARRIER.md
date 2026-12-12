@@ -934,3 +934,41 @@ off master until those boundaries have been tested.
 | Diagnostic worker | `3c2c08e628f488ce1515bd01ba345242ed1a9c6e7f13f9583c4496b913ddce0a` |
 | Twelve result rows | `a83fde0635d552f723c77ab4ec75f96fc7de0b8c348869b021c348340defa56c` |
 | Owner and worker markers | `cb71b7dbb45610be4fc7eb4f62cf44a629f421fc2cc2cc2229c228e0103e3602` |
+
+## Truncate with published descriptors
+
+The published-descriptor prototype rejected a stale worker reply after
+`ftruncate`, but also refused reads through an unchanged file's
+existing handle. Both refusals occurred before the writer called
+`fsync`. A new open restored the unchanged file's hosted read without
+reauthorizing the old handle. Three disposable Linux trials reproduced
+that order.
+
+The fixture first held the original file's first-unit transfer at the
+worker and read the unchanged file through the other worker. After
+`ftruncate` returned, the fixture released the held worker. The owner
+rejected its reply with `EAGAIN`, and further reads through both old
+handles returned `EAGAIN` without reaching the worker. After `fsync`,
+the new handle reached the same worker offset and returned exact bytes.
+Read-only import verified a 64 KiB prefix for the truncated file and
+the complete unchanged 1 MiB file.
+
+This behavior matches the generic mutable owner guard, which clears the
+whole read-view table before applying `SETATTR`. It prevents stale
+replies but does not preserve unrelated open descriptors across
+mutation. Do not remove that withdrawal without replacing it with a
+proven, narrower validity check. The runtime remains experimental.
+
+The same build passed overlap, saturation, worker exit, signal, and
+deadline controls, including the second Pool's hosted write during a
+held read. Four Rocq lemmas checked withdrawal and identity in an
+abstract model. The mounted test does not qualify renewal on an
+existing handle, reclaim overlap, or throughput.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `78d32465ec30b04b7b419b0de929e42117e65a86` |
+| Fixture and model | `ac6148f666ffe078409f18c76444620d4348c701` |
+| Fixture bytes | `8bcfc4403e9aa55d48582437c94d1b03b61dba1acdea3af87f0a4af36b9bf93c` |
+| Three truncate trials | `3d895a1762f59918088a860e305c19e38192f82a559b6f02885110ea31d05aa9` |
+| Five custody and progress controls | `51871b272b92574c4a5ae5b5a900009072a7fa5d388c065b5a859c10bd7b24d6` |
