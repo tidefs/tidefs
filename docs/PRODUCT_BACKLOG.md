@@ -2013,6 +2013,26 @@ the switch trace does not identify an authenticated authority decision.
 | Held cut | `445eb6e4b7b762b67289452d6d3deabcf5a2957fbc05e481124bd4bfdef51342` |
 | Rejoin B | `15bbe089327a91940416c6a68e8dd4fe5c76f90ce70bbc597ca393e4df025f44` |
 
+**Offline-verified repeat on `tidefs/tidefs@9def3e67`: still failing.**
+On stock Linux `7.0.0-44-generic`, the first cold read after restoring
+source voter 2's Raft link returned `EIO` at sector 16400 in one of two
+runs. The source reported a TLS EOF under `read pair not established`.
+The switch forwarded 62 source Raft packets in that cold window and
+none were dropped. The other run read exact cold bytes the first time
+with 211 source Raft packets forwarded. Holding the cut through the
+cold read dropped six source Raft packets, forwarded none, and also
+recovered exact bytes. All three refused actual minority reads; both
+successful arms drained the reader, returned the grant, and verified
+the next writer. The source log does not distinguish the pair lookup
+from the pinned witness lookup. Session nine owns that distinction and
+the fix. Do not retry the read in the fixture or weaken authority checks.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Rejoin A: cold `EIO` | `874f427accd6d0afe06e882ef18d9c634047d1e8a1ece99ba9df987c6e3a7697` |
+| Held cut | `5d123b1773d415615f4d207584af4e5efa676a72617d8ef22fe5b1101e17e2a6` |
+| Rejoin B: exact readback | `8e0b8dd4854a968c45d7d8d54c97c0dcb483246ddadf961f9508d6401d2b99b7` |
+
 ### Installed voter replacement reads and auxiliary quota refusal
 
 The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`
@@ -2567,6 +2587,24 @@ physical power loss, physical RNICs, or sustained performance.
 | Combined run | `2a78a980deb02513277ea6e4841e929f0dc4631185e9b046ba4ff04fd9f94bb9` |
 | FUSE minority and recovery log | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
 | ublk full restart and RXE log | `f0503f74a51a1b45243fa82f650753b134531591d42c023930d0868b6e2cdfb7` |
+
+The December 12 repeat from
+`tidefs/tidefs@9def3e67c2bf9607d44170e2826145daf8db6da0` verified 28 store
+paths in an empty offline receiver and rejected six invalid bundles before
+import. The installed package passed the three local crash and recovery
+fixtures. The same CLI bytes passed clustered FUSE minority refusal,
+1,024-block clustered ublk readback after all voter guests restarted,
+standalone ublk recovery after FUSE owner loss, mounted owner shutdown,
+and late admin refusal and handoff. The combined run was **not green**:
+one of the two [first cold reads after source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary)
+returned `EIO`. This was a test-key transfer and guest QA, not an official
+release, physical power loss, or physical RNIC validation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `83071b654d5e83091bd0bc0a75dd2e824dce9ea764cd51c825ca7be5310ebd0e` |
+| Empty receiver gate | `737439d42c5cf4771a0062635f2db20922b5079102eae6cd8b8c7dc0fe259945` |
+| Combined run | `f7c0715200d74f1c2d70dc3c393faab7b6cbe80445974fba0c0c4ce072d95638` |
 
 <a id="installed-selector-reader-and-capacity-cases"></a>
 
