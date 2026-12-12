@@ -1996,6 +1996,17 @@ on the accepted revision. The [named virtiofs handoff](#ordinary-local-virtiofs-
 covered clean handback, inherited read-only access, and VMM loss. Guest
 POSIX coverage and matched performance remain open.
 
+<a id="offline-stable-kernel-receiver"></a>
+
+**Taken — session four: run the empty offline receiver after the kernel migration.**
+The receiver requests `linuxKernelStable` but still selects module paths and
+vermagic for Linux 7.0.0. Check the release binding, then use the authenticated
+kernel and the exact installed native modules without accepting a mixed or
+ambiguous release. Repeat the six pre-import refusals and all three existing
+recovery histories on the exact published package. Scope: the receiver in
+[`validation/offline-transfer`](../validation/offline-transfer/README.md), not
+the kernel patch set or native module implementation.
+
 ### Local recovery and sustained reads on `fc2b756d`
 
 The [same offline-verified package](#installed-first-cold-read-at-the-raft-rejoin-boundary)
