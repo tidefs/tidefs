@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Strict projection of the existing placement receipt onto one held member.
-use super::{placement_receipt_wire::ReceiptCursor, pool_keys_wire, replay_seal_wire::Seal};
+use super::{placement_receipt_wire::{self, ReceiptCursor}, pool_keys_wire, replay_seal_wire::Seal};
 
-// Prefix, target, replay scalars, policy, replay target, seal.
-pub(crate) const SINGLETON_V3_BYTES: usize = 106 + 55 + 54 + 21 + 32 + 1;
+pub(crate) const SINGLETON_V3_BYTES: usize = placement_receipt_wire::wire_size(1) as usize;
 
 pub(crate) const MAX_ROOT_BYTES: usize = 1024 * 1024;
 
@@ -26,8 +25,7 @@ pub(crate) fn decode(
 ) -> Option<RootAuthority> {
     let mut cursor = ReceiptCursor::new(raw);
     let p = cursor.prefix()?;
-    if !p.replay
-        || p.key != key
+    if p.key != key
         || p.epoch != epoch
         || p.generation == 0
         || p.generation > reserved
@@ -44,43 +42,18 @@ pub(crate) fn decode(
     }
     let r = cursor.replay()?;
     let (object_id, placement_key) = pool_keys_wire::placement_key_pair(key);
-    if r.scalars[0] != object_id
-        || r.scalars[1] != placement_key
-        || r.scalars[2] != p.payload_len
-        || r.scalars[4] != epoch
-        || r.policy != [0, 1]
-        || r.width != 1
-        || r.domain != p.domain
-    {
-        return None;
-    }
-    let target = cursor.replay_target()?;
-    if target.slot != 0
-        || target.shard != 0
-        || target.role != 0
-        || target.device != u64::from_le_bytes(device[..8].try_into().ok()?)
-    {
-        return None;
-    }
+    let device_id = u64::from_le_bytes(device[..8].try_into().ok()?);
+    let failure_domain = cursor.replay_domain()?;
     let persisted = cursor.array::<32>()?;
     if !cursor.is_finished() {
         return None;
     }
     let mut seal = Seal::new();
     seal.prefix(
-        r.scalars,
-        r.policy,
-        r.domain,
-        r.separates,
-        u64::from(r.width),
+        [object_id, placement_key, p.payload_len, r.per_target_bytes, epoch, r.seed],
+        &[0, 1], p.domain, r.separates, 1,
     );
-    seal.target(
-        target.slot,
-        target.shard,
-        target.role,
-        target.device,
-        target.domain,
-    );
+    seal.target(0, 0, 0, device_id, failure_domain);
     (seal.finish() == persisted).then_some(RootAuthority {
         len: p.payload_len,
         generation: p.generation,

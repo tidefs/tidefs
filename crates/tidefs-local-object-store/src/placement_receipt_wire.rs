@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Allocation-free field readers and writers for the ordinary placement receipt format.
-pub(crate) const MAGIC_V1: &[u8; 8] = b"TFSPRC1\0";
-pub(crate) const MAGIC_V2: &[u8; 8] = b"TFSPRC2\0";
 pub(crate) const MAGIC_V3: &[u8; 8] = b"TFSPRC3\0";
 
 pub(crate) struct ReceiptCursor<'a> {
@@ -28,19 +26,13 @@ impl<'a> ReceiptCursor<'a> {
     }
 
     pub(crate) fn prefix(&mut self) -> Option<Prefix> {
-        let magic = self.take(8)?;
-        if magic != MAGIC_V1 && magic != MAGIC_V2 && magic != MAGIC_V3 {
+        if self.take(8)? != MAGIC_V3 {
             return None;
         }
         Some(Prefix {
-            replay: magic == MAGIC_V3,
             key: self.array()?,
             epoch: u64::from_le_bytes(self.array()?),
-            generation: if magic == MAGIC_V1 {
-                0
-            } else {
-                u64::from_le_bytes(self.array()?)
-            },
+            generation: u64::from_le_bytes(self.array()?),
             domain: self.u8()?,
             policy: self.array()?,
             payload_len: u64::from_le_bytes(self.array()?),
@@ -60,42 +52,25 @@ impl<'a> ReceiptCursor<'a> {
         })
     }
 
-    pub(crate) fn replay(&mut self) -> Option<Replay<'a>> {
-        let mut scalars = [0; 6];
-        for number in &mut scalars {
-            *number = u64::from_le_bytes(self.array()?);
-        }
-        let n = self.u8()?;
-        let policy = self.take(usize::from(n))?;
-        let domain = self.u8()?;
-        let separates = match self.u8()? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        let width = u16::from_le_bytes(self.array()?);
+    pub(crate) fn replay(&mut self) -> Option<Replay> {
         Some(Replay {
-            scalars,
-            policy,
-            domain,
-            separates,
-            width,
+            per_target_bytes: u64::from_le_bytes(self.array()?),
+            seed: u64::from_le_bytes(self.array()?),
+            separates: match self.u8()? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
         })
     }
 
-    pub(crate) fn replay_target(&mut self) -> Option<ReplayTarget> {
-        Some(ReplayTarget {
-            slot: u16::from_le_bytes(self.array()?),
-            shard: u16::from_le_bytes(self.array()?),
-            role: self.u8()?,
-            device: u64::from_le_bytes(self.array()?),
-            domain: u64::from_le_bytes(self.array()?),
-        })
+    pub(crate) fn replay_domain(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.array()?))
     }
+
 }
 
 pub(crate) struct Prefix {
-    pub(crate) replay: bool,
     pub(crate) key: [u8; 32],
     pub(crate) epoch: u64,
     pub(crate) generation: u64,
@@ -115,24 +90,20 @@ pub(crate) struct Target {
     pub(crate) digest: [u8; 32],
 }
 
-pub(crate) struct Replay<'a> {
-    pub(crate) scalars: [u64; 6],
-    pub(crate) policy: &'a [u8],
-    pub(crate) domain: u8,
+pub(crate) struct Replay {
+    pub(crate) per_target_bytes: u64,
+    pub(crate) seed: u64,
     pub(crate) separates: bool,
-    pub(crate) width: u16,
 }
 
-pub(crate) struct ReplayTarget {
-    pub(crate) slot: u16,
-    pub(crate) shard: u16,
-    pub(crate) role: u8,
-    pub(crate) device: u64,
-    pub(crate) domain: u64,
+/// The prefix, locator rows, replay-only fields, failure domains and seal.
+/// Both admission and the kernel reader use the encoder's geometry.
+pub(crate) const fn wire_size(width: u64) -> u64 {
+    106 + 55 * width + 17 + 8 * width + 32
 }
 
 /// Emit the existing v3 placement receipt transcript. The caller owns the
-/// buffer and checks that the replay policy and row counts fit the wire.
+/// buffer and checks that the row count fits the wire.
 pub(crate) struct ReceiptEncoder<F>(pub(crate) F);
 
 impl<F: FnMut(&[u8])> ReceiptEncoder<F> {
@@ -159,24 +130,15 @@ impl<F: FnMut(&[u8])> ReceiptEncoder<F> {
         put(&t.digest);
     }
 
-    pub(crate) fn replay(&mut self, r: Replay<'_>) {
+    pub(crate) fn replay(&mut self, replay: Replay) {
         let put = &mut self.0;
-        for field in r.scalars {
-            put(&field.to_le_bytes());
-        }
-        put(&[r.policy.len() as u8]);
-        put(r.policy);
-        put(&[r.domain, u8::from(r.separates)]);
-        put(&r.width.to_le_bytes());
+        put(&replay.per_target_bytes.to_le_bytes());
+        put(&replay.seed.to_le_bytes());
+        put(&[u8::from(replay.separates)]);
     }
 
-    pub(crate) fn replay_target(&mut self, t: ReplayTarget) {
-        let put = &mut self.0;
-        put(&t.slot.to_le_bytes());
-        put(&t.shard.to_le_bytes());
-        put(&[t.role]);
-        put(&t.device.to_le_bytes());
-        put(&t.domain.to_le_bytes());
+    pub(crate) fn replay_domain(&mut self, domain: u64) {
+        (self.0)(&domain.to_le_bytes());
     }
 
     pub(crate) fn seal(&mut self, digest: &[u8; 32]) {

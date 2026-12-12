@@ -1084,19 +1084,10 @@ enum ErasureReadMode {
 use crate::placement_receipt_wire::{self as receipt_wire, ReceiptCursor, ReceiptEncoder};
 #[cfg(test)]
 use crate::placement_receipt_wire::MAGIC_V3 as PLACEMENT_RECEIPT_MAGIC_V3;
-#[cfg(test)]
-use crate::placement_receipt_wire::MAGIC_V2 as PLACEMENT_RECEIPT_MAGIC_V2;
 use crate::pool_keys_wire::{self, PLACEMENT_RECEIPT_CONTEXT};
 const PLACEMENT_HASH_RING_VNODES_PER_GB: u64 = 16;
 
 impl PlacementReceipt {
-    // V3 prefix and replay prefix (including the seal), followed by each
-    // encoded policy, placement target, and replay target. Both encoder and
-    // admission use this wire geometry.
-    fn wire_size(targets: u64, replay_targets: u64, policy_bytes: u64) -> u64 {
-        106 + 85 + policy_bytes + 55 * targets + 21 * replay_targets
-    }
-
     /// Deterministic object-store subject id for shared rebuild/backfill models.
     ///
     /// Local pool receipts carry the full 32-byte object key rather than a
@@ -1147,27 +1138,15 @@ impl PlacementReceipt {
                 reason: "placement receipt missing planner replay authority",
             });
         };
-        if replay_receipt.targets.len() > u16::MAX as usize {
+        if !planner_replay_projection_matches(self, replay_receipt) {
             return Err(StoreError::InvalidOptions {
-                reason: "placement replay receipt target count exceeds wire format",
+                reason: "placement replay receipt disagrees with its locator fields",
             });
         }
-        let replay_policy = replay_receipt.policy.encode();
-        if replay_policy.len() > u8::MAX as usize {
-            return Err(StoreError::InvalidOptions {
-                reason: "placement replay receipt policy exceeds wire format",
-            });
-        }
-
-        let wire_size = Self::wire_size(
-            self.targets.len() as u64,
-            replay_receipt.targets.len() as u64,
-            replay_policy.len() as u64,
-        ) as usize;
+        let wire_size = receipt_wire::wire_size(self.targets.len() as u64) as usize;
         let mut out = Vec::with_capacity(wire_size);
         let mut wire = ReceiptEncoder(|bytes: &[u8]| out.extend_from_slice(bytes));
         wire.prefix(receipt_wire::Prefix {
-            replay: true,
             key: self.object_key.as_bytes32(),
             epoch: self.epoch,
             generation: self.generation,
@@ -1190,7 +1169,15 @@ impl PlacementReceipt {
                 digest: target.stored_digest,
             });
         }
-        encode_planner_replay_receipt(&mut wire, replay_receipt, &replay_policy);
+        wire.replay(receipt_wire::Replay {
+            per_target_bytes: replay_receipt.per_target_bytes,
+            seed: replay_receipt.deterministic_seed,
+            separates: replay_receipt.failure_domain_separation,
+        });
+        for target in &replay_receipt.targets {
+            wire.replay_domain(target.failure_domain_key);
+        }
+        wire.seal(&replay_receipt.seal());
         debug_assert_eq!(out.len(), wire_size);
         Ok(out)
     }
@@ -1206,6 +1193,9 @@ impl PlacementReceipt {
             1 => PoolRedundancyPolicy::Erasure { data_shards: first, parity_shards: second },
             _ => return None,
         };
+        if raw.len() as u64 != receipt_wire::wire_size(u64::from(prefix.width)) {
+            return None;
+        }
         let mut targets = Vec::with_capacity(prefix.width as usize);
         for _ in 0..prefix.width {
             let target = cursor.target()?;
@@ -1214,11 +1204,28 @@ impl PlacementReceipt {
                 role: PlacementTargetRole::from_u8(target.role)?, stored_digest: target.digest,
             });
         }
-        let planner_replay_receipt = if prefix.replay {
-            Some(decode_planner_replay_receipt(&mut cursor)?)
-        } else {
-            None
-        };
+        let replay = cursor.replay()?;
+        let (object_id, placement_key) = placement_key_pair(object_key);
+        let mut replay_targets = Vec::with_capacity(targets.len());
+        for (idx, target) in targets.iter().enumerate() {
+            replay_targets.push(PlacementReplayTarget {
+                target_index: idx as u16,
+                shard_index: target.shard_index,
+                shard_role: match target.role {
+                    PlacementTargetRole::Data => PlacementReplayShardRole::Data,
+                    PlacementTargetRole::Parity => PlacementReplayShardRole::Parity,
+                },
+                device_id: placement_target_device_id(target),
+                failure_domain_key: cursor.replay_domain()?,
+            });
+        }
+        let planner_replay_receipt = Some(PlacementReplayReceipt {
+            object_id, placement_key, size_hint_bytes: prefix.payload_len,
+            per_target_bytes: replay.per_target_bytes, topology_epoch: prefix.epoch,
+            deterministic_seed: replay.seed, policy: policy.layout().ok()?.policy,
+            failure_domain_level, failure_domain_separation: replay.separates,
+            targets: replay_targets, seal: cursor.array()?,
+        });
         if !cursor.is_finished() {
             return None;
         }
@@ -1228,7 +1235,7 @@ impl PlacementReceipt {
             targets,
             planner_replay_receipt,
         };
-        if !planner_replay_receipt_matches_receipt(&receipt) {
+        if !planner_replay_is_valid(receipt.planner_replay_receipt.as_ref()?) {
             return None;
         }
         Some(receipt)
@@ -1387,76 +1394,6 @@ const fn io_class_from_u8(raw: u8) -> Option<IoClass> {
     }
 }
 
-fn encode_planner_replay_receipt(
-    wire: &mut ReceiptEncoder<impl FnMut(&[u8])>,
-    receipt: &PlacementReplayReceipt,
-    encoded_policy: &[u8],
-) {
-    wire.replay(receipt_wire::Replay {
-        scalars: [receipt.object_id, receipt.placement_key, receipt.size_hint_bytes,
-            receipt.per_target_bytes, receipt.topology_epoch, receipt.deterministic_seed],
-        policy: encoded_policy,
-        domain: receipt.failure_domain_level.discriminant(),
-        separates: receipt.failure_domain_separation,
-        width: receipt.targets.len() as u16,
-    });
-    for target in &receipt.targets {
-        wire.replay_target(receipt_wire::ReplayTarget {
-            slot: target.target_index,
-            shard: target.shard_index,
-            role: replay_shard_role_as_u8(target.shard_role),
-            device: target.device_id,
-            domain: target.failure_domain_key,
-        });
-    }
-    wire.seal(&receipt.seal());
-}
-
-fn decode_planner_replay_receipt(cursor: &mut ReceiptCursor<'_>) -> Option<PlacementReplayReceipt> {
-    let replay = cursor.replay()?;
-    let [object_id, placement_key, size_hint_bytes, per_target_bytes, topology_epoch, deterministic_seed] = replay.scalars;
-    let policy = DurabilityPolicy::decode(replay.policy).ok()?;
-    let failure_domain_level = FailureDomainLevel::from_u8(replay.domain)?;
-    let failure_domain_separation = replay.separates;
-    let mut targets = Vec::with_capacity(replay.width as usize);
-    for _ in 0..replay.width {
-        let target = cursor.replay_target()?;
-        targets.push(PlacementReplayTarget {
-            target_index: target.slot, shard_index: target.shard,
-            shard_role: replay_shard_role_from_u8(target.role)?, device_id: target.device, failure_domain_key: target.domain,
-        });
-    }
-    let seal = cursor.array()?;
-    Some(PlacementReplayReceipt {
-        object_id,
-        placement_key,
-        size_hint_bytes,
-        per_target_bytes,
-        topology_epoch,
-        deterministic_seed,
-        policy,
-        failure_domain_level,
-        failure_domain_separation,
-        targets,
-        seal,
-    })
-}
-
-const fn replay_shard_role_as_u8(role: PlacementReplayShardRole) -> u8 {
-    match role {
-        PlacementReplayShardRole::Data => 0,
-        PlacementReplayShardRole::Parity => 1,
-    }
-}
-
-const fn replay_shard_role_from_u8(raw: u8) -> Option<PlacementReplayShardRole> {
-    match raw {
-        0 => Some(PlacementReplayShardRole::Data),
-        1 => Some(PlacementReplayShardRole::Parity),
-        _ => None,
-    }
-}
-
 const fn placement_role_from_replay(role: PlacementReplayShardRole) -> PlacementTargetRole {
     match role {
         PlacementReplayShardRole::Data => PlacementTargetRole::Data,
@@ -1468,43 +1405,38 @@ fn placement_target_device_id(target: &PlacementReceiptTarget) -> u64 {
     u64::from_le_bytes(target.device_guid[..8].try_into().unwrap())
 }
 
-fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
-    let Some(replay_receipt) = receipt.planner_replay_receipt.as_ref() else {
-        return true;
-    };
-    let Ok(layout) = receipt.policy.layout() else {
-        return false;
-    };
+fn planner_replay_projection_matches(receipt: &PlacementReceipt, replay: &PlacementReplayReceipt) -> bool {
+    let Ok(layout) = receipt.policy.layout() else { return false; };
     let (object_id, placement_key) = placement_key_pair(receipt.object_key);
-    if replay_receipt.topology_epoch != receipt.epoch
-        || replay_receipt.object_id != object_id
-        || replay_receipt.placement_key != placement_key
-        || replay_receipt.size_hint_bytes != receipt.payload_len
-        || replay_receipt.failure_domain_level != receipt.failure_domain_level
-        || replay_receipt.policy != layout.policy
-        || replay_receipt.targets.len() != receipt.targets.len()
-    {
+    replay.topology_epoch == receipt.epoch
+        && replay.object_id == object_id
+        && replay.placement_key == placement_key
+        && replay.size_hint_bytes == receipt.payload_len
+        && replay.failure_domain_level == receipt.failure_domain_level
+        && replay.policy == layout.policy
+        && replay.targets.len() == receipt.targets.len()
+        && receipt.targets.iter().zip(&replay.targets).enumerate().all(|(idx, (target, row))| {
+            row.target_index as usize == idx && row.shard_index == target.shard_index
+                && placement_role_from_replay(row.shard_role) == target.role
+                && row.device_id == placement_target_device_id(target)
+        })
+}
+
+fn planner_replay_receipt_matches_receipt(receipt: &PlacementReceipt) -> bool {
+    let Some(replay) = receipt.planner_replay_receipt.as_ref() else { return true; };
+    planner_replay_projection_matches(receipt, replay) && planner_replay_is_valid(replay)
+}
+
+fn planner_replay_is_valid(replay: &PlacementReplayReceipt) -> bool {
+    if replay.validate_replay().is_err() {
         return false;
     }
-    if replay_receipt.validate_replay().is_err() {
-        return false;
-    }
-    let mut replay_device_ids = BTreeSet::new();
-    let mut replay_failure_domains = BTreeSet::new();
-    for (idx, target) in receipt.targets.iter().enumerate() {
-        let replay_target = &replay_receipt.targets[idx];
-        if replay_target.target_index as usize != idx
-            || replay_target.shard_index != target.shard_index
-            || placement_role_from_replay(replay_target.shard_role) != target.role
-            || replay_target.device_id != placement_target_device_id(target)
-            || !replay_device_ids.insert(replay_target.device_id)
-            || (replay_receipt.failure_domain_separation
-                && !replay_failure_domains.insert(replay_target.failure_domain_key))
-        {
-            return false;
-        }
-    }
-    true
+    let mut device_ids = BTreeSet::new();
+    let mut failure_domains = BTreeSet::new();
+    replay.targets.iter().all(|row| {
+        device_ids.insert(row.device_id)
+            && (!replay.failure_domain_separation || failure_domains.insert(row.failure_domain_key))
+    })
 }
 
 fn dead_object_replacement_receipt_for_object(
@@ -9318,11 +9250,7 @@ impl Pool {
     fn placement_receipt_record_bytes(&self) -> Result<u64> {
         let policy = self.properties.redundancy_policy;
         let width = policy.total_targets()? as u64;
-        let len = PlacementReceipt::wire_size(
-            width,
-            width,
-            policy.layout()?.policy.encoded_len() as u64,
-        );
+        let len = receipt_wire::wire_size(width);
         Ok(LocalObjectStore::checked_record_total_len_u64(len))
     }
 
@@ -14245,14 +14173,6 @@ impl Pool {
             current_logical_keys.insert(receipt.object_key);
 
             if unverifiable_logical_keys.contains(&receipt.object_key) {
-                mark_failed(&mut result, receipt.object_key);
-                continue;
-            }
-
-            // Older receipt encodings have no sealed planner replay authority.
-            // They remain readable for in-tree harness data, but cannot prove
-            // which payload and targets are current enough to retire a source.
-            if receipt.planner_replay_receipt.is_none() {
                 mark_failed(&mut result, receipt.object_key);
                 continue;
             }
@@ -22410,17 +22330,14 @@ mod tests {
             .unwrap()
             .expect("placement receipt");
         let mut replayless = receipt.encode().unwrap();
-        replayless[..PLACEMENT_RECEIPT_MAGIC_V2.len()].copy_from_slice(PLACEMENT_RECEIPT_MAGIC_V2);
-        const V2_FIXED_WIRE_LEN: usize = 106;
-        const RECEIPT_TARGET_WIRE_LEN: usize = 55;
-        replayless.truncate(V2_FIXED_WIRE_LEN + receipt.targets.len() * RECEIPT_TARGET_WIRE_LEN);
+        replayless.pop();
         let receipt_key = placement_receipt_object_key(replayless_key);
         for device in &mut pool.devices {
             device.put_pool_internal(receipt_key, &replayless).unwrap();
         }
         assert_invalid_options_reason_contains(
             pool.get_with_current_receipt(IoClass::Data, replayless_key),
-            "planner replay authority",
+            "corrupt or unverifiable",
         );
 
         let zero_version_key = ObjectKey::from_name(b"strict-read-zero-version");
@@ -22794,10 +22711,12 @@ mod tests {
 
         let mut bad_seal = wire.clone();
         *bad_seal.last_mut().unwrap() ^= 1;
-        let mut bad_subject = receipt.clone();
-        bad_subject.epoch += 1;
-        assert!(bad_subject.planner_replay_receipt.as_ref().unwrap().verify_seal());
-        for bad_wire in [bad_seal, bad_subject.encode().unwrap()] {
+        let mut mismatched = receipt.clone();
+        mismatched.epoch += 1;
+        assert!(mismatched.encode().is_err());
+        let mut bad_subject = wire.clone();
+        bad_subject[40..48].copy_from_slice(&mismatched.epoch.to_le_bytes());
+        for bad_wire in [bad_seal, bad_subject] {
             pool.devices[0].put_pool_internal(receipt_key, &bad_wire).unwrap();
             pool.sync_all().unwrap();
             assert_eq!(pool.devices[0].get(receipt_key).unwrap().unwrap(), bad_wire);
@@ -28995,38 +28914,22 @@ mod tests {
         let victim_idx = pool.resolve_receipt_target(&receipt.targets[0]).unwrap();
         let victim_path = pool.devices[victim_idx].root().to_path_buf();
 
-        // Re-encode the current receipt as the replayless V2 format still
-        // accepted for older in-tree harness data. Every receipt copy is V2,
-        // so no sealed locator authority remains for source retirement.
         let mut replayless = receipt.encode().unwrap();
-        replayless[..PLACEMENT_RECEIPT_MAGIC_V2.len()].copy_from_slice(PLACEMENT_RECEIPT_MAGIC_V2);
-        const V2_FIXED_WIRE_LEN: usize = 106;
-        const RECEIPT_TARGET_WIRE_LEN: usize = 55;
-        let v2_len = V2_FIXED_WIRE_LEN + receipt.targets.len() * RECEIPT_TARGET_WIRE_LEN;
-        replayless.truncate(v2_len);
-        let decoded = PlacementReceipt::decode(&replayless).expect("V2 placement receipt");
-        assert!(decoded.planner_replay_receipt.is_none());
+        replayless.pop();
+        assert!(PlacementReceipt::decode(&replayless).is_none());
 
         let receipt_key = placement_receipt_object_key(key);
         for device in &mut pool.devices {
             device.put_pool_internal(receipt_key, &replayless).unwrap();
         }
 
-        let removal = pool.safe_remove_device(&victim_path).unwrap();
-
-        assert!(!removal.complete);
-        assert_eq!(removal.objects_failed, 1);
-        assert_eq!(removal.failed_keys, vec![key]);
-        assert_eq!(pool.stats().device_count, 3);
-        assert!(pool
-            .devices
-            .iter()
-            .any(|device| device.root() == victim_path));
-        assert_eq!(
-            pool.get(IoClass::Data, key).unwrap(),
-            Some(payload.to_vec())
+        assert_invalid_options_reason_contains(
+            pool.safe_remove_device(&victim_path),
+            "placement receipt corrupt or unverifiable",
         );
-        assert_pool_label_lifecycle(&pool, pool_label::PoolLifecycleKindV1::DeviceRemoval);
+        assert_eq!(pool.stats().device_count, 3);
+        assert!(pool.devices.iter().any(|device| device.root() == victim_path));
+        assert_eq!(pool.devices[victim_idx].get(key).unwrap().as_deref(), Some(payload.as_slice()));
         assert_legacy_device_lifecycle_files_absent(&root);
 
         let _ = std::fs::remove_dir_all(&root);
@@ -34821,6 +34724,9 @@ mod tests {
         staged.payload_len = prepared.len() as u64;
         staged.payload_digest = digest32(prepared);
         staged.targets[0].stored_digest = staged.payload_digest;
+        let device = placement_target_device_id(&staged.targets[0]);
+        replace_planner_replay_receipt(&mut staged, vec![device], true,
+            &[DeviceHealthCapacity::new(device, 1, 1, 1 << 20)]);
         pool.devices[0].put_prepublication(root, prepared).unwrap();
         pool.devices[0].store_mut().stage_raw_canonical_receipt(&staged.encode().unwrap()).unwrap();
         pool.sync_all().unwrap();

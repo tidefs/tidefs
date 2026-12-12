@@ -3,7 +3,7 @@
 use super::{
     dirty,
     ordinary_receipt::{production_payload_digest, production_record_digest, read_plain},
-    placement_receipt_wire::{Prefix, ReceiptEncoder, Replay, ReplayTarget, Target},
+    placement_receipt_wire::{Prefix, ReceiptEncoder, Replay, Target},
     pool_keys_wire, raw_receipt_wire,
     raw_receipt_wire::{BlockStoreIdentity, Choice},
     record_wire::{self as wire, CheckedRecordRange, Header, RecordKind, Trailer},
@@ -133,7 +133,6 @@ pub(super) fn receipt(
         cursor += bytes.len();
     });
     encoder.prefix(Prefix {
-        replay: true,
         key: object.key,
         epoch,
         generation,
@@ -151,20 +150,8 @@ pub(super) fn receipt(
         role: 0,
         digest: object.digest,
     });
-    encoder.replay(Replay {
-        scalars,
-        policy: &policy,
-        domain: 0,
-        separates: true,
-        width: 1,
-    });
-    encoder.replay_target(ReplayTarget {
-        slot: 0,
-        shard: 0,
-        role: 0,
-        device,
-        domain: device,
-    });
+    encoder.replay(Replay { per_target_bytes: size as u64, seed: epoch, separates: true });
+    encoder.replay_domain(device);
     encoder.seal(&seal.finish());
     debug_assert_eq!(cursor, out.len());
     out
