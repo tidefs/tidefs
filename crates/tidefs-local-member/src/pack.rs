@@ -77,6 +77,8 @@ pub struct PackDirectory {
     #[cfg(target_os = "linux")]
     quota_ceilings: Option<PackQuotaCeilings>,
     #[cfg(target_os = "linux")]
+    inode_ceilings: Option<PackQuotaCeilings>,
+    #[cfg(target_os = "linux")]
     quota_owner: Option<QuotaOwnerMarker>,
 }
 
@@ -88,7 +90,7 @@ pub struct PackQuotaIdentity {
     pub group: std::num::NonZeroU32,
 }
 
-/// Maximum operator-approved quota limits, in KiB, for pack staging and publication.
+/// Maximum operator-approved project and group quotas in the caller’s units.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 pub struct PackQuotaCeilings {
@@ -318,6 +320,8 @@ impl PackDirectory {
             #[cfg(target_os = "linux")]
             quota_ceilings: None,
             #[cfg(target_os = "linux")]
+            inode_ceilings: None,
+            #[cfg(target_os = "linux")]
             quota_owner: None,
         }
     }
@@ -331,10 +335,15 @@ impl PackDirectory {
         volume: [u8; 16],
         identity: Option<PackQuotaIdentity>,
         ceilings: Option<PackQuotaCeilings>,
+        inode_ceilings: Option<PackQuotaCeilings>,
         require_owner: bool,
     ) -> Result<Self, Error> {
         let dir = Self::lock_directory(path, true)?;
         let marker = quota_owner(&dir)?;
+        if inode_ceilings.is_some() && ceilings.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "auxiliary pack inode ceilings require block ceilings").into());
+        }
         match &marker {
             Some(marker) => {
                 let expected = identity.ok_or_else(quota_owner_mismatch)?;
@@ -351,6 +360,7 @@ impl PackDirectory {
         let mut store = Self::from_locked(dir);
         store.quota = identity;
         store.quota_ceilings = ceilings;
+        store.inode_ceilings = inode_ceilings;
         store.quota_owner = marker;
         store.check_quota_limits()?;
         Ok(store)
@@ -377,14 +387,25 @@ impl PackDirectory {
         if let Some(ceilings) = self.quota_ceilings {
             let expected = self.quota.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
                 "auxiliary pack hard ceilings require a quota identity"))?;
-            let (project, group) = tidefs_linux_fsverity::quota::hard_block_limits(
-                &self.dir, expected.project.get(), expected.group.get(),
+            let (project, group) = tidefs_linux_fsverity::quota::hard_limits(
+                &self.dir, expected.project.get(), expected.group.get(), self.inode_ceilings.is_some(),
             ).map_err(|e| io::Error::other(format!("cannot verify auxiliary pack hard quotas: {e}")))?;
-            if project > ceilings.project.get() || group > ceilings.group.get() {
+            if project.blocks_kib > ceilings.project.get() || group.blocks_kib > ceilings.group.get() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
-                    "auxiliary pack hard quotas exceed declared ceilings: project {project}/{} KiB, group {group}/{} KiB",
-                    ceilings.project, ceilings.group,
+                    "auxiliary pack hard quotas exceed declared ceilings: project {}/{} KiB, group {}/{} KiB",
+                    project.blocks_kib, ceilings.project, group.blocks_kib, ceilings.group,
                 )).into());
+            }
+            if let Some(ceilings) = self.inode_ceilings {
+                let (Some(project), Some(group)) = (project.inodes, group.inodes) else {
+                    return Err(io::Error::other("cannot verify both auxiliary pack hard inode limits").into());
+                };
+                if project > ceilings.project.get() || group > ceilings.group.get() {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
+                        "auxiliary pack hard inode quotas exceed declared ceilings: project {project}/{}, group {group}/{}",
+                        ceilings.project, ceilings.group,
+                    )).into());
+                }
             }
         }
         Ok(())

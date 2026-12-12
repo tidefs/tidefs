@@ -63,6 +63,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity", value_name = "PROJECT_KIB:GROUP_KIB", value_parser = pack_quota_max_kib)]
     pack_quota_max_kib: Option<tidefs_local_member::PackQuotaCeilings>,
+    /// Also check active hard inode limits at attach, before staging, and before linking.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_quota_max_kib", value_name = "PROJECT_INODES:GROUP_INODES", value_parser = pack_quota_max_inodes)]
+    pack_quota_max_inodes: Option<tidefs_local_member::PackQuotaCeilings>,
     /// Require the pack directory to be marked for this Pool, volume and quota identity.
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity")]
@@ -106,7 +110,18 @@ fn pack_quota_identity(value: &str) -> Result<tidefs_local_member::PackQuotaIden
 
 #[cfg(target_os = "linux")]
 fn pack_quota_max_kib(value: &str) -> Result<tidefs_local_member::PackQuotaCeilings, &'static str> {
-    let error = "expected nonzero decimal limits in KiB as PROJECT_KIB:GROUP_KIB";
+    pack_quota_ceiling_pair(value, "expected nonzero decimal limits in KiB as PROJECT_KIB:GROUP_KIB")
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_max_inodes(value: &str) -> Result<tidefs_local_member::PackQuotaCeilings, &'static str> {
+    pack_quota_ceiling_pair(value, "expected nonzero decimal inode limits as PROJECT_INODES:GROUP_INODES")
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_ceiling_pair(value: &str, error: &'static str)
+    -> Result<tidefs_local_member::PackQuotaCeilings, &'static str>
+{
     let (project, group) = value.split_once(':').ok_or(error)?;
     Ok(tidefs_local_member::PackQuotaCeilings {
         project: project.parse().map_err(|_| error)?,
@@ -486,9 +501,9 @@ fn attach_canonical(
     use super::pool::canonical_id as id;
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
     #[cfg(target_os = "linux")]
-    let require_pack_quota_owner = canonical.require_pack_quota_owner;
+    let strict_pack_directory = canonical.require_pack_quota_owner || canonical.pack_quota_max_inodes.is_some();
     #[cfg(not(target_os = "linux"))]
-    let require_pack_quota_owner = false;
+    let strict_pack_directory = false;
     use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
     // Refuse an invalid destination or target before taking over the member.
@@ -521,14 +536,14 @@ fn attach_canonical(
             #[cfg(target_os = "linux")]
             let directory = tidefs_local_member::PackDirectory::open_for_volume(
                 path, pool_id, volume_id, canonical.pack_quota_identity,
-                canonical.pack_quota_max_kib, require_pack_quota_owner,
+                canonical.pack_quota_max_kib, canonical.pack_quota_max_inodes, canonical.require_pack_quota_owner,
             );
             #[cfg(not(target_os = "linux"))]
             let directory = tidefs_local_member::PackDirectory::open(path);
             match directory {
                 Ok(dir) => Ok(Some((Arc::new(dir), target))),
                 Err(tidefs_local_member::Error::MemberBusy)
-                    if canonical.pack_follow && mirror.is_none() && !require_pack_quota_owner =>
+                    if canonical.pack_follow && mirror.is_none() && !strict_pack_directory =>
                 {
                     eprintln!("auxiliary pack directory busy: {}; pack copying disabled for this attachment", path.display());
                     Ok(None)
