@@ -117,6 +117,16 @@ Section Write.
     seal_predecessor image version birth checked loaded fresh = fresh.
   Proof. destruct image, version, birth, checked; cbn; intuition discriminate. Qed.
 
+  (* Only a whole-chunk punch may use the checked layout. The guarded
+     writer still determines the effective range from the current file. *)
+  Definition punch_layout aligned image version birth checked loaded fresh :=
+    seal_predecessor image version birth (aligned && checked)%bool loaded fresh.
+
+  Theorem punch_layout_matches_guarded aligned image version birth checked loaded fresh :
+    (aligned = true -> image = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    punch_layout aligned image version birth checked loaded fresh = fresh.
+  Proof. destruct aligned, image, version, birth, checked; cbn; auto. Qed.
+
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
