@@ -524,18 +524,24 @@ framework is a deliverable.
   xattrs and names. Show that lookup, listing resume and a synced rename
   touch the changed paths rather than all rows. Cut during split and merge.
   Verify both parents, link counts and held handles on cold reopen.
-- **Bound work per changed range.**
-  **Taken — session six, design and model only:** specify common range
-  operations and independent choices of index, rewrite and verification
-  units. No claim on file manifests, map walks, or carrier performance work.
-  Use the [region example](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
-  and [dirty map model](../proofs/local-root/DirtyVolumeMap.v) to compare
-  alternating holes, long runs, independent blocks and sparse high offsets.
-  Start with a fragmented 4 KiB overwrite and its file equivalent. Reuse
-  split/merge and verified references across both callers. Cross both size
-  boundaries with a pinned snapshot, truncate or discard, then reopen.
-  Reject any candidate that expands an entire sparse object or changes zeros,
-  offsets, allocated ranges or retained bytes.
+- **Bound work per changed range.** Use the [range design](design/adaptive-storage.md#separate-indexing-rewriting-verification-and-transfer)
+  with the existing manifest and dirty map work. Deliver through both engines.
+  1. **Edit:** share the checked split, offset and splice rules. Overwrite
+     4 KiB in the middle of an immutable run, pin a snapshot, then truncate
+     or discard and reopen. Cross the [leaf representation boundary](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
+     with alternating holes, long runs and sparse high offsets. Check exact
+     retained ranges, grants, zeros, old bytes and eventual physical reuse.
+  2. **Verify:** compare whole and [partitioned verification](design/adaptive-storage.md#choose-verification-units-inside-a-packed-allocation)
+     on new plain allocations. Check the optimizer against enumeration on
+     small runs. Corrupt a tag, a binding, a requested unit and a different
+     unit separately. Refuse all dependent reads, check unaffected reads
+     only where independently verified, and require scrub to find the damage.
+  3. **Transfer:** run the [file stream](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md)
+     and [short and long volume reads](../validation/standalone-zvol-read/README.md#compare-allocation-sizes)
+     through cold, repeated and reversed workloads. Count map reads, checked
+     bytes, member calls, retained memory and p95. Include write, sync and
+     cleanup cost. Don't buy cheaper short reads by making the stream wait
+     for one transfer per verification unit.
 - **Reduce copies and stalls, not durability.** With the existing host
   execution and cache owners, compare inline versus leased gather I/O on
   [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).

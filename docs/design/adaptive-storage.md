@@ -118,6 +118,122 @@ stability under changing demand. See the [directory](../../proofs/local-root/Dir
 and [dirty map](../../proofs/local-root/DirtyVolumeMap.v) models for existing
 representation and changed-path obligations.
 
+### Separate indexing, rewriting, verification and transfer
+
+The [volume allocation comparison](../../validation/standalone-zvol-read/README.md#compare-allocation-sizes)
+found opposite effects at 4 KiB and 128 KiB. Smaller allocations cut work
+on a short read, but a long read needed many more member calls. The [file
+trace](../../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md)
+found 512 fetches of the same manifest in one 64 MiB pass. Keeping that
+manifest helped but did not close the throughput gap. Measure the mapping
+path separately from the bodies. A larger cache cannot fix a unit that costs
+too much even on its first decode.
+
+| Decision | Owner and rule |
+| --- | --- |
+| What locates a byte? | The engine owns its map and stable logical coordinates. A run, bitmap or tree entry resolves to an immutable reference plus offset. Changing the index need not rewrite the payload. |
+| What must a write replace? | The range editor returns exact changed pieces and reusable slices. The encoder sets the minimum independent rewrite unit. Don't read adjacent bytes unless preserving them actually requires it. |
+| What must a read verify? | Pool checks the entire independently authenticated unit covering each requested slice. Compression, encryption, erasure geometry and the selected integrity contract may impose a larger unit. |
+| What travels together? | The executor combines compatible adjacent physical reads within memory, latency and route limits. A single transfer may contain many independently checked units. Transfer success never replaces verification. |
+
+**Edit.** Use checked half-open byte intervals at the shared boundary. Keep
+file EOF, unwritten grants, partial writes and truncate in the filesystem.
+Keep alignment, capacity, discard and allocated zero semantics in the volume
+engine. A gap, a reserved zero range and a written zero can read alike but
+have different obligations. Keep those states through splits and merges.
+
+For an edit `[a,b)`, find the first span ending after `a` and the first span
+starting at or after `b`. Preserve a left prefix and a right suffix, even if
+both come from the same reference. A slice starting at `x` of a span starting
+at `s` keeps object offset `old_offset + (x - s)`. Check both logical and
+object bounds before updating. Merge adjacent slices only if their full
+reference, interpretation and object coordinates agree. A hole of any size
+costs no per-block entries. Use binary search and a single splice for one
+edit to a small leaf. Merge a sorted set of nonoverlapping final edits with
+the old leaf in one pass for a batch. Order overlapping edits by the owning
+transaction before sorting. On a tree, descend only affected paths and keep
+untouched subtrees. Return **retirement candidates**, not permission to free.
+
+Start with [volume span replacement](../../crates/tidefs-pool-runtime/src/volume_ranges.rs)
+and its [slice proof](../../proofs/local-root/VolumeRanges.v). The [file
+writer](../../crates/tidefs-local-filesystem/src/content.rs) uses the recorded
+chunk size for existing coordinates. Never reinterpret old chunk indices at
+a new size. Convert only through verified byte ranges. Until a file mapping
+can represent a retained slice, charge its actual full-chunk rewrite. Likewise
+`payload_limit` in [Pool Runtime](../../crates/tidefs-pool-runtime/src/lib.rs)
+distinguishes ordinary from replicated volume apply. Replicas must agree on
+the selected layout, not recompute it from local read heat.
+
+**Example.** A write to block 5 of one 16-block immutable object can leave
+`[0,5)` at old offset 0, a new object for `[5,6)`, and `[6,16)` at old offset
+6, in block units. This saves an old-body read during an aligned overwrite.
+It neither permits authenticating only block 6 of the old object nor returns
+the overwritten space to the allocator. A snapshot can still name all 16
+blocks. Count the resulting retention and read amplification before deciding
+to repack. Do not copy the other 15 blocks just to restore a single span.
+
+### Choose verification units inside a packed allocation
+
+**Proposed on new writes.** Start with plain, independently verifiable
+extents. Bind a bounded, ordered partition to the selected mapping following
+[exact extent authentication](foreground-storage-redesign.md#authenticate-an-exact-extent-with-one-payload-hash).
+Bind the object, allocation birth, offsets, lengths, transform parameters and
+expected digests. Check complete coverage, canonical order and no overlap.
+A reader must authenticate the relevant partition entries and physical
+framing before trusting slices. Preserve full-record checks wherever the
+selected evidence requires them. Never use a partial hash to satisfy a
+whole-record promise. No separate untrusted digest table or carrier bypass.
+
+Choose only at creation or a funded rewrite. Use a single legal whole unit
+for a cold object when it fits. For persistent mixed demand, consider a
+bounded binary subdivision of one run, down to its legal unit boundaries.
+No split may cross an indivisible authentication or transform group. Let
+`B` be the number of fixed-size descriptors that fit after reserving framing
+and shared proof bytes. Exclude an option if it cannot be independently
+verified. For node `r` and at most `b` descriptors:
+
+```text
+best(r, 0) = infeasible
+best(r, b) = min(whole_cost(r),
+                 best(left, i) + best(right, b-i) for 1 <= i < b)
+```
+
+A leaf has no split. Exclude infeasible terms; if all fail, keep an already
+legal plan or refuse before admission. First try an unconstrained bottom-up
+minimum with its descriptor count in linear time. If that exceeds `B`,
+use the bounded recurrence only if its worst-case `O(nodes × B²)` work and
+`O(nodes × B)` space fit the planning budget. Store the winning split for
+reconstruction. Prefer an unchanged legal choice on ties. Do not run this
+search per read, per idle region or under a publication lock.
+
+For a fixed trace, count once per request and unit touched, not once per
+requested block. Include per-unit verification setup, bytes processed and
+metadata costs in a common unit. For illustration, charge one for setup plus
+one per block verified, with no cache hits. Read four adjacent blocks once,
+then read only the first block eight times. A single unit costs `9 × 5 = 45`.
+Two halves cost `9 × 3 + 3 = 30`. Splitting only the first half costs
+`9 × 2 + 2 + 3 = 23`, less than four singleton units at 24. With only the
+stream read, the single unit wins at 5. This is a calculation, not timing.
+
+[VerificationUnits.v](../../proofs/local-root/VerificationUnits.v) checks
+feasibility and minimum cost among legal subdivisions for these **additive**
+prices and a descriptor limit. The proof assumes exact child coverage and
+legal independent units. It does not certify the codec or predict latency.
+Shared transfers, proof pages, cache eviction and queue waits can change
+the ranking. Reprice the complete reconstructed plan with those effects,
+including write cost and eventual retirement, before a switch. Never change
+the corruption boundary of an existing allocation to fit a cost estimate.
+
+**Read.** Pin the exact view. Obtain each distinct manifest page and range
+proof once within the bounded read window. Key any reuse by authenticated
+identity, revision and extent lifetime, not simply by file offset. Resolve
+logical slices to verification units, merge duplicate checks, then sort by
+member and physical address for bounded transfers. Retain the output offsets
+and error boundary of each request. Verify every required unit before
+exposing its bytes. Release pins only after the final completion, including
+on cancellation. No cached proof certifies current media to scrub. Check the
+[existing mapping reuse conditions](foreground-storage-redesign.md#reuse-one-authenticated-mapping-leaf-for-adjacent-reads).
+
 ## Control the total cost, not one counter
 
 Use bounded counters at the resource owner. Track active regions only.
