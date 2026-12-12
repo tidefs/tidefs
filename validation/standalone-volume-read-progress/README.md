@@ -280,12 +280,21 @@ through their Linux devices. Neither may reply during the hold. After
 release, look for one new canonical Pool root, not two. Reopen all three
 volumes and check both edits and the unchanged guard.
 
-The fault arm returns `EIO` before the first normal receipt selector write,
+On a singleton, the fault arm returns `EIO` before the first normal receipt selector write,
 after the batch prepared its root. Both FLUSHes and both same-descriptor
 retries must fail. Stop the fenced owner and reopen the two predecessors
 and the unchanged guard. The presence of a prepared root in the raw image
 does not show that recovery selected it. This is a carrier ordering and
 recovery test, not a throughput or physical power-loss measurement.
+
+Add `--pair-mirror` to run the same probe on a two-member raw mirror.
+The healthy run must write one successor generation on each member. In
+`--flush-pair fault`, the probe refuses the first normal selector write on
+both members; all three volumes must reopen at their predecessor images.
+In `--flush-pair fault-one`, it refuses only one member. Both callers and
+retries must still get `EIO`, but recovery can finish a complete selection
+from the other member. The two volumes must reopen as an exact pair,
+never a mix of the predecessor and successor. The guard must stay exact.
 
 ## First dirty FLUSH after reopen
 

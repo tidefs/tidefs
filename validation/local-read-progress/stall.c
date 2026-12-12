@@ -97,10 +97,16 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
     const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
     static atomic_flag selector_fault = ATOMIC_FLAG_INIT;
-    int match = fault && member && arm && count == 80 &&
-        (offset == 282624 || offset == 286720) && !access(arm, F_OK) && exact_member(fd, member);
-    int before = match && getenv("TIDEFS_TEST_FAIL_BEFORE_SELECTOR") != NULL;
-    if (before && !atomic_flag_test_and_set(&selector_fault)) return selector_write_error(fault);
+    static atomic_flag peer_fault = ATOMIC_FLAG_INIT;
+    const char *peer = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER");
+    const char *peer_marker = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER");
+    int at_selector = arm && count == 80 &&
+        (offset == 282624 || offset == 286720) && !access(arm, F_OK);
+    int match = at_selector && fault && member && exact_member(fd, member);
+    int before = getenv("TIDEFS_TEST_FAIL_BEFORE_SELECTOR") != NULL;
+    if (before && at_selector && peer && peer_marker && exact_member(fd, peer) &&
+        !atomic_flag_test_and_set(&peer_fault)) return selector_write_error(peer_marker);
+    if (before && match && !atomic_flag_test_and_set(&selector_fault)) return selector_write_error(fault);
     ssize_t result = real(fd, buf, count, offset);
     if (match && !before && result == 80 && !atomic_flag_test_and_set(&selector_fault))
         return selector_write_error(fault);

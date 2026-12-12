@@ -297,7 +297,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -308,9 +308,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
-    image = row / "member"
-    with image.open("xb") as f:
-        f.truncate((16 if exhaust_while_pinned else 256) << 20)
+    images = [row / "member"]
+    if pair_mirror:
+        images.append(row / "mirror")
+    image = images[0]
+    for path in images:
+        with path.open("xb") as f:
+            f.truncate((16 if exhaust_while_pinned else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
@@ -322,7 +326,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
         "-o", interposer, Path(__file__).parents[1] / "local-read-progress/stall.c", "-ldl",
     ], check=True, timeout=30, env=clean_env)
-    member = owner = first = second = blocker = None
+    members = []
+    owner = first = second = blocker = None
     peers = []
 
     def ctl(*args):
@@ -360,7 +365,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         nonlocal owner, peers
         with (row / f"{phase}.owner.log").open("xb") as log:
             owner = sp.Popen([
-                cli, "block", "attach", targets["primary"], "--devices", member,
+                cli, "block", "attach", targets["primary"], "--devices", *members,
                 "--queue-depth", "8",
             ], env=owner_env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         deadline = time.monotonic() + 30
@@ -415,15 +420,28 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert actor.wait(timeout=15) == 0
 
     try:
-        member = sp.check_output([
-            "losetup", "--find", "--show", image,
-        ], text=True, timeout=10).strip()
+        for path in images:
+            members.append(sp.check_output([
+                "losetup", "--find", "--show", path,
+            ], text=True, timeout=10).strip())
+        member = members[0]
         sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
-        ok("pool", "create", pool, "--no-mount", "--devices", member)
+        redundancy = ['--redundancy', 'replicated=2'] if pair_mirror else []
+        # udev can briefly hold either newly assigned loop node. The pool
+        # creator acquires both claims before making any media writes.
+        for _ in range(20):
+            created = ctl("pool", "create", pool, "--no-mount", *redundancy, "--devices", *members)
+            if created.returncode == 0:
+                break
+            if 'is locked by another holder' not in created.stderr:
+                raise AssertionError(created.stderr)
+            time.sleep(.1)
+        else:
+            raise AssertionError(created.stderr)
         for volume in volumes:
             size = ((1 << (20 + 8 * edit_map_level)) + BLOCK
                     if volume == 'primary' and edit_map_level else VOLUME_BYTES)
-            ok("volume", "create", targets[volume], "--size", str(size), "--devices", member)
+            ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
         for volume in volumes:
             direct_write(devices[volume], payload(volume))
@@ -488,11 +506,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if flush_pair:
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
-            fault = flush_pair == 'fault'
+            fault = flush_pair != 'success'
+            fault_both = pair_mirror and flush_pair == 'fault'
+            peer_failure = row / 'peer-selector-refused'
             failure = row / 'selector-refused'
             if fault:
                 probed_env.update(TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER=str(failure),
                                   TIDEFS_TEST_FAIL_BEFORE_SELECTOR='1')
+            if fault_both:
+                probed_env.update(TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER=members[1],
+                                  TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER=str(peer_failure))
             devices = attach(probed_env, 'probe')
             # Warm the writable import's receipt reservation before making the pair.
             direct_write(devices['guard'], payload('guard'))
@@ -500,7 +523,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             first = start_actor('primary', devices['primary'], 1, mode=mode)
             second = start_actor('sibling', devices['sibling'], 1, mode=mode)
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
-            before = max(pool_root_generations(image))
+            before = [max(pool_root_generations(path)) for path in images]
+            assert len(set(before)) == 1, before
             arm.touch(exist_ok=False)
             start(blocker)
             deadline = time.monotonic() + 5
@@ -517,6 +541,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     assert select([actor.stdout], [], [], 15)[0]
                     assert actor.stdout.readline() == b'refused\n'
                 assert failure.is_file(), 'did not fail the first normal selector write'
+                if fault_both:
+                    assert peer_failure.is_file(), 'did not fail selection on the peer'
                 for actor in (first, second):
                     actor.stdin.write(b'g')
                     assert select([actor.stdout], [], [], 15)[0]
@@ -526,18 +552,33 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else:
                 for actor in (first, second):
                     synced(actor)
-            published = sorted(n for n in pool_root_generations(image) if n > before)
-            print('Pool generations written by two ready FLUSHes:', published, flush=True)
+            published = [sorted(n for n in pool_root_generations(path) if n > previous)
+                         for path, previous in zip(images, before)]
+            print('Pool generations written by two ready FLUSHes, per member:', published, flush=True)
             stop(devices, status=int(fault))
             devices = attach(env, 'reopen')
-            for volume in volumes:
-                expected = bytearray(payload(volume))
-                if volume != 'guard' and not fault:
-                    expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
-                direct_check(devices[volume], expected)
+            def check_pair(successor):
+                for volume in volumes:
+                    expected = bytearray(payload(volume))
+                    if volume != 'guard' and successor:
+                        expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
+                    direct_check(devices[volume], expected)
+
+            if flush_pair == 'fault-one':
+                # Selection on one member may be enough for recovery to
+                # finish a verified mirror publication. Never accept a mix.
+                try:
+                    check_pair(False)
+                except AssertionError:
+                    check_pair(True)
+                    print('one-member fault recovered the complete successor', flush=True)
+                else:
+                    print('one-member fault recovered the complete predecessor', flush=True)
+            else:
+                check_pair(not fault)
             stop(devices)
             print('all three named volumes reopened byte-exact', flush=True)
-            assert published == [before + 1], 'both FLUSHes must share one Pool root'
+            assert published == [[previous + 1] for previous in before], 'both FLUSHes must share one Pool root'
             return
 
         if hold_receipt or check_receipt or hold_map or hold_leaf:
@@ -743,8 +784,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     process.kill()
                     process.wait(timeout=10)
         os.close(gate)
-        if member is not None:
-            sp.run(["losetup", "--detach", member], check=True, timeout=10)
+        for device in members:
+            sp.run(["losetup", "--detach", device], check=True, timeout=10)
 
 
 if __name__ == "__main__":
@@ -784,8 +825,10 @@ if __name__ == "__main__":
                             help="release the hold during this zero-based write, which must sync without a caller retry")
         parser.add_argument('--zeroout', choices=('resume', 'timeout', 'early-refusal'),
                             help='issue BLKZEROOUT at the boundary, with the selected pin-release rule')
-        parser.add_argument('--flush-pair', choices=('success', 'fault'),
-                            help='join two ready FLUSHes; optionally fail before the first selector')
+        parser.add_argument('--flush-pair', choices=('success', 'fault', 'fault-one'),
+                            help='join two ready FLUSHes; optionally fail before selection')
+        parser.add_argument('--pair-mirror', action='store_true',
+                            help='run the FLUSH pair probe on two mirrored raw members')
         parser.add_argument('--cold-receipts', choices=('count', 'fault'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault'),
@@ -804,6 +847,10 @@ if __name__ == "__main__":
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
                 or args.write_sibling or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout):
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
+        if args.flush_pair == 'fault-one' and not args.pair_mirror:
+            parser.error('--flush-pair fault-one requires --pair-mirror')
+        if args.pair_mirror and not args.flush_pair:
+            parser.error('--pair-mirror requires --flush-pair')
         if args.flush_pair and args.cold_receipts:
             parser.error('--flush-pair and --cold-receipts are separate probes')
         if args.zeroout and args.resume_at < 1:
@@ -829,4 +876,4 @@ if __name__ == "__main__":
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level)
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level, args.pair_mirror)
