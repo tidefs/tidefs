@@ -81,9 +81,21 @@ path. The owner still verifies the transfer and runs the normal file and
 root durability barriers. The local session parks up to four requests;
 read progress is not guaranteed once that queue fills. There is no
 per-mount executor. This test proves overlap with the host write lane,
-not general foreground read routing to a shared read lane. Timeout and
-abort coverage, power-loss recovery and matched performance remain open.
-Keep the runtime on `experiment/host-foreground-write`.
+not general foreground read routing to a shared read lane. Power-loss
+recovery and matched performance remain open. Keep the runtime on
+`experiment/host-foreground-write`.
+
+## Deadline and caller interrupt
+
+With the worker held past the five-second deadline, `fsync()` and a retry
+returned `EIO` before release. The live owner still served an exact direct
+read. After that owner was killed, takeover remained blocked until the
+worker drained. A read-only reopen recovered the exact predecessor.
+
+A signal delivered to a caller blocked in `fsync()` left the request
+pending until the held worker finished. The call then returned `EINTR`.
+A retry succeeded on the same live owner, and read-only reopen returned
+the exact synced payload.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -107,3 +119,5 @@ Keep the runtime on `experiment/host-foreground-write`.
 | Mounted private append source and fixture | `fe3fca34604cdc6f50814a38b553e446b003b2a5` |
 | Linux CLI, mounted private append | `269a94e15678dc2f041363b6893e413cc66b7d6d2d4a948167b7ddd3874830bd` |
 | Mounted progress and owner-loss log | `5605862e9fbe2c2c0a72945fa65bf84dd8db4dbda0e48d7a09cbb219d213d412` |
+| Deadline and interrupt fixture | `bbf785baf8fd28f0e540b135a8a102b686b31d97` |
+| Mounted deadline and interrupt log | `869a62623c1734d5ef02b9b9cf37ff3f4e52df53e7e5d0501d655a66ff611ea6` |

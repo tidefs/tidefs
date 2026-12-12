@@ -9846,7 +9846,9 @@ predecessor. Two mounted Pools shared the worker limit, and a killed owner's
 in-flight write prevented takeover until the worker released its claim.
 The blocking control stalled an unrelated direct read on the held mount.
 With the private append reservation, that read returned before the worker
-was released, while a rename waited. This applies to one plain leaf on a
+was released, while a rename waited. The mounted deadline fenced writes
+without releasing worker custody. A caller interrupt joined the worker,
+and retry synced on the same owner. This applies to one plain leaf on a
 funded singleton. General foreground read/write routing, production
 backpressure, power-loss recovery and matched throughput remain open.
 
