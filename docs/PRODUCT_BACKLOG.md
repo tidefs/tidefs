@@ -19185,10 +19185,16 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
-**Taken — Pool cache delivery:** check whether a late Linux ublk refusal
-returns the sole ordered peer RAM allowance in the experimental cap. Keep
-another node's fresh reader uncached if return is unconfirmed; do not
-promote the cap or change peer transport.
+**Measured, not shipped — return the cluster RAM allowance after a late ublk refusal.**
+The cross-node test masked the ublk control path after the first reader
+acquired the only cache allowance. The older prototype kept that grant committed even
+though the host RAM slot became free. The next reader needed 32 forward
+and 2 reverse RXE datagrams for each of two exact reads. The fixed variant
+returned only the unused reader's grant. A fresh reader on the other node
+needed 32/2 datagrams for its cold read and 0/0 for its repeat; both reads
+still received voter responses. Reproduce on
+`experiment/capped-peer-late-refusal` at `tidefs/tidefs@9662b9725`.
+This does not qualify performance or ship the cluster cap.
 
 **Measured, not shipped — reserve host RAM before charging cluster RAM.**
 With one 128 KiB cluster slot on Linux ublk with software RDMA, the
