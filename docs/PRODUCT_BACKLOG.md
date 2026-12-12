@@ -5473,10 +5473,12 @@ control waited. All three reopened exactly. Only the manifest fetch moved
 outside the Pool owner; append placement still uses live EOF, with the
 exact base and manifest grain checked before admission.
 
-**Taken — detach admission for clean FUSE writes into the EOF tail gap (snajpagent):**
-verify the manifest outside the Pool owner when a positioned write starts
-beyond EOF in the same short chunk. Keep live reservation and publication
-guarded. Check held member reads, zero-filled gaps and cross-chunk refusal.
+**Clean FUSE writes just beyond EOF verify the manifest outside the Pool
+lock when the write stays in the existing short final chunk.** An unrelated
+writer synced during the held manifest read on both mounts; the baselines
+and the write crossing into a new chunk waited. Reopen verified the old
+prefix, zero-filled gap and new bytes. The writer still checks live EOF,
+chunk geometry and receipt identity before using the layout for admission.
 
 **Small clean FUSE overwrites within one chunk verify the manifest outside
 the Pool lock.** On primary and attached mounts, an unrelated writer synced

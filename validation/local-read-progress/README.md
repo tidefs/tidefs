@@ -72,9 +72,11 @@ checks the exact result of applying the two edits in order.
 
 Use `--overwrite-admission overwrite-eof` for a 32 KiB positioned write
 starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and
-`--require-overlap` on the candidate. The `overwrite-eof-gap` control
-starts 4 KiB past EOF and still uses `--expect-wait`. Reopen checks the
-exact prefix and suffix, including zero bytes in the gap control.
+`--require-overlap` on the candidate. `overwrite-eof-gap` starts 4 KiB
+past EOF and stays in the same chunk; it uses the same verdicts.
+`overwrite-eof-gap-crossing --expect-wait` checks the guarded case that
+extends into a new chunk. Reopen checks the exact prefix and suffix and
+the zeros in the gap.
 
 Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
 and then hold `ftruncate` at its admission manifest. Require unrelated
