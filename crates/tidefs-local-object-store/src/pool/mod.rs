@@ -5456,7 +5456,7 @@ impl Pool {
         }
 
         if mode == PoolOpenMode::Writable && !pool.locked {
-            pool.reconcile_pending_deletions_on_open();
+            pool.reconcile_pending_deletions_on_open()?;
         }
         if matches!(mode, PoolOpenMode::Writable | PoolOpenMode::StandaloneVolumeProbe) {
             restore_device_removal_evidence(&mut pool)?;
@@ -8866,7 +8866,7 @@ impl Pool {
         self.clear_pending_deletion_handoff(pending)
     }
 
-    fn reconcile_pending_deletions_on_open(&mut self) {
+    fn reconcile_pending_deletions_on_open(&mut self) -> Result<()> {
         // Open already validated the full receipt inventory on these exact
         // members. A direct singleton has only one current physical slot
         // for a subject's receipt, so don't rescan unrelated receipts for
@@ -8881,15 +8881,18 @@ impl Pool {
                 self.reconcile_one_pending_deletion(&handoff)
             };
             if let Err(error) = result {
+                // A failed post-append check fences the owner. Stop before
+                // the opener can publish labels or return a serving Pool.
+                if self.mutation_requires_reopen() {
+                    return Err(error);
+                }
                 eprintln!(
                     "tidefs: pending deletion for {:?} remains replayable after reopen: {error}",
                     handoff.receipt.object_key
                 );
-                if self.mutation_requires_reopen() {
-                    break;
-                }
             }
         }
+        Ok(())
     }
 
     fn reconcile_single_slot_deletion_on_open(
@@ -34878,6 +34881,67 @@ mod tests {
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, dependency).unwrap().unwrap().0, exact[0].1);
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"new");
+    }
+
+    #[test]
+    fn uncertain_singleton_retirement_stops_open_before_label_writes() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "retirement-readback", 64 << 20);
+        let member = &config.devices[0];
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let guard = ObjectKey::from_name(b"retain across uncertain open");
+        pool.put(IoClass::Data, guard, b"retain").unwrap();
+        for key in [ObjectKey::from_name(b"release A"), ObjectKey::from_name(b"release B")] {
+            pool.put(IoClass::Data, key, b"retire").unwrap();
+            pool.fail_post_deletion_publication_cleanup_once = true;
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        pool.sync_all().unwrap();
+        let mut pending = pool.pending_deletions.values();
+        let first = pending.next().unwrap().receipt.object_key;
+        let second = pending.next().unwrap().receipt.object_key;
+        let frontier = pool.raw_primary_store().raw_member_next_record().unwrap();
+        drop(pool);
+
+        // Make the normal post-reconciliation label upgrade observable.
+        let copies = read_pool_label_copies(member).unwrap();
+        let layout = pool_label::decode_device_layout_v1_bytes(&copies[0].bytes).unwrap().unwrap();
+        let label = pool_label::seal_label_with_device_layout(copies[0].label.clone(), Some(&layout)).unwrap();
+        let mut rosterless = vec![0; pool_label::POOL_LABEL_SIZE];
+        pool_label::encode_label_with_device_layout(&label, Some(&layout), &mut rosterless).unwrap();
+        let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let backup = file.metadata().unwrap().len() - rosterless.len() as u64;
+        for offset in [0, backup] {
+            file.write_all_at(&rosterless, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+
+        let open = || Pool::open(config.clone(), props.clone(), &options);
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        let result = open();
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.replace(false)));
+        assert!(matches!(result, Err(StoreError::Io { source, .. })
+            if source.to_string() == "injected batch readback failure"));
+        let copies = read_pool_label_copies(member).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|copy| copy.bytes.as_slice() == rosterless));
+
+        let cold = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(cold.raw_primary_store().raw_member_next_record(), Some(frontier + 3));
+        assert!(cold.pending_deletion_for_subject(IoClass::Data, first).is_none());
+        assert!(cold.pending_deletion_for_subject(IoClass::Data, second).is_some());
+        assert!(cold.get(IoClass::Data, first).unwrap().is_none());
+        assert!(cold.get(IoClass::Data, second).unwrap().is_none());
+        drop(cold);
+
+        let recovered = open().unwrap();
+        assert!(recovered.pending_deletions.is_empty());
+        assert_eq!(recovered.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"retain"[..]));
+        assert!(read_pool_label_copies(member).unwrap().iter().all(|copy| copy.topology_roster.is_some()));
     }
 
     #[test]

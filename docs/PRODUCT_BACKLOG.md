@@ -13171,10 +13171,10 @@ only that suffix and verifies it after the barrier. The Linux prefix
 test observed no full Pool-authority sync on this path. Ordinary deletes,
 mirrored recovery, and ingest admission are unchanged.
 
-**Taken — snajpagent, stop Pool open after uncertain retirement.**
-Propagate a fenced deletion replay error before label upgrade or writable
-admission. Verify a post-barrier fault on a raw singleton. No new format or
-ingest admission API.
+**Uncertain singleton retirement stops writable Pool open.**
+A Linux readback fault after the retirement barrier returned an error
+before label upgrade and left the next handoff pending. A fresh open
+completed recovery. No new format or ingest admission API.
 
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority

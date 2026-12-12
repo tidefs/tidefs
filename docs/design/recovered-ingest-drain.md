@@ -193,6 +193,15 @@ open must instead leave an unfunded handoff pending. Do not apply the
 short quote to ordinary deletion: that path can also append receipt-bound
 reclaim metadata.
 
+A failed post-barrier retirement check aborts writable Pool open before
+the bootstrap topology roster can rewrite either label. In the Linux
+fault test, the first retirement reached disk, the next handoff stayed
+pending, and both labels were unchanged. A fresh open verified the
+persisted state, completed the pending handoff, and upgraded the labels.
+This does not move receipt-ceiling repair, roster upgrades, or canonical
+selector completion behind a recovered ingest hold. Protected startup
+must explicitly defer those writes or refuse before doing them.
+
 Reuse the rule that unselected releases are not spendable, not the file
 grant field. That field prices logical unwritten bytes for the current
 layout; it does not bind a stream, log head, exact operand births, or

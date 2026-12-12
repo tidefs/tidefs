@@ -7496,6 +7496,10 @@ impl LocalObjectStore {
     /// payload checksum, footer, integrity trailer, location identity and
     /// configured read checksum from these persisted bytes.
     pub(crate) fn load_prepublication_batch_readback(&mut self) -> Result<()> {
+        self.load_prepublication_readback(RecordKind::Put, RawPositionedIo::Recovery)
+    }
+
+    fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
         #[cfg(test)]
         if self.prepublication_readback_range.is_some()
             && FAIL_BATCH_READBACK.with(|armed| armed.replace(false))
@@ -7505,10 +7509,6 @@ impl LocalObjectStore {
                 io::Error::other("injected batch readback failure"),
             ));
         }
-        self.load_prepublication_readback(RecordKind::Put, RawPositionedIo::Recovery)
-    }
-
-    fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
         self.prepublication_readback_bytes.clear();
         self.prepublication_readback_records.clear();
         let mut first_error = None;
