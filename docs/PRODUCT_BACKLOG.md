@@ -11788,6 +11788,10 @@ both open/close and preopened runs. Keep the candidate off master.
 Measure the cost of the per-request dispatch and transfer before adding
 more workers.
 
+**Taken — shared execution redesign:** trace the hosted read handoff
+at two and four clients. Match worker and FUSE replies to each request
+and identify where completion latency grows before changing transport.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
