@@ -63,6 +63,7 @@ HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner']
+STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
 LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
@@ -78,7 +79,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -1002,6 +1003,69 @@ def live_quota_owner(left, right):
     print(f'PASS: observed {len(new_attempts)} anonymous creates after marker change, '
           f'{"published" if control else "discarded"} the synced stage after marker drift, '
           'and independently reopened exact member bytes', flush=True)
+
+
+def stage_quota_identity(left, right):
+    marker = 'user.tidefs.pack-quota-owner'
+    group, foreign = 24601, 24602
+    owner = f'v1:{left.target.replace("/", ":")}:21:{group}'.encode()
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    policy = dict(follow=True, quota_identity=f'21:{group}', quota_max_kib='20:32',
+                  require_quota_owner=True)
+    control = os.environ.get('TIDEFS_TEST_CREATE_ONLY_STAGE_ID') == '1'
+
+    def charge(id):
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(id)], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    sp.run([ROOT / 'quota', '--group', DEVICE, str(foreign), '16'], check=True, timeout=10)
+    base = charge(group)[1]
+    assert charge(foreign) == (16, 0) and project_charge(21) == (20, 2 * BLOCK)
+    gate, release = ROOT / 'identity-stage', ROOT / 'identity-release'
+    with left.attached('stage-identity', stage_gate=gate, stage_release=release, **policy) as (disk, log):
+        seq = left.diskseq
+        try:
+            until(lambda: gate.is_file() and gate.stat().st_size != 0, log.read_text)
+            assert tuple(map(int, gate.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+            assert charge(group) == (32, base + 3 * BLOCK) and not left.packs()
+            # The worker is stopped after the actual sync. Locate its only
+            # open file on this new auxiliary directory and change that inode.
+            stage, = (fd for fd in Path(f'/proc/{left.pid}/fd').iterdir()
+                      if os.path.realpath(fd).startswith(str(left.directory) + '/'))
+            saved = stage.stat()
+            assert saved.st_nlink == 0 and saved.st_gid == group
+            os.chown(stage, -1, foreign)
+            assert stage.stat().st_ino == saved.st_ino and stage.stat().st_gid == foreign
+            assert charge(group) == (32, base) and charge(foreign) == (16, 3 * BLOCK)
+            assert project_charge(21) == (20, 5 * BLOCK)
+            assert os.getxattr(left.directory, marker) == owner and left.directory.stat().st_gid == group
+            exact(disk, 0x21)
+        finally:
+            release.touch()
+
+        if control:
+            pack = installed(left, disk, 0x21)
+            assert pack.stat().st_ino == saved.st_ino and pack.stat().st_gid == foreign
+            assert charge(foreign) == (16, 3 * BLOCK)
+        else:
+            until(lambda: charge(foreign) == (16, 0), log.read_text)
+            assert not left.packs() and project_charge(21) == (20, 2 * BLOCK)
+        exact(disk, 0x21)
+        assert left.diskseq == seq
+
+    report = log.read_text()
+    if not control:
+        assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
+        assert 'auxiliary pack reads=0 ' in report, report
+    assert not left.packs() and charge(group) == (32, base) and charge(foreign) == (16, 0)
+    with left.attached('stage-identity-restored', **policy) as (disk, _):
+        pack = installed(left, disk, 0x21)
+        assert pack.stat().st_gid == group and charge(group) == (32, base + 3 * BLOCK)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('stage-identity-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print(f'PASS: group charge moved after sync; {"published" if control else "discarded"} the same inode, '
+          'and a fresh attachment used the configured group with exact bytes', flush=True)
 
 
 def quota_identity(left, right):
@@ -2746,6 +2810,10 @@ if QUOTA_OWNER:
 
 if LIVE_QUOTA_OWNER:
     live_quota_owner(left, right)
+    sys.exit(0)
+
+if STAGE_QUOTA_IDENTITY:
+    stage_quota_identity(left, right)
     sys.exit(0)
 
 if IDENTITY:

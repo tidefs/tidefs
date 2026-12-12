@@ -316,6 +316,15 @@ or mismatched quota identity. It also refused oversized or unknown
 marker formats. The rightful volume still served verified pack reads
 after a rename, and both authoritative members reopened with exact bytes.
 
+Append `stage-quota-identity` to change the group of the anonymous pack
+after it syncs, without changing the directory, owner marker, or limits.
+The test checks that ext4 moves the pack's 12 KiB charge to the other
+group. TideFS rechecks the staged inode before linking: it discards the
+pack, releases the charge and keeps the open ublk device serving exact
+member data. A fresh attachment creates and reads a pack charged to the
+configured group. These checks are not atomic with linking; keep the tier
+under operator custody and stop the worker before changing quota metadata.
+
 | Artifact on Linux `7.0.0-44-generic` | SHA-256 |
 | --- | --- |
 | CLI | `fb59a25c9c1907b519963952e1110d27b298937aae9d7b0f1d7606457dd6c866` |

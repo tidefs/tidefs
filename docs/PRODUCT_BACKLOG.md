@@ -15279,10 +15279,13 @@ restart regression also confirmed that a stranded pack stays charged but
 is not adopted. This does not make administrative changes atomic with
 allocation or linking, and does not change unconfigured attachments.
 
-**Taken — Pool cache delivery: recheck the staged inode's quota IDs at
-auxiliary pack publication.** Exercise a group change after sync, with
-real project and group accounting, without changing pack planning,
-retirement, or owner marker semantics.
+**Linux ublk rechecks the staged auxiliary inode's quota IDs before linking.**
+On ext4, a group change after sync moved the 12 KiB charge without changing
+the directory or its owner marker. The old worker linked the pack anyway;
+the fixed worker discarded it and released the charge. The open device
+continued to return exact member data, and a fresh attachment used the
+configured group. This checks publication, not administrative changes after
+publication or cluster-wide accounting.
 
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
