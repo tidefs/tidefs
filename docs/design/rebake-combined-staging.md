@@ -1,11 +1,12 @@
 # Seal a fresh signed rebake in one batch
 
-**Status: selected design for a private singleton experiment.** The current
-signed rebake still uses two staging seals. Both data barriers were the
-largest member syscall in their respective [Linux loop traces](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md).
-Try one ordinary append and one staging barrier for a fresh batch. Keep
-root publication and its acknowledgment requirements separate. Do not
-turn on mounted dispatch or change the disk format for this experiment.
+**Status: measured privately; do not enable on the shared append cursor.**
+The [Linux comparison](../../validation/performance/hosted-singleton/REBAKE-COMBINED-STAGE.md)
+reduced total seal time but increased the longest individual seal in
+all seven pairs. The runtime on `master` retains two staging seals.
+Revisit one seal only where a recoverable placement range or measured
+admission bound protects foreground work. Keep root publication and its
+acknowledgment requirements separate.
 
 ## Quote without reserving
 

@@ -12304,18 +12304,14 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, exercise the fresh signed rebake single-seal path.**
-Use the existing funded Store path and private Linux fixture. Compare the
-old two seals; exercise a spent quote and interrupted staging. No mount
-registration, geometry changes or automatic retry.
-
-**One-stage signed rebake has a design and model, not an enabled path.**
-The [single-seal design](design/rebake-combined-staging.md) quotes the
-next leaf receipt without taking it from foreground work. The original
-owner refuses a spent quote before I/O, then stages the entire fresh
-batch without publishing. The private Linux experiment still needs to
-prove successful staging, stale-quote refusal, and recovery at the
-append and barrier cuts. Mounted dispatch remains disabled.
+**Keep the single-seal signed rebake candidate off the mounted path.**
+The [private Linux loop comparison](../validation/performance/hosted-singleton/REBAKE-COMBINED-STAGE.md)
+reduced median total seal time from 5.06 to 3.21 ms, but the longest
+individual seal grew from 3.00 to 3.21 ms and was slower in all seven
+pairs. The fresh batch used one barrier, refused a spent quote before
+member I/O, and recovered the predecessor after injected staging failures.
+Keep the two-seal fixture on `master`. Do not infer foreground progress
+or enable mounted dispatch from the shorter total alone.
 
 **Data barriers dominate traced signed singleton staging I/O.**
 Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median

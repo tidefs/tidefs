@@ -1892,11 +1892,12 @@ the same append exclusion would still make a conflicting foreground
 writer wait. Try independent staging only with a range that recovery can
 identify and exclude from ordinary append. Until then, prefer deferring
 singleton moves over adding a second queue for the same cursor.
-The [single-seal design](rebake-combined-staging.md) instead keeps the
-existing cursor under the original owner and puts all fresh dependencies
-under one staging barrier. Its non-owning receipt quote may expire while
-the worker signs. The two-seal path remains the comparison arm until the
-private carrier experiment passes.
+The [single-seal experiment](../../validation/performance/hosted-singleton/REBAKE-COMBINED-STAGE.md)
+kept the same cursor and saved one staging barrier, but lengthened the
+longest seal in every measured pair. Keep the two-seal fixture. Revisit
+one seal only if recoverable independent placement or a measured admission
+bound protects foreground latency; a larger batch on the same cursor
+is not independent work.
 
 **Is this good enough?** The first mount experiment should compare no
 rebake, serial preparation and one admitted worker with the same signed
