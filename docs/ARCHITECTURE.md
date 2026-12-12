@@ -172,6 +172,11 @@ the actual ordering and error mapping of each operation explicit. Share
 pure format and decision code across execution domains where possible,
 without imposing userspace services on a kernel or a cluster on a local mount.
 
+Use the [adaptive storage design](design/adaptive-storage.md) to choose
+representations and execution strategies within these boundaries, and the
+[implementation tasks](PRODUCT_BACKLOG.md#shared-storage-implementation)
+to take a change through both its normal and failure paths.
+
 ### Canonical Pool And Dataset Roots
 
 The shared runtime publishes one pool root that binds all pool-wide truth

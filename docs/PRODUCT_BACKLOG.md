@@ -2,6 +2,9 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
+and [operator acceptance](#operator-acceptance).
+
 **Local mounted filesystem usage follows accepted changes.** `ds ls` and
 `fs get space.used` used to keep charging a removed file until the next
 filesystem commit. Both now read the accepted logical charge, including a
@@ -451,13 +454,6 @@ This does not qualify clustered resize or physical power loss.
 
 ## Delivery order
 
-**Taken — session six, adaptive storage design and contributor tasks.**
-Specify how algorithms and representations change from constrained local
-storage to large hosts and multiple sites. Design and models only. See
-[shared code](ARCHITECTURE.md#shared-code-and-dataset-policy) and the
-[placement contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md) for the
-dataset policy work. No claim on existing implementation or carrier runs.
-
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
 2. **Use and recover a local block volume.** Create and attach a named volume, make and mount ext4, exercise durable I/O, then detach and reopen with exact contents. Prove bounded-space reuse under an unchanged open attachment, exact durable recovery after cuts, continued access to snapshots, and no authority return while Linux still has an opener. Compare throughput, p95 and applicable timed xfstests with OpenZFS on the same host and equivalent durability. An untimed pass or one unusually noisy run does not qualify.
 3. **Run live packs through the same pool owner.** Configure immutable local and S3-compatible backing, move/coalesce/retire packs with bounded observable jobs, and physically reuse space without reopening the mount, block attachment, handles or snapshots. Check the actual reuse and separate cold recovery. The namespace and block frontends share the pool transaction/replay/placement authority; a copy or catalog change alone is not reclaim. Move authority to the native carriers only after the userspace gates pass.
@@ -465,6 +461,137 @@ dataset policy work. No claim on existing implementation or carrier runs.
 5. **Qualify the installed release.** Exercise setup, truthful health/status, scrub, device replacement, bounded full-pool behavior, backup/restore and documented recovery on the supported deployment paths. Publish only carrier behavior that passed its actual acceptance checks.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
+
+### Shared storage implementation
+
+Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
+[dataset placement contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md)
+and [adaptive storage design](design/adaptive-storage.md). These are open
+implementation tasks. They do not change the delivery order or grant work
+already marked **Taken**. Join the existing slice if it covers the same
+outcome. Start with a current bottleneck or a reproducible correctness gap.
+New functionality waits for the [performance gate](TEST_SIGNAL_POLICY.md#performance-acceptance)
+on the path it extends. No second stack, parallel format or standalone
+framework is a deliverable.
+
+#### First changes on the existing local paths
+
+- **Recover the same Pool through either owner.** Extend the [interrupted
+  reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+  to ordinary mounted import with a synced file, directory and named volume.
+  Check read-only reopen without a single media change, then cut writable
+  repair and verify both datasets and a successor write. Compare the import
+  claims and [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
+  If admission differs for equivalent evidence, fix the shared decision,
+  not the transport. Keep missing or contradictory evidence fail-closed.
+- **Give both engines the same cost for a durable edit.** Start in
+  [buffered admission](../crates/tidefs-local-filesystem/src/write_buffer_space.rs),
+  [pending payload](../crates/tidefs-pool-runtime/src/pending_payload.rs) and
+  [Pool preflight](../crates/tidefs-local-object-store/src/pool/mod.rs).
+  Replace independent width arithmetic with one per-member quote including
+  the last selector, tail and recovery space. Coordinate with mixed-grant
+  and raw turnover work. Spend a file reservation while a volume fills an
+  unequal pair. Reverse the order. The first refusal must leave all accepted
+  bytes syncable and both open handles usable after reclaim.
+- **Share preparation without sharing replies.** Extend the existing
+  [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
+  Move physical batch eligibility out of file and volume branches into
+  Pool. Preserve the [mirror prepare invariant](../proofs/local-root/MirrorCheckpointPrepare.v).
+  Hold one member, run independent work, inject failure on each barrier and
+  cut after the first selector. Verify each file sync and FLUSH against its
+  own covered prefix. Improve sustained durable throughput and p95, not
+  just the first flush or a counter of eliminated sync calls.
+- **Bound metadata per edit.** Extend the wide-directory and manifest work
+  from [directory pages](../crates/tidefs-local-filesystem/src/directory_table/disk.rs)
+  through [manifest pages](../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs)
+  to [catalog publication](../crates/tidefs-pool-runtime/src/pool_root_wire.rs).
+  Start with one cross-directory rename. Grow unrelated datasets, snapshots,
+  xattrs and names. Show that lookup, listing resume and a synced rename
+  touch the changed paths rather than all rows. Cut during split and merge.
+  Verify both parents, link counts and held handles on cold reopen.
+- **Bound work per changed range.** Use the [region example](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
+  and [dirty map model](../proofs/local-root/DirtyVolumeMap.v) to compare
+  alternating holes, long runs, independent blocks and sparse high offsets.
+  Start with a fragmented 4 KiB overwrite and its file equivalent. Reuse
+  split/merge and verified references across both callers. Cross both size
+  boundaries with a pinned snapshot, truncate or discard, then reopen.
+  Reject any candidate that expands an entire sparse object or changes zeros,
+  offsets, allocated ranges or retained bytes.
+- **Reduce copies and stalls, not durability.** With the existing host
+  execution and cache owners, compare inline versus leased gather I/O on
+  [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
+  Start with one hot overlapping read and one independent cold read.
+  Check invalidation, digest failure, cancellation and a held completion.
+  Count copies, transform scratch, memory and oldest wait through export.
+  Repeat under constrained memory and many queues. No leaked pin, unbounded
+  waiters or cache gain at the expense of the writer.
+- **Recover space while the Pool stays open.** Extend existing raw inventory,
+  [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
+  work. Alternate small random deletes with a large sequential refill.
+  Compare run and bitmap selection on the same fragmented regions. Hold a
+  reader, cut during turnover, and verify no early reuse or missing replay.
+  Show real reuse with the original descriptors, then a separate cold check.
+
+#### Cut over protection and distribution
+
+1. **One policy per dataset.** After the shared quote and publisher work,
+   bind the [catalog](../crates/tidefs-dataset-catalog/src/lib.rs) value to
+   every file and volume placement, receipt, sync, recovery, scrub and repair
+   decision. Replace Pool data-policy selection in one coordinated cutover.
+   Extend [named identity](../validation/local-dataset-identity/README.md)
+   with create, rename, delete and same-name recreation. Exercise two matrices
+   on three disks: one-copy files and two-copy volume, then the reverse.
+   Inspect actual independent copies, accounting and common metadata, not
+   just `get` output. Refuse an impossible width without mutating members.
+2. **Preserve promises through loss and policy change.** Requires the first
+   task. Extend [protection coverage](../proofs/local-root/DatasetProtection.v)
+   through activation and retirement. Cut each migration phase with a snapshot
+   and a concurrently edited range. Remove the disk holding a weaker sibling.
+   Verify the protected sibling, explicit loss of the weaker one, safe refusal
+   on uncertain shared state, and exact old snapshot or clone references.
+   Exercise replacement and scrub before reporting convergence.
+3. **Choose targets without a global scan.** After policy binding, compare
+   small-roster and indexed [planner](../crates/tidefs-placement-planner/src/lib.rs)
+   paths against an exhaustive legal-assignment oracle on small topologies.
+   Grow unrelated nodes and vary free runs, aliases, rack loss and stale
+   capacity. Count candidates, updates and remote calls per allocation.
+   Verify actual targets on both carriers. No illegal relaxation, false
+   space exhaustion from a probe limit or remapping of committed reads.
+4. **Fence the selecting owner across sites.** After topology and placement
+   checks, extend the [delegation models](../proofs/cluster-delegation/README.md)
+   with physical grants and the [publication boundary](design/adaptive-storage.md#scale-the-authority-as-well-as-the-data-path).
+   Start with one authority. Lose a site between remote persistence and
+   reply. Rejoin the old writer during replacement and block stale apply at
+   the member. Prove safe transfer before splitting any group. Require both
+   data recovery and current quorum authority. Check independent traffic
+   continues without a cluster-wide operation per write.
+
+#### Reuse the operator journeys
+
+Use one exact installed revision for the affected [operator acceptance](#operator-acceptance)
+journeys. Keep the following as variations within those runs, not separate
+qualification programs. Extend the linked fixtures where a case is missing.
+
+- **Local:** start at [install](../README.md#install-the-pilot-package).
+  Run the [source tree](#local-filesystem-repeat-the-source-tree-gate) and
+  [durable volume](../validation/sustained-mirror-zvol/README.md) paths.
+  Combine them on a single imported Pool for [both sync orders](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+  and [live reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
+  Check normal drain, busy refusal, failed barriers, loss after success,
+  reopen, status, scrub and clean export. Repeat through native and guest
+  handoff when those readers change. Never infer one carrier from another.
+- **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
+  and [block recovery](../validation/clustered-ublk-cut/README.md) with the
+  same data, policy, transition and fault oracle, plus minority refusal,
+  delayed completions, partition, rejoin and verified repair under load.
+- **Within each run:** grow, oscillate near a boundary, shrink and reverse
+  the workload under the [resource profiles](design/adaptive-storage.md#demonstrate-an-advantage).
+  Check the chosen form, transition count and peak debt. Compare against
+  holding the legal incumbent and against the matched reference through
+  drain. Include affected timed xfstests. Distinguish machine-checked rules,
+  code correspondence, platform assumptions and the measured result.
+
+### Local operation and recovery results
 
 **Fixed — a refused standalone volume name no longer blocks a valid attach.**
 After a KVM guest cut with synced data, `tidefs/tidefs@e91642914` rejected a
@@ -26726,9 +26853,9 @@ fresh guest. The mixed FUSE/ublk checkpoint cut also passed. Unequal-pair
 log SHA-256: `9019ff93a9ca969c2260a6eff8394372ae098e221e43197679b43dfb76ed65af`.
 This does not qualify whole-transaction admission or physical space reuse.
 
-**Taken — session six:** ensure ordinary FUSE commits and exports at the
-append limit. Reserve the per-member space needed to finish filesystem
-publication; don't spend it on payload or retry writes. Session two owns
+**Local FUSE at the append limit.** Keep the installed pressure check as a
+regression for the shared quote. Reserve per-member space for filesystem
+publication. Don't spend it on payload or retry writes. Session two owns
 shared FUSE/ublk payload admission. This does not claim named volume map
 staging, idle reclaim scheduling, or physical extent reuse.
 
@@ -33764,9 +33891,9 @@ win. Target fewer persistence round trips rather than more worker jobs.
 | Paired log SHA-256 | `7986964806fb5536ff968ed25d94f99e62c7b0036163844f83910296c22cfebd` |
 | Fixture Git revision | `445ed962f203418578b133028ebcc8a9e548bc20` (`session6/mirror-selection-fixture`) |
 
-**Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
-4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
-the same QA host and media, and verify exact data after reopen. Keep the
+**Open — sustained 4 KiB overwrite and FLUSH cost on ordinary named ublk.**
+Continue under [shared preparation](#shared-storage-implementation). Compare
+throughput and p95 on the same host and media. Check exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 

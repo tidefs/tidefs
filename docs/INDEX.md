@@ -15,7 +15,8 @@ statement.
   [unreleased authority](UNRELEASED_AUTHORITY_POLICY.md) and
   [control-format policy](CONTROL_FORMAT_AND_JSON_POLICY.md).
 - Architecture and decisions: [architecture](ARCHITECTURE.md),
-  [dataset policy and Pool placement](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md), and the
+  [dataset policy and Pool placement](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md),
+  [adaptive storage](design/adaptive-storage.md), and the
   [ADR index](adr/README.md).
 - Mounted, kernel, and operator surfaces:
   [FUSE adapter assumptions](FUSE_ADAPTER_CONTRACT_ASSUMPTIONS.md),
