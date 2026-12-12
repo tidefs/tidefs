@@ -4978,6 +4978,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach the partial boundary of a mixed-alignment FUSE punch (snajpagent):**
+verify the sole partial chunk and its parent off-owner. Test both directions
+with the actual chunk held, and keep buffered and past-EOF paths guarded.
+
 **Clean FUSE hole punch with two partial materialized chunks verifies
 both boundaries outside the Pool lock.** An unrelated writer synced while
 the left chunk read was held on an attached mount and while the right chunk
