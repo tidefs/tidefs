@@ -53,31 +53,40 @@ Print Assumptions unsettled_work_keeps_attempt_state.
 Print Assumptions settled_work_retries_at_the_same_frontier.
 Print Assumptions eligible_attempt_still_bounds_repeated_no_fit.
 
-(* The idle owner retries only read-side failures before a mutation fence,
-   with a caller-owned finite budget. Success resets that budget; this model
-   concerns scheduling only, not the device read or checkpoint publication. *)
-Definition retry_idle_read (fenced read_error : bool) (remaining : nat) :=
-  negb fenced && read_error && Nat.ltb 0 remaining.
+(* The idle owner spends one caller-owned retry only on an incomplete
+   read or the Store's short, predecessor-disjoint staging transfer.
+   The Store fence dominates both; barriers and uncertain selection are
+   outside this scheduling decision. *)
+Inductive idle_failure := IncompleteRead | ShortPrivateStage | UnclassifiedFailure.
+Definition retry_idle (fenced : bool) (failure : idle_failure) (remaining : nat) :=
+  negb fenced &&
+    (match failure with UnclassifiedFailure => false | _ => true end) &&
+    Nat.ltb 0 remaining.
 
 Theorem an_unfenced_read_failure_gets_a_bounded_retry :
-  retry_idle_read false true 1 = true.
+  retry_idle false IncompleteRead 1 = true.
 Proof. reflexivity. Qed.
 
-Theorem a_fenced_checkpoint_never_retries remaining read_error :
-  retry_idle_read true read_error remaining = false.
-Proof. destruct read_error, remaining; reflexivity. Qed.
+Theorem a_short_private_stage_gets_the_same_retry :
+  retry_idle false ShortPrivateStage 1 = true.
+Proof. reflexivity. Qed.
 
-Theorem a_non_read_failure_never_retries fenced remaining :
-  retry_idle_read fenced false remaining = false.
+Theorem a_fenced_checkpoint_never_retries remaining failure :
+  retry_idle true failure remaining = false.
+Proof. destruct failure, remaining; reflexivity. Qed.
+
+Theorem an_unclassified_failure_never_retries fenced remaining :
+  retry_idle fenced UnclassifiedFailure remaining = false.
 Proof. destruct fenced, remaining; reflexivity. Qed.
 
-Theorem exhausted_idle_read_budget_stops fenced :
-  retry_idle_read fenced true 0 = false.
-Proof. destruct fenced; reflexivity. Qed.
+Theorem exhausted_idle_budget_stops fenced failure :
+  retry_idle fenced failure 0 = false.
+Proof. destruct fenced, failure; reflexivity. Qed.
 
-Print Assumptions an_unfenced_read_failure_gets_a_bounded_retry.
+Print Assumptions a_short_private_stage_gets_the_same_retry.
 Print Assumptions a_fenced_checkpoint_never_retries.
-Print Assumptions exhausted_idle_read_budget_stops.
+Print Assumptions an_unclassified_failure_never_retries.
+Print Assumptions exhausted_idle_budget_stops.
 
 (* Begin reserves one attempt under the owner. An incomplete read of a
    nominated Pool omission or the exact predecessor ends before staging
@@ -129,25 +138,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions incomplete_relocation_source_preserves_exact_earlier_attempts.
 
-(* On the mounted path a deferred read also restores the nomination cursor.
+(* On the mounted path a deferred transfer also restores the nomination cursor.
    Replanning from that cursor under a new owner turn requires fresh media
    observations; it cannot turn an incomplete read into omission evidence. *)
-Definition mounted_finish (before inspected remaining : nat) (fenced read_error : bool) :=
-  if retry_idle_read fenced read_error remaining
+Definition mounted_finish (before inspected remaining : nat) (fenced : bool) (failure : idle_failure) :=
+  if retry_idle fenced failure remaining
   then (before, Nat.pred remaining)
   else (inspected, 0).
 
 Theorem mounted_retry_preserves_cursor_and_spends_one before inspected n :
-  mounted_finish before inspected (S n) false true = (before, n).
+  mounted_finish before inspected (S n) false ShortPrivateStage = (before, n).
 Proof. reflexivity. Qed.
 
 Theorem mounted_retry_exhausted_does_not_restore_cursor before inspected fenced :
-  mounted_finish before inspected 0 fenced true = (inspected, 0).
+  mounted_finish before inspected 0 fenced ShortPrivateStage = (inspected, 0).
 Proof. destruct fenced; reflexivity. Qed.
 
-Theorem mounted_retry_never_rewinds_after_fence before inspected remaining read_error :
-  mounted_finish before inspected remaining true read_error = (inspected, 0).
-Proof. destruct read_error, remaining; reflexivity. Qed.
+Theorem mounted_retry_never_rewinds_after_fence before inspected remaining failure :
+  mounted_finish before inspected remaining true failure = (inspected, 0).
+Proof. destruct failure, remaining; reflexivity. Qed.
 
 Print Assumptions mounted_retry_preserves_cursor_and_spends_one.
 Print Assumptions mounted_retry_exhausted_does_not_restore_cursor.

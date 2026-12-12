@@ -705,6 +705,14 @@ pub(super) struct Checkpoint {
     pub payload: Vec<u8>,
 }
 
+const WRITE_INVENTORY: &str = "write raw checkpoint";
+const WRITE_DESCRIPTOR: &str = "write raw span descriptor";
+
+pub(super) fn short_inventory_stage(error: &StoreError) -> bool {
+    matches!(error, StoreError::Io { operation: WRITE_INVENTORY | WRITE_DESCRIPTOR, source, .. }
+        if source.kind() == std::io::ErrorKind::WriteZero)
+}
+
 pub(super) struct Transition {
     predecessor: Selector,
     pub next: Active,
@@ -722,13 +730,13 @@ impl Transition {
         // records: only virgin serial seals may clear the successor early.
         if !self.payload.is_empty() {
             positioned.write_at(file, &self.payload, self.next.selection.tip.offset + ALIGN)
-                .map_err(|source| io_error("write raw checkpoint", path, source))?;
+                .map_err(|source| io_error(WRITE_INVENTORY, path, source))?;
         } else {
             positioned.write_at(file, &[0; RECORD_HEADER_LEN_U64 as usize], self.next.start)
                 .map_err(|source| io_error("initialize raw span successor", path, source))?;
         }
         positioned.write_at(file, &self.bytes, self.next.selection.tip.offset)
-            .map_err(|source| io_error("write raw span descriptor", path, source))
+            .map_err(|source| io_error(WRITE_DESCRIPTOR, path, source))
     }
 
     pub(super) fn publish(self, file: &File, path: &Path, positioned: RawPositionedIo) -> Result<Active> {

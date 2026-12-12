@@ -194,6 +194,17 @@ impl RawPositionedIo {
     }
 }
 
+impl StoreError {
+    /// A failed raw retirement read or short private inventory stage can be
+    /// retried only while the same owner remains unfenced. The descriptor
+    /// operation is shared with serial seals, whose errors fence the Store.
+    #[must_use]
+    pub fn raw_retirement_transfer_retryable(&self) -> bool {
+        matches!(self, Self::Io { operation, .. } if operation.starts_with("read"))
+            || raw_span::short_inventory_stage(self)
+    }
+}
+
 fn retryable_raw_prefix_read(error: &io::Error) -> bool {
     if error.kind() == io::ErrorKind::Interrupted {
         return true;
@@ -11046,8 +11057,7 @@ impl LocalObjectStore {
                 // a selector write has started. Replan the whole stage.
                 if transition.checkpoint_bytes() != 0
                     && matches!(positioned, RawPositionedIo::SingleAttempt)
-                    && matches!(&error, StoreError::Io { source, .. }
-                        if source.kind() == io::ErrorKind::WriteZero)
+                    && raw_span::short_inventory_stage(&error)
                 {
                     if let Some(attempt) = attempt {
                         self.refund_raw_checkpoint_attempt(attempt);

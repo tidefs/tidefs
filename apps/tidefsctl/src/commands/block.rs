@@ -951,24 +951,24 @@ fn handle_attach(
         let (serving, retire) = channel();
         let runtime = &runtime;
         let worker = scope.spawn(move || {
-            const READ_RETRIES: u8 = 3;
+            const RETIREMENT_RETRIES: u8 = 3;
             if read_only || retire.recv().is_err() {
                 return;
             }
-            let mut read_retries = 0;
+            let mut retirement_retries = 0;
             while let Err(RecvTimeoutError::Timeout) =
                 retire.recv_timeout(Duration::from_millis(50))
             {
                 if let Ok(mut runtime) = runtime.try_lock() {
                     match runtime.checkpoint_standalone_raw_retirement() {
-                        Ok(()) => read_retries = 0,
+                        Ok(()) => retirement_retries = 0,
                         Err(error)
-                            if read_retries < READ_RETRIES
-                                && runtime.raw_retirement_read_retryable(&error) =>
+                            if retirement_retries < RETIREMENT_RETRIES
+                                && runtime.raw_retirement_retryable(&error) =>
                         {
-                            read_retries += 1;
+                            retirement_retries += 1;
                             eprintln!(
-                                "standalone Pool retirement read failed; retry {read_retries}/{READ_RETRIES}: {error}"
+                                "standalone Pool retirement transfer failed; retry {retirement_retries}/{RETIREMENT_RETRIES}: {error}"
                             );
                         }
                         Err(error) => {

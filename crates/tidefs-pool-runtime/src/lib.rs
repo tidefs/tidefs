@@ -893,15 +893,12 @@ impl PoolRuntime {
         self.pool.verify_clean_raw_volume_receipts()
     }
 
-    /// Whether a carrier can retry a raw retirement checkpoint read.
-    /// A read before publication can be transient. Any mutation uncertainty,
-    /// non-read failure, or exhausted caller budget must stop the worker.
+    /// Keep a carrier retry on the existing owner and under its finite budget.
+    /// The Store decides which transfers qualify; a publication fence wins.
     #[must_use]
-    pub fn raw_retirement_read_retryable(&self, error: &PoolRuntimeError) -> bool {
+    pub fn raw_retirement_retryable(&self, error: &PoolRuntimeError) -> bool {
         !self.publication_requires_reopen()
-            && matches!(error,
-                PoolRuntimeError::Store(StoreError::Io { operation, .. })
-                    if operation.starts_with("read"))
+            && matches!(error, PoolRuntimeError::Store(error) if error.raw_retirement_transfer_retryable())
     }
 
     /// Attach the renewable deadline of an externally committed writer lease.
