@@ -41,3 +41,27 @@ Print Assumptions damaged_selected_state_never_falls_back.
 Print Assumptions retained_body_cannot_be_reissued.
 Print Assumptions released_address_changes_birth.
 Print Assumptions ordinary_window_cannot_touch_group.
+
+(* An independently named clone can keep a snapshot's exact source after
+   the original name is removed. Model the projected edges as the union of
+   live and retained source rows, not a count of the entries being removed. *)
+Definition protected_rows live (sources : list (list body)) := live ++ concat sources.
+
+Theorem one_surviving_source_protects_birth live sources surviving b :
+  In surviving sources -> In b surviving -> In b (protected_rows live sources).
+Proof.
+  intros H R. apply in_or_app. right. apply in_concat.
+  exists surviving. auto.
+Qed.
+
+Theorem tentative_release_cannot_supply_a_free_address old candidate offset b :
+  covers old -> In b (retained old) -> address b = offset ->
+  forall visible, recover old candidate false true = Some visible ->
+    ~ free_address visible offset.
+Proof.
+  intros C R E visible H Free. inversion H; subst.
+  apply (Free b); [apply C, in_or_app; auto|reflexivity].
+Qed.
+
+Print Assumptions one_surviving_source_protects_birth.
+Print Assumptions tentative_release_cannot_supply_a_free_address.
