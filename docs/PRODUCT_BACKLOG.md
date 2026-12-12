@@ -14996,6 +14996,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, trial bounded reads of adjacent canonical member frames.**
+Try the default member-only append-only ublk route. Keep current root and
+binding checks, per-frame verification, and exact single-frame fallback.
+This does not claim ordinary Pool reads, pack placement, or bank recovery.
+
 **Fresh auxiliary packs reduce read calls, not authority checks.**
 The [ublk syscall trace](../validation/auxiliary-pack-zvol/README.md#attribute-the-io-a-fresh-pack-leaves-on-the-read-path)
 cut late 128 KiB reads from 38.5 to 13.5 positioned calls per request,
