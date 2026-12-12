@@ -4627,10 +4627,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded allocation verification for aligned FUSE growth (snajpagent):**
-move clean growth from an aligned committed EOF through the existing
-verified manifest and bounded allocation paths. Check an unchanged old row
-and an exact sparse extension on reopen.
+**Bounded allocation verification for aligned FUSE growth:** on primary and
+attached mounts, an unrelated writer synced during verification of an
+unchanged row in a cold seven-row file. The `2fbb0db6e` baselines and the
+larger-file row verification waited. The first manifest read also allowed
+overlap. Reopen preserved the old bytes and verified the zero-filled hole;
+existing chunk installation and Pool publication rules did not change.
 
 **Bounded cold allocation check for clean FUSE growth:** on primary and
 attached mounts, an unrelated writer synced during verification of a

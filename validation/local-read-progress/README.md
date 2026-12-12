@@ -107,8 +107,11 @@ process loss before truncate mutation, not loss of device power.
 
 Use `--overwrite-admission grow-clean` to extend a clean file across a
 partial committed EOF. Require overlap on the candidate and a wait on the
-baseline. `grow-aligned --expect-wait` starts at an aligned EOF and stays
-guarded. Reopen checks the exact original bytes and the zero extension.
+baseline. `grow-aligned` holds the first manifest read at an aligned EOF.
+`grow-aligned-cold` holds an unchanged row in a seven-row file; use
+`--require-overlap` for both on the candidate. `grow-aligned-large
+--expect-wait` holds a row beyond the bounded verification path. Reopen
+checks the exact original bytes, zero extension, and the hole at the old EOF.
 
 Use `--overwrite-admission grow-tail` to hold the actual short-tail
 payload read after warming the allocation cache with a write to an
