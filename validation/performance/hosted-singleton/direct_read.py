@@ -14,6 +14,7 @@ import os
 import re
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import subprocess as sp
 import tempfile
@@ -170,8 +171,27 @@ def run(args):
     env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(MIB if use_units or args.mode == 'native-large' else CHUNK)
     if use_units:
         env['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
-    with tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch) as root:
-        root = Path(root)
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch)))
+        verifier = None
+        verify_uid = 62045
+        if args.async_verify:
+            service = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='qa-verifier-', dir='/var/tmp')))
+            service.chmod(0o711)
+            install, endpoint = service / 'verifier', service / 'socket'
+            shutil.copyfile(args.provider, install)
+            install.chmod(0o755)
+            endpoint.mkdir(mode=0o700)
+            os.chown(endpoint, verify_uid, verify_uid)
+            log = stack.enter_context((root / 'verifier.log').open('wb'))
+            verify_cmd = ['setpriv', f'--reuid={verify_uid}', f'--regid={verify_uid}',
+                          '--clear-groups', '--no-new-privs', install, endpoint, str(args.read_slots), '--verify']
+            verifier = sp.Popen(verify_cmd, env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
+            stack.callback(stop, verifier)
+            ready((endpoint / 'unit-verify').is_socket, verifier)
+            status = Path(f'/proc/{verifier.pid}/status').read_text()
+            assert f'Uid:\t{verify_uid}\t{verify_uid}\t{verify_uid}\t{verify_uid}' in status
+            assert 'CapEff:\t0000000000000000' in status
         member, point, runtime = [root / part for part in ('member', 'mount', 'run')]
         owner_gate = root / 'owner-gate' if args.hold_owner else None
         if owner_gate:
@@ -189,12 +209,17 @@ def run(args):
                   'phases': args.phases is not None, 'request_views': args.request_views,
                   'published_views': args.published_views, 'hold_owner': args.hold_owner,
                   'mapped': args.mapped,
+                  'verifier_workers': args.read_slots if verifier else 0,
                   'preopen': args.preopen, 'workers': args.workers if args.mode != 'zfs' else 0, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
                 options = ['--read-only'] if readonly else []
                 config = dict(env)
                 if hosted:
+                    if verifier:
+                        config.update(TIDEFS_EXPERIMENT_HOST_VERIFY_DIR=str(endpoint),
+                                      TIDEFS_EXPERIMENT_HOST_VERIFY_PID=str(verifier.pid),
+                                      TIDEFS_EXPERIMENT_HOST_VERIFY_UID=str(verify_uid))
                     if args.owner_loop:
                         config['TIDEFS_QA_OWNER_LOOP'] = '1'
                     if args.unit_touch:
@@ -366,7 +391,10 @@ if __name__ == '__main__':
                         help='collect private in-process markers, separately from benchmark runs')
     parser.add_argument('--owner-loop', action='store_true', help='record bounded diagnostic owner-loop spans')
     parser.add_argument('--unit-touch', action='store_true', help='touch mapped unit pages before hashing in diagnostics')
+    parser.add_argument('--async-verify', action='store_true', help='use a separately supervised sealed-unit verifier')
     args = parser.parse_args()
+    if args.async_verify and not (args.mapped and args.published_views and args.mode == 'hosted-unit'):
+        parser.error('async verification requires the mapped published first-unit path')
     if args.unit_touch and not args.owner_loop:
         parser.error('unit-touch requires owner-loop diagnostics')
     if args.owner_loop and not (args.phases and args.mapped and args.mode == 'hosted-unit'):
