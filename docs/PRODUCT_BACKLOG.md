@@ -926,6 +926,12 @@ not the Linux I/O. There is no new barrier or format, and this does not
 qualify physical power loss or OpenZFS parity. The 27-console manifest
 SHA-256 was `2c0e3b47ceed74879a8b9b432aa3b6f20563f6b3d01563a56e7802500748125d`.
 
+**Taken — snajpagent, clean ordinary named ublk Pool root.** Check the
+exact raw singleton Pool root selected by the authenticated receipt after
+the existing clean barrier. Preserve the member and fence the original
+descriptor on damage; verify cold refusal and recovery after restoring the
+injected fault. Dirty publication and selector timing work stay separate.
+
 **Clean ordinary ublk flush refuses a damaged selected receipt body.**
 On Linux `7.0.0-44-generic`, release `105598a5b004` acknowledged
 `fdatasync` with a corrupt selected receipt body and three exact selectors.
