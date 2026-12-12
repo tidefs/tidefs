@@ -69,6 +69,15 @@ parity. Leaf I/O still holds the owner on populated reads.
 | Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
 | Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
+## Read staged blocks during a sibling member sync
+
+For standalone reads of staged data, run `--pending-read full` on the
+baseline and add `--require-overlap` on the candidate. The primary export
+stages 32 KiB, including one zeroed block, before the fixture holds an
+actual sibling member sync. The primary must return exact bytes before
+release. `--pending-read partial` stages only seven of the eight blocks
+and must wait. Both exports are checked after clean reopen.
+
 ## Hold the predecessor map during a dirty FLUSH
 
 Use `--hold-volume-map --flush-primary --write-sibling --require-overlap`

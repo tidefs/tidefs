@@ -33572,10 +33572,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — standalone ublk fully staged reads (snajpagent):** let a bounded
-read supplied entirely by the export's admitted edits bypass the Pool
-owner. Hold an actual sibling member sync; check complete coverage,
-one uncovered block, and exact reopen. Cluster authority is unchanged.
+**Standalone ublk reads supplied entirely by staged edits bypass the Pool
+owner.** On Linux, a fully staged 32 KiB read, including a zeroed block,
+returned exact bytes while a sibling's member sync was held. The baseline
+and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
+Uncovered reads and clustered authority keep their existing paths.
 
 **Standalone ublk edits can verify two fresh leaves outside the Pool owner
 within the nine-object budget.** In a six-level map, a sibling wrote and
