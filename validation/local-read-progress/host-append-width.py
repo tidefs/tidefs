@@ -3,10 +3,12 @@
 """Hold an exact hosted append and check which Pool can finish an ordinary fsync."""
 
 import argparse
+import errno
 import hashlib
 import os
 from pathlib import Path
 import secrets
+import signal
 from select import select
 import subprocess as sp
 import tempfile
@@ -23,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width):
+def scenario(cli, provider_bin, scratch, width, owner_loss):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -66,7 +68,7 @@ def scenario(cli, provider_bin, scratch, width):
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / ('payload' if operation == 'sync' else 'guard')
+            point = points[index] / ('guard' if operation == 'read' else 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env)
             jobs.append(process)
@@ -102,8 +104,8 @@ def scenario(cli, provider_bin, scratch, width):
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            guard = request(0, 'read')
-            a = request(0, 'sync')
+            guard = None if owner_loss else request(0, 'read')
+            a = request(0, 'owner-loss' if owner_loss else 'sync')
             b = request(1, 'sync')
             for process in (a, b):
                 process.stdin.write(b'w')
@@ -111,7 +113,8 @@ def scenario(cli, provider_bin, scratch, width):
                 expect(process, b'staged\n')
             start(a)
             until(held.is_file, a)
-            start(guard)
+            if guard:
+                start(guard)
             start(b)
             if width == 1:
                 until(lambda: int(waiting[1].read_text()) > 0, b, timeout=2)
@@ -120,7 +123,58 @@ def scenario(cli, provider_bin, scratch, width):
             else:
                 until(peer.is_file, b, timeout=3)
                 assert b.wait(timeout=3) == 0
-            assert a.poll() is None and not select([guard.stdout], [], [], .25)[0]
+            assert a.poll() is None
+            if owner_loss:
+                active[0].kill()
+                assert active[0].wait(timeout=3) == -signal.SIGKILL
+                expect(a, b'disconnected\n')
+                assert a.wait(timeout=3) == 0
+                sp.run(['umount', points[0]], check=True, timeout=5)
+
+                def digest():
+                    with members[0].open('rb') as image:
+                        return hashlib.file_digest(image, 'sha256').digest()
+
+                before = digest()
+                denied = sp.run([cli, 'pool', 'import', names[0], '--foreground', '--no-mount',
+                                 '--read-only', '--devices', members[0]], env=env,
+                                text=True, capture_output=True, timeout=5)
+                assert denied.returncode != 0 and 'delegated member I/O in flight' in denied.stderr, denied.stderr
+                assert digest() == before and provider.poll() is None
+                print('read-only takeover refused without changing the member while A was held', flush=True)
+                os.write(gate, b'g')
+                # Observe release of the original import claim itself, without
+                # taking or modifying a live Pool label as a polling side effect.
+                for _ in range(20):
+                    observation = sp.run([cli, 'pool', 'import', names[0], '--foreground', '--read-only',
+                                          '--mountpoint', points[0], '--devices', members[0]], env=env,
+                                         text=True, stdout=sp.DEVNULL, stderr=sp.PIPE)
+                    deadline = time.monotonic() + 1
+                    owners.append(observation)
+                    while not os.path.ismount(points[0]) and observation.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.025)
+                    if observation.poll() is None:
+                        until(lambda: os.path.ismount(points[0]), observation)
+                        until(lambda: sp.run([cli, 'pool', 'status', names[0]], env=env, stdout=sp.DEVNULL,
+                                            stderr=sp.DEVNULL, timeout=3).returncode == 0, observation)
+                        break
+                    assert 'delegated member I/O in flight' in observation.stderr.read()
+                else:
+                    raise AssertionError('write custody did not drain')
+                post_drain = digest()
+                assert post_drain != before, 'released worker did not actually write the prefix'
+                assert (points[0] / 'payload').read_bytes() == b''
+                assert (points[0] / 'guard').read_bytes() == GUARD
+                unmount(0, observation)
+                assert provider.poll() is None and digest() == post_drain
+                unmount(1, active[1])
+                recovered = mount(1, 'reopen', readonly=True)
+                assert (points[1] / 'payload').read_bytes() == PAYLOAD
+                assert (points[1] / 'guard').read_bytes() == GUARD
+                unmount(1, recovered)
+                print('same worker drained after owner death; recovered exact A predecessor and B successor', flush=True)
+                return
+            assert not select([guard.stdout], [], [], .25)[0]
             os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
             expect(guard, b'exact\n')
@@ -147,23 +201,35 @@ def scenario(cli, provider_bin, scratch, width):
 def actor(operation, path):
     import mmap
     import sys
-    fd = os.open(path, os.O_RDWR if operation == 'sync' else os.O_RDONLY | os.O_DIRECT)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECT if operation == 'read' else os.O_RDWR)
+    disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
-        if operation == 'sync':
+        if operation != 'read':
             assert sys.stdin.buffer.read(1) == b'w'
             assert os.write(fd, PAYLOAD) == len(PAYLOAD)
             print('staged', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
         print('issued', flush=True)
-        if operation == 'sync':
+        if operation == 'owner-loss':
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno in disconnected
+            else:
+                raise AssertionError('owner-loss fsync replied success')
+            print('disconnected', flush=True)
+        elif operation == 'sync':
             os.fsync(fd)
         else:
             with mmap.mmap(-1, len(GUARD)) as block:
                 assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == GUARD
             print('exact', flush=True)
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as error:
+            assert operation == 'owner-loss' and error.errno in disconnected
 
 
 if __name__ == '__main__':
@@ -175,6 +241,9 @@ if __name__ == '__main__':
     for arg in ('cli', 'provider', 'scratch'):
         parser.add_argument(arg, type=Path)
     parser.add_argument('width', type=int, choices=(1, 2))
+    parser.add_argument('--owner-loss', action='store_true')
     args = parser.parse_args()
+    if args.owner_loss and args.width != 2:
+        parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
-             args.scratch.resolve(strict=True), args.width)
+             args.scratch.resolve(strict=True), args.width, args.owner_loss)
