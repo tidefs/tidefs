@@ -6836,11 +6836,25 @@ Unchanged xfstests `generic/001` progressed past the former unlink failure,
 but timed out after 540.67 s (`check` exit 124). The interruption summary
 is not a pass. Evidence:
 `cd1c09469e0fba72f5742255cb50f4adeeaae28314181a409082da859bbff812`.
-The next step is to attribute syscall and kernel time on this exact workload;
-do not extend the timeout as a substitute for fixing the hot path.
+A syscall-timed rerun of the unchanged row timed out at 540.74 s, while
+matched ext4 passed at 19.05 s with the same tracing. The native arm spent
+258.83 s in `write`, 141.56 s in `openat`, 108.95 s in `unlinkat`, and
+24.09 s in `renameat2` (summed syscall wall times, not an additive elapsed
+breakdown). It completed 169 `unlinkat` and 36 `renameat2` calls successfully.
+Trace manifest: `19da3194d348f17b0a5ca194c6eac125084e88c99c5d845a287208fc1c8b4814`.
+A separate instrumented native run attributed 126.90 s of its first roughly
+146 s in the reader/writer verification path to the filesystem envelope
+and namespace, versus 13.12 s for Pool admission and 3.39 s for publication.
 Open writers, pending range writes, packed inode removal, extra hard links
 and rmdir are outside this slice. Raw records are not reclaimed by unlink.
 This does not qualify POSIX or performance acceptance.
+
+**Taken — session b851, M3 native VFS warm verification cost.**
+Reduce the repeated resident file payload verification demonstrated by the
+unchanged `generic/001` timeout. Scope: the ordinary native VFS filesystem
+verifier and installed timing/recovery checks. Keep keyed-root authority,
+selected placement checks, bounded residency and full cold/prepared reads;
+no timeout extension, POSIX feature expansion, or change of wire format.
 
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in
