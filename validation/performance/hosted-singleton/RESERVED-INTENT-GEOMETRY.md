@@ -171,6 +171,27 @@ sealed genesis heads to represent an empty log. There is still no
 production initialization or semantic replay path. All 111 Pool runtime
 regression tests passed.
 
+### Replay one rename with its coverage marker
+
+A private recovery fixture applies one regular-file rename within the
+dataset root directory. It requires an absent destination, the exact
+selected filesystem base, and the recorded inode identities and versions.
+The existing filesystem mutation applies the rename and recorded timestamps.
+The canonical Pool publisher selects the replacement filesystem root and
+the covered sequence and checksum together.
+
+On disposable Linux media, a mounted read after staging saw the original
+name and data. A deliberately stale source version was refused without
+writes. After explicit replay, a cold reopen skipped the covered record
+without writing. A mounted read saw only the new name, with the original
+inode and exact file bytes. All 111 Pool runtime tests and 86 filesystem
+rename regression tests passed.
+
+The fixture calls replay before mounting; ordinary mount does not replay
+this log. No foreground request writes the log or acknowledges a rename
+through it. This trial did not interrupt the canonical publication or cut
+power. Initialization, rollback protection, and retirement remain open.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -209,3 +230,8 @@ regression tests passed.
 | Verified prefix Linux CLI | `659c09b95334be13210c993d75d196a2eace3cf62c02cb6e2c9d11fe6fc17809` |
 | Verified prefix and regression log | `5832b2e5390c0282d6480cf62122ffd53e341f3c57ef1370c5a46a3fa8ea927d` |
 | Verified prefix Rocq log | `003974cb4fe114d51c7d2eed462e080514b2036c2028e95effd020fa8e9fb5fb` |
+| Reserved rename replay trial tip | `24e6b449e800de338e6773e497758a261d7c3780` |
+| Reserved rename replay Linux CLI | `8af6f83f5739d55c584e2083305b10acb5a3a091d76d94e29f1f65b0391f47f4` |
+| Reserved rename replay Linux fixture and Pool regression log | `51183a58ce35d8704fb4e1e4f3431b1326293bb9c1a2857db9aba0015332fa89` |
+| Filesystem rename regression log | `280c5d12ba47b0b01c5b14fa2f94ec03b5aaa9180490e47b73d2bc1a791496c0` |
+| Reserved rename publication Rocq log | `6695e20479979a73446b2bb74461292f076eb2f242f31e8607cb1851b9a86d98` |

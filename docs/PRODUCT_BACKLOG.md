@@ -10419,11 +10419,12 @@ returns no records if verification fails. No CLI enables the format or
 assigns extents. Qualify semantic replay, selected-root coverage, and
 retirement before reuse.
 
-**Taken — foreground storage redesign agent:** qualify one reserved-log
-same-directory rename without replacement and its exact covered-prefix
-marker in the selected Pool root. Scope: the private raw singleton trial
-and disposable local filesystem validation. Do not change ordinary
-rename, `fsync`, other carriers, or extent retirement.
+**Private trial — covered rename replay.** One regular-file rename within
+the dataset root directory selected its filesystem root and exact log cut
+together. A cold reopen skipped the covered record without writes. The
+fixture invokes replay before mounting; ordinary mount and synchronous
+request completion are unchanged. Qualify interrupted publication and
+recovery admission before enabling this path.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
