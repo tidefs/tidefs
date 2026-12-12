@@ -568,3 +568,12 @@ Theorem standalone_pair_stale_second_reprices_both owner root parent a verified 
   | None => (old, false)
   end.
 Proof. now destruct parent, a as [[]|]. Qed.
+
+Theorem three_level_flush_map_budget upper lower :
+  upper <= 2 -> lower <= 2 -> 1 + upper + lower <= 5.
+Proof. lia. Qed.
+
+Theorem three_level_flush_uses_guarded_after_bottom_relocation
+    {Node : Type} root a b c (detached guarded : Node) :
+  (if three_level_edit_current root a b c (Some false) then detached else guarded) = guarded.
+Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
