@@ -32026,6 +32026,14 @@ and both volumes reopened exactly. The timeout control still returned
 held read. The [carrier comparison](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 does not qualify sustained mixed-load tail latency or OpenZFS parity.
 
+**Taken — session six, standalone ublk zero-range admission.** Check
+`BLKZEROOUT` with a pinned sibling read at the ordinary raw singleton append
+limit. If the ioctl refuses before staging, apply the existing one-second
+checkpoint turn used by standalone writes to zero-range admission as well.
+Verify that the original request completes after pin release, still preserves
+its mappings, and survives flush and cold reopen. Keep timeout refusal and
+mounted, clustered, and mirror admission and durability rules unchanged.
+
 **A held standalone leaf read can exhaust reusable append space.**
 On a 16 MiB raw member, the sibling completed 222 synced 64 KiB
 rewrites of the same range, then its next direct write returned
