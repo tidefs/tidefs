@@ -58,7 +58,9 @@ GROW_TAIL = ("grow-tail", "grow-tail-cold")
 GROW_WITHIN_TAIL = ("grow-within-tail", "grow-within-tail-large", "grow-within-tail-warm")
 GROW_COLD_BATCH = ("grow-cold-batch", "grow-cold-prefix")
 GROW_ALIGNED_ROWS = ("grow-aligned-cold", "grow-aligned-large")
-GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GROW_TAIL), len(PAYLOAD) + CHUNK + 8192),
+GROW_SECOND_MANIFEST = ("grow-second-manifest", "grow-second-manifest-cold")
+GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GROW_TAIL, *GROW_SECOND_MANIFEST),
+                       len(PAYLOAD) + CHUNK + 8192),
         **dict.fromkeys((*GROW_COLD_BATCH, "grow-aligned-cold"), 5 * CHUNK + 8192),
         "grow-within-tail": 3 * CHUNK + 8192,
         "grow-within-tail-large": len(PAYLOAD) + 8192,
@@ -396,6 +398,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
+        elif overwrite_admission in GROW_SECOND_MANIFEST:
+            child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         elif read_first:
@@ -482,7 +486,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
-        if overwrite_admission in ("shrink-tail", "grow-tail", "grow-within-tail-warm"):
+        if overwrite_admission in ("shrink-tail", "grow-tail", "grow-within-tail-warm", "grow-second-manifest"):
             # Populate the exact allocation cache through a real write and
             # sync, without replacing the selected tail chunk.
             with second_path.open("r+b", buffering=0) as f:
@@ -792,7 +796,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
-                if overwrite_admission in ("grow-aligned", *GROW_ALIGNED_ROWS):
+                if overwrite_admission in ("grow-aligned", *GROW_ALIGNED_ROWS, *GROW_SECOND_MANIFEST):
                     with second_path.open("rb") as f:
                         assert os.lseek(f.fileno(), len(readable) - 1, os.SEEK_HOLE) == len(readable)
                         try:
