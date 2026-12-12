@@ -105,6 +105,20 @@ struct LiveOwnerEndpoint {
 }
 
 impl LiveOwnerHandle {
+    pub(crate) fn wait_for_shutdown_or_tick(&self, timeout: Duration) {
+        if let Some((gate, ready)) = &self.export_completion.state.local_shutdown_wake {
+            // Only local admin shutdown notifies this wait. Other shutdown
+            // sources still get observed by the existing periodic checks.
+            let (_guard, _) = ready
+                .wait_timeout_while(gate.lock().unwrap(), timeout, |_| {
+                    !self.shutdown.load(Ordering::Acquire)
+                })
+                .unwrap();
+        } else {
+            thread::park_timeout(timeout);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn poll_managed_root(&self) {
         let Some(mounts) = &self.export_completion.state.secondary else { return };
@@ -208,6 +222,7 @@ struct PoolExportCompletion {
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
+    local_shutdown_wake: Option<(Mutex<()>, Condvar)>,
     #[cfg(feature = "block-volume")]
     standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
     #[cfg(target_os = "linux")]
@@ -220,6 +235,7 @@ impl PoolExportCompletion {
             state: Arc::new(PoolExportCompletionState {
                 result: Mutex::new(None),
                 ready: Condvar::new(),
+                local_shutdown_wake: None,
                 #[cfg(feature = "block-volume")]
                 standalone_stop: None,
                 #[cfg(target_os = "linux")]
@@ -236,11 +252,11 @@ impl PoolExportCompletion {
         initial: Option<SecondaryFilesystemMount>,
     ) -> Result<Self, String> {
         let mut completion = Self::new();
+        let state = Arc::get_mut(&mut completion.state).expect("new export completion is private");
+        state.local_shutdown_wake = Some((Mutex::new(()), Condvar::new()));
         #[cfg(target_os = "linux")]
         {
             let primary_mount = mountpoint.map(FuseExportUnmount::capture).transpose()?;
-            let state =
-                Arc::get_mut(&mut completion.state).expect("new export completion is private");
             state.secondary = Some(Mutex::new(SecondaryFilesystemMounts {
                 primary: primary.clone(),
                 primary_mount,
@@ -251,8 +267,20 @@ impl PoolExportCompletion {
             }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (&mut completion, mountpoint, primary, root_profile, exit_on_unmount, initial);
+        let _ = (mountpoint, primary, root_profile, exit_on_unmount, initial);
         Ok(completion)
+    }
+
+    fn accept_shutdown(&self, shutdown: &AtomicBool) {
+        if let Some((gate, ready)) = &self.state.local_shutdown_wake {
+            // Serialize publication with entry into the idle wait. The
+            // caller only gets here after the ordinary shutdown checks.
+            let _guard = gate.lock().unwrap();
+            shutdown.store(true, Ordering::Release);
+            ready.notify_one();
+        } else {
+            shutdown.store(true, Ordering::Release);
+        }
     }
 
     fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
@@ -293,10 +321,10 @@ impl PoolExportCompletion {
                     return combine_completion_results(mounts.close_result(), Err(error));
                 }
             }
-            shutdown.store(true, Ordering::Release);
+            self.accept_shutdown(shutdown);
             return Ok(());
         }
-        shutdown.store(true, Ordering::Release);
+        self.accept_shutdown(shutdown);
         Ok(())
     }
 

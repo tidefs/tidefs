@@ -2615,6 +2615,14 @@ fn run_existing_mount(
             Arc::clone(&shutdown),
         )
     });
+    let wait_for_tick = |millis| {
+        let timeout = std::time::Duration::from_millis(millis);
+        if let Some(owner) = &live_owner {
+            owner.wait_for_shutdown_or_tick(timeout);
+        } else {
+            std::thread::park_timeout(timeout);
+        }
+    };
     while !shutdown.load(Ordering::Relaxed) {
         #[cfg(feature = "cluster")]
         if let Some(worker) = cluster_lease_renewal.as_ref() {
@@ -2641,7 +2649,7 @@ fn run_existing_mount(
         });
         match report {
             None => {
-                std::thread::park_timeout(std::time::Duration::from_millis(500));
+                wait_for_tick(500);
                 mmap_coherency.process_tick(16);
             }
             Some(report)
@@ -2651,7 +2659,7 @@ fn run_existing_mount(
             {
                 // The slice has released the owner. Give ready FUSE work a
                 // scheduling window before the next protection slice.
-                std::thread::park_timeout(std::time::Duration::from_millis(5));
+                wait_for_tick(5);
                 mmap_coherency.process_tick(16);
             }
             Some(_) => std::thread::yield_now(),
