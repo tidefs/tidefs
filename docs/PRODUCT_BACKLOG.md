@@ -30814,13 +30814,29 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
-**Taken — session six, compact the local placement receipt replay encoding.**
-Try encoding replay facts only once on the ordinary local synced write path.
-Keep the full logical planner receipt and its seal, member GUIDs, failure
-domains, and both barriers. Compare backing bytes and matched named ublk
-write and reopen performance. Do not change receipt selection, physical
-reuse, or clustered placement authority. Keep the trial off `master` if
-it does not improve the matched result.
+**Not shipped — compact local placement replay encoding.**
+The `tidefs/tidefs@df2a27f61` development trial reduced a two-member receipt
+from 345 to 281 bytes by deriving repeated planner fields before checking the
+original seal. It did not change receipt selection or ordering. The checked
+`ProjectedPlacementReplay` model covers exact reconstruction when the locator
+and planner agree; it does not prove the byte decoder or media behavior.
+
+Three rotated Linux `7.0.0-44-generic` KVM rounds used 160 direct 4 KiB QD1
+writes, each followed by `fdatasync`, on the same pair of 1 GiB virtio-blk
+members. All nine arms cleanly reopened the exact 64 MiB image. Each TideFS
+arm also reopened the independent synced FUSE file.
+
+| Arm | Writes/s, three rounds | p95 ms, three rounds | Median writes/s / p95 ms | Sectors written / flushes per member |
+| --- | --- | --- | --- | --- |
+| Control `tidefs/tidefs@30640772b` | 83.294; 69.017; 77.291 | 14.800; 17.309; 15.349 | 77.291 / 15.349 | 8,600 / 320 |
+| Trial `tidefs/tidefs@df2a27f61` | 63.669; 72.799; 88.922 | 17.475; 16.556; 13.946 | 72.799 / 16.556 | 8,488 / 320 |
+| OpenZFS 2.4.1-1 zvol | 274.850; 264.300; 244.266 | 4.361; 4.486; 5.596 | 264.300 / 4.486 | 3,384–3,432 / 162 |
+
+The trial saved 1.3% of backing sectors and did not improve either median.
+Keep the existing encoding on `master`. The trial and proof remain under
+`session6/compact-replay-wire`. No crash, native-carrier, or allocation/copy
+qualification was run for this trial. Matched log SHA-256:
+`504eb0a4f1c8b2ce0a72efdd070c1a127fd01e79453d0baf1b60782e9bea531a`.
 
 **Not shipped — reusable direct mirror worker.** The trial kept both
 barriers and reused a worker for the right member. On Linux
