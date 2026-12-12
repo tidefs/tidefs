@@ -52,7 +52,9 @@ module tidefs_join_slot(input wire clk, command_valid, registration_valid, store
   // Session installation is a separate trusted control transaction. Descriptor
   // traffic, idle time and terminal takes cannot open or replace a session.
   localparam DISARMED=2'd0, OPEN=2'd1, DRAINING=2'd2;
-  reg [1:0] lifecycle;
+  // 11 is a fault input, not a don't-care. FSM extraction can discard its
+  // decoder and tie lifecycle_fault low when it sees only legal transitions.
+  (* fsm_encoding = "none" *) reg [1:0] lifecycle;
   reg [63:0] session_id, watermark;
   wire enabled=!sideband[259];
   wire addressed=session_id!=0 && control_session==session_id;
