@@ -4187,10 +4187,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detached planning manifest for a clean FUSE truncate (snajpagent):**
-move the first verified manifest read for a nonzero shrink of a clean
-chunked file. Keep the immediate rewrite, reclaim and selection guarded.
-Check independent sync, exact retained tail and zero regrowth on reopen.
+**Detached planning manifest for a clean FUSE truncate:** both primary
+and attached mounts let an unrelated writer sync while a nonzero cut
+through a committed chunk was held at its first manifest read. The
+`4a582a0c0` baselines waited. Reopen verified the retained bytes and
+zero-filled regrowth. The rewrite, reclaim and selection remain guarded.
 
 **Detached manifest fetch at a partial buffered FUSE truncate:** both
 primary and attached mounts let an unrelated writer sync while a cut
