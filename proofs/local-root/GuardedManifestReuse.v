@@ -167,6 +167,21 @@ Section GrowTail.
   Proof. destruct row, birth, verified; cbn; auto. intros Equal. now rewrite (Equal l). Qed.
 End GrowTail.
 
+Section WarmResizeBatch.
+  Context {Layout Tail : Type}.
+
+  Definition verify_warm_resize (confirmed : bool) (layout : Layout) (tail : option Tail) :=
+    match confirmed, tail with
+    | true, Some bytes => Some (layout, bytes)
+    | _, _ => None
+    end.
+
+  Theorem warm_resize_batch_requires_both_observations confirmed layout tail result :
+    verify_warm_resize confirmed layout tail = Some result ->
+    confirmed = true /\ tail = Some (snd result) /\ layout = fst result.
+  Proof. destruct confirmed, tail; cbn; try discriminate. intros H. now inversion H. Qed.
+End WarmResizeBatch.
+
 Section ColdAllocation.
   Context {Allocation : Type}.
 
