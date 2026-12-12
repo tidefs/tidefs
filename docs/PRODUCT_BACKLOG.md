@@ -24634,10 +24634,21 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
-**Taken — Pool cache delivery:** bound repeated exact header I/O failures
-within one canonical auxiliary ublk read. Preserve per-frame body fallback,
-try the original pack again on a fresh request, and verify exact member
-reopen. No named-volume pack work or authoritative placement changes.
+**Shipped — canonical ublk bounds retries of an unreadable auxiliary header.**
+On Linux `7.0.0-44-generic`, a 64 KiB direct read across two packs made
+15 failed exact header reads on the control and one with the fix. Both
+builds verified 15 member frames and read the other pack normally. A read
+starting inside the first pack went from 14 failed header reads to one.
+The next request checked the header again and used the original pack
+once the fault cleared. An exact first-body error caused one member
+fallback, and the next frame used the already checked header. A
+member-only reopen returned exact bytes. The [carrier test](../validation/auxiliary-pack-zvol/README.md#unreadable-auxiliary-pack-headers)
+counts backing calls, not throughput, latency, or physical NVMe behavior.
+
+| Header I/O fault log | SHA-256 |
+| --- | --- |
+| Control | `e3be3a7309d85250443f53e92de3a7ac93f8daba8637125dd1e2c24a795188e5` |
+| Fixed | `324d466894aed086e3a1759068b8e155bddea16196eeab2a9c2e629e75581bab` |
 
 Canonical ublk remembers a rejected auxiliary pack header only for the
 current request and only for that receipt. The

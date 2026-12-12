@@ -1189,6 +1189,21 @@ with two member frame reads per damaged header and one for the bad body
 frame. Clean and restored requests used the same pack I/O in both builds.
 This counts backing reads; it does not measure latency.
 
+## Unreadable auxiliary pack headers
+
+Build `short-root.c` as described below, then run `--header-io /path/to/short-root.so 1`
+in the isolated ublk guest. Use `15` for the control build. The fixture
+injects `EIO` into one pack's exact header reads and reads across that pack
+and a healthy neighbor on the same open device. The combined header and
+first-frame read still gets one exact-header retry. Each new request
+checks the header again; clearing the fault restores pack reads without
+reattaching the device.
+
+The fixture separately fails the first body sector after a good header.
+Only that frame falls back to the member. The neighbor uses the same
+checked header. A read-only reopen verifies the member after both faults.
+These are backing call counts, not latency measurements.
+
 ## Missing auxiliary pack names
 
 Run the append-only `--trace-reads` test with `--missing-pack-opens 1`.
