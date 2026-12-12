@@ -5964,6 +5964,12 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
+**Taken — session six, preserve allocation on failed ordinary FUSE fallocate.**
+An injected read error while extending a short tail returned `EIO` but
+left 4 MiB reserved after reopen. Stage the resize before applying the
+reservation. The ordinary FUSE `mode=0` path is in scope; raw append-limit
+reclamation and shared block admission are not.
+
 **Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
 `tidefs/tidefs@bac65af25` admits the range and stages its content before
 changing EOF or the extent map. It no longer publishes a separate truncate.
