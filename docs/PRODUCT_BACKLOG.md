@@ -40647,6 +40647,20 @@ of existing behavior, not a product-code change or physical power-loss
 result. M2 still needs the approved scratch NVMe, independent console and
 controller that can cut power to both the test machine and the device.
 
+### M6: present virtio-fs and virtio-blk from a LiteX storage card
+
+**Taken — FPGA gateware maintainer: cut the frame and Join path over to LiteX.**
+Replace the emitters and implementation in `gateware/frame` with one
+LiteX source. Move its actual callers and the checks in `proofs/frame-join`
+with it. Preserve the file-backed recovery, clock and mapped fault checks
+from `49db88baf`. Remove each superseded hardware path at cutover.
+
+The device must own both virtqueue interfaces, use external DDR through
+LiteDRAM and talk to storage peers over SFP+ or faster links. Target a
+Xilinx 7-series-class integration. Model the PCIe endpoint, MAC and DDR
+controller at their interfaces. The following single-slot results cover
+only the internal verifier. They do not qualify either device.
+
 ### M6: synthesize the complete Join slot
 
 **Single-slot synthesis and replay complete; timing remains open.**
