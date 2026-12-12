@@ -90,3 +90,42 @@ End Allocate.
 Print Assumptions failed_allocate_preserves_file_and_charge.
 Print Assumptions succeeded_allocate_preserves_accepted_bytes.
 Print Assumptions succeeded_allocate_charges_only_requested_range.
+
+Section KeepSizeZero.
+Context {Byte : Type} (zero : Byte).
+Definition keep_size_zero admitted staged (old : @Image Byte) first count :=
+  let edited := zero_range zero admitted staged old first count in
+  image (eof old) (bytes edited) (charged edited).
+
+Theorem keep_size_zero_never_changes_eof admitted staged old first count :
+  eof (keep_size_zero admitted staged old first count) = eof old.
+Proof. reflexivity. Qed.
+
+Theorem keep_size_zero_refuses_the_whole_range admitted staged old first count :
+  (admitted && staged) = false ->
+  keep_size_zero admitted staged old first count = old.
+Proof.
+  unfold keep_size_zero, zero_range; intros H; rewrite H; destruct old; reflexivity.
+Qed.
+
+Theorem keep_size_zero_charges_every_requested_byte old first count pos :
+  first <= pos < first + count ->
+  charged (keep_size_zero true true old first count) pos = true.
+Proof.
+  intros [Before After].
+  change (covers first count pos || charged old pos = true).
+  unfold covers. now rewrite (proj2 (Nat.leb_le _ _) Before), (proj2 (Nat.ltb_lt _ _) After).
+Qed.
+
+Theorem keep_size_zero_preserves_in_file_bytes_outside_range old first count pos :
+  pos < eof old -> covers first count pos = false ->
+  bytes (keep_size_zero true true old first count) pos = bytes old pos.
+Proof.
+  intros InFile Out; unfold keep_size_zero, zero_range, grow_zero; cbn.
+  now rewrite Out, (proj2 (Nat.leb_gt _ _) InFile).
+Qed.
+End KeepSizeZero.
+Print Assumptions keep_size_zero_never_changes_eof.
+Print Assumptions keep_size_zero_refuses_the_whole_range.
+Print Assumptions keep_size_zero_charges_every_requested_byte.
+Print Assumptions keep_size_zero_preserves_in_file_bytes_outside_range.
