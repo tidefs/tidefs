@@ -622,7 +622,7 @@ struct SecondaryFilesystemMounts {
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
     // Once detached, the carrier can't retry its final close. Keep the error
-    // in the Pool owner's custody until shutdown, even if a later mount succeeds.
+    // in the Pool owner's custody until shutdown, even after closing siblings.
     first_close_error: Option<String>,
 }
 
@@ -742,23 +742,38 @@ impl SecondaryFilesystemMounts {
         self.close_mount(index, dataset)
     }
 
-    fn finish_detached_root(&mut self, shutdown: &AtomicBool) -> Result<(), String> {
+    fn finish_detached_carrier(
+        &mut self,
+        dataset: &str,
+        root: bool,
+        shutdown: &AtomicBool,
+    ) -> Result<(), String> {
         self.close_result()?;
-        let Some(index) = self.mounts.iter().position(|mount| mount.primary_read_only.is_some()) else {
-            return Ok(());
+        let index = if root {
+            self.mounts.iter().position(|mount| mount.primary_read_only.is_some())
+        } else {
+            let id = self.primary.borrow().dataset_catalog().mount_lookup(dataset).ok();
+            id.and_then(|id| self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes()))
         };
-        let root = &self.mounts[index];
+        let Some(index) = index else { return Ok(()); };
+        let carrier = &self.mounts[index];
         // Unlike explicit unmount, remount never detaches a visible path.
-        if !root.session.guard.is_finished()
-            || FuseExportUnmount::path_is_mountpoint(&root.unmount.path)?
+        if !carrier.session.guard.is_finished()
+            || FuseExportUnmount::path_is_mountpoint(&carrier.unmount.path)?
         {
-            return Err("root mount already exists".into());
+            return Err(if root {
+                "root mount already exists".into()
+            } else {
+                format!("filesystem '{dataset}' already mounted")
+            });
         }
-        if self.exit_on_unmount {
+        if root && self.exit_on_unmount {
             return Err("pool owner is shutting down after root unmount".into());
         }
-        self.close_mount(index, "root").inspect_err(|_| {
-            shutdown.store(true, Ordering::Release);
+        self.close_mount(index, dataset).inspect_err(|_| {
+            if root {
+                shutdown.store(true, Ordering::Release);
+            }
         })
     }
 
@@ -3541,10 +3556,8 @@ fn mount_secondary_filesystem_request(
             return LivePoolAdminResponse::error(1, error);
         }
         let root = mounts.managed_root && dataset == "root";
-        if root {
-            if let Err(error) = mounts.finish_detached_root(shutdown) {
-                return LivePoolAdminResponse::error(1, error);
-            }
+        if let Err(error) = mounts.finish_detached_carrier(dataset, root, shutdown) {
+            return LivePoolAdminResponse::error(1, error);
         }
         return match SecondaryFilesystemMount::open(
             &mounts.primary,
