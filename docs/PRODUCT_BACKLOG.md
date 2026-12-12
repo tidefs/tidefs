@@ -28075,6 +28075,26 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Measured — separate control space removes the early truncate refusal.**
+On the private mapped singleton, a Linux syscall trace caught the old
+plan returning `ENOSPC` from `open(O_TRUNC)` before the first replacement
+write. Both 256 MiB mount modes started with 256,770,048 bytes and 61
+full files. With separate live extents priced for two control writes,
+Strict and Writeback both reached the end of the second copy with
+256,376,832 bytes and 58 full files: three final 128 KiB writes were
+refused before dirtying. Stronger accounting that keeps the same
+8,380,416-byte recovery floor for both body and control, and credits only
+exact displaced COW pages after selection, still yielded 58 full files.
+
+The last refusal is now in the body quote, not the earlier truncate.
+Changing the control placement preference did not help. The next slice
+must reduce the live COW footprint or share the body and its exact
+signed closure in a single selection; do not lower the recovery reserve
+or make the first fill smaller. The trial did not complete six passes or
+verify a full refill after owner loss, so the layout stays off `master`.
+Control and follow-up archive SHA-256: `00f9a066b0cbfc9b9602c5af2170987c3bcdeedea05dd74516902c1c1954bac0`
+and `9478f84f9d208f51c66e5231c5fded4df1135d7beb1a44aacc4b7115de7b9cad`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
