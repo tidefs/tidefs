@@ -794,9 +794,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
   and clean export separately. Neither ending can substitute for the other.
   - The [concurrent mirror cut](../validation/power-cut/README.md#cut-before-readback-with-two-writers-on-one-mirror)
     now requires progress on both streams and cuts before final readback.
-    Run it on the installed build. The local regular-file rehearsal checked
-    the consumer and host marker only. Linux guest recovery, matched OpenZFS
-    runs and the timed clean ending remain open.
+    **Taken — session six:** run the installed `1fcd0f3c5` guest cut and
+    cold check. The local regular-file rehearsal checked the consumer and
+    host marker only. Matched OpenZFS runs and the timed clean ending remain open.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
