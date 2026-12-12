@@ -494,6 +494,13 @@ Theorem three_level_edit_node_budget upper lower leaves :
   upper <= 2 -> lower <= 2 -> leaves <= 2 -> 1 + upper + lower + leaves <= 7.
 Proof. lia. Qed.
 
+(* Each paired FLUSH can use its existing one-pin walk for at most two
+   paths. The two walks do not share observations or spend span-leaf reads. *)
+Theorem three_level_flush_pair_node_budget left_upper left_lower right_upper right_lower :
+  left_upper <= 2 -> left_lower <= 2 -> right_upper <= 2 -> right_lower <= 2 ->
+  1 + left_upper + left_lower <= 5 /\ 1 + right_upper + right_lower <= 5.
+Proof. lia. Qed.
+
 Theorem four_level_edit_node_budget top middle bottom leaves :
   top <= 2 -> middle <= 2 -> bottom <= 2 -> leaves <= 2 ->
   1 + top + middle + bottom + leaves <= 9.
