@@ -112,6 +112,11 @@ Section Write.
     seal_predecessor image false birth checked loaded fresh = fresh.
   Proof. destruct image; reflexivity. Qed.
 
+  Theorem aligned_resize_needs_second_observation image version birth checked loaded fresh :
+    checked = false \/ birth = false ->
+    seal_predecessor image version birth checked loaded fresh = fresh.
+  Proof. destruct image, version, birth, checked; cbn; intuition discriminate. Qed.
+
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
