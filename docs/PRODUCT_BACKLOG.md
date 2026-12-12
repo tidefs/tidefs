@@ -584,9 +584,14 @@ framework is a deliverable.
 1. **One policy per dataset.** After the shared quote and publisher work,
    use the [mixed-policy cutover](design/mixed-dataset-recovery.md). Prepare
    the following together. Do not ship a new property with old readers.
-   - **Taken — session six, design only:** specify the shared create and
-     query contract, including offline versus live owner behavior. No claim
-     on CLI, catalog or carrier implementation.
+   - **CLI and live owner:** implement the [create and query contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#create-and-inspect-the-same-dataset-online-and-offline)
+     with one catalog decision. Create the scratch filesystem offline and
+     the mirrored volume online, then exchange routes on fresh members.
+     Compare text and JSON on reopen. Check omitted versus cleared values,
+     a replaced parent, device aliases and a lost reply. Remove a disk named
+     in a two-copy payload receipt. Where inspection is safe, require the
+     original width and no claim of two available copies of that payload.
+     Unsupported carriers must refuse before creating anything.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied

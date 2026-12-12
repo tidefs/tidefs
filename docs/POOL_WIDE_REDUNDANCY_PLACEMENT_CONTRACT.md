@@ -75,6 +75,51 @@ Check the exact inputs again at publication. Reprice stale work before
 accepting it. Drain or fence already accepted work under its original
 obligations. Never reinterpret it under a cheaper revision.
 
+### Create and inspect the same dataset online and offline
+
+**Proposed interface, not available today.** Use the existing `--property`
+on `filesystem create` and `volume create`. Start with one create-only key,
+`layout.placement`. For the first [three-member case](design/mixed-dataset-recovery.md#make-the-first-mixed-pool-recoverable),
+use `--property layout.placement=single` for a scratch filesystem and
+`--property layout.placement=replicated=2` for a volume. The latter requires
+two complete copies on distinct physical devices, not two paths to one disk
+or tolerance of a node failure. Keep `--sync local` on both. It neither
+chooses the copy count nor permits a one-copy durable acknowledgement for
+the volume. Do not infer a remote guarantee from two local disks.
+
+| Request | Owner decision |
+| --- | --- |
+| Explicit value | Parse the layout with the common layout parser. Check supported geometry, scope and feasibility. Refuse an unsupported value even when an ancestor supplies a legal default. |
+| Property omitted | Resolve once under the selected parent. For a top-level child use the root dataset's binding. Preserve the exact catalog path: `tank/x` and `tank/root/x` are distinct. Store the source ID and source revision with a copied value. |
+| Empty, `-`, duplicate, conflicting or unknown value | Reject before reserving space. Neither a property clear nor an unrecognized request means omission. Do not allow generic `set` or inheritance reset to bypass the protected transition. |
+| Parent removed, recreated or changed during admission | Check the parent ID, revision and target vacancy again at selection. Refuse a stale request rather than creating under the replacement's policy. |
+
+The [CLI parser](../apps/tidefsctl/src/parser.rs) splits at the first `=`.
+Keep the rest as one value. Pass explicit versus omitted intent through
+[offline create](../apps/tidefsctl/src/commands/dataset.rs) and
+[live create](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs).
+Validate at the accepting owner even for a request that bypasses the CLI.
+Resolve in the common catalog transaction before either engine constructs
+the first root. Keep the canonical-member route's property refusal until it
+can honor that same transaction. An unavailable live owner is not permission
+to open a second writer. If the reply is lost, inspect the selected ID and
+binding; finding a matching name alone cannot establish success.
+
+Serve `get layout.placement`, `get all` and `list-props` through the same
+[property rows](../crates/tidefs-local-filesystem/src/operator_properties.rs)
+for both kinds. Return the active value read-only, with dataset ID, policy
+revision and explicit, root-default or copied origin. Keep the source of the
+observation (live owner or offline root) distinct from that origin. Do not
+run ordinary inheritance again or emit a registry default for missing data.
+Return the same meaning in text and JSON. Keep `sync.guarantee` separate.
+
+Reading this property must not require a scrub. Report requested changes
+and observed health separately, with the view and verification scope. A
+missing disk can leave `replicated=2` active but degraded. Without current
+coverage evidence report unknown, not healthy. A successful read from one
+replica says nothing about the other. If the binding itself cannot be
+authenticated, fail the query rather than reporting an inferred policy.
+
 ## Protect what makes the data reachable
 
 Give each selected view a set of allowed failures, including no loss. For
