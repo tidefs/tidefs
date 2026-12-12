@@ -108,7 +108,7 @@ def sync_actor(path, _mode):
     print('synced', flush=True)
 
 
-def scenario(cli, probe, scratch, mode, append_probe, request_views):
+def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -162,6 +162,8 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                 if published_truncate and host:
                     # No idle maintenance overlaps the isolated truncate.
                     config['TIDEFS_QA_REQUEST_OWNER_GATE'] = str(root / 'unused-owner-gate')
+                    if renew:
+                        config['TIDEFS_EXPERIMENT_HOST_RENEW_ON_TRUNCATE'] = '1'
                 if two or mode in ('unit-join', 'unit-truncate'):
                     config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 if joining:
@@ -326,25 +328,39 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                 step(read, b'g')
                 line(read, b'error EAGAIN', timeout=.5)
                 step(peer, b'g')
-                line(peer, b'error EAGAIN', timeout=.5)
-                assert held.stat().st_mtime_ns == held_at and not second.exists()
-                print(f'truncate before fsync: stale reply and both old handles refused, old frame {first_offset}', flush=True)
+                line(peer, peer_reply if renew else b'error EAGAIN', timeout=.75)
+                assert held.stat().st_mtime_ns == held_at
+                if renew:
+                    assert second.is_file() and second.read_text() == peer_offset
+                    second.unlink()
+                else:
+                    assert not second.exists()
+                print(f'truncate before fsync: stale reply refused; old peer {"hosted" if renew else "refused"}; frame {first_offset}',
+                      flush=True)
                 step(mutator, b's')
                 line(mutator, b'synced', timeout=1.5)
                 assert mutator.wait(timeout=1) == 0
-                reopened_peer = actor('read', point / 'peer')
-                step(reopened_peer, b'g')
-                line(reopened_peer, peer_reply)
-                assert second.is_file() and second.read_text() == peer_offset
-                second.unlink()
-                step(peer, b'g')
-                line(peer, b'error EAGAIN', timeout=.5)
-                assert not second.exists()
-                for process in (read, peer, reopened_peer):
+                if renew:
+                    step(peer, b'g')
+                    line(peer, peer_reply)
+                    assert second.is_file() and second.read_text() == peer_offset
+                    finish = (read, peer)
+                else:
+                    reopened_peer = actor('read', point / 'peer')
+                    step(reopened_peer, b'g')
+                    line(reopened_peer, peer_reply)
+                    assert second.is_file() and second.read_text() == peer_offset
+                    second.unlink()
+                    step(peer, b'g')
+                    line(peer, b'error EAGAIN', timeout=.5)
+                    assert not second.exists()
+                    finish = (read, peer, reopened_peer)
+                for process in finish:
                     step(process, b'x')
                     assert process.wait(timeout=2) == 0
                 expected = OLD[:LENGTH // 2]
-                print('fresh handle restored the unchanged hosted read; old binding stayed refused', flush=True)
+                print('same peer handle stayed hosted after fsync' if renew else 'fresh open restored the unchanged hosted read',
+                      flush=True)
             elif two:
                 step(peer, b'g')
                 peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
@@ -472,7 +488,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
             if published_truncate:
                 events = [row for row in (root / 'active.log').read_text().splitlines() if row.startswith('QA_DIRECT ')]
                 assert events.count(f'QA_DIRECT refuse withdrawn {first_inode}') == 1, events
-                assert events.count(f'QA_DIRECT exact {peer_inode}') == 2, events
+                assert events.count(f'QA_DIRECT exact {peer_inode}') == (3 if renew else 2), events
             reopened = mount('reopened', readonly=True)
             assert (point / 'file').read_bytes() == expected
             if two:
@@ -509,7 +525,10 @@ if __name__ == '__main__':
                                              'unit-peer-deadline', 'unit-peer-interrupt', 'unit-published-truncate'))
         parser.add_argument('--append-probe', type=Path)
         parser.add_argument('--request-views', nargs='?', const='1', choices=('1', 'published'))
+        parser.add_argument('--renew', action='store_true')
         args = parser.parse_args()
+        if args.renew and args.mode != 'unit-published-truncate':
+            parser.error('renewal is scoped to the published truncate trial')
         if args.mode == 'unit-published-truncate' and args.request_views != 'published':
             parser.error('the published truncate trial requires published views')
         if args.request_views and not args.mode.startswith('unit-'):
@@ -518,4 +537,4 @@ if __name__ == '__main__':
             parser.error('the peer deadline row requires its separate append probe')
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode,
-                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views)
+                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views, args.renew)
