@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Read the LiteX dram_control and DramDrain.sv before running this script.
+prep -flatten -top dram_drain
+check -assert
+# Establish the initial state, then close the invariant for all successors.
+sat -verify -seq 2 -set-at 1 cold_reset 1 -prove-skip 1 -prove invariant 1 -prove transition 1
+sat -verify -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -prove transition 1

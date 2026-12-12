@@ -40888,11 +40888,18 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: stage and verify a frame through LiteDRAM.**
-Wire the external memory port into the LiteX verifier in `gateware/frame`.
-Drive command and data stalls independently. Check the same accepted bytes
-against Rust and refuse damaged or incomplete data. Prove that abort and
-reset cannot let a late return supply a later frame in `proofs/frame-join`.
+**Taken — FPGA gateware maintainer: own a split-ring transaction in LiteX.**
+Use the queue layout and failure cases in `crates/tidefs-guest-ring` as a
+reference. In `gateware` and `proofs`, fetch direct descriptors over a
+modelled DMA port, reject out-of-range access, and publish used entries
+only after the payload and status writes. Test reset with DMA outstanding.
+
+The [DDR lane](../gateware/frame/README.md#verify-a-frame-through-litedram)
+stages one 4 KiB frame through a 256-bit LiteDRAM native port and releases
+only verified readback. The RTL replay passed 29 transactions with stalls,
+corrupt data, malformed input, cancellation and reuse. Yosys mapped the
+lane alone to four RAMB36E1 blocks and an estimated 3,428 logic cells on
+`xc7`. The controller and physical memory were not part of this test.
 
 LiteX now builds the [frame and Join hardware](../gateware/frame/README.md).
 The standalone RTL implementation and its emitters are gone. The circuit

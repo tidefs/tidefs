@@ -78,6 +78,43 @@ the last root round; it then completes two frames, consuming one result and
 resetting the other. The comparison covers these histories, not all possible
 traces. Neither the engine nor this test handles storage receipts or DMA.
 
+### Verify a frame through LiteDRAM
+
+[The DDR lane](rtl/dram.py) accepts a trusted manifest, operation tag and
+exclusive page number on `start_valid && start_ready`. The 688-bit manifest
+packs kind, payload length, object, version, ordinal, dataset and expected
+digest from low to high. Supply exactly 128 beats of 32 bytes and assert
+`sink_last` only on the last beat. A short beat or misplaced `sink_last`
+ends the input with code 1. A producer that disappears without a final beat
+must cancel the transaction.
+
+Connect `dram` to a 256-bit, 24-bit-address LiteDRAM native port in the
+same clock domain. Addresses count 32-byte words, not bytes. The controller
+must consume write data and return read data in command order, once per
+accepted command on a later edge. It must make preceding writes visible
+before readback. The lane reserves space for the whole return burst since
+the native crossbar can deliver data without waiting for `rdata.ready`.
+
+The lane hashes the returned bytes and sends that same frozen copy on
+`source` only after a match. `owner` identifies the transaction. Accept the
+held `result_code` with `result_ready` after consuming the frame or on
+failure. Code 0 means verified, **not durable**. The frame never supplies
+its own expected digest.
+
+To abort or reset a client, assert `flush` for at least one edge. Stop the
+old input stream and discard any partial output. The lane suppresses its
+result and drains the current DDR pass before `start_ready` returns. Don't
+reuse the page sooner. If the controller stops responding, the page stays
+unavailable. Use `cold_reset` only for initialization or when the controller
+and all its queues have reset together. A local reset can't cancel physical
+memory traffic.
+
+The Rust replay above also runs the [native-port bench](rtl/dram_tb.sv).
+It checks every transferred word, stalls each channel, changes DDR after
+readback, corrupts a return and attempts reuse during drain. The
+[control proof](../../proofs/frame-join/README.md#untagged-ddr-returns)
+checks the handshakes independently of the memory contents.
+
 ### File-backed Join through clocked RTL
 
 `FrameVerify` implements one

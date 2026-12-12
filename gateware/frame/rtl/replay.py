@@ -46,14 +46,31 @@ def frame(out, fields, size, actual, done, words, code):
     print(f'finish_case({sv(3,code)});', file=out)
 
 
+def dram_cases(out, name, fields, size, words, code):
+    layout = (16, 32, 128, 64, 64, 128, 256)
+    pins = [sv(width, value) for width, value in zip(layout, fields, strict=True)]
+    print('expected={' + ','.join(reversed(pins)) + '};', file=out)
+    for i, word in enumerate(words[:128]):
+        print(f'words[{i}]={sv(256, word)};', file=out)
+    print(f'exercise({size}, {code}, NORMAL);', file=out)
+    if name != 'payload_4032':
+        return 1
+    extra = [('DAMAGED', 5), ('EARLY_LAST', 1), ('CANCEL_STORE', 0),
+             ('CANCEL_LOAD', 0), ('BURST', 0)]
+    for scenario, expected in extra:
+        print(f'exercise(4096, {expected}, {scenario});', file=out)
+    return 1 + len(extra)
+
+
 def run(vectors):
     names = set()
     full_frames = 0
+    transactions = 0
     if vectors.splitlines()[-1:] != ['Definition frame_vectors_complete := true.']:
         raise ValueError('incomplete circuit_vectors output')
     with tempfile.TemporaryDirectory(prefix='tidefs-rtl-sim.') as tmp:
         work = Path(tmp)
-        with (work/'cases.svh').open('w', encoding='ascii') as out:
+        with (work/'cases.svh').open('w', encoding='ascii') as out, (work/'dram.svh').open('w') as dram:
             for line in vectors.splitlines():
                 if not line.startswith('Example '):
                     continue
@@ -66,10 +83,14 @@ def run(vectors):
                 size = int(m[3]); code = int(m[7])
                 if len(words) != (size+31)//32:
                     raise ValueError('incomplete frame beats')
+                # This lane computes its own digest, so skip the comparator's
+                # two intentionally unavailable-hash vectors.
+                if m[5] == 'true':
+                    transactions += dram_cases(dram, m[1], fields, size, words, code)
                 full_frames += size == 4096
                 frame(out, fields, size, int(m[4],0), m[5]=='true', words, code)
             if not {'payload_4032','bad_first_padding','bad_last_padding','bad_expected_len_4294967295',
-                    'wrong_digest_31','too_long','hash_not_finished'} <= names:
+                    'wrong_digest_31','too_short','too_long','hash_not_finished'} <= names:
                 raise ValueError('missing Rust replay families')
             # Every possible first padding lane, separately. A payload byte
             # immediately before the cut is legal; the next nonzero byte isn't.
@@ -100,6 +121,13 @@ def run(vectors):
         if full_frames == 0 or f'PASSED {full_frames} complete frame hashes through clocked RTL' not in output.splitlines():
             raise ValueError('simulator did not hash every complete frame')
         print(output, end='')
+        build('dram_frame', work/'dram.v')
+        subprocess.run(['iverilog', '-g2012', '-Wall', '-s', 'dram_test', '-o', 'dram',
+                        'dram.v', str(HERE/'dram_tb.sv')], cwd=work, check=True)
+        sim = subprocess.run(['vvp', 'dram'], cwd=work, text=True, stdout=subprocess.PIPE)
+        if not transactions or sim.returncode or f'PASSED {transactions} LiteDRAM transactions' not in sim.stdout.splitlines():
+            sys.exit(sim.stdout or 'incomplete LiteDRAM replay')
+        print(sim.stdout, end='')
 
 
 if __name__ == '__main__':

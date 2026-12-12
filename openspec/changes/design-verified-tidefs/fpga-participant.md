@@ -56,6 +56,34 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### A verified page from DDR
+
+At `cffc044a1` the file model returned tagged reads one at a time. A native
+LiteDRAM return has no tag and the crossbar does not wait for read-data
+ready. An abort cannot simply invalidate the slot and accept a new request:
+a delayed old return could supply its first beat. Nor can a consumer read
+the page again after it passes the hash check and assume the bytes match.
+
+Reserve one 4 KiB bank and one exclusive DDR page per active lane. Use the
+bank first as the write queue and then to capture the ordered readback.
+Reserve the entire return space before issuing reads. Hash the captured
+words and release that same frozen bank only on Verify success. This costs
+one write and one read per word and one bank per lane. It allows line-rate
+bursts into a slow verifier without requiring line-rate hashing. A stalled
+consumer holds the lane. Do not share a lane across functions until its
+memory traffic and client transfers have drained.
+
+A device reset or abort stops the client side and drains the current
+memory phase; a cold reset is legal only with a reset controller and no
+surviving transfers. A missing return therefore stalls reuse. The native
+port must service commands in order, deliver one later data event per
+command and make preceding writes visible to the following read pass.
+Reject the design if stalled writes change data, a late return crosses
+reuse, or corrupt readback reaches a consumer. Compare every released byte
+and verdict against Rust, including when a short frame follows a full one.
+This addresses incorrect buffer reuse and verification, not new filesystem
+semantics or a measured performance advantage.
+
 ## What the card decides
 
 Implementation checkpoint: the [canonical frame checker](../../../gateware/frame/README.md)

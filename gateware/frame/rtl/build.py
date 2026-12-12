@@ -8,12 +8,14 @@ from pathlib import Path
 from litex.gen.fhdl import verilog
 from migen import ClockDomain, Signal
 
+from dram import DramControl, DramFrame
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
 from ports import RingCursor, StageReader
 
 
-TOPS = dict(join_slot=JoinSlot, frame_hash=FrameHash, frame_check=FrameCheck,
+TOPS = dict(dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
+            frame_hash=FrameHash, frame_check=FrameCheck,
             ring_cursor=RingCursor, stage_reader=StageReader)
 
 

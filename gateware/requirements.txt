@@ -1,3 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+litedram==2024.12
 litex==2024.12
 migen==0.10.0

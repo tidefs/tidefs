@@ -578,3 +578,30 @@ and the correct address, write-enable and clear signals. It does not prove
 the LiteX implementation or delivery over a physical bus. The surrounding
 dispatcher, not the bank, decides whether the triggered ID owns a pending Join;
 `gateware/frame/rtl/check-join.sh` exercises that path in simulation.
+
+### Untagged DDR returns
+
+[DramDrain.sv](DramDrain.sv) checks the elaborated LiteX `DramControl` under
+arbitrary stalls. The reset case establishes the invariant. The induction
+step shows that the number of serviced words never exceeds the number of
+accepted commands, that all accepted commands fit the bank and that neither
+a stalled command nor an unpaid return can cross a direction or ownership
+change. A client flush suppresses delivery and blocks reuse until drain.
+Sending a frame requires 128 read returns, 128 words offered to and accepted
+by the verifier and its successful verdict.
+
+This proves control safety, not progress, tag or RAM wiring, digest
+correctness or controller behavior. The [native port](../../gateware/frame/README.md#verify-a-frame-through-litedram)
+must deliver one ordered data event per accepted command. A cold reset must
+also eliminate every outstanding physical transfer. The proof doesn't
+assume that a client flush resets the controller.
+
+From the repository root with the gateware environment active, run:
+
+```sh
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+python3 -B gateware/frame/rtl/build.py dram_control "$work/control.v"
+yosys -p "read_verilog -sv $work/control.v proofs/frame-join/DramDrain.sv; script proofs/frame-join/DramDrain.ys"
+```
