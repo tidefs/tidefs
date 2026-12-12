@@ -105,6 +105,11 @@ to recover both the synced write and the exact pre-truncate file. Add
 `--primary-reader --sibling-writer` to reverse the mount roles. This checks
 process loss before truncate mutation, not loss of device power.
 
+Use `--overwrite-admission grow-clean` to extend a clean file across a
+partial committed EOF. Require overlap on the candidate and a wait on the
+baseline. `grow-aligned --expect-wait` starts at an aligned EOF and stays
+guarded. Reopen checks the exact original bytes and the zero extension.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
