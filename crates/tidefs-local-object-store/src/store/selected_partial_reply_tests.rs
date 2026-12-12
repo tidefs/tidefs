@@ -6,12 +6,12 @@ use super::{RawReadLease, authenticated_plain_units::{MAX_UNITS, PlainUnitWitnes
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreOptions,
-    INTEGRITY_TRAILER_V2_LEN, RECORD_FOOTER_LEN, RECORD_HEADER_LEN,
+    StoreError,
 };
 
 const GROUP: usize = MAX_UNITS * UNIT;
 const TAG: &[u8; 8] = b"TESTREAD";
-const HASHES: usize = 112;
+const HASHES: usize = 128;
 const ROOT_LEN: usize = HASHES + 32 * MAX_UNITS;
 
 // One test-selected unit. The live raw pin and the root receipt are distinct
@@ -23,15 +23,7 @@ struct AdmittedUnit {
     location: ObjectLocation,
     lease: RawReadLease,
     envelope: blake3::Hash,
-    digests: [blake3::Hash; MAX_UNITS],
-}
-
-fn envelope(file: &File, location: ObjectLocation) -> std::io::Result<blake3::Hash> {
-    let mut bytes = [0; RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
-    let (header, tail) = bytes.split_at_mut(RECORD_HEADER_LEN);
-    file.read_exact_at(header, location.record_offset)?;
-    file.read_exact_at(tail, location.payload_offset + GROUP as u64)?;
-    Ok(blake3::hash(&bytes))
+    digests: Vec<blake3::Hash>,
 }
 
 impl AdmittedUnit {
@@ -49,10 +41,20 @@ impl AdmittedUnit {
         let lease = source.pin_shared()?;
         let raw = source.record(key)?;
         let location = raw.location;
-        if location.payload_len != GROUP as u64
+        let count = usize::try_from(location.payload_len).ok()?.div_ceil(UNIT);
+        if !(1..=MAX_UNITS).contains(&count)
+            || !(1..=GROUP as u64).contains(&location.payload_len)
+            || location.payload_len.to_le_bytes() != bytes[112..120]
             || location.record_offset.to_le_bytes() != bytes[56..64]
             || location.sequence.to_le_bytes() != bytes[64..72]
             || location.payload_offset.to_le_bytes() != bytes[72..80]
+        {
+            return None;
+        }
+        let generation = u64::from_le_bytes(bytes[120..HASHES].try_into().unwrap());
+        let receipt = pool.placement_receipt_for_key(IoClass::Data, key).ok()??;
+        if receipt.generation != generation || receipt.payload_len != location.payload_len
+            || bytes[HASHES + count * 32..].iter().any(|&byte| byte != 0)
         {
             return None;
         }
@@ -62,11 +64,11 @@ impl AdmittedUnit {
             placement_epoch,
             location,
             lease,
-            envelope: blake3::Hash::from_bytes(bytes[80..HASHES].try_into().unwrap()),
-            digests: std::array::from_fn(|i| {
+            envelope: blake3::Hash::from_bytes(bytes[80..112].try_into().unwrap()),
+            digests: (0..count).map(|i| {
                 let offset = HASHES + 32 * i;
                 blake3::Hash::from_bytes(bytes[offset..offset + 32].try_into().unwrap())
-            }),
+            }).collect(),
         })
     }
 
@@ -99,28 +101,42 @@ impl AdmittedUnit {
     }
 }
 
-fn stage(pool: &mut Pool, member: &File, key: ObjectKey, data: &[u8]) -> Vec<u8> {
-    pool.prepare_canonical_root_dependencies(&[(key, data)])
-        .unwrap();
-    pool.sync_all().unwrap();
-    let (bytes, _) = pool
-        .get_with_current_receipt(IoClass::Data, key)
-        .unwrap()
-        .unwrap();
-    assert_eq!(bytes, data);
-    let location = pool.raw_primary_store().location_of(key).unwrap();
+fn encode_sealed_dependency(pool: &Pool, key: ObjectKey, submitted: &[u8]) -> crate::Result<Vec<u8>> {
+    let invalid = || StoreError::InvalidOptions { reason: "no exact sealed plain-unit dependency" };
+    if !(1..=GROUP).contains(&submitted.len()) || pool.raw_receipt_identity(IoClass::Data, key).is_none() {
+        return Err(invalid());
+    }
+    let store = pool.raw_primary_store();
+    let source = store.raw_read_source()?.ok_or_else(invalid)?;
+    let lease = source.pin_shared().ok_or_else(invalid)?;
+    let record = source.record(key).ok_or_else(invalid)?;
+    // Strict Pool authority includes the receipt and its exact bytes. This
+    // first trial deliberately keeps its whole-object check at selection.
+    let (observed, receipt) = pool.get_with_current_receipt(IoClass::Data, key)?.ok_or_else(invalid)?;
+    if observed != submitted {
+        return Err(invalid());
+    }
+    let witness = lease.observe_sealed_plain_units(&record, submitted)?;
     let mut root = TAG.to_vec();
     root.extend_from_slice(&pool.pool_guid());
     root.extend_from_slice(key.as_bytes());
-    root.extend_from_slice(&location.record_offset.to_le_bytes());
-    root.extend_from_slice(&location.sequence.to_le_bytes());
-    root.extend_from_slice(&location.payload_offset.to_le_bytes());
-    root.extend_from_slice(envelope(member, location).unwrap().as_bytes());
-    for unit in data.chunks(UNIT) {
-        root.extend_from_slice(blake3::hash(unit).as_bytes());
+    root.extend_from_slice(&witness.location.record_offset.to_le_bytes());
+    root.extend_from_slice(&witness.location.sequence.to_le_bytes());
+    root.extend_from_slice(&witness.location.payload_offset.to_le_bytes());
+    root.extend_from_slice(witness.envelope.as_bytes());
+    root.extend_from_slice(&witness.location.payload_len.to_le_bytes());
+    root.extend_from_slice(&receipt.generation.to_le_bytes());
+    for unit in witness.units {
+        root.extend_from_slice(unit.as_bytes());
     }
-    assert_eq!(root.len(), ROOT_LEN);
-    root
+    root.resize(ROOT_LEN, 0);
+    Ok(root)
+}
+
+fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
+    pool.prepare_canonical_root_dependencies(&[(key, data)]).unwrap();
+    pool.sync_all().unwrap();
+    encode_sealed_dependency(pool, key, data).unwrap()
 }
 
 #[test]
@@ -148,7 +164,6 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let old_data: Vec<_> = (0..GROUP).map(|pos| ((pos / UNIT + pos * 13) % 251) as u8).collect();
     let old = stage(
         &mut pool,
-        &member,
         ObjectKey::from_name(b"old partial unit"),
         &old_data,
     );
@@ -181,13 +196,18 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         assert!(inflight.verify_range(untouched..untouched + 1).is_err());
         assert!(pool.get_with_current_receipt(IoClass::Data, inflight.location.key).is_err());
     });
-    let new_data = vec![0x72; GROUP];
-    let new = stage(
-        &mut pool,
-        &member,
-        ObjectKey::from_name(b"new partial unit"),
-        &new_data,
-    );
+    let new_data = vec![0x72; 2 * UNIT + 819];
+    let new_key = ObjectKey::from_name(b"new partial unit");
+    let new = stage(&mut pool, new_key, &new_data);
+    let mut wrong = new_data.clone();
+    wrong[UNIT] ^= 1;
+    assert!(encode_sealed_dependency(&pool, new_key, &wrong).is_err());
+    let new_location = pool.raw_primary_store().location_of(new_key).unwrap();
+    damage(new_location.payload_offset + new_data.len() as u64 + 20, &|| {
+        assert!(encode_sealed_dependency(&pool, new_key, &new_data).is_err());
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, Pool::canonical_root_key())
+            .unwrap().unwrap().1, inflight.root);
+    });
     assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
     started = false;
     assert_eq!(
@@ -203,5 +223,7 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     drop(pool);
     let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
     let reopened = AdmittedUnit::admit(&pool).unwrap();
+    assert_eq!(reopened.verify_range(2 * UNIT - 37..new_data.len()).unwrap().as_ref(), &new_data[2 * UNIT - 37..]);
+    assert!(reopened.verify_range(new_data.len() - 1..new_data.len() + 1).is_err());
     assert!(reopened.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
 }

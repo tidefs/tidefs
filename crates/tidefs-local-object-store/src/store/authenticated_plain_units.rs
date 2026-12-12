@@ -21,6 +21,50 @@ pub(super) struct PlainUnitWitness<'a> {
     pub(super) units: &'a [blake3::Hash],
 }
 
+/// Witness for the exact submitted bytes as verified after dependency sealing.
+/// The publisher must still bind the Pool receipt and select the parent.
+pub(super) struct SealedPlainUnits {
+    pub(super) location: ObjectLocation,
+    pub(super) envelope: blake3::Hash,
+    pub(super) units: Vec<blake3::Hash>,
+}
+
+impl RawReadLease {
+    pub(super) fn observe_sealed_plain_units(
+        &self, record: &super::LeasedRawRecord, submitted: &[u8],
+    ) -> Result<SealedPlainUnits> {
+        assert!(self.held, "raw member read requires a held generation");
+        let at = record.location;
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: at.segment_id, offset: at.record_offset,
+            reason: "sealed plain unit record disagrees with submitted bytes",
+        };
+        if !(1..=MAX_UNITS * UNIT).contains(&submitted.len()) || at.payload_len != submitted.len() as u64 {
+            return Err(invalid());
+        }
+        LocalObjectStore::validate_indexed_payload_offset(at)?;
+        let frame = LocalObjectStore::read_raw_record_tail_with_read(
+            &self.current_file, &self.path, self.data_end, at, RawPositionedIo::SingleAttempt,
+        )?;
+        if frame.header.format_version != RECORD_FORMAT_VERSION || frame.header.compression_algorithm != 0 {
+            return Err(invalid());
+        }
+        let (payload, _) = frame.verify(&self.path, at)?;
+        if payload != submitted {
+            return Err(invalid());
+        }
+        // Hash framing from the same observation that verified the full payload.
+        let mut envelope = blake3::Hasher::new();
+        envelope.update(&frame.header_bytes);
+        envelope.update(&frame.bytes[payload.len()..]);
+        Ok(SealedPlainUnits {
+            location: at,
+            envelope: envelope.finalize(),
+            units: payload.chunks(UNIT).map(blake3::hash).collect(),
+        })
+    }
+}
+
 /// Verified bytes for this request only. The caller still owes live-view
 /// authorization and physical custody through reply delivery.
 #[must_use]
