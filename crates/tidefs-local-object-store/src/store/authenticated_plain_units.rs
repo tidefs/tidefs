@@ -34,7 +34,9 @@ impl PlainUnitLayout {
     }
 
     pub(crate) fn logical_len(self, stored_len: u64) -> Option<usize> {
-        let len = usize::try_from(stored_len).ok()?.checked_sub(self.prefix_len())?;
+        let len = usize::try_from(stored_len)
+            .ok()?
+            .checked_sub(self.prefix_len())?;
         (1..=MAX_UNITS * UNIT).contains(&len).then_some(len)
     }
 }
@@ -215,7 +217,9 @@ impl RawReadLease {
             reason,
         };
         let prefix_len = witness.layout.prefix_len();
-        let len = witness.layout.logical_len(at.payload_len)
+        let len = witness
+            .layout
+            .logical_len(at.payload_len)
             .ok_or_else(|| corrupt("invalid selected plain unit length"))?;
         if witness.units.len() != len.div_ceil(UNIT)
             || request.start >= request.end
@@ -283,7 +287,10 @@ impl RawReadLease {
         let start = first * UNIT;
         let end = (stop * UNIT).min(len);
         let mut buffer = vec![0; end - start];
-        read(&mut buffer, range.payload_offset + (prefix_len + start) as u64)?;
+        read(
+            &mut buffer,
+            range.payload_offset + (prefix_len + start) as u64,
+        )?;
         for (bytes, expected) in buffer.chunks(UNIT).zip(&witness.units[first..stop]) {
             if blake3::hash(bytes) != *expected {
                 return Err(corrupt("plain unit differs from selected mapping"));

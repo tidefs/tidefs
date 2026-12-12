@@ -4,7 +4,7 @@ use std::{fs::File, ops::Range, os::unix::fs::FileExt};
 
 use super::{
     RawReadLease,
-    authenticated_plain_units::{MAX_UNITS, PlainUnitWitness, UNIT},
+    authenticated_plain_units::{MAX_UNITS, PlainUnitLayout, PlainUnitWitness, UNIT},
 };
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
@@ -14,7 +14,7 @@ use crate::{
 
 const GROUP: usize = MAX_UNITS * UNIT;
 const TAG: &[u8; 8] = b"TESTREAD";
-const HASHES: usize = 128;
+const HASHES: usize = 129;
 const ROOT_LEN: usize = HASHES + 32 * MAX_UNITS;
 
 // One test-selected unit. The live raw pin and the root receipt are distinct
@@ -24,6 +24,7 @@ struct AdmittedUnit {
     pool_guid: [u8; 16],
     placement_epoch: u64,
     location: ObjectLocation,
+    layout: PlainUnitLayout,
     lease: RawReadLease,
     envelope: blake3::Hash,
     digests: Vec<blake3::Hash>,
@@ -44,17 +45,20 @@ impl AdmittedUnit {
         let lease = source.pin_shared()?;
         let raw = source.record(key)?;
         let location = raw.location;
-        let count = usize::try_from(location.payload_len).ok()?.div_ceil(UNIT);
-        if !(1..=MAX_UNITS).contains(&count)
-            || !(1..=GROUP as u64).contains(&location.payload_len)
-            || location.payload_len.to_le_bytes() != bytes[112..120]
+        let layout = match bytes[128] {
+            0 => PlainUnitLayout::Raw,
+            1 => PlainUnitLayout::ContentV6,
+            _ => return None,
+        };
+        let count = layout.logical_len(location.payload_len)?.div_ceil(UNIT);
+        if location.payload_len.to_le_bytes() != bytes[112..120]
             || location.record_offset.to_le_bytes() != bytes[56..64]
             || location.sequence.to_le_bytes() != bytes[64..72]
             || location.payload_offset.to_le_bytes() != bytes[72..80]
         {
             return None;
         }
-        let generation = u64::from_le_bytes(bytes[120..HASHES].try_into().unwrap());
+        let generation = u64::from_le_bytes(bytes[120..128].try_into().unwrap());
         let receipt = pool.placement_receipt_for_key(IoClass::Data, key).ok()??;
         if receipt.generation != generation
             || receipt.payload_len != location.payload_len
@@ -67,6 +71,7 @@ impl AdmittedUnit {
             pool_guid,
             placement_epoch,
             location,
+            layout,
             lease,
             envelope: blake3::Hash::from_bytes(bytes[80..112].try_into().unwrap()),
             digests: (0..count)
@@ -84,6 +89,7 @@ impl AdmittedUnit {
     ) -> crate::Result<super::authenticated_plain_units::VerifiedUnits> {
         self.lease.read_authenticated_plain_units(
             &PlainUnitWitness {
+                layout: self.layout,
                 location: self.location,
                 envelope: self.envelope,
                 units: &self.digests,
@@ -141,7 +147,7 @@ fn encode_sealed_dependency(
     if observed != submitted {
         return Err(invalid());
     }
-    let witness = lease.observe_sealed_plain_units(&record, submitted)?;
+    let witness = lease.observe_sealed_plain_units(&record, PlainUnitLayout::Raw, submitted)?;
     Ok(encode_witness(pool, receipt, witness))
 }
 
@@ -159,6 +165,10 @@ fn encode_witness(
     root.extend_from_slice(witness.envelope.as_bytes());
     root.extend_from_slice(&witness.location.payload_len.to_le_bytes());
     root.extend_from_slice(&receipt.generation.to_le_bytes());
+    root.push(match witness.layout {
+        PlainUnitLayout::Raw => 0,
+        PlainUnitLayout::ContentV6 => 1,
+    });
     for unit in witness.units {
         root.extend_from_slice(unit.as_bytes());
     }
@@ -167,18 +177,21 @@ fn encode_witness(
 }
 
 fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
-    let (receipt, witness) = pool.seal_plain_unit_dependency(key, data).unwrap().unwrap();
+    let (receipt, witness) = pool
+        .seal_plain_unit_dependency(key, data, PlainUnitLayout::Raw)
+        .unwrap()
+        .unwrap();
     let encoded = encode_witness(pool, receipt, witness);
     // Independent strict reread is a test oracle only, not the witness source.
     assert_eq!(encoded, encode_sealed_dependency(pool, key, data).unwrap());
     assert!(
         pool.raw_primary_store()
-            .plain_units_from_verified_batch(key)
+            .plain_units_from_verified_batch(key, PlainUnitLayout::Raw)
             .unwrap()
             .is_none()
     );
     assert!(
-        pool.seal_plain_unit_dependency(key, data)
+        pool.seal_plain_unit_dependency(key, data, PlainUnitLayout::Raw)
             .unwrap()
             .is_none()
     );
@@ -329,20 +342,20 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let fault_key = ObjectKey::from_name(b"unverified plain unit");
     super::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
     assert!(
-        matches!(pool.seal_plain_unit_dependency(fault_key, &old_data),
+        matches!(pool.seal_plain_unit_dependency(fault_key, &old_data, PlainUnitLayout::Raw),
         Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure")
     );
     assert!(!super::FAIL_BATCH_READBACK.with(|armed| armed.get()));
     assert!(pool.mutation_requires_reopen());
     assert!(
         pool.raw_primary_store()
-            .plain_units_from_verified_batch(fault_key)
+            .plain_units_from_verified_batch(fault_key, PlainUnitLayout::Raw)
             .unwrap()
             .is_none()
     );
     let fault_frontier = pool.raw_member_next_records();
     assert!(
-        pool.seal_plain_unit_dependency(fault_key, &old_data)
+        pool.seal_plain_unit_dependency(fault_key, &old_data, PlainUnitLayout::Raw)
             .unwrap()
             .is_none()
     );
@@ -382,7 +395,7 @@ fn selected_plain_group_member_read_amplification() {
             .map(|pos| ((pos ^ (pos >> 17)) % 251) as u8)
             .collect();
         let (receipt, witness) = pool
-            .seal_plain_unit_dependency(key, &data)
+            .seal_plain_unit_dependency(key, &data, PlainUnitLayout::Raw)
             .unwrap()
             .unwrap();
         let root = encode_witness(&pool, receipt.clone(), witness);
@@ -425,4 +438,82 @@ fn selected_plain_group_member_read_amplification() {
             }
         }
     }
+}
+
+#[test]
+fn selected_prefixed_group_authenticates_the_header_and_logical_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, member) = raw_fixture(dir.path());
+    let properties = PoolProperties::default();
+    let options = StoreOptions::default();
+    let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+    let key = ObjectKey::from_name(b"prefixed content group");
+    let layout = PlainUnitLayout::ContentV6;
+    let mut frame = b"VFSCHNK1".to_vec();
+    frame.extend_from_slice(&6u16.to_le_bytes());
+    frame.extend_from_slice(&0u16.to_le_bytes());
+    for field in [7u64, 13, 3, GROUP as u64] {
+        frame.extend_from_slice(&field.to_le_bytes());
+    }
+    let prefix = frame.len();
+    assert_eq!(prefix, layout.prefix_len());
+    frame.extend((0..GROUP).map(|pos| ((pos ^ (13 * (pos / UNIT))) % 251) as u8));
+    assert!(
+        pool.seal_plain_unit_dependency(key, &frame, PlainUnitLayout::Raw)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pool.seal_plain_unit_dependency(key, &frame[..prefix], layout)
+            .unwrap()
+            .is_none()
+    );
+    let (receipt, witness) = pool
+        .seal_plain_unit_dependency(key, &frame, layout)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        witness.units[1],
+        blake3::hash(&frame[prefix + UNIT..prefix + 2 * UNIT])
+    );
+    let root = encode_witness(&pool, receipt, witness);
+    let mut started = false;
+    pool.put_canonical_root_with_dependencies(&[], ROOT_LEN, None, &mut started, |_| root)
+        .unwrap();
+    assert!(started);
+    drop(pool);
+    let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+    let selected = AdmittedUnit::admit(&pool).unwrap();
+    let range = UNIT - 37..UNIT + 49;
+    let verified = selected.verify_range(range.clone()).unwrap();
+    assert_eq!(verified.authenticated_prefix(), &frame[..prefix]);
+    assert_eq!(
+        verified.as_ref(),
+        &frame[prefix + range.start..prefix + range.end]
+    );
+    assert!(selected.is_current(&pool));
+    assert_eq!(
+        selected.verify_range(GROUP - 57..GROUP).unwrap().as_ref(),
+        &frame[frame.len() - 57..]
+    );
+    assert!(selected.verify_range(GROUP - 1..GROUP + 1).is_err());
+    let prefix_byte = selected.location.payload_offset + 20;
+    member.write_all_at(&[frame[20] ^ 1], prefix_byte).unwrap();
+    assert!(selected.verify_range(range.clone()).is_err());
+    member.write_all_at(&[frame[20]], prefix_byte).unwrap();
+    // Change the byte immediately before the second logical unit. It must not
+    // enter a read wholly in that second unit, despite the raw prefix shift.
+    let before_unit = prefix + UNIT - 1;
+    member
+        .write_all_at(
+            &[frame[before_unit] ^ 1],
+            selected.location.payload_offset + before_unit as u64,
+        )
+        .unwrap();
+    assert_eq!(
+        selected.verify_range(UNIT..UNIT + 32).unwrap().as_ref(),
+        &frame[prefix + UNIT..prefix + UNIT + 32]
+    );
+    assert!(selected.verify_range(range).is_err());
+    assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
 }
