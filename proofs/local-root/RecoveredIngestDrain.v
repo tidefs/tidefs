@@ -213,3 +213,42 @@ Qed.
 Print Assumptions no_startup_write_with_an_unverified_hold.
 Print Assumptions startup_charges_share_one_budget.
 Print Assumptions funded_exact_fit_defers_both_cleanup_queues.
+
+(* The current singleton has two label witnesses. In this conservative
+   reader model, any surviving legacy witness could authorize an old open.
+   Actual import may reject some mixed states earlier. *)
+Inductive label_witness := LegacyLabel | ProtectedLabel | TornLabel.
+
+Definition old_writer_may_open primary backup :=
+  match primary, backup with
+  | LegacyLabel, _ | _, LegacyLabel => true
+  | _, _ => false
+  end.
+
+Definition may_select_first_debt primary backup exact_readback :=
+  match primary, backup with
+  | ProtectedLabel, ProtectedLabel => exact_readback
+  | _, _ => false
+  end.
+
+Definition lose_one keep_primary primary backup :=
+  if keep_primary : bool then (primary, TornLabel) else (TornLabel, backup).
+
+Theorem first_debt_refuses_old_writer_after_either_copy_loss p b verified keep :
+  may_select_first_debt p b verified = true ->
+  let '(primary, backup) := lose_one keep p b in
+  old_writer_may_open primary backup = false.
+Proof. destruct p, b, keep; simpl; try discriminate; reflexivity. Qed.
+
+Theorem first_debt_requires_both_exactly_read_labels p b verified :
+  may_select_first_debt p b verified = true ->
+  p = ProtectedLabel /\ b = ProtectedLabel /\ verified = true.
+Proof. destruct p, b; simpl; try discriminate; auto. Qed.
+
+Example a_legacy_fallback_can_open_after_losing_the_marked_copy :
+  let '(primary, backup) := lose_one true LegacyLabel ProtectedLabel in
+  old_writer_may_open primary backup = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions first_debt_refuses_old_writer_after_either_copy_loss.
+Print Assumptions first_debt_requires_both_exactly_read_labels.

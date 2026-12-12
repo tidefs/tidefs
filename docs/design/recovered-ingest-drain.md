@@ -174,6 +174,42 @@ Verify both queues stay pending and new claims cannot consume the hold;
 then retire the ingest debt and show that both queues can finish and
 reopen cleanly. The two measured costs are not admission constants.
 
+### Refuse incompatible writers before cleanup
+
+Bind the ingest descriptor to the existing selected Pool root. Keep the
+descriptor distinct from the filesystem's logical file grant and from
+any compatibility marker. A new dataset-root field or Pool-root version
+alone is too late to stop an old `Pool::open` from reconciling deletions.
+Readers that do not understand the hold must refuse before such writes.
+
+The existing Pool-label incompatibility check is a candidate for this
+early refusal. A Linux singleton fixture with a committed deletion pending
+used an unassigned test bit, not a new format feature. Writable `Pool::open`
+refused two marked copies and either marked copy alone. It also refused a
+legacy/marked pair with the same topology generation as conflicting
+authority. The refused opens left both label slots and the pending cleanup
+unchanged. With only the legacy copy left, writable open reconciled the
+deletion and advanced the raw frontier. Linux log SHA-256:
+`75277123a33d46d65d6736607f86726fa9fb8aca004bee3a063f3fdb1990632e`.
+
+Before selecting the first ingest debt, acquire exclusive custody, publish
+the compatibility guard to both singleton label copies, and verify both
+exact images after the barrier. A split or uncertain result cannot select
+debt. Preserve the guard through label repair, export, and subsequent
+administrative rewrites; retiring one stream is not a downgrade. The guard
+does not identify the debt and never selects a root. Recover its exact
+descriptor only through the ordinary selected root. The Rocq model checks
+that the two-copy precondition excludes legacy open after either copy is
+lost. The fixture establishes refusal only for the ordinary userspace
+Pool opener. Audit native and other writable consumers before allocating
+a bit or writing a descriptor, and test fresh import at each guard cut.
+
+**Is this good enough?** Charge the guard once per enabled Pool, with no
+label work on the per-stream or per-write path. If an install or repair
+path cannot preserve the guard without adding publication work to each
+checkpoint, keep direct placement instead. Do not trade a short warm
+write for another compatibility scan on every import.
+
 ## Make restart use the same space
 
 An ordinary append grant that fits once does not fund arbitrarily many

@@ -24467,6 +24467,79 @@ mod tests {
     }
 
     #[test]
+    fn unknown_label_feature_refuses_before_raw_deletion_cleanup() {
+        // A test-only bit, not an allocated format feature.
+        const UNKNOWN: u64 = 1 << 63;
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let member = &config.devices[0];
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let open = || Pool::open(config.clone(), props.clone(), &options);
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let removed = ObjectKey::from_name(b"pending deletion at format refusal");
+        let guard = ObjectKey::from_name(b"retained through format refusal");
+        pool.put(IoClass::Data, removed, b"remove").unwrap();
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, removed).unwrap());
+        assert_eq!(pool.pending_deletions.len(), 1);
+        let before = pool.raw_member_next_records();
+        drop(pool);
+
+        let copies = read_pool_label_copies(member).unwrap();
+        assert_eq!(copies.len(), 2);
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let write = |target, bytes: &[u8]| {
+            write_open_pool_label_copies(&file, size, &member.path, bytes, target, "test format refusal").unwrap();
+        };
+        let old = &copies[0];
+        let mut label = old.label.clone();
+        assert_eq!(label.features_incompat & UNKNOWN, 0);
+        label.features_incompat |= UNKNOWN;
+        let layout = pool_label::decode_device_layout_v1_bytes(&old.bytes).unwrap().unwrap();
+        let layout = decode_device_layout_v1(&layout).unwrap();
+        let marked = encode_pool_label_with_lifecycle(
+            label, Some(&layout), old.topology_roster.as_ref().unwrap(), old.lifecycle.as_ref(),
+        ).unwrap();
+        let torn = vec![0; pool_label::POOL_LABEL_SIZE];
+        let read_slots = || {
+            [0, size - pool_label::POOL_LABEL_SIZE as u64].map(|offset| {
+                let mut bytes = vec![0; pool_label::POOL_LABEL_SIZE];
+                file.read_exact_at(&mut bytes, offset).unwrap();
+                blake3::hash(&bytes)
+            })
+        };
+        for (primary, backup, reason) in [
+            (old.bytes.as_slice(), marked.as_slice(), "conflicting complete pool topology"),
+            (marked.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
+            (torn.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
+            (marked.as_slice(), torn.as_slice(), "unknown incompat pool feature bits"),
+        ] {
+            write(PoolLabelCopyTarget::Primary, primary);
+            write(PoolLabelCopyTarget::Backup, backup);
+            let slots = read_slots();
+            assert_invalid_options_reason_contains(open(), reason);
+            assert_eq!(read_slots(), slots);
+        }
+
+        // A completed feature transition must not leave this fallback.
+        // With only the old label surviving, the old reader opens and spends.
+        write(PoolLabelCopyTarget::Primary, &old.bytes);
+        write(PoolLabelCopyTarget::Backup, &torn);
+        let inspect = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(inspect.raw_member_next_records(), before);
+        assert_eq!(inspect.pending_deletions.len(), 1);
+        assert!(inspect.get(IoClass::Data, removed).unwrap().is_none());
+        drop(inspect);
+        let opened = open().unwrap();
+        assert!(opened.pending_deletions.is_empty());
+        assert_ne!(opened.raw_member_next_records(), before);
+        assert_eq!(opened.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+    }
+
+    #[test]
     fn pool_delete_recreated_key_advances_physical_reclaim_receipt() {
         let root = temp_dir("delete-recreated-key-reclaim-receipt");
         let _ = std::fs::remove_dir_all(&root);

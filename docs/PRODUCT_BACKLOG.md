@@ -12958,9 +12958,11 @@ including after volume reclaim. Only a selected successor released it.
 This verifies Runtime capacity reporting, not enforcement of an ingest
 hold during open. No runtime change.
 
-**Taken — snajpagent, refuse old writers before interpreting ingest debt.**
-Check the singleton import compatibility boundary and model the order
-of format protection and first selected ingest debt. No new format bit.
+**Ingest compatibility must fence old writers before Pool cleanup.**
+The [singleton Linux regression and model](design/recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
+show why first debt must wait for both label copies: either marked copy
+alone refused writable open, but a surviving legacy copy ran cleanup.
+No bit allocated; other writable carriers remain unqualified.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
