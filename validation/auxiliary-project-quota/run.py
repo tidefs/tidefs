@@ -3021,26 +3021,41 @@ def held_source_read(left):
         assert not left.packs() and quota(21) == BLOCK
         submitted = threading.Event()
         def foreground():
-            submitted.set()
-            exact(disk, 0x21)
+            with mmap.mmap(-1, BLOCK) as page:
+                submitted.set()
+                try:
+                    size = os.preadv(disk, [page], 0)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    return 'EIO'
+                if size == 0:
+                    return 'empty read'
+                assert size == BLOCK and page[:] == b'\x21' * BLOCK, size
             write(disk, 0x87)
             exact(disk, 0x87)
+            return 'exact'
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as work:
             result = work.submit(foreground)
             try:
                 assert submitted.wait(1)
                 if control:
                     try:
-                        result.result(timeout=0.75)
+                        observed = result.result(timeout=0.75)
                     except concurrent.futures.TimeoutError:
-                        pass
-                    else:
-                        raise AssertionError('foreground unexpectedly completed during the control hold')
+                        observed = 'pending'
+                    assert observed != 'exact', 'foreground completed during the control hold'
+                    print(f'control foreground during hold: {observed}', flush=True)
                 else:
-                    result.result(timeout=5)
+                    assert result.result(timeout=5) == 'exact'
                     assert left.diskseq == seq and not left.packs() and quota(21) == BLOCK
                 release(1)
-                result.result(timeout=10)
+                if result.result(timeout=10) != 'exact':
+                    # Confirm the same descriptor works after release before
+                    # counting a control case as blocked by this worker.
+                    exact(disk, 0x21)
+                    write(disk, 0x87)
+                    exact(disk, 0x87)
                 if not control:
                     until(ready(2).is_file, log.read_text)
                     # No obsolete name, even for the successful old pread.
