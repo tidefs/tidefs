@@ -13662,6 +13662,10 @@ loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
 
+**Taken — snajpagent, bound EC restoration service through selection.**
+Specify the repair deadline check for a complete loss history and shared
+resources; no new repair command, degraded import, or scheduler behavior.
+
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
 Only mutually exclusive histories may share reserve by taking their maximum.
