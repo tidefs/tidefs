@@ -735,6 +735,72 @@ def scenario(cli, work, mode):
                 export()
                 print('root and child aliases refused export without detach; clean retry recovered exact bytes', flush=True)
                 return
+            if mode == 'fuse-detached-drain':
+                alias, child = row / 'foreign-alias', row / 'child'
+                for path in (alias, child):
+                    path.mkdir()
+                dataset = pool + '/child'
+                seed, successor = b'first\n', b'after timeout\n'
+                for phase, target, request in (
+                    ('root', mnt, ('pool', 'export', pool)),
+                    ('child', child, ('filesystem', 'unmount', dataset)),
+                ):
+                    mount(phase, attach=False)
+                    if target == child:
+                        ok('filesystem', 'create', dataset, '--no-mount')
+                        ok('filesystem', 'mount', dataset, child)
+                    path = target / 'file'
+                    with path.open('wb', buffering=0) as f:
+                        assert f.write(seed) == len(seed)
+                        os.fsync(f.fileno())
+                    # Remove the inherited original in the nested namespace
+                    # so only its bind mount keeps this carrier alive there.
+                    with sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
+                                   'mount --bind "$1" "$2"; umount "$1"; cat "$2/file"; '
+                                   'read -r; printf "%s\\n" "after timeout" | dd of="$2/file" conv=fsync status=none; '
+                                   'cat "$2/file"; umount "$2"', 'bash', target, alias],
+                                  stdin=sp.PIPE, stdout=sp.PIPE) as holder:
+                        try:
+                            assert select([holder.stdout], [], [], 10)[0] and holder.stdout.readline() == seed
+                            assert not os.path.ismount(alias)
+                            try:
+                                result = sp.run([cli, *request], env=env, text=True, capture_output=True, timeout=4)
+                            except sp.TimeoutExpired as error:
+                                assert not os.path.ismount(target)
+                                raise AssertionError('admin waited for the foreign FUSE alias') from error
+                            assert result.returncode == 1 and 'carrier is still draining' in result.stderr, result
+                            assert not os.path.ismount(target) and owner.poll() is None
+                            status = ctl('pool', 'status', pool, '--json')
+                            assert status.returncode == 0 and json.loads(status.stdout)['pid'] == owner.pid, status
+                            # A new mount at the old path is not the detached carrier.
+                            sp.run(['mount', '-t', 'tmpfs', 'none', target], check=True, timeout=10)
+                            try:
+                                (target / 'guard').write_bytes(seed)
+                                retry = ctl(*request)
+                                assert retry.returncode == 1 and (target / 'guard').read_bytes() == seed, retry
+                            finally:
+                                sp.run(['umount', target], check=True, timeout=10)
+                            out, _ = holder.communicate(b'release\n', timeout=10)
+                            assert holder.returncode == 0 and out == successor, (holder.returncode, out)
+                        finally:
+                            if holder.poll() is None:
+                                holder.terminate()
+                                try:
+                                    holder.wait(timeout=5)
+                                except sp.TimeoutExpired:
+                                    holder.kill()
+                                    holder.wait(timeout=5)
+                    if target == child:
+                        ok(*request)
+                    export()
+                    mount(phase + '-reopen', attach=False)
+                    if target == child:
+                        ok('filesystem', 'mount', dataset, child)
+                    assert path.read_bytes() == successor
+                    export()
+                print('foreign root and child aliases kept serving; retry exported and reopened exact synced bytes',
+                      flush=True)
+                return
             if mode == 'pool-read-only-reimport':
                 seed = bytes(range(256)) * 64
                 mount('live', attach=False)
@@ -1310,8 +1376,8 @@ def scenario(cli, work, mode):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
-            if fuse_abort or mode == 'fuse-bind-export':
-                targets = (row / 'child', mnt) if mode == 'fuse-bind-export' else (mnt / 'child', mnt)
+            if fuse_abort or mode in ('fuse-bind-export', 'fuse-detached-drain'):
+                targets = (mnt / 'child', mnt) if fuse_abort else (row / 'child', mnt)
                 for target in targets:
                     # lstat/is_mount can fail on an aborted mount. Only these
                     # exact paths belong to this disposable mount namespace.
@@ -1334,7 +1400,7 @@ if __name__ == '__main__':
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
-                                             'fuse-child-remount', 'fuse-bind-export',
+                                             'fuse-child-remount', 'fuse-bind-export', 'fuse-detached-drain',
                                              'pool-read-only-reimport', 'named-ublk-drain-deadline',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
