@@ -11788,9 +11788,10 @@ both open/close and preopened runs. Keep the candidate off master.
 Measure the cost of the per-request dispatch and transfer before adding
 more workers.
 
-**Taken — shared execution redesign:** trace the hosted read handoff
-at two and four clients. Match worker and FUSE replies to each request
-and identify where completion latency grows before changing transport.
+**Private trial — owner completion wait grew at four clients.** The
+[joined trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#where-completion-wait-grew)
+placed the growth after the worker began sending status. Measure owner
+work and scheduling in that interval before changing transport.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

@@ -1459,3 +1459,44 @@ without losing the request-custody, failure, and exact-recovery checks.
 | Clean TideFS worker | `929eef9e61272b4b601b4d9ec2a1e28cfb3fc4b7705801ea8095dec33d256109` |
 | Timing and routing rows | `ddceadc2fc5893f5bfd74232809361c8a292fe1d8bd22073ee3dac57b0311e24` |
 | Validated summary | `497ec24a04eabbab519513d728e749af6b54216d8d4324e0c02f39ac02125b93` |
+
+## Where completion wait grew
+
+With preopened handles, the median wait from the start of the worker's
+terminal status send to owner collection rose from 112 µs at two
+clients to 244 µs at four. The open/close median did not grow, but its
+p95 rose from 266 to 445 µs. Worker handoff, collection and verification,
+and the FUSE reply call did not show a corresponding median increase.
+
+| Diagnostic span, median / p95 (µs) | Open/close, 2 | Open/close, 4 | Preopened, 2 | Preopened, 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Begin send to worker receipt | 23 / 53 | 26 / 50 | 27 / 59 | 25 / 50 |
+| Worker splice and seal | 125 / 159 | 142 / 199 | 139 / 208 | 128 / 188 |
+| Begin status send to collection | 131 / 266 | 120 / 445 | 112 / 330 | 244 / 496 |
+| Collect and verify | 133 / 181 | 135 / 166 | 144 / 186 | 131 / 179 |
+| FUSE reply call | 34 / 51 | 34 / 53 | 34 / 51 | 34 / 50 |
+| Owner dispatch to end of reply | 594 / 754 | 583 / 909 | 619 / 833 | 698 / 936 |
+
+The fixture joined 384 successful requests in 24 batches by output
+memfd inode and checked unique FUSE IDs within each mount. It used the
+same aligned direct-read workload as the clean timing trials. These
+spans exclude client-side time before owner dispatch and after the
+reply call. The status span includes the send and can also include
+owner scheduling delay or time the owner spent dispatching another
+request. The diagnostic logs can perturb that interval. None of these
+samples contributes to the matched throughput result.
+
+Next, account for the owner's time between worker status and collection:
+separate waiting, kernel request dispatch, and earlier read completions.
+If work ahead of a ready reply explains the growth, test a bounded
+change to completion scheduling against both the clean two- and
+four-client baseline and the cross-Pool lifetime cases. Do not change
+the transport on these observations alone.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic fixture and analyzer | `db22bb91dfd0603dcd8fd487dcad6bb8373473ac` |
+| Diagnostic CLI | `95ea36dc69be53b61a5cbfd302b1865f35fc4c4e7c48d38e5a38bd8ff9d68b1b` |
+| Diagnostic worker | `a9e83a37917acc1dfe4d736e6b2404d5fe851ec168878d81ebfba9645b6d5c01` |
+| Joined trace archive | `1ba0bc885e8a26bffd0afff18ad603e76ee17d5211a862ce96faac5a9107a1cf` |
+| Validated summary | `7c5c514e46b7d3359605161316a08651b2f9c4622ae52355bd3eb03ad405647e` |
