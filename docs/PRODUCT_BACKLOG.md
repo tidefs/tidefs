@@ -13433,6 +13433,10 @@ showed one prefix write for fresh and mixed stages, and no write but one
 refused without writes or barriers. A scoped-read candidate must bind to
 all-new funded issue, leaving reuse serial. No runtime change.
 
+**Taken — snajpagent, exercise Pool-wide withdrawal at the signed rebake selector.**
+Use the signed loop fixture and existing shared read views. No mounted
+rebake enablement, Store publisher change, or new production hook.
+
 **Designed — keep unrelated rebake read views only during a proved append.**
 The [scope design](design/rebake-read-view-scope.md) binds the moved inode
 to the exact owner and attempt, and refuses scoped admission on unknown
