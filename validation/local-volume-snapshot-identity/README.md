@@ -19,10 +19,14 @@ physical power-loss recovery.
 
 ## Refuse an overlong snapshot name on source rename
 
-Acceptance case for the [catalog rename fix](../../docs/design/bounded-metadata-publication.md#a-dataset-move-has-different-costs).
-The current runner does not exercise this boundary. Use the same isolated
-guest and fresh members. A broken build may publish a catalog that another
-reader refuses to open.
+Run both [catalog rename](../../docs/design/bounded-metadata-publication.md#a-dataset-move-has-different-costs)
+cases in the isolated guest above. Each invocation creates a fresh member.
+A broken build may publish a catalog that another reader refuses to open.
+
+```sh
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --rename-boundary mounted
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --rename-boundary offline
+```
 
 Keep the volume names short. Set `tag` to 247 ASCII `s` bytes. The catalog
 checks the final component **including** `@` and the tag, not the Pool name.
@@ -33,30 +37,18 @@ checks the final component **including** `@` and the tag, not the Pool name.
 | `renamed` | 255 | Rename succeeds and preserves the snapshot. |
 | `renamed2` | 256 | Refuse before publishing any change. |
 
-Run the same sequence on two fresh Pools. In the first, perform both
-renames through the mounted owner. In the second, export cleanly before
-each rename, append `--devices "$member"` to each `volume rename` command,
-and import again before inspecting the result. `snapshot get` needs
-a live owner. Use the fixture's `ctl`, `imported`, `attach` and `describe`
-helpers when adding this to [run.py](run.py).
+The [runner](run.py) saves an empty snapshot and a long-tag snapshot after
+a synced write. It overwrites the live volume again before renaming it.
+The 256-byte rename must fail with the catalog's invalid-name diagnostic.
+A busy volume, missing owner, parser error or failed export does not count.
+The 255-byte rename must succeed. Both operations must preserve the volume
+and snapshot IDs and the live bytes. Only the successful rename may change
+the paths and `snapshot.source`.
 
-1. Create `source@saved` on the empty volume. Write and sync `modified`
-   through ublk, detach, then create `source@<tag>`. Save both
-   `snapshot get … all --json` reports. Require distinct snapshot GUIDs,
-   the original volume GUID and an increasing source generation.
-   Write and sync `original` to the live volume and detach again. The two
-   snapshots and the live volume now have different bytes at offset zero.
-2. Run `tidefsctl volume rename "$pool/source" "$pool/renamed2"`.
-   Require a name error and nonzero exit. Busy, missing owner, parser usage
-   or export failure does not count. Check that `source` still names the
-   original volume, neither snapshot moved, and no destination appeared.
-   Repeat after a clean export and fresh import. A successful rename is a
-   failure even if subsequent lookup or import rejects the malformed name.
-3. Run `tidefsctl volume rename "$pool/source" "$pool/renamed"`.
-   Repeat both reports immediately and after cold import. Only
-   `snapshot.source` should change. Require the old names absent. Check the
-   live bytes, detach, roll back to the long-tag snapshot, then reattach and
-   verify `modified` and the adjacent hole as in the existing test.
+`mounted` checks each result immediately and after reimport. `offline`
+exports before each rename, uses `--devices` and imports again to check
+the result. Both cases finish by rolling back to the long-tag snapshot and
+reading the saved bytes and adjacent hole through a fresh ublk attachment.
 
 The [CLI](../../apps/tidefsctl/src/commands/dataset.rs) validates the two
 volume operands. [Snapshot parsing](../../apps/tidefsctl/src/commands/snapshot.rs)

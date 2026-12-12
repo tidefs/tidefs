@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Exercise same-name volume snapshot recreation on the installed local Pool."""
+"""Check volume snapshot identity across recreation or source rename."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -13,8 +13,13 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary', type=Path)
-parser.add_argument('--expect-name-reuse', action='store_true', help='negative control on the old package')
+case = parser.add_mutually_exclusive_group()
+case.add_argument('--expect-name-reuse', action='store_true', help='negative control on the old package')
+case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
+                  help='refuse a 256-byte snapshot component and accept 255 bytes')
 args = parser.parse_args()
+if not __debug__:
+    parser.error('run without -O: assertions check the installed CLI and block I/O')
 cli = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 original = b'S' * 4096
@@ -126,6 +131,60 @@ def history(root, member):
     def cut(target):
         ctl('snapshot', 'create', target)
         return describe(target)
+
+    if args.rename_boundary:
+        offline = args.rename_boundary == 'offline'
+        tag = 's' * 247  # renamed@tag fits in 255 bytes; renamed2@tag does not.
+
+        def verify(target):
+            listing = json.loads(ctl('dataset', 'list', '--pool', pool, '--json').stdout)
+            rows = sorted((row['name'], row['id']) for row in listing['items'] if row['name'] != pool)
+            expected = [(target, source_id)]
+            for suffix, report in (('@saved', first), ('@' + tag, second)):
+                expected.append((target + suffix, report['identity.guid']))
+                actual = describe(target + suffix)
+                assert actual == {**report, 'snapshot.source': target}, actual
+            assert rows == sorted(expected), rows
+            with attach(target) as disk:
+                check(original, disk)
+
+        def refuse(*devices):
+            p = ctl('volume', 'rename', source, renamed + '2', *devices, expected=1)
+            assert 'dataset catalog error: invalid dataset name' in p.stderr, p
+            assert 'failed to export' not in p.stderr, p
+
+        with imported('seed'):
+            first = cut(snapshot)
+            with attach(source) as disk:
+                write(disk, modified)
+            second = cut(source + '@' + tag)
+            assert first['snapshot.source'] == second['snapshot.source'] == source
+            assert first['snapshot.source_guid'] == second['snapshot.source_guid'] == source_id
+            assert len({source_id, first['identity.guid'], second['identity.guid']}) == 3
+            assert second['state.generation'] > first['state.generation']
+            with attach(source) as disk:
+                write(disk, original)
+            if not offline:
+                refuse()
+                verify(source)
+
+        if offline:
+            refuse(*members)
+        with imported('after-refusal'):
+            verify(source)
+            if not offline:
+                ctl('volume', 'rename', source, renamed)
+                verify(renamed)
+
+        if offline:
+            ctl('volume', 'rename', source, renamed, *members)
+        with imported('after-rename'):
+            verify(renamed)
+            ctl('snapshot', 'rollback', renamed + '@' + tag)
+            with attach(renamed) as disk:
+                check(modified, disk)
+        print('SNAPSHOT-RENAME-BOUNDARY-PASS', args.rename_boundary, flush=True)
+        return
 
     with imported('first'):
         with attach(source) as disk:
