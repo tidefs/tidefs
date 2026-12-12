@@ -2321,8 +2321,10 @@ impl PoolRuntime {
             .insert(volume.dataset_id, volume_reference);
         next.generation = pool_generation;
 
+        // A local snapshot advances the source volume root without moving
+        // the voter history. Refuse an enrolled source before staging either root.
+        self.validate_root_publication(&next)?;
         if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
-            self.validate_root_publication(&next)?;
             let entries = [
                 (snapshot_reference.object_key, snapshot_bytes.as_slice()),
                 (volume_reference.object_key, volume_bytes.as_slice()),
