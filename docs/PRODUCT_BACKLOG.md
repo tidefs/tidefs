@@ -2701,9 +2701,12 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
-**Taken — snajpagent, locate the foreground cost of mirrored FUSE extraction.**
-Count and time namespace, data, and final sync separately on disposable
-mounted Pools. Do not change the acknowledgment floor.
+**Mirrored extraction spends time before the explicit sync phase.**
+A [small mounted comparison](../validation/source-tree-slice/README.md#attribute-the-cost-of-a-small-mirrored-extraction)
+again missed the OpenZFS target. Every nonempty TideFS close used one
+data barrier per member. Symlink creation used several more; test
+combining its publications without reducing the acknowledgment floor.
+No runtime change.
 
 The installed `tidefs/tidefs@9def3e67` CLI matched the empty receiver's
 binary. On Linux `7.4.0-070400rc6-generic`, a separate probe recorded a
