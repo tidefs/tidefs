@@ -9575,9 +9575,13 @@ The [host manifest read trial](../validation/performance/hosted-singleton/HOST-F
 held the first cold manifest read of an ordinary `fsync`. With the host
 worker enabled, an unrelated read on the same mount completed during the
 hold. With it disabled, the read waited. An injected host read error
-returned `EIO`; retry and cold reopen returned exact bytes. This experiment
-stays off `master`. It does not cover the write lane, cross-Pool capacity,
-crash recovery or matched throughput.
+returned `EIO`; retry and cold reopen returned exact bytes. Separating
+manifest and dirty-image credits also let an unrelated dirty close return
+during the hold. Two mounted Pool owners shared the worker limit for these
+manifest reads. Killing a held owner fenced takeover until the worker
+drained, then read-only reopen returned the exact predecessor. The runtime
+stays off `master`. Same-Pool saturation, the write lane, power-loss
+recovery and matched throughput remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay
