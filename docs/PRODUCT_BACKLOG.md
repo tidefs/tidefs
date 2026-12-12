@@ -12008,6 +12008,12 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
+**Taken — snajpagent, locate the direct ingest cost as sync cadence changes.**
+On fresh files, compare the ordinary singleton FUSE append with matched
+OpenZFS at several explicit `fsync` intervals. Keep the final bytes and
+sync boundaries equal in each pair. This is measurement only, not the
+parallel mounted overwrite or root-folding work.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
