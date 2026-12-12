@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded synchronous in-file overwrites through the existing dataset intent log.
 use super::{envelope::metadata_key, namespace::Namespace, wire};
-use crate::ordinary::{append::RawAppend, record_wire, unsupported, Member};
+use crate::ordinary::{
+    append::RawAppend, dirty, object::Objects, record_wire, unsupported, Member,
+};
 use kernel::{error::code, prelude::*};
 
 const MAX_BYTES: usize = 4096;
@@ -14,9 +16,12 @@ pub(super) struct Writer {
     // All writes share one generation and keep their original inode
     // predecessors, so FUSE can fold the selected prefix into one commit.
     generation: u64,
-    ranges: KVVec<Range>,
+    ranges: Ranges,
     fenced: bool,
 }
+
+#[derive(Default)]
+pub(super) struct Ranges(KVVec<Range>);
 
 struct Range {
     inode: u64,
@@ -31,23 +36,19 @@ impl Writer {
         root: &wire::Commit,
         max_data_version: u64,
     ) -> Result<Self> {
-        let generation = root
-            .generation
-            .max(max_data_version)
-            .checked_add(1)
-            .ok_or(code::EOVERFLOW)?;
+        let generation = target_generation(root, max_data_version)?;
         Ok(Self {
             cursor,
             id,
-            root: [root.transaction, root.generation, root.manifest_checksum],
+            root: anchor(root),
             generation,
-            ranges: KVVec::new(),
+            ranges: Ranges::default(),
             fenced: false,
         })
     }
 
     pub(super) fn needs_recovery(&self) -> bool {
-        self.fenced || !self.ranges.is_empty()
+        self.fenced || !self.ranges.0.is_empty()
     }
 
     fn check(&self) -> Result<()> {
@@ -77,14 +78,14 @@ impl Writer {
         timestamp: u64,
     ) -> Result<()> {
         self.check()?;
-        if self.ranges.len() == MAX_RANGES {
+        if self.ranges.0.len() == MAX_RANGES {
             return Err(code::ENOSPC);
         }
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err(unsupported());
         }
         let base = ns.overwrite_base(inode, start, bytes.len())?;
-        let entry_id = self.ranges.len() as u64;
+        let entry_id = self.ranges.0.len() as u64;
         let entry = wire::sync_range_intent(
             entry_id,
             timestamp,
@@ -102,7 +103,7 @@ impl Writer {
         // lock. A failed append removes the unpublished in-memory patch.
         let mut saved = KVVec::from_elem(0, bytes.len(), GFP_KERNEL)?;
         saved.as_mut_slice().copy_from_slice(bytes);
-        self.ranges.push(
+        self.ranges.0.push(
             Range {
                 inode,
                 start,
@@ -127,7 +128,7 @@ impl Writer {
             &mut started,
         );
         if result.is_err() {
-            self.ranges.pop();
+            self.ranges.0.pop();
             self.fenced = started;
         }
         result
@@ -138,17 +139,103 @@ impl Writer {
         ns: &'a Namespace,
         inode: u64,
         at: u64,
-        mut len: usize,
+        len: usize,
     ) -> Result<(Option<&'a [u8]>, usize)> {
         self.check()?;
+        self.ranges.segment(ns, inode, at, len)
+    }
+}
+
+fn anchor(root: &wire::Commit) -> [u64; 3] {
+    [root.transaction, root.generation, root.manifest_checksum]
+}
+
+fn target_generation(root: &wire::Commit, maximum: u64) -> Result<u64> {
+    root.generation
+        .max(maximum)
+        .checked_add(1)
+        .ok_or(code::EOVERFLOW)
+}
+
+pub(super) fn read_head(objects: &Objects<'_>, id: [u8; 16]) -> Result<u64> {
+    let Some(head) = objects.read_raw_optional(metadata_key(id, wire::INTENT_HEAD_NAME), 8)? else {
+        return Ok(0);
+    };
+    Ok(u64::from_le_bytes(
+        head.as_slice().try_into().map_err(|_| dirty())?,
+    ))
+}
+
+impl Ranges {
+    pub(super) fn read_selected(
+        objects: &Objects<'_>,
+        id: [u8; 16],
+        root: &wire::Commit,
+        ns: &Namespace,
+        head: u64,
+    ) -> Result<Self> {
+        if head == 0 {
+            return Ok(Self::default());
+        }
+        if head > MAX_RANGES as u64 {
+            return Err(unsupported());
+        }
+        let root_anchor = anchor(root);
+        let generation = target_generation(root, ns.max_data_version())?;
+        let mut ranges = KVVec::new();
+        for entry in 0..head {
+            let raw = objects
+                .read_raw_optional(
+                    metadata_key(id, &wire::intent_entry_name(entry)),
+                    wire::SYNC_RANGE_INTENT_BYTES,
+                )?
+                .ok_or_else(dirty)?;
+            if raw.get(wire::INTENT_KIND_OFFSET) != Some(&wire::KIND_SYNC_WRITE_RANGE) {
+                return Err(unsupported());
+            }
+            let range = wire::decode_sync_range_intent(&raw).ok_or_else(dirty)?;
+            // V3 timestamps are carried for userspace; neither data-only
+            // replay path installs these as durable inode metadata.
+            let _ = range.timestamp;
+            let len = usize::try_from(range.length).map_err(|_| unsupported())?;
+            if len == 0 || len > MAX_BYTES {
+                return Err(unsupported());
+            }
+            if range.entry != entry
+                || range.root != root_anchor
+                || range.generation != generation
+                || ns.overwrite_base(range.inode, range.offset, len)? != range.base
+            {
+                return Err(dirty());
+            }
+            let bytes = objects
+                .read_raw_optional(metadata_key(id, &wire::intent_data_name(entry)), len)?
+                .ok_or_else(dirty)?;
+            if bytes.len() != len || record_wire::checksum64(&bytes) != range.digest {
+                return Err(dirty());
+            }
+            ranges.push(
+                Range {
+                    inode: range.inode,
+                    start: range.offset,
+                    bytes,
+                },
+                GFP_KERNEL,
+            )?;
+        }
+        Ok(Self(ranges))
+    }
+
+    pub(super) fn segment<'a>(
+        &'a self,
+        ns: &'a Namespace,
+        inode: u64,
+        at: u64,
+        mut len: usize,
+    ) -> Result<(Option<&'a [u8]>, usize)> {
         // A newer range either supplies the first byte, or sets the end
         // of a read from an older range or from the committed namespace.
-        for range in self
-            .ranges
-            .iter()
-            .rev()
-            .filter(|range| range.inode == inode)
-        {
+        for range in self.0.iter().rev().filter(|range| range.inode == inode) {
             if at < range.start {
                 len = len.min(usize::try_from(range.start - at).unwrap_or(usize::MAX));
             } else if at - range.start < range.bytes.len() as u64 {

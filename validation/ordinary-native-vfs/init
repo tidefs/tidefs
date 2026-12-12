@@ -167,14 +167,35 @@ write|cut|fault|partial)
     if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 8; fi
     tidefsctl pool export "$p" --owner kernel
     echo M3:ordinary-named-write-verified;;
-pending)
+pending|subset)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 9; fi
+    tidefsctl pool export "$p" --owner kernel
     tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
-    if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 9; fi
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    $bb grep -E ' /native ro.* - tidefs .* ro([, ]|$)' /proc/self/mountinfo
+    operation=check
+    if [ "$phase" = subset ]; then operation=first; fi
+    /bin/check-write "$operation" /native/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
+    $bb umount /native
     tidefsctl pool export "$p" --owner kernel
     $bb sha256sum -c /before
-    echo M3:ordinary-named-pending-verified;;
+    echo "M3:ordinary-named-$phase-verified";;
+pendingbad)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 10; fi
+        tidefsctl pool export "$p" --owner kernel
+    fi
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    $bb dmesg | $bb grep -F 'ordinary member: payload checksum mismatch at '
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-pendingbad-verified;;
 replay)
     import
     /bin/check-write check /child/subdir/ordinary

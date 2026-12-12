@@ -45,6 +45,45 @@ pub(crate) fn intent_data_name(entry: u64) -> [u8; 59] {
     intent_object_name(b"/data/", entry)
 }
 
+pub(crate) const SYNC_RANGE_INTENT_BYTES: usize = 101;
+pub(crate) const INTENT_KIND_OFFSET: usize = 52;
+
+pub(crate) struct SyncRangeIntent {
+    pub(crate) entry: u64,
+    pub(crate) timestamp: u64,
+    pub(crate) root: [u64; 3],
+    pub(crate) inode: u64,
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
+    pub(crate) digest: u64,
+    pub(crate) base: u64,
+    pub(crate) generation: u64,
+}
+
+/// Check the exact standalone record shape; the caller checks ancestry and payload.
+pub(crate) fn decode_sync_range_intent(bytes: &[u8]) -> Option<SyncRangeIntent> {
+    let bytes: &[u8; SYNC_RANGE_INTENT_BYTES] = bytes.try_into().ok()?;
+    if bytes[..8] != INTENT_LOG_MAGIC_BYTES
+        || bytes[8..10] != INTENT_LOG_ENTRY_VERSION.to_le_bytes()
+        || bytes[10..12] != [0, 0]
+        || bytes[INTENT_KIND_OFFSET] != KIND_SYNC_WRITE_RANGE
+    {
+        return None;
+    }
+    let field = |at: usize| Some(u64::from_le_bytes(bytes[at..at + 8].try_into().ok()?));
+    Some(SyncRangeIntent {
+        entry: field(12)?,
+        timestamp: field(20)?,
+        root: [field(28)?, field(36)?, field(44)?],
+        inode: field(53)?,
+        offset: field(61)?,
+        length: field(69)?,
+        digest: field(77)?,
+        base: field(85)?,
+        generation: field(93)?,
+    })
+}
+
 /// Encode the existing synchronous range record without an allocator.
 pub(crate) fn sync_range_intent(
     entry: u64,
@@ -52,17 +91,19 @@ pub(crate) fn sync_range_intent(
     root: [u64; 3],
     range: [u64; 4],
     generations: [u64; 2],
-) -> [u8; 101] {
-    let mut out = [0; 101];
+) -> [u8; SYNC_RANGE_INTENT_BYTES] {
+    let mut out = [0; SYNC_RANGE_INTENT_BYTES];
     out[..8].copy_from_slice(&INTENT_LOG_MAGIC_BYTES);
     out[8..10].copy_from_slice(&INTENT_LOG_ENTRY_VERSION.to_le_bytes());
-    for (field, value) in out[12..52].chunks_exact_mut(8)
+    for (field, value) in out[12..52]
+        .chunks_exact_mut(8)
         .zip([entry, timestamp].into_iter().chain(root))
     {
         field.copy_from_slice(&value.to_le_bytes());
     }
-    out[52] = KIND_SYNC_WRITE_RANGE;
-    for (field, value) in out[53..].chunks_exact_mut(8)
+    out[INTENT_KIND_OFFSET] = KIND_SYNC_WRITE_RANGE;
+    for (field, value) in out[53..]
+        .chunks_exact_mut(8)
         .zip(range.into_iter().chain(generations))
     {
         field.copy_from_slice(&value.to_le_bytes());

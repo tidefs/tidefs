@@ -61,8 +61,9 @@ The write case uses `--range-writes` instead of `--read-only` on
 both native import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
 4 KiB and within an existing extent. It does not cover durable
 metadata or full `fsync` after the write. To fold a pending intent, export
-and import with the FUSE owner. A fresh native mount refuses the pending
-intent until FUSE recovery completes. The test exercises clean handoff
+and import with the FUSE owner. A fresh native read-only mount checks the selected range intents and
+reads the pending data without changing the member. A writable mount
+refuses pending intents until FUSE folds them. The test exercises clean handoff
 and kills QEMU at the acknowledgment marker before cold recovery.
 
 The fault cases use QEMU `blkdebug` to reject either the first lower

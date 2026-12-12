@@ -36,7 +36,8 @@ fn verify_root(
     target: &str,
     key: &[u8; 32],
     writable: bool,
-) -> Result<(namespace::Namespace, Option<write::Writer>)> {
+    owned: bool,
+) -> Result<(namespace::Namespace, write::Ranges, Option<write::Writer>)> {
     let (pool, name) = split_target(target)?;
     let held = admit_pool_root(member, pool, writable)?;
     let (_, reference) = ordinary::catalog::resolve(
@@ -79,7 +80,13 @@ fn verify_root(
     {
         return Err(ordinary::dirty());
     }
-    let namespace = envelope::verify(&held.objects(), reference.id, &root, auth)?;
+    let objects = held.objects();
+    let head = write::read_head(&objects, reference.id)?;
+    if head != 0 && (writable || !owned) {
+        return Err(ordinary::unsupported());
+    }
+    let namespace = envelope::verify(&objects, reference.id, &root, auth)?;
+    let ranges = write::Ranges::read_selected(&objects, reference.id, &root, &namespace, head)?;
     let writer = if writable {
         for entry in 0..write::MAX_RANGES as u64 {
             for name in [
@@ -103,7 +110,7 @@ fn verify_root(
     } else {
         None
     };
-    Ok((namespace, writer))
+    Ok((namespace, ranges, writer))
 }
 
 unsafe extern "C" {
@@ -122,6 +129,7 @@ impl Drop for OwnedMount {
 
 struct Mount {
     namespace: namespace::Namespace,
+    ranges: write::Ranges,
     // An owned member pointer is pinned by _owned until kill_sb. Only the
     // writable view uses it for I/O after verification; the C mutex orders
     // all access to writer, including reads of its published data.
@@ -194,10 +202,11 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let borrowed = member.cast::<Member>();
-            let (namespace, writer) = verify_root(&*borrowed, name, &*key, writable)?;
+            let (namespace, ranges, writer) = verify_root(&*borrowed, name, &*key, writable, true)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
+                    ranges,
                     borrowed,
                     writer: UnsafeCell::new(writer),
                     _member: None,
@@ -226,10 +235,11 @@ unsafe extern "C" fn tidefs_ordinary_open(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, false)?;
-            let (namespace, writer) = verify_root(&member, name, &*key, false)?;
+            let (namespace, ranges, writer) = verify_root(&member, name, &*key, false, false)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
+                    ranges,
                     borrowed: core::ptr::null(),
                     writer: UnsafeCell::new(writer),
                     _member: Some(member),
@@ -327,7 +337,7 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     let state = unsafe { &*mount.cast::<Mount>() };
     let result = match unsafe { &*state.writer.get() } {
         Some(writer) => writer.segment(&state.namespace, n, offset, len),
-        None => state.namespace.segment(n, offset, len),
+        None => state.ranges.segment(&state.namespace, n, offset, len),
     };
     match result {
         Ok((data, n)) => {

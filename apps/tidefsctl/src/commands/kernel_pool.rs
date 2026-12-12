@@ -71,8 +71,12 @@ mod linux {
         mount::fsconfig_set_string(&ctx, "ordinary_name", target)?;
         mount::fsconfig_set_fd(&ctx, "ordinary_key", &sealed)?;
         mount::fsconfig_create(&ctx)?;
-        let detached =
-            mount::fsmount(&ctx, FsMountFlags::FSMOUNT_CLOEXEC, MountAttrFlags::empty())?;
+        let attrs = if writable {
+            MountAttrFlags::empty()
+        } else {
+            MountAttrFlags::MOUNT_ATTR_RDONLY
+        };
+        let detached = mount::fsmount(&ctx, FsMountFlags::FSMOUNT_CLOEXEC, attrs)?;
         // Attach to the same pinned directory rather than resolving the path again.
         mount::move_mount(
             &detached,

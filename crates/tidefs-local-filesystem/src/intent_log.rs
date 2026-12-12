@@ -589,14 +589,31 @@ fn decode_intent_log_entry(bytes: &[u8]) -> Result<IntentLogEntry> {
 
     let kind_byte = decoder.read_u8()?;
     let entry_kind = match kind_byte {
-        KIND_SYNC_WRITE_RANGE => IntentLogEntryKind::SyncWriteRange {
-            inode_id: InodeId::new(decoder.read_u64()?),
-            offset: decoder.read_u64()?,
-            length: decoder.read_u64()?,
-            payload_digest: IntegrityDigest64(decoder.read_u64()?),
-            base_data_version: decoder.read_u64()?,
-            data_version: decoder.read_u64()?,
-        },
+        KIND_SYNC_WRITE_RANGE => {
+            let range = crate::root_authentication_wire::decode_sync_range_intent(bytes)
+                .ok_or(FileSystemError::Decode {
+                    object: "intent log entry",
+                    reason: "invalid synchronous range record",
+                })?;
+            let [transaction_id, generation, manifest_checksum] = range.root;
+            return Ok(IntentLogEntry {
+                entry_id: range.entry,
+                timestamp_ns: range.timestamp,
+                root_anchor: IntentLogRootAnchor {
+                    transaction_id,
+                    generation,
+                    manifest_checksum: IntegrityDigest64(manifest_checksum),
+                },
+                entry_kind: IntentLogEntryKind::SyncWriteRange {
+                    inode_id: InodeId::new(range.inode),
+                    offset: range.offset,
+                    length: range.length,
+                    payload_digest: IntegrityDigest64(range.digest),
+                    base_data_version: range.base,
+                    data_version: range.generation,
+                },
+            });
+        }
         KIND_ODSYNC_DATA_RANGE => IntentLogEntryKind::OdsyncDataRange {
             inode_id: InodeId::new(decoder.read_u64()?),
             offset: decoder.read_u64()?,

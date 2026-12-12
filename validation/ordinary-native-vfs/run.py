@@ -192,7 +192,32 @@ def fault_arms(disk):
         (evidence / f'fault-{phase}-member.sha256').write_text(
             f'{hashlib.sha256(before).hexdigest()} before\n'
             f'{hashlib.sha256(after).hexdigest()} after\n')
+        if phase == 'partial':
+            boot(arm, 'inline', 'subset', 'fault-partial-native-subset')
         boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
+
+
+def selected_payload_damage(disk):
+    arm = work / 'pending-damaged.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    with arm.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        # Locate the second selected write payload by its exact fixture ID,
+        # range and bytes. Check that the ordinary reader rejects this edge.
+        pos = image.find(b'VFSILOG1')
+        while pos >= 0:
+            if (u64(image, pos + 12), u64(image, pos + 61), u64(image, pos + 69)) == (1, 11, 2):
+                break
+            pos = image.find(b'VFSILOG1', pos + 8)
+        assert pos >= 0
+        record = pos - 96 - 96 - 2 - 16 - 112
+        assert image[record:record + 8] == b'VLOSREC1'
+        payload = record + 96
+        assert image[payload:payload + 2] == b'ZY'
+        image[payload] ^= 0x80
+        image.flush()
+        os.fsync(fh.fileno())
+    output = boot(arm, 'inline', 'pendingbad')
+    assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
 
 
 for shape in ('inline', 'indexed', 'sparse'):
@@ -227,5 +252,7 @@ for shape in ('inline', 'indexed', 'sparse'):
             sp.run(['cp', '--sparse=always', disk, changed], check=True)
             boot(changed, shape, phase)
             boot(changed, shape, 'pending', phase + '-pending')
+            if phase == 'cut':
+                selected_payload_damage(changed)
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')

@@ -3,7 +3,7 @@
 use super::{
     content::{self, File, Manifest},
     directory::{self, Pages},
-    envelope::{metadata_key, u16_at, u64_at},
+    envelope::{u16_at, u64_at},
 };
 use crate::{
     ordinary::{dirty, object::Objects, record_wire, unsupported},
@@ -299,14 +299,6 @@ pub(super) fn load(
     manifest: &[u8],
     entries: &Manifest,
 ) -> Result<Namespace> {
-    if let Some(head) = objects.read_raw_optional(metadata_key(id, wire::INTENT_HEAD_NAME), 8)? {
-        if head.len() != 8 {
-            return Err(dirty());
-        }
-        if u64_at(&head, 0)? != 0 {
-            return Err(unsupported());
-        }
-    }
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
     }
