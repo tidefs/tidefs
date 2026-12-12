@@ -5243,15 +5243,25 @@ This scope uses an explicit kernel owner selector for mount and export,
 and normal Linux `umount` by path. Native writes and replay, redundant
 Pool import, native block integration and performance remain open.
 
-**Taken — session b851, M3 ordinary native VFS durable overwrite.**
-Make one bounded in-place data overwrite by native Linux VFS recoverable
-on the same ordinary singleton via the current FUSE recovery path. Follow
-one existing Store publication lane, using existing filesystem records,
-not a private import, conversion, or userspace write proxy. First model
-exact predecessor and durable publication; test explicit refusal of
-unsupported input and cold readback after an acknowledged write. Scope:
-ordinary POSIX kmod and the shared wire and append boundary it needs.
-Native block work and concurrent writers stay separate.
+**Native VFS data overwrite and FUSE recovery.**
+The offline install of `tidefs/tidefs@82e7230deabe4aa2068c45bfdc8bcbe7b1abce9e`
+acknowledged one five-byte `O_DSYNC` overwrite in a FUSE-created file,
+using the existing scoped Store records and filesystem intent head. A
+second handle read the new bytes immediately. The test rejected buffered
+writes, growth, truncation, a second overwrite, full `fsync` after the
+write, and a competing native mount. After clean unmount and separately
+an actual QEMU kill at acknowledgment, native read-only admission refused
+the pending intent without changing the member; a cold FUSE owner
+recovered the bytes and exported, then native read-only admission passed.
+The prior inline, indexed, sparse, and custody cases also passed.
+`OrdinaryNativeIntent.v` checked six properties of the publication model;
+the storage and kernel correspondence still relies on carrier evidence.
+Package evidence manifest SHA-256:
+`8c212ae517ff0d01fa74079e549036d60e5ecbb4d00329dff3f25fb93e869da7`.
+First native scope: one bounded in-extent overwrite, no file growth or
+durable file metadata. Still open: injected append-barrier failure, native
+fold and replay, repeated writes, full POSIX mutation and parity. QEMU kill
+is not a physical power cut.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
