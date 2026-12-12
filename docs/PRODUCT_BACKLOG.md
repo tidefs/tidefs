@@ -18317,6 +18317,14 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+**Taken — session two, distinguish physical exhaustion from quota refusal.**
+When a reservation exceeds both limits, the shared accounting check can report
+`EDQUOT` even though the capacity projection has no space. Align the common
+admission result with the [mounted refusal model](../proofs/local-root/MountedQuotaRefusal.v).
+Check the physical limit, the quota alone and both together, including
+held reservations and the accepted data after FUSE reopen. Do not change
+which writes fit or treat a quota-only refusal as `ENOSPC`.
+
 <a id="mixed-file-grants-after-mirror-rebuild"></a>
 
 **Taken — session two, recover mixed file grants and volume data after mirror member loss.**
