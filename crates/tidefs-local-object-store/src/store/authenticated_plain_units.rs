@@ -3,6 +3,8 @@
 //! Private raw reader for the selected plain-unit carrier trial.
 use std::ops::Range;
 
+use crate::ObjectKey;
+
 use super::{
     INTEGRITY_TRAILER_V2_LEN, LocalObjectStore, ObjectLocation, RECORD_FOOTER_LEN,
     RECORD_FORMAT_VERSION, RECORD_HEADER_LEN, RawPositionedIo, RawReadLease, Result, StoreError,
@@ -23,10 +25,54 @@ pub(super) struct PlainUnitWitness<'a> {
 
 /// Witness for the exact submitted bytes as verified after dependency sealing.
 /// The publisher must still bind the Pool receipt and select the parent.
-pub(super) struct SealedPlainUnits {
+pub(crate) struct SealedPlainUnits {
     pub(super) location: ObjectLocation,
     pub(super) envelope: blake3::Hash,
     pub(super) units: Vec<blake3::Hash>,
+}
+
+impl LocalObjectStore {
+    /// Call only after strict batch verification of this exact payload and
+    /// receipt. Missing readback is not permission to read the member again.
+    pub(crate) fn plain_units_from_verified_batch(
+        &self,
+        key: ObjectKey,
+    ) -> Result<Option<SealedPlainUnits>> {
+        let Some(location) = self.location_of(key) else { return Ok(None); };
+        let Some(record) = self.prepublication_readback_record(location) else { return Ok(None); };
+        if record.compression_algorithm != 0 || !valid_plain_unit_len(location.payload_len) {
+            return Ok(None);
+        }
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: location.segment_id,
+            offset: location.record_offset,
+            reason: "plain unit readback is outside its verified frame",
+        };
+        let bytes = &self.prepublication_readback_bytes;
+        let header_start = record.payload_start.checked_sub(RECORD_HEADER_LEN).ok_or_else(invalid)?;
+        let header = bytes.get(header_start..record.payload_start).ok_or_else(invalid)?;
+        let decoded = decode_header(header.try_into().map_err(|_| invalid())?, location.segment_id, location.record_offset)?;
+        if decoded.format_version != RECORD_FORMAT_VERSION {
+            return Ok(None);
+        }
+        let payload = bytes.get(record.payload_start..record.payload_end).ok_or_else(invalid)?;
+        let end = record.payload_end.checked_add(RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN).ok_or_else(invalid)?;
+        let tail = bytes.get(record.payload_end..end).ok_or_else(invalid)?;
+        Ok(Some(SealedPlainUnits::from_verified_frame(location, header, payload, tail)))
+    }
+}
+
+pub(crate) fn valid_plain_unit_len(len: u64) -> bool {
+    (1..=(MAX_UNITS * UNIT) as u64).contains(&len)
+}
+
+impl SealedPlainUnits {
+    fn from_verified_frame(location: ObjectLocation, header: &[u8], payload: &[u8], tail: &[u8]) -> Self {
+        let mut envelope = blake3::Hasher::new();
+        envelope.update(header);
+        envelope.update(tail);
+        Self { location, envelope: envelope.finalize(), units: payload.chunks(UNIT).map(blake3::hash).collect() }
+    }
 }
 
 impl RawReadLease {
@@ -65,14 +111,9 @@ impl RawReadLease {
             return Err(invalid());
         }
         // Hash framing from the same observation that verified the full payload.
-        let mut envelope = blake3::Hasher::new();
-        envelope.update(&frame.header_bytes);
-        envelope.update(&frame.bytes[payload.len()..]);
-        Ok(SealedPlainUnits {
-            location: at,
-            envelope: envelope.finalize(),
-            units: payload.chunks(UNIT).map(blake3::hash).collect(),
-        })
+        Ok(SealedPlainUnits::from_verified_frame(
+            at, &frame.header_bytes, payload, &frame.bytes[payload.len()..],
+        ))
     }
 }
 

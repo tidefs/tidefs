@@ -308,7 +308,7 @@ pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
 #[cfg(all(test, target_os = "linux"))]
-mod authenticated_plain_units;
+pub(crate) mod authenticated_plain_units;
 
 /// Well-known file name for the store format manifest (JSON).
 const FORMAT_MANIFEST_FILE_NAME: &str = "format_manifest";

@@ -2029,6 +2029,8 @@ enum BatchParent<'a> {
     Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
+    #[cfg(all(test, target_os = "linux"))]
+    PlainUnitWitness(&'a mut Option<(PlacementReceipt, crate::store::authenticated_plain_units::SealedPlainUnits)>),
 }
 
 enum CanonicalWriteStart<'a> {
@@ -9625,11 +9627,18 @@ impl Pool {
             }
         }
         let mut newly_staged = BTreeSet::new();
+        #[cfg(all(test, target_os = "linux"))]
+        let mut unit_witness = None;
         let (checkpoint, mut shared, protected_staging, serial_member_write) = match parent {
             Some(BatchParent::Checkpoint(plan, start)) => (Some(plan), None, None, start),
             Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None),
             Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
             Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None),
+            #[cfg(all(test, target_os = "linux"))]
+            Some(BatchParent::PlainUnitWitness(out)) => {
+                unit_witness = Some(out);
+                (None, None, None, None)
+            }
             _ => (None, None, None, None),
         };
         let publishing_root = checkpoint.is_some();
@@ -9887,6 +9896,20 @@ impl Pool {
                             reason:
                                 "prepublication batch readback found no current receipt authority",
                         });
+                    }
+                }
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(out) = unit_witness {
+                if newly_staged.len() == 1 {
+                    let key = *newly_staged.first().expect("one staged key");
+                    let receipt = &expected_receipts[&key];
+                    let store = self.raw_primary_store();
+                    let persisted_receipt = store.verify_prepublication_batch_payload(
+                        placement_receipt_object_key(key), &receipt.encode()?,
+                    )?;
+                    if persisted_receipt {
+                        *out = store.plain_units_from_verified_batch(key)?.map(|witness| (receipt.clone(), witness));
                     }
                 }
             }
@@ -10209,6 +10232,23 @@ impl Pool {
     ) -> Result<()> {
         let batch = self.put_prepublication_batch_and_dependent(IoClass::Data, entries, None)?;
         self.finish_canonical_root_dependencies(batch)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn seal_plain_unit_dependency(
+        &mut self, key: ObjectKey, submitted: &[u8],
+    ) -> Result<Option<(PlacementReceipt, crate::store::authenticated_plain_units::SealedPlainUnits)>> {
+        if !self.has_single_raw_checkpoint_inventory()
+            || !crate::store::authenticated_plain_units::valid_plain_unit_len(submitted.len() as u64)
+        {
+            return Ok(None);
+        }
+        let mut witness = None;
+        let batch = self.put_prepublication_batch_and_dependent(
+            IoClass::Data, &[(key, submitted)], Some(BatchParent::PlainUnitWitness(&mut witness)),
+        )?;
+        self.finish_canonical_root_dependencies(batch)?;
+        Ok(witness)
     }
 
     /// Maximum number of objects in one serial replacement staging batch.
