@@ -57,15 +57,22 @@ Pool-wide quota, snapshot pins and replicated *logical* reservation limits parti
 
 ### Reserve replay space for clustered filesystem edits
 
-**Current admission rule.** A filesystem leader refuses an edit if even
-uninterrupted replay would exceed an append-only voter's initial space.
-At bootstrap, slot 1 asks slots 2 and 3 for their journal identities and
-limits over the authenticated peer connections. Each voter reads its own
-limit from the verified seed under exclusive custody. Bootstrap requires
+**Fresh admission.** Each append-only voter offers a lifetime limit net
+of two interruptions. At bootstrap, slot 1 asks slots 2 and 3 for their
+journal identities and limits over the authenticated peer connections.
+The request body must be exactly `TFSRSV02`. The earlier empty request
+and this request are mutually incompatible. A mixed bootstrap must fail
+before genesis, not accept a gross quote as a net one.
+
+Each voter derives its offer from the verified seed and exclusive custody
+of the entire append arena. The durable enrollment already excludes other
+writers. No renewal or new per-edit message is needed. Bootstrap requires
 all three answers. It records the three distinct journal identities and
 limits in slot order in the existing membership entry. Each slot checks
 its descriptor before accepting genesis and checks its journal identity
 on reopen. Block and control membership do not carry these fields.
+Reopening uses the recorded limits without changing them. Do not infer a
+reserve on old journals or mix software revisions after bootstrap.
 
 [Admission](../../../crates/tidefs-pool-log/src/filesystem_apply.rs)
 checks the leader's current space and the smallest remaining append limit.
@@ -151,7 +158,7 @@ allocator and the edit. A cut after selection does not repeat the edit.
 Consequently the full logical suffix plus `33 * k` frames suffices for
 `k` interruptions from a fresh verified start, assuming the same exclusive
 custody, seal and journal guarantees as above. This bound does not cover
-historic losses. Admission still needs to set aside that space.
+historic losses.
 
 Reject the bound if two cuts at different overwrites exhaust a raw voter
 with exactly that much space. Check the original committed records after
@@ -161,19 +168,39 @@ every five edits rather than every 32 frames. This trades two extra sector
 syncs per 80 edits for ten fewer frames of worst-case two-cut reserve;
 it does not add a fence to every edit or a network round trip.
 
-**Remaining recovery requirement.** An initial limit is an upper bound,
-not a reservation. Restart can discard part of a sealed window and charge
-an allocator frame. Reclaimable voters check local allocation but publish
-no lifetime append limit. Neither case guarantees that a surviving pair
-can reopen every acknowledged edit. The target is to recover the last
-synced bytes on any pair with intact devices and the reserved crash budget.
+**Pricing at enrollment.** With `F` available frames after the initial
+cursor, a general history can spend `F - 66` on successful edits. The
+reserve is 264 KiB per append voter, not per write. A smaller member may
+still fund one edit. The first loss costs at most 32. The interrupted retry
+and its successful replacement cost at most `1 + d` each. If the first
+cut did not advance either seal, the next attempt can still lose the full
+window, but only once. Cap this second offer at six frames. Every edit
+costs at least five, so two successes cannot fit on the single-edit offer.
 
-Keep the one ordered Pool log. Before the first edit, each fixed slot backs
-an absolute ceiling in the same logical frame count. Bind it to the Pool,
-dataset, roster, member and journal identities, and the exact applied
-prefix (including the cursor digest, not just the root). Persist the local
-reservation before offering it. Select all three ceilings together through
-the existing log. No physical addresses cross members. A voter that has
+Use the greater of the two offers, with subtraction saturating at zero:
+
+```text
+max(F - 66, min(6, floor((F - 34) / 2)))
+```
+
+With 43 free frames even the cheapest edit must be refused. This rule
+admits a five-frame rename at 44, an overwrite at 46 and seven overwrites
+at 108. It is conservative for many short histories. A smaller
+limit than the next charge yields a committed refusal, not an edit.
+Charge only first successes against the smallest offer. The two cuts
+are a lifetime budget per member, not restored by election, handback or
+successful replay. The guarantee concerns append space only. It assumes
+intact devices, ordered persistence, no other consumption and separate
+space for the journal and control decisions. It does not cover unlimited
+stops that strand credit, loss of a device or independent damage to seals.
+
+**Remaining recovery requirement.** Reclaimable voters check local
+allocation but publish no lifetime append limit. Guaranteeing the same
+coverage for them, or renewing an existing limit, requires a new proof of
+capacity at the exact cursor. Keep the one ordered Pool log and select all
+three replacement ceilings together. Bind each offer to the Pool, dataset,
+roster, member, journal and exact cursor digest. Persist the reservation
+before offering it. No physical addresses cross members. A voter that has
 applied 30 frames and can guarantee another 12 offers 42, not 12 new frames
 above the leader's tip. With 36 already charged, the next six fit; a second
 six do not, even if the follower has been offline throughout.
@@ -198,15 +225,16 @@ six do not, even if the follower has been offline throughout.
 This costs three ceilings and a checked debit per edit on the fixed roster,
 not an all-voter round trip on every `pwrite`. An absent voter can still
 limit progress at renewal. Do not trade away one-failure recovery for more
-space or reinterpret existing journals as having reservations. Start with
-disposable fresh enrollments. Reopen or migration of existing members needs
-verified coverage of their entire committed suffix before cutover.
+space or reinterpret existing journals as having reservations. Extending
+the guarantee to an existing enrollment requires verified coverage of its
+entire committed suffix before cutover.
 
 [FilesystemApply.v](../../../proofs/cluster-delegation/FilesystemApply.v)
 checks distinct journal identities, the minimum of the initial limits and
-the cumulative charge for first successes. It does not construct the
-reservations or prove renewal, allocator behavior or crash safety. Reject an implementation if the [skewed capacity
-run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
+the cumulative charge for first successes. It checks the net offer given
+the [allocator bounds](../../../proofs/local-allocator/VoterAppendWindow.v),
+not actual device persistence or renewal. Reject an implementation if the
+[skewed capacity run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
 cannot recover the last acknowledged bytes, a lost refusal charges twice,
 or the reclaimable control stalls during its 70 offline edits. Also cut
 takeover and renewal, retry an identical edit after election and substitute

@@ -206,7 +206,7 @@ Proof.
   apply andb_true_iff in E. destruct choice; [discriminate|]. intros [= <-]. tauto.
 Qed.
 
-(* Proposed fixed-roster admission. Each ceiling is an absolute frame
+(* Fixed-roster admission. Each ceiling is an absolute frame
    position in the same logical edit history, backed by a durable reservation
    net of recovery overhead. Only first successful edits advance spent.
    This model assumes the physical reservation and its binding to that history. *)
@@ -218,9 +218,7 @@ Example leader_credit_can_strand_follower :
   choose_space 6 12 = PublishEdit /\ replay_choice 12 5 12 0 6 = RefuseEdit.
 Proof. split; reflexivity. Qed.
 
-(* Fixed enrollment limits are upper bounds, not replay reservations.
-   A successful logical edit consumes at least its batch on every append
-   voter. Takeover and abandoned windows can consume additional frames. *)
+(* Membership stores absolute limits, already net of any reserve. *)
 Definition enrolled_limit (a b c : option (nat * nat)) :=
   match a, b, c with
   | Some (i,x), Some (j,y), Some (k,z) =>
@@ -258,7 +256,7 @@ Theorem retry_or_refusal_preserves_charge remaining demand :
   charge_edit remaining demand false = Some remaining.
 Proof. reflexivity. Qed.
 
-Theorem enrollment_shortfall_impossible_even_without_cuts initial spent demand extra :
+Theorem enrollment_shortfall_exceeds_recorded_limit initial spent demand extra :
   spent <= initial -> charge_edit (initial - spent) demand true = None ->
   initial < spent + demand + extra.
 Proof.
@@ -275,6 +273,48 @@ Proof.
   - apply Nat.leb_le in H. split; [lia|reflexivity].
   - apply Nat.leb_gt in H. split; [discriminate|lia].
 Qed.
+
+(* Gross frames are private. The net quote covers either the general
+   interrupt bound or one successful edit with both cuts at that edit.
+   See interrupted_suffix_bound and repeated_retry_funds_suffix in
+   local-allocator/VoterAppendWindow.v. Only first successes occur in ds. *)
+Definition two_cut_offer (free : nat) :=
+  Nat.max (free - 66) (Nat.min 6 ((free - 34) / 2)).
+
+Definition replay_cost (ds : list nat) :=
+  match ds with
+  | nil => 0
+  | d :: nil => 32 + 2 * S d
+  | _ => list_sum ds + 66
+  end.
+
+Theorem two_cut_offer_funds_edits free ds :
+  Forall (fun n => 5 <= n /\ n <= 6) ds ->
+  list_sum ds <= two_cut_offer free -> replay_cost ds <= free.
+Proof.
+  unfold two_cut_offer. destruct ds as [|a [|b rest]].
+  - intros. apply Nat.le_0_l.
+  - intros H Sum. inversion H as [|? ? [A B] _]; subst.
+    change (a + 0 <= Nat.max (free - 66) (Nat.min 6 ((free - 34) / 2))) in Sum.
+    change (32 + 2 * (1 + a) <= free).
+    pose proof (Nat.Div0.mul_div_le (free - 34) 2). lia.
+  - intros H Sum. inversion H as [|? ? [A _] T]; subst.
+    inversion T as [|? ? [B _] _]; subst.
+    change (a + (b + list_sum rest) <= Nat.max (free - 66) (Nat.min 6 ((free - 34) / 2))) in Sum.
+    change (a + (b + list_sum rest) + 66 <= free). lia.
+Qed.
+
+Theorem two_cut_smallest_funds_each free a b ds :
+  Forall (fun n => 5 <= n /\ n <= 6) ds ->
+  list_sum ds <= replay_floor a (two_cut_offer free) b ->
+  replay_cost ds <= free.
+Proof. unfold replay_floor. intros H Sum. apply two_cut_offer_funds_edits; [exact H|lia]. Qed.
+
+Example two_cut_offline_boundary :
+  replay_choice 100 (two_cut_offer 108) 100 36 6 = PublishEdit /\
+  replay_choice 100 (two_cut_offer 107) 100 36 6 = RefuseEdit /\
+  two_cut_offer 46 = 6 /\ two_cut_offer 45 = 5 /\ two_cut_offer 44 = 5.
+Proof. repeat split; reflexivity. Qed.
 
 (* A lagging member may have applied only a prefix. Never reset demand
    to zero at a change of leader or subtract only the latest operation. *)

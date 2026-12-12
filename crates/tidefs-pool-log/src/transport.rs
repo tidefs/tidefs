@@ -42,6 +42,9 @@ const INGRESS: usize = 24;
 // Cache for less than the server's idle deadline. Idle expiry grants no
 // authority; every RPC still needs a fresh authenticated correlated reply.
 const REUSE_IDLE: Duration = Duration::from_secs(1);
+// A gross offer from an earlier voter must not be used as a reserved one.
+// Earlier peers require an empty request. Both directions fail before genesis.
+const TWO_CUT_SEAT: &[u8] = b"TFSRSV02";
 const HEARTBEAT_FLIGHTS: usize = 2;
 #[derive(Clone, Copy)]
 enum Lane {
@@ -317,7 +320,10 @@ impl VoterNet {
                         frontier.encode().to_vec()
                     }
                     wire::FILESYSTEM_SEAT
-                        if d.filesystem && from.id == 1 && stamp.term == 1 && body.is_empty() =>
+                        if d.filesystem
+                            && from.id == 1
+                            && stamp.term == 1
+                            && body == TWO_CUT_SEAT =>
                     {
                         v.initial_filesystem_seat()?.encode().to_vec()
                     }
@@ -371,7 +377,7 @@ impl VoterNet {
                 .call(
                     (wire::FILESYSTEM_SEAT, 1),
                     Lane::Election,
-                    Vec::new(),
+                    TWO_CUT_SEAT.to_vec(),
                     RPCOption::new(CALL_LIMIT),
                     |body, _| crate::FilesystemSeat::decode(body),
                 )

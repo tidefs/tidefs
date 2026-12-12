@@ -535,10 +535,11 @@ same durability before drawing any throughput conclusion.
 
 An edit can fit on the leader and still strand a returning voter. The
 [filesystem log](../../crates/tidefs-pool-log/src/filesystem_apply.rs)
-checks the leader's space and the enrolled append limit. The limit bounds
-uninterrupted edits on append-only voters. It does not pay for a second
-takeover after a crash during the first. Apply the following calculation to the
-[cold reservation](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
+checks the leader's space and the enrolled append limit. On fresh
+append-only voters that limit now excludes a
+[two-cut reserve](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
+Earlier journals keep their original limits. Reclaimable voters still
+need a bound on peak live space. Apply the following calculation
 on **each** required member, not to an average or a majority. The same
 calculation applies to a local recovery plan. The encoders and allocator
 must supply the costs for that plan.

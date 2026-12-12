@@ -10,6 +10,19 @@ const OFFSET: u64 = 3 * BLOCK;
 const _: () = assert!(OFFSET + BLOCK <= LABEL_AREA_BYTES);
 const CREDIT: u64 = 32 * BLOCK;
 
+/// Absolute first-success credit for a freshly enrolled append-only voter.
+/// Two interruptions can each strand a window and a takeover allocator.
+/// If only one edit fits, its second interruption is an exact retry:
+/// one window plus two attempts of one allocator and the edit each.
+pub(super) fn two_cut_offer(free: u64) -> u64 {
+    const WINDOW: u64 = CREDIT / BLOCK;
+    let general = free.saturating_sub(2 * (WINDOW + 1));
+    let single = free.saturating_sub(WINDOW + 2) / 2;
+    // All supported edits cost five or six frames. Never let a second
+    // successful edit use the cheaper same-edit retry bound.
+    general.max(single.min(6))
+}
+
 pub(super) struct Window {
     scope: [u8; 32],
     limits: [Option<u64>; 2],

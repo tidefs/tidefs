@@ -449,8 +449,8 @@ impl FilesystemVoterMember {
         self.selected.cursor
     }
 
-    /// Only for a pristine journal. A reclaimable member is not bounded by
-    /// the size of its append arena over the lifetime of the enrollment.
+    /// Only for a pristine journal. Withhold two interruptions from the
+    /// append-only offer. Reclaimable voters have no lifetime append limit.
     pub fn enrollment_limit(&self) -> Result<([u8; 32], Option<u64>), Error> {
         let Some(FilesystemOwner::Pending(pending)) = self.owner.as_ref() else {
             return Err(Error::FilesystemBindingMismatch);
@@ -470,7 +470,7 @@ impl FilesystemVoterMember {
                     .backup()
                     .checked_sub(pending.first_free)
                     .ok_or(Error::InvalidAllocation)?;
-                Some(bytes / BLOCK)
+                Some(crate::filesystem_window::two_cut_offer(bytes / BLOCK))
             }
             crate::MemberFormat::Reclaimable => None,
             _ => return Err(Error::UnsupportedBacking),
