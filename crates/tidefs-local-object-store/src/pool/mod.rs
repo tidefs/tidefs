@@ -26491,6 +26491,54 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_refused_peer_keeps_recurring_named_pair_readable() {
+        for roomy in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            for member in &config.devices {
+                std::fs::OpenOptions::new().write(true).open(&member.path).unwrap()
+                    .set_len(16 << 20).unwrap();
+            }
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let page = ObjectKey::from_name(b"recurring queue page");
+            let root = Pool::canonical_root_key();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, receipt) = pool.put_with_receipt(IoClass::Data, page, &[7; 42]).unwrap();
+            pool.put(IoClass::Data, root, b"current").unwrap();
+            // Neither member can move the live body. Only one can recover
+            // enough space from a retired suffix to fit a new inventory.
+            let filler = vec![0x5d; 3 << 20];
+            for i in 0..3 {
+                let live = ObjectKey::from_name([i]);
+                pool.put(IoClass::Data, live, &filler).unwrap();
+                for member in &mut pool.devices {
+                    member.store_mut().pin_snapshot_extent("held", ReclaimObjectKey(*live.as_bytes()));
+                }
+            }
+            let scratch = ObjectKey::from_name(b"free suffix");
+            pool.devices[roomy].put(scratch, &filler).unwrap();
+            pool.devices[roomy].retire_deleted_raw_current(scratch).unwrap().unwrap();
+            pool.sync_all().unwrap();
+            assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
+            let (bytes, ack) = pool.begin_raw_named_retirement::<StoreError>(16,
+                digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
+                .select(&BTreeSet::from([page]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
+                .unwrap();
+            assert!(ack.is_empty());
+            assert_eq!(bytes, 0, "one refused quote must preserve both named copies");
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(),
+                Some((vec![7; 42], receipt)));
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
+        }
+    }
+
+    #[test]
     fn raw_mirror_file_queue_finishes_only_after_both_inventory_selections() {
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
