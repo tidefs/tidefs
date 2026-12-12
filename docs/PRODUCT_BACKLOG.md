@@ -706,6 +706,9 @@ evidence that it used combined file preparation.
    current quorum authority and no stale apply. Check both file and block
    writers before splitting groups. Measure independent traffic and confirm
    the steady path does not involve the entire cluster on each write.
+   - **Taken — session six, design and model only:** check whether a
+     surviving owner can reach both quorum and the complete selected view
+     after a site loss. No claim on voter, replay or carrier code.
 
 #### Reuse the operator journeys
 
