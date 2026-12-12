@@ -1002,11 +1002,11 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         }
         match (&mut self.owner, &mut self.volume) {
             (PoolVolumeOwner::Standalone(runtime), volume) => {
-                let mut runtime = lock_pool_runtime(runtime)?;
                 if self.clustered_authority.is_some() {
-                    volume.flush(&mut runtime).map_err(map_pool_runtime_error)
+                    let mut guard = lock_pool_runtime(runtime)?;
+                    volume.flush(&mut guard).map_err(map_pool_runtime_error)
                 } else {
-                    volume.flush_standalone(&mut runtime).map_err(map_pool_runtime_error)
+                    flush_standalone_volume(runtime, volume)
                 }
             }
             (PoolVolumeOwner::Mounted(owner), volume) => {
@@ -1089,6 +1089,31 @@ fn admit_standalone_volume_edit(
         turn.wait(event, remaining);
         guard = lock_pool_runtime(runtime)?;
     }
+}
+
+fn flush_standalone_volume(
+    runtime: &SharedPoolRuntime,
+    volume: &mut tidefs_pool_runtime::PoolVolume,
+) -> Result<(), BackendError> {
+    let mut guard = lock_pool_runtime(runtime)?;
+    let admission = guard.standalone_checkpoint_admission();
+    if !admission.closed() {
+        let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
+        if let Some(pinned) = pinned {
+            drop(guard);
+            let read = pinned.read();
+            // Wake a waiting checkpoint once the read has dropped its pin,
+            // before taking the owner again to verify and publish.
+            admission.read_stage_finished();
+            if let Some(read) = read {
+                let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
+                let mut guard = lock_pool_runtime(runtime)?;
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
+            guard = lock_pool_runtime(runtime)?;
+        }
+    }
+    volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error)
 }
 
 fn apply_mounted_volume_edit(

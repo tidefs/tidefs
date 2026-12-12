@@ -4320,6 +4320,11 @@ impl PreparedLocalVolumeFlush<'_> {
         self.flush_with_withdrawal(runtime, false, &mut || {})
     }
 
+    /// Standalone export keeps the same inventory retirement as a guarded flush.
+    pub fn flush_standalone(self, runtime: &mut PoolRuntime) -> Result<()> {
+        self.flush_with_withdrawal(runtime, true, &mut || {})
+    }
+
     /// The caller can keep unrelated reads admitted until this flush would
     /// leave the verified append-only path. Errors must stop new admission.
     /// A caller with an active named retirement path can leave exact old
