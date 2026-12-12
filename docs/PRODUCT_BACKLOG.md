@@ -4527,17 +4527,17 @@ hash; a fresh owner with the correct key recovered the exact file and
 modes. Native refusal remained unchanged. Installed evidence SHA-256:
 `c8f051e1aced39fb86cab2ba3f4534d4451e45873ddc9f4ce33345609caaf0fe`.
 
-**Taken — session b851, M3 shared ordinary Pool-root reader.** Separate
-held-member root verification from volume admission in
-`crates/tidefs-block-kmod/src/ordinary_receipt.rs`. Keep the selected Store
-index, placement reservation and verified root bytes together; the
-existing block consumer must keep exact root and typed catalog selection.
-Use `proofs/local-root/NativeCheckpointRead.v` and
-`proofs/mount-admission/OrdinaryNativeReadonly.v` to check the selected-root
-boundary before the refactor. Repeat the real Linux named handoff and
-checkpoint with `validation/ublk-to-native/run.py` against the installed
-module. No external API or new authority in this cut. Native VFS must
-add filesystem authentication and graph checks separately; not M3 acceptance.
+**Shared ordinary Pool-root reader.** `tidefs/tidefs@671e9363b27b112e49cae983a69a0cd4fba4b12b`
+keeps the verified root bytes, Store index and placement reservation tied
+to the same held member before block-specific catalog and graph admission.
+The selected-inventory and read-only admission models checked ten closed
+results. The exact installed native block package passed checkpoint reopen
+and bad-inventory refusal, clean handoff, write refusal with unchanged media,
+and the ordinary write and rollover cuts. After 4,096 acknowledged writes,
+new native and ublk boots each read all 2,048 blocks correctly. The cut was
+SIGKILL of QEMU, not removal of power. This change exposes no native mount
+or new owner; it does not qualify performance parity. Installed evidence
+SHA-256: `77aa17c74963e9b8d16839e41989c1e90ae62a0db1b557e268f5de502b3c01a2`.
 
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
