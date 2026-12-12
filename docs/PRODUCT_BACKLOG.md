@@ -793,10 +793,24 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
-**Taken — snajpagent, choose a reclaimable source before a snapshot-pinned bank row.**
-Use the continuously open Linux ublk bank to check whether choosing the
-highest local row misses an available release. Preserve snapshots and the
-explicit compact/permanent policy; verify exact source reuse and cold bytes.
+**Bank recycling prefers a source not pinned by a volume snapshot.** In
+an exhausted Linux ublk bank, the old job moved the highest local frame
+(byte 1,146,880), which an exact snapshot still referenced. `recycle-one`
+now prefers an uncaptured placement when both exist. `compact-one` and
+ties still choose the highest offset. Source ranking gives no allocator
+grant: both retained roots and live pins still govern reuse.
+
+The original device and job instance moved the uncaptured frame at byte
+1,052,672 and reused that offset after three writes while its packed data
+remained live. A separate reader after owner `SIGKILL` recovered the
+exact live image and both snapshots at generation 17. On Linux
+`7.0.0-44-generic`, optimized source `64614dc16` passed 23 ublk pack tests
+and eight separate QEMU cut/cold-boot pairs. The later recovered-ingest
+changes were design and proof only. No ordinary write barrier or format
+changed. Carrier log SHA-256
+`af83708e580c689ff0e6e499c95486c5878744a9cdf7fba2a939fbf83be06b83`;
+console manifest SHA-256
+`9184d24f7769959e35073ae9a6f4a7d3955cf1635b68e41e348f34aff7e4901f`.
 
 **A live bank move enables an otherwise impossible ublk allocation.** Two
 byte-identical 36-frame members started with the same live image and
