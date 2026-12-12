@@ -111,10 +111,30 @@ a second cold reopen found its new identity and no inherited extent.
 The reserved bytes remained unchanged. The Pool runtime suite passed
 111 tests; the harness ran its binding fixture separately.
 
-No CLI provisions this layout or assigns extents. This slice publishes
-only bindings. It does not write or replay an intent record or change
-`fsync`. Next, qualify bounded log I/O, head selection, retirement, and
-full-log behavior. The file-backed tests do not qualify power-loss recovery.
+### Bounded extent transfers
+
+The Pool runtime checks the selected dataset birth and checks the requested
+range against its extent. The Store separately checks the retained member
+and the raw arena. This transfer path is limited to file-backed members.
+It does not hand the caller a file descriptor or reopen the member by path.
+
+On disposable Linux media, two writes on either side of the extent boundary
+changed only their intended sectors. Replacing the path during the test
+left the replacement file untouched. Both sectors reopened with the exact
+bytes, and crossing the boundary or supplying a stale birth caused no
+write. Read-only reopen refused writes.
+
+The fixture injected a short positioned write and a failed data sync. In
+both cases, the Pool refused a second transfer and a canonical publication
+until reopen. The reopened Pool selected its exact prior root. The test
+also observed the failed operation's bytes in the arena, so an error does
+not imply that the member was unchanged. All 111 Pool runtime regression
+tests passed.
+
+No CLI provisions this layout or assigns extents. The prototype transfers
+bytes but does not publish an intent head, replay an operation, or change
+`fsync`. Next, qualify head selection, retirement, and full-log behavior.
+The file-backed tests do not qualify power-loss recovery.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -142,3 +162,7 @@ full-log behavior. The file-backed tests do not qualify power-loss recovery.
 | Dataset binding Linux CLI | `cb0968e553d369c87c84f7d92774cfd8461616258c7d293527856f079805961d` |
 | Dataset binding mount and regression log | `92e884c74f97d20b84d3b291c01e6046f99f3875ebfed3466a5d651e53576844` |
 | Dataset binding Rocq log | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+| Extent transfer and fixture tip | `41d4932c651b7a0c5c6e0d408d0b393a01a9917d` |
+| Extent transfer Linux CLI | `b9c50f2e9b9e88bf338d08507927744cf163690e80fc1eea7bf5733eadafc4f4` |
+| Extent transfer and failure log | `4172d38546386f695d0ee371528e7d2da1b4e04588830be2401eaa8bc02746d0` |
+| Extent transfer Rocq log | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |

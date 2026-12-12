@@ -10332,9 +10332,10 @@ relocation. Mounted import refused incomplete activation, and generic
 export preserved the reservation. Mounted member changes and offline
 destroy refused without changing the image. A private Pool-root trial
 preserved two extent bindings across reopen and refused stale identities.
-No CLI enables the format or assigns extents. Qualify bounded log I/O and
-prove exact replay and retirement at the log-head and selected-root cuts,
-including two datasets and a full log.
+Bounded transfers stayed inside the two extents and fenced the owner
+on an injected short write or failed sync. No CLI enables the format or
+assigns extents. Qualify exact replay and retirement at the log-head and
+selected-root cuts, including two datasets and a full log.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
