@@ -33120,9 +33120,12 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — one fresh standalone ublk leaf at every map depth (snajpagent):**
-keep the single-fresh-leaf limit and the checkpoint handoff. Test a held
-six-level leaf, damage refusal, same-descriptor retry, and exact reopen.
+**Standalone ublk edits can verify one fresh leaf outside the Pool owner
+at every supported map depth.** On Linux, a sibling wrote and synced during
+a held six-level span-leaf read; the baseline waited. A damaged leaf refused
+the write. After restoration, the same descriptor retried and both volumes
+reopened byte-exact. The pin is still released before waiting for a checkpoint;
+two-fresh-leaf edits remain guarded.
 
 **One fresh leaf in a two-level standalone ublk map can be read outside
 the Pool owner.** The pin is released before waiting for a checkpoint turn,

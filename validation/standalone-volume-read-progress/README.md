@@ -317,7 +317,7 @@ case damages one leaf byte, requires `EIO` on the overwrite, and checks that
 restoring the leaf exposes the unchanged predecessor. The same descriptor
 then retries and syncs. Both cases verify both volumes after clean reopen.
 
-Add `--edit-map-level 1` to exercise a two-level primary map. Run the
+Add `--edit-map-level 5` to exercise a six-level primary map. Run the
 baseline without `--require-overlap`, then require overlap for both the
-write and fault cases on the candidate. A three-level primary map
-(`--edit-map-level 2`) remains a waiting control.
+write and fault cases on the candidate. Use `--edit-map-level 1` or `2`
+for the two- or three-level regression.
