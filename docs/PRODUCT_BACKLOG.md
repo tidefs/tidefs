@@ -516,18 +516,25 @@ framework is a deliverable.
   cut after the first selector. Verify each file sync and FLUSH against its
   own covered prefix. Improve sustained durable throughput and p95, not
   just the first flush or a counter of eliminated sync calls.
-- **Bound metadata per edit.**
-  **Taken — session six, design and model only:** specify how a rename
-  reaches publication without rebuilding unrelated index or catalog pages.
-  No claim on directory, rename, manifest or carrier implementation.
-  Extend the wide-directory and manifest work
-  from [directory pages](../crates/tidefs-local-filesystem/src/directory_table/disk.rs)
-  through [manifest pages](../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs)
-  to [catalog publication](../crates/tidefs-pool-runtime/src/pool_root_wire.rs).
-  Start with one cross-directory rename. Grow unrelated datasets, snapshots,
-  xattrs and names. Show that lookup, listing resume and a synced rename
-  touch the changed paths rather than all rows. Cut during split and merge.
-  Verify both parents, link counts and held handles on cold reopen.
+- **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
+  1. **Catalog correctness first, independent of paging:** guard every
+     derived path in `DatasetCatalog::rename` before mutation. Extend the
+     [named identity case](../validation/local-dataset-identity/README.md)
+     with `v@s` following `v` to a 253-byte base (fits) and a 254-byte base
+     (refuse). Cross 4096 bytes with a descendant. Check collision refusal,
+     unchanged IDs and names on error, exact snapshot access and unrelated
+     native opens after cold reopen. This source finding needs carrier checks.
+  2. **Runtime:** replace the repeated linear ID scan in
+     `validate_catalog_root_types` with one complete join. Check duplicate,
+     stale, missing and wrong-kind bindings. Compare incremental verification
+     against that result. Prove the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
+     before relying on changed entries alone. Measure a file sync and a
+     volume FLUSH while growing unrelated datasets and snapshots.
+  3. **Directory through Pool root:** extend the wide-directory and manifest
+     work with a cross-directory replacement. Grow unrelated xattrs and names.
+     Count visits, hashes and writes through catalog publication for lookup,
+     listing resume and sync. Cut during split and merge. Check held handles
+     while mounted, both parents, link counts and cleanup on cold reopen.
 - **Bound work per changed range.** Use the [range design](design/adaptive-storage.md#separate-indexing-rewriting-verification-and-transfer)
   with the existing manifest and dirty map work. Deliver through both engines.
   1. **Edit:** share the checked split, offset and splice rules. Overwrite

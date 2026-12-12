@@ -52,6 +52,10 @@ or compare against, not proof that the choices already ship.
 
 ### Metadata and logical ranges
 
+Trace [one rename through publication](bounded-metadata-publication.md) before
+choosing a faster index. Count the manifest work and Pool checks as well as
+the paths edited within the directory.
+
 | Unit | Compact or quiet case | Trigger and larger or hotter case | Bound to keep |
 | --- | --- | --- | --- |
 | [Catalog and typed roots](../../crates/tidefs-pool-runtime/src/pool_root_wire.rs) | Sorted inline entries for a small catalog. | When the next serialized edit exceeds the root budget, use authenticated copy-on-write pages by stable ID and a separate ordered name index. Keep subtree counts and protection summaries. | A rename changes name paths and affected links, not every descendant ID. Select name, ID, root, and accounting edits together. No full catalog clone or re-encode per data write. |

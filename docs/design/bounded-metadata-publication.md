@@ -1,0 +1,165 @@
+# What one rename should cost
+
+**Design target, not a shipping claim.** Move `left/a` over `right/b` in
+one mounted filesystem. Hold the replaced file open. The next sync must
+preserve both parents, link counts and held contents, even if a directory
+splits. Growing another dataset should not make this operation revalidate
+or encode that dataset. A volume FLUSH in the same Pool should get the same
+benefit at the catalog boundary. Neither operation renames a dataset.
+
+## Where unrelated work enters today
+
+| Boundary | Code to follow | What to count |
+| --- | --- | --- |
+| Mounted rename | [Namespace mutation and acknowledgement](../../crates/tidefs-local-filesystem/src/lib.rs) and [directory rows](../../crates/tidefs-local-filesystem/src/directory_table.rs) | Separate checks on the two names, ancestor walk and inode updates from `force_commit` and `finish_mounted_sync`. A counted tree in memory does not bound the cost of publication. |
+| Filesystem commitment | [Manifest encoding](../../crates/tidefs-local-filesystem/src/encoding.rs) and [page writer](../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs) | `encode_transaction_manifest` visits the logical rows. The page writer can reuse matching pages but still walks the encoded image and emits a reference for each page. Count bytes built, compared, hashed and written separately. |
+| Pool validation | [Runtime](../../crates/tidefs-pool-runtime/src/lib.rs) and [catalog](../../crates/tidefs-dataset-catalog/src/lib.rs) | `validate_catalog_root_types` calls `get_by_id` for each typed root. That lookup materializes entries for a linear scan. For `n` datasets and `n` roots this can do quadratic work. Count calls and rows visited on actual sync paths. |
+| Pool publication | `encode_pool_root` and [shared decoder](../../crates/tidefs-pool-runtime/src/pool_root_wire.rs) | The encoder serializes the catalog and iterates typed roots. Faster lookup alone leaves a linear write. Include reservations, reclaim references, marker size, temporary clones and retained predecessors. |
+
+These are source-level costs, not measured latencies. First remove the
+nested scan wherever a complete check remains necessary. Traverse the
+catalog once, join against ordered roots by ID, and mark each matched root
+exactly once. Reject duplicates, kind disagreements and unmatched rows on
+either side. This takes `O(n log n)` comparisons with an ordered map and
+`O(n)` marks. Reuse an existing bounded index when available. This is a
+full-check baseline for import and comparison, not the steady-state design.
+
+## Publish the changed paths
+
+Use the existing small inline forms. When the complete next encoding no
+longer fits its owner's byte budget, grow that index alone. Start with
+copy-on-write ordered pages for the large case. Share checked range descent,
+byte accounting, split planning, ordered cursors and exact reference checks
+where their input contracts match. Keep the keys and invariants below with
+their owners. No common mutable table spanning every layer.
+
+1. **Directory and inodes.** Seek by raw name within each parent. Carry the
+   old bindings, inode identities, generations, ancestor checks, timestamps,
+   links and any last-link hold into one atomic delta. A no-op needs no new
+   pages. For a real change, apply the combined edits to each leaf once.
+   Preserve the [directory representation](../../proofs/local-root/DirectoryRepresentation.v)
+   across promotion, splitting, merging and demotion. Resume listing in the
+   admitted view by counted descent or a validated continuation, not a
+   physical slot in a page that can split. A hard link is not a unique name
+   for an inode.
+2. **Manifest.** Give each change a stable row identity independent of its
+   byte position. Preserve the required logical order; never use hash-table
+   iteration order as the transcript. Authenticate child key bounds, counts,
+   order, role and exact immutable references up to the selected root. A
+   missing row is proved by the enclosing interval, not a failed read. A
+   flat digest of a variable-length byte stream cannot simply be replaced by
+   hashes of the edited pages. Either demonstrate exact transcript equivalence
+   or change the commitment and all consumers together, including native
+   readers, cold verification and send/receive. Charge any remaining full
+   transcript pass. Reusing the data pages alone does not meet the bound.
+3. **Pool.** Separate ordered names from records keyed by stable dataset ID.
+   The ID record binds kind, lifecycle, policy, canonical name edge, typed
+   root and accounting. Keep a large value behind an exact reference. A file
+   commit updates its ID path, not its name index. A concurrent volume update
+   touches another ID path. Merge only after validating both read sets against
+   the same selected parent. Preserve the ordered replay and sync boundaries.
+   Page other growing vectors too, or include their full cost. Select one
+   bounded root committing these indexes and the necessary control evidence.
+
+For each tree, group edits by parent and encode the union of affected paths
+bottom up. Share common ancestors once. Charge every sibling inspected for
+redistribution, every separator change, split, merge, proof and additional
+root. At height `h`, `k` point edits have at most `k × h` original path
+visits before sharing. This is **not** a bound on output pages. Use the
+[occupancy argument](foreground-storage-redesign.md#bound-split-growth-with-occupancy)
+only for layouts satisfying its premises. For variable keys, reserve slot,
+separator and prefix-expansion bytes. Spill oversized values and prove the
+minimum fanout after worst-case expansion. Bound sibling work per level or
+refuse that plan. Include temporary pages, pins and the old graph in the
+[publication quote](pool-writeback-and-reuse.md#keep-every-accepted-write-payable).
+
+## Check the catalog without joining it all again
+
+Start from a verified pair of indexes. The name index maps one canonical
+edge to one ID. The ID record maps that ID back to its edge. Each index must
+be a partial function. Treat retained, unnamed records separately from this
+live relation. Replacing a payload root does not change the relation.
+
+Derive **both** edit sets from the actual old and proposed records. Skip a
+subtree only for an identical authenticated reference in the same scope and
+key interval. If a split moves boundaries, align the old and new ranges and
+compare all rows in the changed leaves. Reject gaps, overlaps and duplicate
+keys. Never accept a caller's list as proof that no other binding changed.
+
+For every touched key in each direction:
+
+- If it has a new endpoint, look up that endpoint in the other proposed
+  index. It must point back to this key.
+- If it lost or displaced an endpoint, that endpoint must no longer point
+  back to this key. An absent endpoint is fine. A failed lookup is not absence.
+
+Checking only the new pair would accept `new → 7` and `7 → new` while
+`old → 7` still exists. [CatalogDelta.v](../../proofs/local-root/CatalogDelta.v)
+proves `check_exact`: given valid old bindings and complete edit sets, these
+checks are necessary and sufficient for the new maps to be inverses. The
+proof does not establish edit-set completeness, parent acyclicity, correct
+kinds, path uniqueness after rendering, or page authentication. Check those
+separately. Do not apply a one-to-one rule to directory hard links.
+
+## A dataset move has different costs
+
+**Correctness first.** `DatasetCatalog::rename` validates the two input
+paths and checks derived collisions, but inserts the new descendant and
+snapshot keys without applying the [shared path validator](../../crates/tidefs-dataset-catalog/src/catalog_wire.rs)
+to each. With `v` and `v@s`, a new base of 254 ASCII bytes fits. Its direct
+snapshot component needs 256 bytes. The [native catalog join](../../kmod/src/ordinary/catalog.rs)
+checks the 255-byte component limit even on unrelated rows. Before any
+index change, validate *every* derived name before removing any old one.
+This is a source finding; test the installed publication and reopen paths.
+
+For a large catalog, key ordinary edges by parent ID and component, and
+attached snapshots by source ID and exact suffix. Resolve the visible parent
+through the source for a direct snapshot. Moving the source then changes
+one parent edge, not every descendant's stored full path. Walk the new
+ancestry to rule out cycles, check exclusions on active exports and preserve
+stable identity, lineage and materialized policy. Revalidate any properties
+that really do inherit. Do not cache their results across a reparent without
+validating the dependency chain.
+
+Preserve uniqueness in the **rendered** namespace. A literal name containing
+`@` and a derived snapshot spelling cannot both own the same bytes. Check
+both routes on creation and move. Use ordered prefix bounds to prove the
+absence of potential conflicts. If the destination range is populated,
+compare the actual affected names against it, excluding only the atomic move
+set. Charge that walk; a count or hash alone cannot prove disjointness.
+Preserve the caller's ordering when listing. For example, byte ordering puts
+`a-` before `a/b`; a naive depth-first component walk does not.
+
+For length checks maintain two authenticated maxima relative to each base:
+
+- additional path bytes, including `/` or `@` and all following bytes;
+- bytes appended to the base's last component before any `/`.
+
+A child `x` contributes `1 + len(x) + child.max_path` to the first maximum
+and zero to the second. A direct `@s` contributes two to both. Measure bytes,
+not characters. Combine siblings by pairwise maximum and recompute on removal
+as well as insertion. Validate the destination itself, then require its path
+length plus the first maximum to fit 4096 and its last component plus the
+second to fit 255. Use checked arithmetic. `summary_exact` and
+`combine_children` in the same model prove the two checks equivalent to
+checking every supplied suffix length, assuming exact suffixes, unchanged
+valid later components and a syntactically valid base. A missing summary
+requires a complete check or refusal, never an assumed zero.
+
+## Prove the bound on the installed path
+
+Use the [mounted rename](../../validation/mounted-rename-final-sync/README.md)
+and [named identity](../../validation/local-dataset-identity/README.md)
+journeys. Keep the changed names, payload and durability fixed. Vary unrelated
+directory width, xattrs, snapshots and datasets separately. Record the
+counts above, hot and cold lookup, listing resume, peak memory, sync p95,
+background retirement and cold verification. Compare the same counters on a
+single volume FLUSH. Report any full pass still required, including at import.
+
+Force promotion, split, merge and demotion. Cut before and after selection;
+require the entire old or new result, never one updated parent. Check held
+handles while live, then namespace, data, counts and cleanup on cold reopen.
+Reject missing pages and stale inverse edges. Keep the current authority
+until every reader and publisher can make the same decision. Follow the
+[unreleased format rule](../UNRELEASED_AUTHORITY_POLICY.md#core-rule) and
+[existing performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance).
