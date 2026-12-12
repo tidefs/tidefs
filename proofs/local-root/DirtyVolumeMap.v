@@ -596,6 +596,16 @@ Theorem five_level_flush_map_budget shared :
   1 + 4 <= 5 /\ (shared <= 3 -> 5 < 1 + (8 - shared)).
 Proof. lia. Qed.
 
+(* The turn observes an event before checking the pin count. If the check
+   still saw a pin, its release signals the closed turn. Decoding owned
+   bytes need not finish for either observation to make the turn runnable. *)
+Definition leaf_release_wakes (turn_closed saw_pin : bool) :=
+  negb saw_pin || turn_closed.
+
+Theorem closed_checkpoint_sees_release_before_leaf_decode saw_pin :
+  leaf_release_wakes true saw_pin = true.
+Proof. now destruct saw_pin. Qed.
+
 (* Returning the owner after admission exposes the reservation to peers,
    but only the exclusive export can install or observe its private edit. *)
 Definition release_admitted_edit (admitted : bool) (old next : nat) :=
