@@ -170,17 +170,42 @@ extraction or a result against another filesystem.
 
 A separate run injected one `EIO` into the second member's `fdatasync`
 after append. All 16 closes returned `EIO`; the fenced owner refused a
-new file, and the previously synced guard matched after remount. The
-trial did not test a fault in an individual close's subsequent commit,
-reply loss, or physical power loss. Keep the candidate private: it
-currently computes the whole prefix's engine results before running the
-adapter's per-close completion. The release path must finish each
-close's ordered adapter work before completing the next one.
+new file, and the previously synced guard matched after remount. This
+first prototype computed the engine results before running the adapter's
+per-close completion.
 
 Fault/recovery log SHA-256:
 `3a293b45dc3eca39b164cbcaba5886b88321fd06c5f0fc7752c0ded30b2c385d`.
 Matched barrier-count log SHA-256:
 `d38509a4032a772285ae267401b60a082ade3888e7db35fdee851cb4e0715ec5`.
+
+#### Mounted checkpoint between replies
+
+The next private build (`tidefs/tidefs@02611c033`) passed single-use seals
+into the ordinary adapter loop. The loop rechecked the handle and file
+state, finished the adapter work, and sent each reply before finishing
+the next close. The mounted fixture matched the reply trace with each
+`close(2)` result by inode.
+
+A test hook forced a checkpoint in the second close. With no fault, all
+16 closes succeeded. With an injected canonical-root sync error, the
+first close returned success before the checkpoint began; the second
+and all 14 later closes returned `EIO`. The mount then refused a new
+file. After killing the daemon and remounting, the previously synced
+guard matched twice. The fixture did not require the unsynced files to
+survive or disappear. The earlier real member `fdatasync` failure still
+returned `EIO` for all 16 closes.
+
+With the checkpoint hook unset, three matched waves per mode still
+issued 32 member sync calls with grouping off and two with it on. The
+default is unchanged. Before release, test the normal receive path
+under mixed requests and contention without stopping the daemon. This
+trial did not test lost replies or physical power loss.
+
+Ordered checkpoint/fault log SHA-256:
+`48d75a6bf73ac3ea70dd9c0315733a56fb069d97a42481d6dd9e0a0d8196731a`.
+Ordered barrier-count log SHA-256:
+`0d8464fa655ecf7821bed4db013d553ad5ea9afaf7bf3b77da40ba6bab2c69a4`.
 
 ## Reserve a persistent intent log per dataset
 

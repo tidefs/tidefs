@@ -9311,8 +9311,10 @@ barriers, and readback. A private filesystem trial checked per-file
 completion with and without a checkpoint between closes. An opt-in
 mounted trial reduced a ready wave's member sync calls from 32 to two;
 a failed member sync returned `EIO` to all 16 closes and preserved the
-prior synced guard on remount. The release path still needs per-close
-adapter completion and a mounted test of a commit failure between replies.
+prior synced guard on remount. The ordered prototype also preserved the
+first successful close when a checkpoint failed in the second, and kept
+the barrier savings. Next, check normal mixed requests and contention
+without the fixture's queue gate before considering default enablement.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a
