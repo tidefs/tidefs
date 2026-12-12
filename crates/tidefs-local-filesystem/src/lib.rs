@@ -13103,6 +13103,53 @@ impl PoolDatasetOwner {
         )
     }
 
+    fn ensure_buffered_snapshot_extension_fits(
+        &mut self,
+        base: &InodeRecord,
+        live: &InodeRecord,
+        patch: ContentOverlayPatch<'_>,
+        end: u64,
+        converting_unwritten: bool,
+    ) -> Result<()> {
+        if end <= live.size
+            || self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+            || !self.filesystem.state.snapshots.values().any(snapshot::snapshot_record_retains_data)
+        {
+            return Ok(());
+        }
+
+        let inode = base.inode_id;
+        let mut predecessor = self.mounted_content_reader().read_patch_predecessor(inode, base)?;
+        if let Some(claim) = self.filesystem.buffered_space.get(&inode) {
+            predecessor.select_claim_grain(claim.grain)?;
+        } else if converting_unwritten {
+            let grain = predecessor.layout().grant_write_grain();
+            predecessor.select_claim_grain(grain)?;
+        }
+        let mut proposed = live.clone();
+        proposed.size = end;
+        proposed.data_version = next_generation_after(self.filesystem.state.generation);
+        let mut patches = vec![patch];
+        if let Some(buffer) = self.filesystem.write_buffers.get(&inode) {
+            // Supply only surviving bytes of old dirty segments. Counting an
+            // overwritten nonzero byte could falsely allocate a sparse chunk.
+            for (start, bytes) in buffer.segments() {
+                let left = patch.offset.saturating_sub(start).min(bytes.len() as u64) as usize;
+                if left != 0 {
+                    patches.push(ContentOverlayPatch { offset: start, bytes: &bytes[..left] });
+                }
+                let right = end.saturating_sub(start).min(bytes.len() as u64) as usize;
+                if right < bytes.len() {
+                    patches.push(ContentOverlayPatch { offset: start + right as u64, bytes: &bytes[right..] });
+                }
+            }
+        }
+        let planned = planned_chunk_allocation_entries_for_patch_batch_layout(
+            predecessor.layout(), &proposed, &patches, true,
+        )?;
+        self.ensure_content_capacity_with_planned_inode(Some(inode), planned)
+    }
+
     fn write_file_by_inode_with_ancestors(
         &mut self,
         inode_id: InodeId,
@@ -13246,6 +13293,13 @@ impl PoolDatasetOwner {
                 selected_layout,
             );
         };
+        // The finite snapshot limit is a union of authenticated allocation
+        // keys, not a dirty-byte limit. Refuse before publishing this write
+        // into the existing group. Materialization must still recheck it.
+        self.ensure_buffered_snapshot_extension_fits(
+            &committed_record, &record, ContentOverlayPatch { offset, bytes }, end,
+            write_space_delta.reserved_delta != 0,
+        )?;
         let capacity_admit_bytes = physical_admit_bytes.saturating_sub(replacement_credit_bytes);
         // A buffered write is one mounted mutation even when it reaches the
         // foreground writeback threshold immediately.  Start rollback
