@@ -6085,6 +6085,13 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — session four, KEEP_SIZE mounted overlap fixture.** Update the
+existing `zero-range-clipped` carrier check to expect the exact new block
+charge outside EOF; retain the guarded wait and cold byte checks. The
+old assertion failed on the exact offline install of `9a759854` after
+observing the expected wait. Scope: `validation/local-read-progress`, not
+runtime allocation, admission, or scheduling.
+
 **Installed — FUSE ZERO_RANGE with KEEP_SIZE reserves past EOF.**
 The installed `tidefs/tidefs@5a30527c4` control reported success for an
 unfunded request and skipped allocation past EOF. `tidefs/tidefs@1ccc391e7`
