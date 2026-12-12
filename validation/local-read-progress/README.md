@@ -114,7 +114,10 @@ Use `--overwrite-admission grow-tail` to hold the actual short-tail
 payload read after warming the allocation cache with a write to an
 earlier chunk. Both mount directions should overlap on the candidate and
 wait on the baseline. `grow-tail-cold --expect-wait` leaves the allocation
-cache cold; it verifies the same bytes and zeros after reopen.
+cache cold on a larger file; it verifies the same bytes and zeros after
+reopen. `grow-cold-batch` uses seven committed rows and holds the short-tail
+read. `grow-cold-prefix` holds an unchanged prefix row instead. Require
+overlap for the bounded candidate and a wait on the baseline.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold

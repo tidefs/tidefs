@@ -4589,10 +4589,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded cold allocation check for clean FUSE growth (snajpagent):**
-authenticate up to seven existing chunk rows and their parent outside the
-Pool lock during extension across a short committed EOF. Keep larger
-files and any stale verification on the guarded path.
+**Bounded cold allocation check for clean FUSE growth:** on primary and
+attached mounts, an unrelated writer synced during verification of a
+seven-row file, including while an unchanged prefix row was held. The
+`199e62bf6` baselines and larger cold file waited. Reopen verified the
+original bytes and zero extension. Stale evidence falls back to guarded
+verification; tail installation and publication are unchanged.
 
 **Leased tail read for clean FUSE growth:** on primary and attached
 mounts, an unrelated writer synced during a held short-tail payload read
