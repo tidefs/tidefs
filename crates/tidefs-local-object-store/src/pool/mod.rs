@@ -21606,6 +21606,25 @@ mod tests {
                 if !named.is_empty() { assert_eq!(progress, 0); }
                 assert!(ack.is_empty());
             } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap(); }
+            if matches!(history, History::Rebuilt) {
+                // The replacement is quiet. The survivor cannot retire the
+                // shared pair yet, even with its own obsolete suffix.
+                assert_eq!(pool.get_with_current_receipt(IoClass::Data, obsolete).unwrap(),
+                    Some((b"obsolete".to_vec(), selected)));
+                assert_eq!(pool.devices[survivor].store().version_locations(copy).len(), 2);
+                let (_, left) = pool.devices[missing].store().pool_member_append_capacity().unwrap();
+                pool.devices[missing].put(scratch, &vec![0x67; (left - (256 << 10)) as usize]).unwrap();
+                pool.devices[missing].retire_deleted_raw_current(scratch).unwrap().unwrap();
+                // Advance both frontiers and require actual joint progress.
+                pool.put(IoClass::Data, live, b"keep me").unwrap();
+                pool.sync_all().unwrap();
+                assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
+                let selection = pool.begin_raw_named_retirement::<StoreError>(16,
+                    digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
+                let (progress, _) = selection.select(&BTreeSet::from([obsolete]), None, &[],
+                    |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
+                assert!(progress > 0);
+            }
             drop(pool);
             let mut pool = Pool::open(config, properties, &options).unwrap();
             if matches!(history, History::RetiredFileOnly) {
@@ -21629,6 +21648,7 @@ mod tests {
                 assert!(store.version_locations(obsolete).is_empty(), "the survivor retained a verified, unreachable rebuild pair");
                 assert!(store.version_locations(copy).is_empty());
                 assert!(store.raw_mirror_omissions().contains_key(&obsolete));
+                assert!(pool.get_with_current_receipt(IoClass::Data, obsolete).unwrap().is_none());
             } else if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
                 assert!(store.location_of(obsolete).is_none() && store.location_of(copy).is_none());
                 assert!(!store.raw_slot_retired_or_missing(copy), "the unretired predecessor must survive");
@@ -26619,7 +26639,7 @@ mod tests {
 
     #[test]
     fn raw_mirror_refused_peer_keeps_recurring_named_pair_readable() {
-        for roomy in 0..2 {
+        for (roomy, quiet) in [(0, true), (1, true), (0, false), (1, false)] {
             let dir = tempfile::tempdir().unwrap();
             let config = two_regular_file_pool_config(dir.path());
             for member in &config.devices {
@@ -26636,10 +26656,10 @@ mod tests {
             let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
             let (_, receipt) = pool.put_with_receipt(IoClass::Data, page, &[7; 42]).unwrap();
             pool.put(IoClass::Data, root, b"current").unwrap();
-            // Neither member can move the live body. Only one can recover
-            // enough space from a retired suffix to fit a new inventory.
+            // A quiet member has no reason to checkpoint. In the other
+            // case both are due, but only one has a reclaimable suffix.
             let filler = vec![0x5d; 3 << 20];
-            for i in 0..3 {
+            for i in 0..if quiet { 2 } else { 3 } {
                 let live = ObjectKey::from_name([i]);
                 pool.put(IoClass::Data, live, &filler).unwrap();
                 for member in &mut pool.devices {
@@ -26650,13 +26670,14 @@ mod tests {
             pool.devices[roomy].put(scratch, &filler).unwrap();
             pool.devices[roomy].retire_deleted_raw_current(scratch).unwrap().unwrap();
             pool.sync_all().unwrap();
-            assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
+            assert!(pool.devices[roomy].raw_online_checkpoint_due());
+            assert_eq!(pool.devices[1 - roomy].raw_online_checkpoint_due(), !quiet);
             let (bytes, ack) = pool.begin_raw_named_retirement::<StoreError>(16,
                 digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
                 .select(&BTreeSet::from([page]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
                 .unwrap();
             assert!(ack.is_empty());
-            assert_eq!(bytes, 0, "one refused quote must preserve both named copies");
+            assert_eq!(bytes, 0, "one missing quote must preserve both named copies");
             drop(pool);
             let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
             assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(),
