@@ -4589,6 +4589,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — bounded allocation verification for aligned FUSE growth (snajpagent):**
+move clean growth from an aligned committed EOF through the existing
+verified manifest and bounded allocation paths. Check an unchanged old row
+and an exact sparse extension on reopen.
+
 **Bounded cold allocation check for clean FUSE growth:** on primary and
 attached mounts, an unrelated writer synced during verification of a
 seven-row file, including while an unchanged prefix row was held. The
