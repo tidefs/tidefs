@@ -368,7 +368,7 @@ mod tests {
             let new = selected(&owner).live[&block];
             assert_eq!(new.slot, old.slot);
             assert!(new.birth > old.birth);
-            assert!(old.read(&owner.pool).is_err());
+            assert!(read_body(old, &owner.pool).is_err());
             if block != 33 {
                 owner.edit_allocation_trial(AllocationTrialEdit::Trim { block }).unwrap();
             }
