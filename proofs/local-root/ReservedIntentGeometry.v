@@ -77,3 +77,26 @@ Proof. eapply positioned_extent_stays_in_arena. Qed.
 
 Print Assumptions positioned_extent_stays_in_arena.
 Print Assumptions positioned_extent_cannot_write_adjacent_extent.
+
+(* The carrier persists a record before starting head selection. The
+   recovery relation refuses an invalid election rather than guessing. *)
+Inductive intent_cut := BeforeRecord | AfterRecord | InvalidHead | AfterHead.
+Definition visible_prefix (old : nat) (cut : intent_cut) : option nat :=
+  match cut with
+  | BeforeRecord | AfterRecord => Some old
+  | InvalidHead => None
+  | AfterHead => Some (S old)
+  end.
+Definition persisted_prefix (old : nat) (cut : intent_cut) : nat :=
+  match cut with BeforeRecord => old | _ => S old end.
+
+Theorem no_selected_prefix_reaches_unpersisted_record old cut seen :
+  visible_prefix old cut = Some seen -> seen <= persisted_prefix old cut.
+Proof. destruct cut; simpl; intros E; try discriminate; inversion E; lia. Qed.
+
+Theorem prepared_tail_does_not_advance_selection old :
+  visible_prefix old AfterRecord = Some old.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_selected_prefix_reaches_unpersisted_record.
+Print Assumptions prepared_tail_does_not_advance_selection.
