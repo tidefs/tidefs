@@ -510,12 +510,31 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
-**Taken — session 926a, authoritative ublk pack recycle destination.**
-Before retiring an owned, unmarked bank pack, reject an incompatible stage
-at that same destination without changing either inode or the member.
-Check retry and physical reuse on the original attachment, and recover the
-exact live and snapshot bytes separately after owner loss. This covers the
-local pack-bank writer only, not auxiliary/S3 custody or ordinary ublk sync.
+**An incompatible stage no longer causes pack retirement on a failed job.**
+`recycle-one` now checks a candidate's own stage before unlinking the
+published pack. A mismatch leaves both inodes and the member unchanged;
+an observation error still refuses. A match does not bypass the existing
+ownership, retained-mark, inode or sealed publication checks.
+
+On Linux `7.0.0-44-generic` with ext4 fs-verity, the old CLI reported failure
+after unlinking the slot. The fixed CLI kept the original pack and stage
+unchanged. After removing the obstruction, the same writer replaced the
+second slot eight times while the snapshot pinned the first. Ninety-six
+writes on the original direct ublk descriptor and disk sequence allocated
+into a hole and overwrote the freed member frame at byte 1,138,688. A
+separate reopen after owner `SIGKILL` matched all live and snapshot bytes
+at generation 130. Nineteen local carrier tests and eight separate QEMU
+publication/reuse cuts passed. Rocq checked the stage and custody guards
+under exclusive directory custody, not device persistence. No format,
+foreground sync, native, S3 or cluster change.
+
+| Tested evidence | Identity |
+| --- | --- |
+| Linux source | `4ef3c552796cedb13dadff672a7778005b6d9b91` |
+| Optimized CLI SHA-256 | `1a12aa8d92f601cff214f5b1d73022bf2b4354e6b8bbc76befd53b4c27d3f69f` |
+| Old carrier log SHA-256 | `18c2d52abbff1b4be09974d03f74252d778ac1ac540b6ca6e09438bf9fd61ac6` |
+| Fixed carrier log SHA-256 | `1527887d0330fd0b535db1be1ac218f4f4c1a36d392a773bdb22d572fcdd1728` |
+| QEMU log digest manifest SHA-256 | `e899083d3e9e3a33e926cc21ff6ef17c02c6a9216e5a9b9718bdfe9025fb6f03` |
 
 **An unrelated stage no longer blocks eligible authoritative bank recycling.**
 When no existing pack matches and no vacant slot is usable, `recycle-one`
