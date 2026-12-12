@@ -35080,13 +35080,32 @@ The candidate stays off `master`.
 | Offline install and carrier checks | `6858894f06b74f19df95d613e551ab6e9a15117efed00c804d2394cfd3a80e02` |
 | Repeated OpenZFS comparison | `59c6e5b7e87b201fe4c21ee27ce50c66ad682041b310a0a82934e6bf1713a7ac` |
 
-**Taken — session b851, M3 ordinary native block preparation I/O.**
-Use the installed QD1 durable 4 KiB workload to separate the cost of the
-prepared append and witness from their stabilization and publication.
-Look for avoidable lower I/O or cache work in the ordinary native
-singleton writer, not the pinned or clustered paths. Preserve both
-durability barriers and refusal of uncertain writes. Any candidate must
-repeat cold native and ublk recovery and the matched OpenZFS comparison.
+**M3 ordinary native block preparation I/O.**
+The offline install at `tidefs/tidefs@b35998a0d2c7d8ce841349233578f6a914ec744d`
+seeded and reopened the ordinary volume. An instrumented native module
+on Ubuntu `7.0.0-44-generic` then acknowledged 12,288 synced 4 KiB
+writes through seven span generations on a 64 MiB member. After
+QEMU SIGKILL, cold native and ublk each read all 2,048 blocks exactly.
+All 383 sampled writes staged 8,813 bytes and none included a reservation
+refill. Individual stage timings are not additive percentiles.
+
+| Foreground operation | Median (µs) | p95 (µs) |
+| --- | ---: | ---: |
+| Append write | 7.810 | 106.039 |
+| Witness write | 1.880 | 2.529 |
+| Preparation sync | 149.429 | 213.668 |
+| Append readback | 2.380 | 3.019 |
+| Check prepared selectors | 3.420 | 3.640 |
+| Write both normal selectors | 3.640 | 4.310 |
+| Publication sync | 139.059 | 210.069 |
+| Read back published selectors | 3.760 | 4.351 |
+
+The syncs dominate the sampled I/O. Combining small writes or dropping
+readback does not address that cost. The two barriers remain necessary:
+the first makes the dependency image and witness stable before selector
+publication; the second makes the selectors stable before acknowledgment.
+This diagnostic does not establish parity or qualify physical power loss.
+Manifest SHA-256: `548305d30643cc5346fc3ad2b018b4765e783ee9180c8ddc57552e0c25087917`.
 
 **M3 ordinary native foreground write timing.**
 The diagnostic build from `tidefs/tidefs@716d46a7d` acknowledged 12,288
