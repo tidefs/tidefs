@@ -474,11 +474,12 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, writable)?;
-            if writable {
-                fold::check_custody(&admit_filesystem_writer(&member, name)?)?;
+            let held = if writable {
+                admit_filesystem_writer(&member, name)?
             } else {
-                admit_pool_root(&member, name, false)?;
-            }
+                admit_pool_root(&member, name, false)?
+            };
+            fold::check_custody(&held)?;
             *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
             Ok(())
         })()

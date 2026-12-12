@@ -43,3 +43,28 @@ Proof. destruct device;cbn [fuse_attempt].
  - rewrite host_admits_exact;tauto.
  - split;[discriminate|intros [H _];discriminate]. Qed.
 End Custody.
+
+(* Headless import runs while holding a provisional member claim. The raw
+   receipt verifier supplies the exact selected root, or no root on error.
+   Ordinary native mount and headless import use the same root decoder;
+   a directory-backed root has no native custody. A prepared filesystem
+   transition still owes the existing exact-successor check. *)
+Module NativeOwner.
+Inductive root_shape := Ordinary | DirectoryPack.
+Inductive claim := Available | Native.
+
+Definition admit (selected : option root_shape) (rest_valid : bool) :=
+  match selected, rest_valid with
+  | Some Ordinary, true => Native
+  | _, _ => Available
+  end.
+
+Theorem native_claim_requires_supported_selected_root selected rest_valid :
+  admit selected rest_valid = Native <->
+  selected = Some Ordinary /\ rest_valid = true.
+Proof. destruct selected as [[]|], rest_valid; simpl; intuition congruence. Qed.
+
+Theorem selected_pack_leaves_member_unclaimed rest_valid :
+  admit (Some DirectoryPack) rest_valid = Available.
+Proof. destruct rest_valid; reflexivity. Qed.
+End NativeOwner.

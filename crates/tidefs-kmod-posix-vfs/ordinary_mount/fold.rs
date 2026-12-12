@@ -323,15 +323,15 @@ fn prepare(
     Ok(result)
 }
 
-/// Import grants custody without having the filesystem authentication key.
-/// Accept only the exact Pool transition shape this carrier can recover.
-/// In particular a prepared native block write still refuses this import.
+/// Headless import must understand the selected root before keeping custody.
+/// For a prepared root, accept only the filesystem transition this carrier
+/// can recover without a key at import time, not a prepared block write.
 #[inline(never)]
 pub(super) fn check_custody(held: &VerifiedPoolRoot<'_>) -> Result<()> {
+    let old = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let Some(prepared) = &held.prepared else {
         return Ok(());
     };
-    let old = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let new = pool_root_wire::Root::decode(&prepared.bytes).map_err(|_| dirty())?;
     if old.dataset_roots.len() != new.dataset_roots.len() {
         return Err(unsupported());
