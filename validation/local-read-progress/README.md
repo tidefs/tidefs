@@ -166,6 +166,12 @@ that the reopened file is empty and regrows as zeros.
 seven-chunk file. Use `--expect-wait` on the baseline and
 `--require-overlap` on the candidate.
 
+`--overwrite-admission punch-aligned` holds the old manifest read during
+a whole-chunk hole punch. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `punch-partial --expect-wait` shifts
+the range by 4 KiB and keeps the guarded path. Reopen checks the bytes and
+size, and the aligned case checks both hole boundaries with `lseek`.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
