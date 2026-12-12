@@ -25595,6 +25595,22 @@ readers before cutover. Captures in the handoff:
 `linux-runtime-placement-mounted-wider-retirement.tar.gz`, and
 `linux-runtime-placement-mounted-metadata-select.tar.gz`.
 
+Using the actual placement-tree height to price the canonical pair reduced
+that control quote to 40–56 KiB. Packing small placement pages into shared
+sectors recovered a little more space, but neither trial survived copy two.
+The largest improvement came from removing the separate data retirement
+checkpoint: on a singleton without retained snapshots, the empty successor
+selected the release of 33 authenticated predecessor objects and their
+receipts in the first-write test. Both Strict and Writeback recovered the
+immediate direct write on cold import. In both bulk tests, copy one filled
+256,770,048 bytes and copy two stopped at 255,590,400 bytes with six short
+files, down from 27–28 at the same first-fill size without same-selection
+data retirement. No late Store staging refusal was recorded. The fixed
+recovery reserve stayed unchanged; the canonical-pair quote still does
+not cover the whole prepared filesystem checkpoint. No six-copy, retained
+snapshot, native-reader, or power-cut qualification follows from this.
+Capture: `linux-runtime-placement-mounted-selected-discharge.tar.gz`.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
