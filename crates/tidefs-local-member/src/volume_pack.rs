@@ -228,6 +228,8 @@ impl AttachedVolume {
     /// sole durable recovery path remain local. Every read rechecks its row.
     pub fn install_pack_copy(&mut self, copy: PackedVolume) -> Result<(), Error> {
         copy.cut.check(self)?;
+        #[cfg(target_os = "linux")]
+        copy.store.check_directory_owner()?;
         self.packed = Some(copy);
         Ok(())
     }
@@ -519,6 +521,9 @@ impl VolumePackPlan {
         if !Arc::ptr_eq(&self.cut, &receipt.cut) || receipt.start != self.done.len() {
             return Err(Error::StalePackCopy);
         }
+        // Linked and verified bytes are not permission to change placement.
+        #[cfg(target_os = "linux")]
+        self.destination.check_directory_owner()?;
         self.done.extend(receipt.places);
         Ok(())
     }

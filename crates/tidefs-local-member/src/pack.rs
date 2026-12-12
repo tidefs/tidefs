@@ -390,7 +390,7 @@ impl PackDirectory {
     }
 
     #[cfg(target_os = "linux")]
-    fn check_directory_owner(&self) -> Result<(), Error> {
+    pub(super) fn check_directory_owner(&self) -> Result<(), Error> {
         // Every worker pins the marker state it admitted, even when it
         // requested no quota IDs. A new owner requires fresh admission.
         let current = quota_owner(&self.dir)?;
