@@ -138,6 +138,11 @@ The four edits touch separate 64 GiB branches of a five-level map. Add
 For the guarded singleton control, replace `--hold-serial-pack` with
 `--hold-volume-map` and omit `--require-overlap`.
 
+To hold a sibling's actual member sync before issuing the wide FLUSH,
+replace `--write-sibling` with `--pack-during-sync`. With `--require-overlap`,
+the candidate must reach packing while the sync is held. Releasing packing
+must not select a root or complete either FLUSH before the sync is released.
+
 Add `--pair-mirror` to the serial packing comparison and the guarded map
 read control to run on two raw members. Omit `--require-overlap` for the
 guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
