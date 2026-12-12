@@ -5802,6 +5802,26 @@ publication unchanged. Re-run the installed ordinary native block success
 and failure paths before using the shared publisher for a filesystem fold.
 This does not cover the mounted ublk Pool workers.
 
+**Installed native slot reuse after a FUSE fold.** The offline package at
+`tidefs/tidefs@7bbb4c01305730513111c011b84d51d9f70f6535` passed the
+ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
+The fixture starts from the FUSE fold cut described below, with only the
+pre-import exported labels restored. After the native writer sealed the old
+head tombstone, a lower write failure fenced the mount: `pwrite`, read and
+`fdatasync` returned `EIO`. The host killed QEMU; the raw scan found the
+same selected root and no replacement write, and a cold native mount read
+the whole folded file. On a separate copy, native `O_DSYNC` and
+`fdatasync` succeeded before the VM kill. The raw scan found 65 tombstones
+followed by a new payload and entry at slot zero and a head of one, with
+the same selected root. Both native VFS and FUSE read the new byte and
+matched the whole-file digest. This does not show native root publication,
+active-label recovery, or physical power-loss durability.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-fold-retire-master.SntOlY` under the session b851 dataset trial
+root, `pack/result=0`, `pack/trial.result=0`, verified manifest SHA-256
+`0fd3c552e50bea093b51548c04e3c1c63cbd07c024c3e9562f74a0291eca37a1`.
+
 **Native read-only admission after root selection and before head retirement.**
 The offline-installed package at `tidefs/tidefs@b9c0b688556827a9493e7f78a68206325cb0a6ff`
 read the exact folded file through Linux 7.0 native VFS and left the
