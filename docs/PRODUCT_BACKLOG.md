@@ -19127,6 +19127,10 @@ admission; authentication and readback still used the admitted member.
 A competing claim and a wrong root key refused without changing media.
 Live and multi-member inspection are unchanged.
 
+**Taken — snajpagent, pin down rebake receipt admission after a cold open.**
+Exercise both signed staging routes without a foreground write to prime
+receipt authority. Keep any cold reservation out of mounted staging.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
