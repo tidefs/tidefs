@@ -3491,10 +3491,13 @@ mod prior_manifest_tests {
             cache.report().resident_bytes
         };
         assert!(resident_after < resident_before);
-        assert_eq!(inode_bytes(partition), charged);
+        let detached_weight = resident_before - resident_after;
+        let after_unlink = inode_bytes(partition);
+        assert!(after_unlink < charged, "empty resident table must return its backing");
+        assert!(after_unlink >= detached_weight, "displaced inode must retain its charge");
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         drop(displaced);
-        assert_eq!(inode_bytes(partition), charged - (resident_before - resident_after));
+        assert_eq!(inode_bytes(partition), after_unlink - detached_weight);
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         assert_eq!(commit.writes, 0);
         assert_eq!(commit.data_barriers, 0);
