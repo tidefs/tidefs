@@ -24,7 +24,11 @@ elif mode == ['flush-discard']:
 elif mode in (['flush-map'], ['flush-map-top'], ['flush-map-level-two'], ['flush-map-level-three']):
     cut = text.index('let bytes = encode_volume_map_node(node);', text.index('fn encode_volume_map_ref('))
 elif mode == ['flush-semantic']:
-    cut = text.index('let geometry = root.geometry;', text.index('fn encode_volume_root('))
+    start = text.index('fn encode_volume_root(')
+    end = text.index('\n}', start)
+    statement = ('volume_root_wire::Volume {' if 'volume_root_wire::Volume {' in text[start:end]
+                 else 'let geometry = root.geometry;')
+    cut = text.index(statement, start, end)
 elif mode == ['span-decode']:
     cut = text.index('decode_rows(bytes, Vec::with_capacity, Vec::push)')
 elif not mode:
