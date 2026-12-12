@@ -28817,6 +28817,17 @@ OpenZFS performance. Keep the trial off `master` and converge on the shared
 allocation design before enabling a format. Evidence and source archive
 SHA-256: `cb7e0c93cce10838cc2d3335a0a34ea8ee14b7b87dfec1de858da83957f7c92f`.
 
+On the same optimized CLI, a separate two-copy Strict run exercised cold
+corruption rejection. After owner loss, the three selector copies agreed.
+Flipping one byte in a selected data chunk prevented a fresh read-only
+mount. The same check rejected one byte of damage to that chunk's ordinary
+placement receipt. In each case the error identified the detached bytes;
+the selectors did not change. Restoring only the injected bytes let both
+writable and read-only mounts verify the files, ACLs, guard, and post-recovery
+synced xattr. This was process loss and injected corruption, not a cut
+between selector writes or proof of media durability. Evidence archive
+SHA-256: `f33edfdfee681c41c25d62f2c9841a6226420763655de3f41519b7a84625dc68`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
