@@ -652,6 +652,22 @@ local slot later frees. Both runs check exact direct reads through an
 election, drain and committed return, and reuse by a third reader. These
 checks do not qualify latency or throughput.
 
+### Check cluster peer RAM after a late ublk refusal
+
+Add `--peer-cache-slots 1 --cluster-ram-late-refusal released` to the
+cross-node contention test on `experiment/capped-peer-late-refusal`.
+The runner holds the first reader's source query after quorum grants it
+RAM, then masks the ublk control device. The device must refuse before
+allocation. Only that reader's grant may disappear from the confirmed
+view. The second reader, on a separate guest with free host RAM, must
+read exact bytes, transfer payload on its cold read, and transfer no
+payload on its repeat read. Both reads still require voter responses.
+
+For the control, use `tidefs/tidefs@83fcebbeb` with the same runner and
+`--cluster-ram-late-refusal held`. The grant stays committed and the
+second reader fetches payload on both reads. This is a correctness test
+with software RXE, not a latency or throughput comparison.
+
 ### Check cluster peer RAM after a lost acquisition reply
 
 On the `experiment/capped-peer-ram-acquire-reply` branch, add
