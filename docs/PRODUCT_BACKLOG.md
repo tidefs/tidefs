@@ -12531,6 +12531,11 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
+**Taken — snajpagent, define fresh-file admission to the shared replay authority.**
+Design and check the first nonempty file transition, read-only recovery,
+and exactly-once fold. Do not modify the owned overwrite protocol or add
+a separate log or on-disk format.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
