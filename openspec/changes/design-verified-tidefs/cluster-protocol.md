@@ -55,6 +55,67 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
+### Reserve replay space for clustered filesystem edits
+
+**Proposal, not the current admission rule.** After a successful mounted
+overwrite and `fsync`, any surviving pair of the three enrolled voters must
+be able to reopen the acknowledged file, assuming intact devices and the
+reserved recovery budget. At `54500f85d`, [the mount](../../../apps/tidefs-posix-filesystem-adapter-daemon/src/canonical_cluster_mount.rs)
+checks the inode, pins the exact edit in the writer queue, then asks the
+[leader](../../../crates/tidefs-pool-log/src/voter.rs) to serialize admission
+and apply. After a majority check, [admission](../../../crates/tidefs-pool-log/src/filesystem_apply.rs)
+checks **only the leader's** space. A follower can persist the committed
+entry and run out of frames applying it. Another majority check at `fsync`
+does not repair that. Requiring two space checks instead of one would still
+allow the two large voters to strand the third.
+
+Keep the one ordered Pool log. Before the first edit, each fixed slot backs
+an absolute ceiling in the same logical frame count. Bind it to the Pool,
+dataset, roster, member and journal identities, and the exact applied
+prefix (including the cursor digest, not just the root). Persist the local
+reservation before offering it. Select all three ceilings together through
+the existing log. No physical addresses cross members. A voter that has
+applied 30 frames and can guarantee another 12 offers 42, not 12 new frames
+above the leader's tip. With 36 already charged, the next six fit; a second
+six do not, even if the follower has been offline throughout.
+
+* Reserve against the **cold** path. Exclude both retained graphs, the sealed
+  append window that restart can abandon, takeover and replay scratch. Keep
+  journal and control space separate so a refusal and a grant return can
+  still commit. A warm free-space observation is not a reservation. A cut
+  must not let takeover spend frames already promised for the suffix.
+* Order the charge with the edit. Recheck the authority, predecessor and
+  remaining credit at selection. Count only the first successful decision
+  for an exact request. Keep the cumulative charge across elections, retries
+  and equal-root edits. If adding the complete batch exceeds the lowest
+  ceiling, commit the existing request-bound `NoSpace` result. Missing or
+  mismatched evidence cannot establish `ENOSPC` or authorize a write.
+* Renew by replacing a slot's ceiling at a verified prefix, never by adding
+  a repeated report. Refuse stale bindings. Reusable slots require a bound
+  on the **peak** live set during ordered replay, including both retained
+  views, before promising more writes than fit in the append arena. The
+  reclaimable format bit alone proves no such bound.
+
+This costs three ceilings and a checked debit per edit on the fixed roster,
+not an all-voter round trip on every `pwrite`. An absent voter can still
+limit progress at renewal. Do not trade away one-failure recovery for more
+space or reinterpret existing journals as having reservations. Start with
+disposable fresh enrollments. Reopen or migration of existing members needs
+verified coverage of their entire committed suffix before cutover.
+
+[FilesystemApply.v](../../../proofs/cluster-delegation/FilesystemApply.v)
+checks the minimum and cumulative suffix arithmetic for fixed, valid
+ceilings. It does not construct the reservations or prove renewal, allocator
+behavior or crash safety. Reject an implementation if the [skewed capacity
+run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
+cannot recover the last acknowledged bytes, a lost refusal charges twice,
+or the reclaimable control stalls during its 70 offline edits. Also cut
+takeover and renewal, retry an identical edit after election and substitute
+a stale prefix. Compare sustained mounted `pwrite` + `fsync` throughput,
+p95, space withheld and replay time against the current carrier. Follow the
+[cluster comparison](../../../docs/design/foreground-storage-redesign.md#succession-design-and-acceptance)
+for CephFS at equal failure tolerance; a local mirror is not that comparison.
+
 ### Implemented fixed voting quorum
 
 The [pool-log voter](../../../crates/tidefs-pool-log/src/voter.rs) embeds
