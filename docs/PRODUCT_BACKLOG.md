@@ -15484,6 +15484,11 @@ its host RAM slot; the neighboring Pool stayed uncached until a fresh
 import after export. Child mounts, writeback admission, and detach rules
 are unchanged.
 
+**Taken — bound the S3 auxiliary mirror readback buffer.** Compare the
+signed full-object GET against the verified upload as it arrives. Preserve
+the exact bytes, successful transfer, status, cancellation, and live-cut
+checks before granting mirror credit. No foreground range-read change.
+
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
 replacing only the `limit` inode let the old build admit a second cache.
