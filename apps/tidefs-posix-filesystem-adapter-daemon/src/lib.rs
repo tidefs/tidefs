@@ -1671,6 +1671,8 @@ struct StartedMount {
     background_scheduler: Option<Arc<Mutex<Option<BackgroundScheduler>>>>,
     mmap_coherency: Arc<mmap_coherency::MmapCoherency>,
     shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    #[cfg(target_os = "linux")]
+    hosted_write_fence: Option<Arc<std::fs::File>>,
     #[cfg(feature = "cluster")]
     cluster_vfs_rpc_owner: Option<cluster_vfs_rpc_owner::ClusterVfsRpcOwnerHandle>,
 }
@@ -1681,6 +1683,8 @@ struct PreparedMount {
     #[cfg(feature = "cluster")]
     dataset_id: Option<tidefs_dataset_lifecycle::DatasetId>,
     shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    #[cfg(target_os = "linux")]
+    hosted_write_fence: Option<Arc<std::fs::File>>,
 }
 
 fn prepare_mount(
@@ -2089,7 +2093,7 @@ fn prepare_mount(
             let fence = owner.retain_member_io().map_err(|error| format!("retain exact host manifest import record: {error}"))?;
             adapter = adapter.with_hosted_fsync(shared_pool_owner.clone(), directory.into(), fence);
         }
-        if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_APPEND_WRITE") {
+        if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_APPEND_WRITE").filter(|_| managed_root) {
             let owner = import_owner.as_deref().ok_or("host append write needs a live import record")?;
             let fence = Arc::new(owner.retain_member_io()
                 .map_err(|error| format!("retain exact host write import record: {error}"))?);
@@ -2152,6 +2156,8 @@ fn prepare_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        hosted_write_fence,
     })
 }
 
@@ -2168,6 +2174,8 @@ fn start_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        hosted_write_fence,
     } = prepare_mount(config, import_owner, mount, managed_root)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
@@ -2361,6 +2369,8 @@ fn start_mount(
         background_scheduler,
         mmap_coherency,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        hosted_write_fence,
         #[cfg(feature = "cluster")]
         cluster_vfs_rpc_owner,
     })
@@ -2590,6 +2600,8 @@ fn run_existing_mount(
         background_scheduler,
         mmap_coherency,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        hosted_write_fence,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
     } = match start_mount(&config, import_owner.as_mut(), mount, managed_root) {
