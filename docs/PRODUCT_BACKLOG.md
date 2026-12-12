@@ -6687,6 +6687,13 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native buffered EOF write size.**
+The unchanged xfstests `generic/001` falls back from `FICLONE` to ordinary
+writes, then fails on 16,000-, 51,200-, and 102,400-byte EOF writes. Replace
+the 4 KiB request cap for dense buffered EOF growth with one bounded grain
+per transaction. Check write/writev, exact cold recovery, and `generic/001`.
+Scope excludes overwrites, clones, unlink, and directory indexing.
+
 **M3 native filesystem append-window rollover.** The VFS writer now
 retries a graph publication in a fresh raw window without dropping records
 or reusing the block volume's reclaim policy. Linux 7.3.8 QEMU tests checked
