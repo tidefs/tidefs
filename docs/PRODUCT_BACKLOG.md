@@ -635,7 +635,11 @@ framework is a deliverable.
      work, bytes of index, candidate visits, remote calls, skew, sync p95 and
      refill. Compare with the ring at equal protection. Show a switch pays
      through recovery and doesn't move existing data.
-4. **Fence the selecting owner across sites.** After topology and placement
+4. **Fence the selecting owner across sites.**
+   **Taken — session six, design and model only:** specify safe handoff of
+   physical grants with outstanding storage effects. No claim on voter,
+   FUSE, ublk or transport implementation.
+   After topology and placement
    checks, extend the [delegation models](../proofs/cluster-delegation/README.md)
    with physical grants and the [publication boundary](design/adaptive-storage.md#scale-the-authority-as-well-as-the-data-path).
    Start with one authority. Lose a site between remote persistence and
