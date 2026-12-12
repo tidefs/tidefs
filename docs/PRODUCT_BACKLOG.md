@@ -15469,6 +15469,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — snajpagent, measure mounted FUSE retention with resident pages.**
+Compare existing host cache admission controls while Linux file pages stay
+resident; retain the cold-page control and synced writer. No runtime change
+or overlap with the named ublk cache slice.
+
 **Designed — measure an added serving action against the active policy.**
 The [marginal payback design](design/adaptive-marginal-payback.md) prevents
 solo wins from being added when actions share demand or a bottleneck.
