@@ -108,20 +108,21 @@ impl ReadCache {
         self.data.allocation_size() + self.order.capacity() * size_of::<u64>()
     }
 
-    fn prepare_tables(&self) -> Option<TableRefill> {
+    fn prepare_tables(&self, ino: u64) -> Option<TableRefill> {
         let len = self.data.len();
+        // Replacing an entry, or evicting at the entry bound, reuses the
+        // current tables. Only a net-new resident can require table growth.
+        let final_len = len + usize::from(!self.data.contains_key(&ino) && len < self.bound);
         let mut data = None;
         let mut order = None;
-        if self.data.capacity() == len {
-            // Tombstones can consume the last guaranteed spare bucket even
-            // below the entry bound. Rebuild privately without touching hits.
+        if self.data.capacity() < final_len {
             let mut next = Entries::with_hasher(self.data.hasher().clone());
-            next.try_reserve((len * 2).min(self.bound).max(len + 1)).ok()?;
+            next.try_reserve((len * 2).min(self.bound).max(final_len)).ok()?;
             data = Some(next);
         }
-        if self.order.capacity() < (len + 1).min(self.bound) {
+        if self.order.capacity() < final_len {
             let mut next = VecDeque::new();
-            next.try_reserve_exact((len * 2).max(len + 1).min(self.bound)).ok()?;
+            next.try_reserve_exact((len * 2).max(final_len).min(self.bound)).ok()?;
             order = Some(next);
         }
         let bytes = data.as_ref().unwrap_or(&self.data).allocation_size()
@@ -222,7 +223,7 @@ impl ReadCache {
             return;
         }
         let tables = if self.budget.is_some() {
-            let Some(tables) = self.prepare_tables() else { return };
+            let Some(tables) = self.prepare_tables(ino) else { return };
             Some(tables)
         } else {
             None
@@ -450,7 +451,7 @@ mod tests {
     fn shared_budget_releases_evictions_invalidation_and_last_mount_handle() {
         use tidefs_cache_core::GovernorConfig;
         let sample = ReadCache::new(1);
-        let weight = 6 + sample.prepare_tables().unwrap().bytes as u64;
+        let weight = 6 + sample.prepare_tables(1).unwrap().bytes as u64;
         let budget = Governor::new(GovernorConfig {
             total_budget_bytes: 2 * weight,
             data_cache_fraction: 1.0,
