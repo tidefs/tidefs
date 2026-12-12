@@ -30,3 +30,18 @@ Proof. unfold may_install_header; apply andb_false_r. Qed.
 Print Assumptions complete_later_tail_is_hidden_after_frontier_refill.
 Print Assumptions complete_later_frame_behind_gap_is_discovered_after_refill.
 Print Assumptions earlier_unresolved_blocks_header.
+
+Definition candidate_visible (reserved candidate : nat) (outer_header inner_header : bool) :=
+  if reserved =? candidate then outer_header else inner_header.
+
+Theorem missing_outer_header_does_not_hide_shifted_candidate reserved candidate :
+  reserved <> candidate ->
+  candidate_visible reserved candidate false true = true.
+Proof. intros H. unfold candidate_visible. now rewrite (proj2 (Nat.eqb_neq _ _) H). Qed.
+
+Theorem exact_frontier_uses_the_withheld_header reserved :
+  candidate_visible reserved reserved false true = false.
+Proof. unfold candidate_visible. now rewrite Nat.eqb_refl. Qed.
+
+Print Assumptions missing_outer_header_does_not_hide_shifted_candidate.
+Print Assumptions exact_frontier_uses_the_withheld_header.
