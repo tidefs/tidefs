@@ -36,3 +36,15 @@ Theorem singleton_admission_uses_current_copy_and_state claimed p s before held 
 Proof. unfold admits_singleton_label. now rewrite !andb_true_iff, !Nat.eqb_eq; tauto. Qed.
 
 Print Assumptions singleton_admission_uses_current_copy_and_state.
+
+(* Paths are diagnostics after a read-only inspection has admitted a
+   descriptor. The interpreter gets its authority from that member. *)
+Definition inspection_member claimed exported authenticated (retained _path_now : nat) :=
+  if claimed && exported && authenticated then Some retained else None.
+
+Theorem inspection_does_not_follow_replaced_path claimed exported authenticated retained later :
+  inspection_member claimed exported authenticated retained later = Some retained ->
+  forall path, inspection_member claimed exported authenticated retained path = Some retained.
+Proof. intros Admitted path. exact Admitted. Qed.
+
+Print Assumptions inspection_does_not_follow_replaced_path.

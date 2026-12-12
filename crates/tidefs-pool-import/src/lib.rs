@@ -401,55 +401,7 @@ impl PoolImportOwner {
             });
         };
         let _claim = self.retain_member_io()?;
-        let mut configs = Vec::with_capacity(devices.len());
-        let mut members = BTreeMap::new();
-        for device in devices {
-            let path = &device.device_path;
-            let io = |error: std::io::Error| ImportError::Io {
-                device_path: Some(path.clone()),
-                msg: format!("retain admitted member: {error}"),
-            };
-            let file_type = device.file.metadata().map_err(io)?.file_type();
-            let backing = if file_type.is_block_device() {
-                DeviceBacking::BlockDevice
-            } else if file_type.is_file() {
-                DeviceBacking::RegularFileDev
-            } else {
-                return Err(ImportError::Assembly {
-                    msg: "admitted member is not byte-addressable".into(),
-                });
-            };
-            let selected_label = device.admitted_label.clone().ok_or_else(|| ImportError::Assembly {
-                msg: "missing verified carrier label".into(),
-            })?;
-            let file = device.file.try_clone().map_err(io)?;
-            members.insert(path.clone(), AdmittedVolumeMember { file, selected_label });
-            configs.push(DeviceConfig {
-                media_class: DeviceMediaClass::Ssd,
-                path: path.clone(),
-                backing,
-                class: StoreDeviceClass::Data,
-                kind: DeviceKind::Block { path: path.clone() },
-                encryption: None,
-                compression: None,
-            });
-        }
-        let config = &self.imported.config;
-        let pool = Pool::open_admitted_volume(
-            StorePoolConfig {
-                name: config.pool_name.clone(),
-                root_path: metadata_dir.to_path_buf(),
-                devices: configs,
-            },
-            PoolProperties {
-                redundancy_policy: PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-                ..PoolProperties::default()
-            },
-            options,
-            view,
-            members,
-        )
-        .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        let pool = open_retained_pool(&self.imported.config, devices, metadata_dir, options, view)?;
         if view == AdmittedVolumeOpen::Writable {
             let OwnedLabels::PendingActivation { held_writer_generation, .. } = &mut self.labels else {
                 unreachable!("pending writer label activation");
@@ -460,7 +412,66 @@ impl PoolImportOwner {
         }
         Ok(pool)
     }
+}
 
+fn open_retained_pool(
+    config: &PoolConfig,
+    devices: &[DeviceHandle],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    view: AdmittedVolumeOpen,
+) -> Result<Pool, ImportError> {
+    let mut configs = Vec::with_capacity(devices.len());
+    let mut members = BTreeMap::new();
+    for device in devices {
+        let path = &device.device_path;
+        let io = |error: std::io::Error| ImportError::Io {
+            device_path: Some(path.clone()),
+            msg: format!("retain admitted member: {error}"),
+        };
+        let file_type = device.file.metadata().map_err(io)?.file_type();
+        let backing = if file_type.is_block_device() {
+            DeviceBacking::BlockDevice
+        } else if file_type.is_file() {
+            DeviceBacking::RegularFileDev
+        } else {
+            return Err(ImportError::Assembly {
+                msg: "admitted member is not byte-addressable".into(),
+            });
+        };
+        let selected_label = device.admitted_label.clone().ok_or_else(|| ImportError::Assembly {
+            msg: "missing verified carrier label".into(),
+        })?;
+        let file = device.file.try_clone().map_err(io)?;
+        members.insert(path.clone(), AdmittedVolumeMember { file, selected_label });
+        configs.push(DeviceConfig {
+            media_class: DeviceMediaClass::Ssd,
+            path: path.clone(),
+            backing,
+            class: StoreDeviceClass::Data,
+            kind: DeviceKind::Block { path: path.clone() },
+            encryption: None,
+            compression: None,
+        });
+    }
+    Pool::open_admitted_volume(
+        StorePoolConfig {
+            name: config.pool_name.clone(),
+            root_path: metadata_dir.to_path_buf(),
+            devices: configs,
+        },
+        PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
+            ..PoolProperties::default()
+        },
+        options,
+        view,
+        members,
+    )
+    .map_err(|error| ImportError::Assembly { msg: error.to_string() })
+}
+
+impl PoolImportOwner {
     /// Activate writer labels while retaining the exact import claim.
     /// Mounted callers do this after their access probe; standalone ublk
     /// does it after Pool recovery admits the target volume.
@@ -1067,6 +1078,41 @@ pub fn with_exported_pool_inspection<T>(
             });
         }
         Ok(inspect(&config))
+    })
+}
+
+/// Inspect a single exported member through the exact read-only Store opened
+/// under the import claim. The callback must finish all I/O before returning.
+pub fn with_exported_singleton_pool<T>(
+    path: &Path,
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> T,
+) -> Result<T, ImportError> {
+    with_offline_pool_claim(lock_dir, expected_pool, || {
+        let mut member = DeviceHandle::open_ro(path, 0)?;
+        let selected = tidefs_pool_scan::scan_open_labels_with_offsets([(path, &mut member.file)])
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        require_pool_identity(&config, expected_pool)?;
+        if config.device_count != 1 || !config.missing_indices.is_empty() {
+            return Err(ImportError::Assembly { msg: "inspection requires one complete Pool member".into() });
+        }
+        if config.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err(ImportError::BadPoolState { state: config.state.to_string() });
+        }
+        member.label_offset = *selected.offsets.get(path).ok_or_else(|| ImportError::Assembly {
+            msg: "inspection requires a selected member label".into(),
+        })?;
+        let mut members = [member];
+        let report = build_label_agreement_report_for_devices(&mut members, true)?;
+        verify_label_agreement(&report)?;
+        verify_opened_roster(&config, &report)?;
+        let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedVolumeOpen::ReadOnly)?;
+        Ok(inspect(pool))
     })
 }
 

@@ -366,7 +366,7 @@ use std::convert::TryFrom;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, RwLock};
 
@@ -6471,6 +6471,43 @@ impl PoolDatasetOwner {
                 recovery_policy,
             )?
         };
+        Self::open_filesystem_on_pool(
+            store, dataset_path, options, allocator_policy, root_authentication_key,
+            key_for_struct, log_device_device_path, recovery_policy,
+        )
+    }
+
+    /// Authenticate the root filesystem using an already opened read-only Pool.
+    /// No member path is reopened and no writable recovery is permitted.
+    pub fn inspect_read_only_pool(
+        pool: Pool,
+        options: StoreOptions,
+        root_authentication_key: RootAuthenticationKey,
+    ) -> Result<Self> {
+        if !pool.is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "offline inspection requires a read-only Pool",
+            });
+        }
+        let allocator_policy = LocalStorageAllocatorPolicy::default();
+        allocator_policy.validate()?;
+        Self::open_filesystem_on_pool(
+            pool, "root", options, allocator_policy, root_authentication_key,
+            None, None, RecoveryPolicy::ReadOnly,
+        )
+    }
+
+    fn open_filesystem_on_pool(
+        store: Pool,
+        dataset_path: &str,
+        options: StoreOptions,
+        allocator_policy: LocalStorageAllocatorPolicy,
+        root_authentication_key: RootAuthenticationKey,
+        key_for_struct: Option<StoreEncryptionKey>,
+        log_device_device_path: Option<PathBuf>,
+        recovery_policy: RecoveryPolicy,
+    ) -> Result<Self> {
+        let root_path = store.config().root_path.clone();
         // Check locked-dataset condition: import an encrypted pool without
         // a key and refuse all I/O until the operator supplies one.
         if store.is_locked() {

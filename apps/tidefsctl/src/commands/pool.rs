@@ -1551,27 +1551,40 @@ fn handle_pool_integrity_check(
         };
     let metadata_dir =
         super::offline_pool::metadata_dir("pool", "integrity-check", &config.pool_uuid);
-    let report = tidefs_pool_import::with_exported_pool_inspection(
-        &device_paths,
-        std::path::Path::new("/run/tidefs/import"),
-        config.pool_uuid,
-        |admitted| {
-            let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-                &metadata_dir,
-                &device_paths,
-                &admitted.pool_name,
-                PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
-                StoreOptions::default(),
-                root_authentication_key,
-                RecoveryPolicy::ReadOnly,
-            )
-            .map_err(|error| format!("read-only Pool open failed: {error}"))?;
-            if filesystem.pool_runtime().pool().pool_guid() != admitted.pool_uuid {
-                return Err("opened devices no longer identify the claimed Pool".into());
-            }
-            OfflinePoolIntegrityReport::collect(&mut filesystem)
-        },
-    );
+    let lock_dir = std::path::Path::new("/run/tidefs/import");
+    let report = if let [member] = device_paths.as_slice() {
+        tidefs_pool_import::with_exported_singleton_pool(
+            member, lock_dir, config.pool_uuid, &metadata_dir, &StoreOptions::default(),
+            |pool| {
+                let mut filesystem = LocalFileSystem::inspect_read_only_pool(
+                    pool, StoreOptions::default(), root_authentication_key,
+                ).map_err(|error| format!("read-only Pool open failed: {error}"))?;
+                OfflinePoolIntegrityReport::collect(&mut filesystem)
+            },
+        )
+    } else {
+        tidefs_pool_import::with_exported_pool_inspection(
+            &device_paths,
+            lock_dir,
+            config.pool_uuid,
+            |admitted| {
+                let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                    &metadata_dir,
+                    &device_paths,
+                    &admitted.pool_name,
+                    PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
+                    StoreOptions::default(),
+                    root_authentication_key,
+                    RecoveryPolicy::ReadOnly,
+                )
+                .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+                if filesystem.pool_runtime().pool().pool_guid() != admitted.pool_uuid {
+                    return Err("opened devices no longer identify the claimed Pool".into());
+                }
+                OfflinePoolIntegrityReport::collect(&mut filesystem)
+            },
+        )
+    };
     let report = match report {
         Ok(Ok(report)) => report,
         Ok(Err(error)) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),
@@ -2492,6 +2505,76 @@ mod tests {
             PoolCommand::try_parse_from(args).is_err(),
             "pool integrity-check backing-dir must be retired"
         );
+    }
+
+    #[test]
+    fn offline_singleton_integrity_authenticates_the_retained_member_after_path_replacement() {
+        use tidefs_local_filesystem::RootAuthenticationKey;
+        use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        let held = dir.path().join("held.img");
+        let devices = std::slice::from_ref(&member);
+        let metadata = dir.path().join("metadata");
+        let locks = dir.path().join("locks");
+        let options = StoreOptions::default();
+        let guid = [0x71; 16];
+        let key = RootAuthenticationKey::from_bytes32([0x73; 32]);
+        let bytes = b"authenticated bytes on the retained member";
+        std::fs::create_dir(&metadata).unwrap();
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        PoolCreator::create_pool(devices, &PoolCreateConfig {
+            pool_name: "held-integrity".into(),
+            pool_guid: Some(guid),
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        }).unwrap();
+        {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                &metadata, devices, "held-integrity", PoolRedundancyPolicy::replicated(1),
+                options.clone(), key, RecoveryPolicy::default(),
+            ).unwrap();
+            fs.create_file("/checked.bin", 0o600).unwrap();
+            fs.write_file("/checked.bin", 0, bytes).unwrap();
+            fs.sync_all().unwrap();
+        }
+        tidefs_pool_import::pool_export(devices, &locks, false).unwrap();
+        let digest = blake3::hash(&std::fs::read(&member).unwrap());
+        let claim = locks.join("71".repeat(16));
+        let sentinel = b"not the admitted member";
+        let inspect = |pool| {
+            assert!(claim.exists());
+            assert!(matches!(
+                tidefs_pool_import::with_exported_singleton_pool(
+                    &member, &locks, guid, &metadata, &options, |_| unreachable!(),
+                ),
+                Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid
+            ));
+            std::fs::rename(&member, &held).unwrap();
+            std::fs::write(&member, sentinel).unwrap();
+            let mut fs = LocalFileSystem::inspect_read_only_pool(pool, options.clone(), key).unwrap();
+            assert_eq!(fs.read_file("/checked.bin").unwrap(), bytes);
+            OfflinePoolIntegrityReport::collect(&mut fs).unwrap()
+        };
+        let report = tidefs_pool_import::with_exported_singleton_pool(
+            &member, &locks, guid, &metadata, &options, inspect,
+        ).unwrap();
+        assert!(report.passed(), "{report:?}");
+        assert!(report.verifier.checked_content_objects > 0);
+        assert!(!claim.exists());
+        let refused = tidefs_pool_import::with_exported_singleton_pool(
+            &held, &locks, guid, &metadata, &options, |pool| {
+                LocalFileSystem::inspect_read_only_pool(
+                    pool, options.clone(), RootAuthenticationKey::from_bytes32([0x74; 32]),
+                )
+            },
+        ).unwrap();
+        assert!(refused.is_err(), "wrong root key must refuse");
+        assert!(!claim.exists());
+        assert_eq!(blake3::hash(&std::fs::read(&held).unwrap()), digest);
+        assert_eq!(std::fs::read(&member).unwrap(), sentinel);
     }
 
     #[test]

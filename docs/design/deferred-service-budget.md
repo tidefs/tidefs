@@ -239,6 +239,11 @@ member under the import claim. A change in the selected offset or Pool
 state refuses admission. This prevents a stale exported observation in
 these cases; it does not yet admit an offline rebake.
 
+Offline singleton `pool integrity-check` now passes a read-only Pool
+opened under that claim into authenticated filesystem recovery. That
+consumer does not reopen the device path. It verifies the read side of
+the planned handoff; it grants no writable recovery or rebake admission.
+
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
 member's pathname after admission: refusal or all work on the retained

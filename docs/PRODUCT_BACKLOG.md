@@ -19112,9 +19112,12 @@ activation cut or a state change at the original offset. Neither refusal
 wrote the member or left an import claim. A fresh admission still excluded
 a competing owner. No new rebake caller or export behavior.
 
-**Taken — snajpagent, authenticate offline singleton inspection on the retained member.**
-Use the held read-only Pool for explicit-device `pool integrity-check`.
-Keep its existing live route and all rebake writes unchanged.
+**Offline singleton integrity checks the retained member.**
+`pool integrity-check` on one explicit member opens it read-only under
+the import claim. The Linux regression replaced its pathname after
+admission; authentication and readback still used the admitted member.
+A competing claim and a wrong root key refused without changing media.
+Live and multi-member inspection are unchanged.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
