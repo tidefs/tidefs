@@ -11761,9 +11761,11 @@ Pools [shared one host read service](../validation/performance/hosted-singleton/
 When one Pool filled both workers, the other waited and then reused the
 first freed worker. General fairness and scaling remain open.
 
-**Taken — shared execution redesign:** trace the hosted read depth
-ceiling through FUSE, owner registration, and raw pins. Qualify an
-opt-in four-request path on disposable media before measuring scale.
+**Private trial — four hosted reads per mount.** The [four-request
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#four-hosted-reads-per-mount)
+reached four shared workers from one mount, refused a fifth local
+request, and let another Pool use the freed worker. Performance and
+failure tests at depth four remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

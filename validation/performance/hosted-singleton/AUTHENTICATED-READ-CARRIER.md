@@ -1311,3 +1311,39 @@ throughput. No runtime source changed.
 | Diagnostic CLI | `296cbf1ba0d21fb7daa7746b03ed7f8dc283642b8a8abeb6e54e654955113d08` |
 | Diagnostic worker | `fe1bd70df5d3aede166ffe598bed4d0c37a26f36de2d59087006b783363da8f5` |
 | Six mounted trials | `8279c4ec07f0ef974e4923938c357f913f9607f75afc991594a05343df156fcd` |
+
+## Four hosted reads per mount
+
+One mount held four first-unit reads on four distinct host workers.
+The mount refused a fifth local read with `EAGAIN` before it reached a
+worker. A second Pool posted a read and waited for capacity. The first
+worker released from Pool A then served Pool B while the other three
+reads stayed held. After draining, Pool A admitted a fresh read of the
+same frame it had refused at saturation.
+
+The prototype raises three bounds together: the FUSE completion poll
+set, the owner's request registrations, and shared raw-generation
+pins. Only the opt-in published first-unit configuration enables four
+requests. Legacy shared acquisition keeps its limit of two. The pin
+encoding still reserves an exclusive state, and physical reuse still
+requires zero pins. The encoding is process-local, not an on-disk
+format change.
+
+Three four-worker trials and three two-worker controls paired the
+original FUSE requests with exact replies. All twelve disposable Pools
+reopened byte-for-byte. The existing two-request lifetime suite also
+passed on this build. Four Rocq lemmas checked the abstract pin bound
+and exclusion rules; they do not prove the FUSE loop or raw CAS.
+
+These runs do not establish throughput, fairness under sustained load,
+or timeout, reclaim, and worker-loss behavior with four requests in
+flight. Keep the candidate off master pending those checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `132901f3e0f574cb76093c9aec542b9b8106d13a` |
+| Mounted fixture and abstract pin model | `4b99002a5be62429519931d3985575bc8bd9eea5` |
+| Diagnostic CLI | `2ac0326c31ee46d3a81c6310537798423ca2b05b630957a05218824f46a23f9e` |
+| Diagnostic worker | `c666759c03bee4d0038a876f1fa36a9401594deaf4bb79ce17b561d0d370e587` |
+| Six mounted depth trials | `63b0d40626f742c6e344e0aba554ae76e7360d54e8539366ac0c396c81d67028` |
+| Two-request lifetime suite | `71479d93b683cf6563ecc5b99eaf278e552382fdf8170d12d5b5af78c4d91239` |
