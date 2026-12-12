@@ -15309,6 +15309,66 @@ mod block_device_open_tests {
     }
 
     #[test]
+    #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
+    #[cfg(target_os = "linux")]
+    fn export_reserved_intent_fixture() {
+        use crate::{DeviceBacking, DeviceClass, DeviceConfig, DeviceKind, Pool, PoolConfig, PoolProperties};
+        use tidefs_types_pool_label_core::{PoolState, POOL_LABEL_V1_EXT_WIRE_SIZE,
+            POOL_LABEL_V1_CHECKSUM_OFFSET, decode_label, features};
+        let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
+        let image = root.join("member.img");
+        assert_eq!(image.canonicalize().unwrap(), image);
+        assert!(image.metadata().unwrap().is_file());
+        assert_ne!(std::fs::read_link("/proc/self/ns/mnt").unwrap(),
+                   std::fs::read_link("/proc/1/ns/mnt").unwrap());
+        let mut file = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        LocalObjectStore::validate_open_reserved_intent_geometry(&mut file, &image, true, true).unwrap();
+        let capacity = file.metadata().unwrap().len();
+        let offsets = [0, capacity - POOL_LABEL_SIZE as u64];
+        let copies = offsets.map(|offset| {
+            let mut raw = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut raw, offset).unwrap();
+            raw
+        });
+        let labels = copies.each_ref().map(|bytes| decode_label(bytes).unwrap());
+        assert!(labels[0].pool_name_str().starts_with("qaintent"));
+        for (offset, mut bytes) in offsets.into_iter().zip(copies) {
+            bytes[297] = 0; // Active label; only the test changes it before generic export.
+            let checksum = blake3::hash(&bytes[..POOL_LABEL_V1_CHECKSUM_OFFSET]);
+            bytes[POOL_LABEL_V1_CHECKSUM_OFFSET..POOL_LABEL_V1_EXT_WIRE_SIZE].copy_from_slice(checksum.as_bytes());
+            assert_eq!(decode_label(&bytes).unwrap().pool_state, PoolState::Active);
+            file.write_all_at(&bytes[..POOL_LABEL_V1_EXT_WIRE_SIZE], offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        let config = PoolConfig {
+            name: labels[0].pool_name_str().to_string(),
+            root_path: root.join("export-metadata"),
+            devices: vec![DeviceConfig {
+                path: image.clone(), kind: DeviceKind::Block { path: image.clone() },
+                class: DeviceClass::Data, media_class: Default::default(),
+                backing: DeviceBacking::RegularFileDev, compression: None, encryption: None,
+            }],
+        };
+        let begin = PoolProperties::default();
+        let opts = StoreOptions::default();
+        let pool = Pool::open(config.clone(), begin.clone(), &opts).unwrap();
+        pool.export().unwrap();
+        drop(pool);
+        for (offset, before) in offsets.into_iter().zip(labels) {
+            let mut raw = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut raw, offset).unwrap();
+            let after = decode_label(&raw).unwrap();
+            assert_eq!(after.pool_state, PoolState::Exported);
+            assert_eq!(after.device_capacity_bytes, capacity);
+            assert_ne!(after.features_incompat & features::RESERVED_INTENT_ARENA_INCOMPAT, 0);
+            assert_eq!(after.topology_generation, before.topology_generation);
+        }
+        LocalObjectStore::validate_open_reserved_intent_geometry(&mut file, &image, true, true).unwrap();
+        Pool::open_read_only_existing(config, begin, &opts).unwrap();
+        println!("generic Pool export preserved both physical-capacity labels");
+    }
+
+    #[test]
     fn reserved_intent_tail_is_neither_append_space_nor_replay() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);

@@ -122,14 +122,39 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
         assert sha() == marked
         mount(args.current)
         assert entry.read_bytes() == payload
+        with image.open('rb') as media:
+            prefix = media.read(40)
+        pool_id, member_id = prefix[8:24].hex(), prefix[24:40].hex()
+        candidate = root / 'candidate.img'
+        with candidate.open('xb') as blank:
+            blank.truncate(128 << 20)
+        stable = sha()
+        for command in (('offline', name, member_id), ('online', name, member_id),
+                        ('remove', name, image), ('replace', name, image, candidate)):
+            result = sp.run([args.current, 'device', *command], env=env, text=True, capture_output=True, timeout=15)
+            assert result.returncode != 0 and 'reserved intent arena' in result.stderr + result.stdout, result
+            assert sha() == stable and candidate.stat().st_blocks == 0
+        print('mounted topology changes refused before member or candidate writes', flush=True)
         write(entry, successor, 'wb')
         unmount(args.current)
         updated = sha()
         assert updated != marked
+        for opts in ([], ['--zero-superblock']):
+            result = sp.run([args.current, 'pool', 'destroy', name, '--confirm-uuid', pool_id,
+                             *opts, '--devices', image], env=env, text=True, capture_output=True, timeout=15)
+            assert result.returncode != 0 and 'reserved intent arena' in result.stderr + result.stdout, result
+            assert sha() == updated
+        print('offline destroy and label zeroing refused; image unchanged', flush=True)
+        export = sp.run([args.stamper, 'store::block_device_open_tests::export_reserved_intent_fixture',
+                         '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=20,
+                        env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root)))
+        assert export.returncode == 0, (export.stdout, export.stderr)
+        print('generic Pool export preserved both physical-capacity labels', flush=True)
+        exported = sha()
         mount(args.current, readonly=True)
         assert entry.read_bytes() == successor
         unmount(args.current)
-        assert sha() == updated
+        assert sha() == exported
         with image.open('rb') as media:
             media.seek(start)
             assert media.read(end - start) == b'\xa7' * (end - start)
