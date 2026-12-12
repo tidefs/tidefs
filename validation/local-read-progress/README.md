@@ -172,6 +172,11 @@ a whole-chunk hole punch. Use `--expect-wait` on the baseline and
 the range by 4 KiB and keeps the guarded path. Reopen checks the bytes and
 size, and the aligned case checks both hole boundaries with `lseek`.
 
+`--overwrite-admission punch-single-edge` punches 4 KiB within one chunk
+and holds the read of that chunk, not the manifest. Use `--expect-wait`
+on the baseline and `--require-overlap` on the candidate. Reopen checks
+the punched zeros, untouched bytes on both sides, and unchanged file size.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle

@@ -4956,10 +4956,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detach the boundary read for a single-chunk FUSE hole punch (snajpagent):**
-verify the exact old chunk and its parent off-owner and recheck both births
-before use. Test a held chunk read with unrelated sync and exact reopen.
-Keep punches with two partial chunks and buffered writes guarded.
+**Clean FUSE hole punch within one chunk verifies the old chunk outside
+the Pool lock.** On primary and attached mounts, an unrelated writer
+synced while the old chunk read was held; both baselines waited. Reopen
+verified exact bytes and unchanged file size. The writer rechecks the
+parent and chunk receipts. Punches that cut two chunks or follow buffered
+writes keep the guarded path.
 
 **Clean aligned FUSE hole punch reads the old manifest outside the Pool
 lock.** On primary and attached mounts, an unrelated writer synced during
