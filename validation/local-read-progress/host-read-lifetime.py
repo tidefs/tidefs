@@ -51,14 +51,18 @@ def read_actor(path, mode):
     read.restype = ctypes.c_ssize_t
     try:
         print('open', flush=True)
-        assert sys.stdin.buffer.read(1) == b'g'
         with mmap.mmap(-1, LENGTH) as block:
             address = ctypes.addressof(ctypes.c_char.from_buffer(block))
-            size = read(fd, address, LENGTH, 0)
-            if size < 0:
-                print(f'error {errno.errorcode[ctypes.get_errno()]}', flush=True)
-            else:
-                print(f'data {size} {hashlib.sha256(block[:size]).hexdigest()}', flush=True)
+            while (command := sys.stdin.buffer.read(1)) == b'g':
+                size = read(fd, address, LENGTH, 0)
+                if size < 0:
+                    print(f'error {errno.errorcode[ctypes.get_errno()]}', flush=True)
+                else:
+                    print(f'data {size} {hashlib.sha256(block[:size]).hexdigest()}', flush=True)
+                if mode != 'unit-published-truncate':
+                    break
+            if mode == 'unit-published-truncate':
+                assert command == b'x'
             if mode == 'interrupt':
                 assert sys.stdin.buffer.read(1) == b'r'
                 assert os.preadv(fd, [block], 0) == LENGTH and block[:] == OLD
@@ -88,6 +92,9 @@ def mutate_actor(path, mode):
             assert writer.write(UPDATED) == LENGTH
         else:
             writer.truncate(LENGTH // 2)
+        if mode == 'unit-published-truncate':
+            print('truncated', flush=True)
+            assert sys.stdin.buffer.read(1) == b's'
         os.fsync(writer.fileno())
     print('synced', flush=True)
 
@@ -119,7 +126,8 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
         reclaim_release = root / 'release-reclaim'
         joining = mode == 'unit-join'
         expiring_read = mode in ('unit-peer-deadline', 'unit-peer-interrupt')
-        two = expiring_read or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        published_truncate = mode == 'unit-published-truncate'
+        two = published_truncate or expiring_read or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
         write_point, write_member, append_seen = [root / part for part in ('write-mount', 'write-member', 'append-seen')]
         write_name = 'qawrite' + secrets.token_hex(4)
         second = root / 'second'
@@ -150,7 +158,10 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                 if two or (host and request_views):
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = '2'
                     if host and request_views:
-                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = '1'
+                        config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = request_views
+                if published_truncate and host:
+                    # No idle maintenance overlaps the isolated truncate.
+                    config['TIDEFS_QA_REQUEST_OWNER_GATE'] = str(root / 'unused-owner-gate')
                 if two or mode in ('unit-join', 'unit-truncate'):
                     config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 if joining:
@@ -197,7 +208,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                 marks['QA_READ_SECOND'] = str(second)
                 if peer_gate is not None:
                     marks['QA_READ_SECOND_GATE'] = str(second_gate)
-            width = '2' if expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
+            width = '2' if published_truncate or expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
@@ -223,7 +234,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                     os.fsync(writer.fileno())
                 assert not append_seen.exists()
                 writer = actor('sync', write_point / 'payload')
-            mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate') else None
+            mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate', 'unit-published-truncate') else None
             if mode in ('unit-reclaim', 'unit-join'):
                 with (point / 'obsolete').open('xb', buffering=0) as writer:
                     assert writer.write(b'x' * 4096) == 4096
@@ -295,6 +306,45 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                     assert (write_point / 'warm').read_bytes() == b'warm'
                     unmount(write_reopen, write=True)
                     print('write Pool reopened byte-exact', flush=True)
+            elif published_truncate:
+                peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
+                first_inode = (point / 'file').stat().st_ino
+                peer_inode = (point / 'peer').stat().st_ino
+                step(peer, b'g')
+                line(peer, peer_reply)
+                assert second.is_file() and int(second.read_text()) != int(held.read_text())
+                first_offset = held.read_text()
+                peer_offset = second.read_text()
+                assert not released.exists()
+                step(mutator, b'g')
+                line(mutator, b'truncated', timeout=1.5)
+                assert mutator.poll() is None and not select([read.stdout], [], [], 0)[0]
+                os.write(gate, b'g')
+                line(read, b'error EAGAIN')
+                held_at = held.stat().st_mtime_ns
+                second.unlink()
+                step(read, b'g')
+                line(read, b'error EAGAIN', timeout=.5)
+                step(peer, b'g')
+                line(peer, b'error EAGAIN', timeout=.5)
+                assert held.stat().st_mtime_ns == held_at and not second.exists()
+                print(f'truncate before fsync: stale reply and both old handles refused, old frame {first_offset}', flush=True)
+                step(mutator, b's')
+                line(mutator, b'synced', timeout=1.5)
+                assert mutator.wait(timeout=1) == 0
+                reopened_peer = actor('read', point / 'peer')
+                step(reopened_peer, b'g')
+                line(reopened_peer, peer_reply)
+                assert second.is_file() and second.read_text() == peer_offset
+                second.unlink()
+                step(peer, b'g')
+                line(peer, b'error EAGAIN', timeout=.5)
+                assert not second.exists()
+                for process in (read, peer, reopened_peer):
+                    step(process, b'x')
+                    assert process.wait(timeout=2) == 0
+                expected = OLD[:LENGTH // 2]
+                print('fresh handle restored the unchanged hosted read; old binding stayed refused', flush=True)
             elif two:
                 step(peer, b'g')
                 peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
@@ -419,6 +469,10 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views):
                     print(' '.join(row), flush=True)
             assert (point / 'file').read_bytes() == expected
             unmount(owner)
+            if published_truncate:
+                events = [row for row in (root / 'active.log').read_text().splitlines() if row.startswith('QA_DIRECT ')]
+                assert events.count(f'QA_DIRECT refuse withdrawn {first_inode}') == 1, events
+                assert events.count(f'QA_DIRECT exact {peer_inode}') == 2, events
             reopened = mount('reopened', readonly=True)
             assert (point / 'file').read_bytes() == expected
             if two:
@@ -452,10 +506,12 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
                                              'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
                                              'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
-                                             'unit-peer-deadline', 'unit-peer-interrupt'))
+                                             'unit-peer-deadline', 'unit-peer-interrupt', 'unit-published-truncate'))
         parser.add_argument('--append-probe', type=Path)
-        parser.add_argument('--request-views', action='store_true')
+        parser.add_argument('--request-views', nargs='?', const='1', choices=('1', 'published'))
         args = parser.parse_args()
+        if args.mode == 'unit-published-truncate' and args.request_views != 'published':
+            parser.error('the published truncate trial requires published views')
         if args.request_views and not args.mode.startswith('unit-'):
             parser.error('request views require a first-unit fixture')
         if (args.mode == 'unit-peer-deadline') != bool(args.append_probe):
