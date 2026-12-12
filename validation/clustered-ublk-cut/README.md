@@ -33,8 +33,9 @@ matching, uncompressed ublk module or `builtin` for a kernel that builds
 ublk in, such as `linuxKernelStable`. The guest requires a ublk control
 character device before it starts a holder. It configures only the single
 virtio network device; kernel-created virtual links are left untouched.
-RXE modes still require matching external modules in `--rxe-root`. The
-runner needs Python 3.11+, QEMU with KVM access, GNU cpio and gzip, OpenSSL,
+RXE modes use a separate guest userspace tree and either matching modules
+or built-in RXE. The runner needs Python 3.11+, QEMU with KVM access, GNU
+cpio and gzip, OpenSSL,
 mkfs.ext4, and a C compiler with static
 libc. Use `--accel tcg` only when hardware acceleration is unavailable.
 The output directory must not exist; keep several GiB free on the test host.
@@ -541,9 +542,14 @@ that the guest consumed it.
 Add `--rxe-root /path/to/private-rxe-guest-tree` to use the read-only CLI
 instead of a second writer grant for recovery readback. The guest tree must
 contain `bin/rdma`, `bin/ibv_devinfo`, their runtime libraries and RXE provider
-under `lib`, `lib64` or `usr`, `etc/libibverbs.d`, and the matching uncompressed
-`ib_core.ko`, `udp_tunnel.ko`, `ip6_udp_tunnel.ko`, `ib_uverbs.ko` and
-`rdma_rxe.ko` at its root. Keep the provider at its original absolute path
+under `lib`, `lib64` or `usr`, and `etc/libibverbs.d`. By default, the tree
+must also contain matching uncompressed `ib_core.ko`, `udp_tunnel.ko`,
+`ip6_udp_tunnel.ko`, `ib_uverbs.ko`, and `rdma_rxe.ko` at its root. With a
+kernel that builds RXE in, such as `linuxKernelStable`, add
+`--rxe-driver builtin` and omit those modules. Use `builtin` for the ublk
+argument too if that same kernel builds ublk in. Both RXE modes require
+successful link creation, a nonzero GID, and an active userspace port.
+Keep the provider at its original absolute path
 within the guest tree, for example `usr/lib/x86_64-linux-gnu/libibverbs/`
 on Ubuntu. The runner also copies the default Nix CLI's matching RXE
 provider and configuration at their Nix store paths; the host tools'
@@ -971,6 +977,22 @@ require genuine minority refusal with an unchanged buffer and no peer fetch,
 then exact grant return and writer handoff after recovery. Keep the two
 results separate. A passing `until-cold` run does not pass the rejoin gate.
 The switch trace shows packets, not which authenticated decision was made.
+
+The `until-cold` control passed on the December 12, 2026 disconnected
+install of `tidefs/tidefs@5432ceb514a8921deb1b9426ba5e9362bda10a02` with the
+packaged Linux 7.3.8 kernel and no RXE or ublk modules in the guest tree.
+The cold window counted two additional dropped Raft packets, and the same
+ublk descriptor read exact bytes over RXE. The sink drained before return,
+the source returned its grant, and the next writer synced and read back a
+new block. This verifies the built-in harness path, not rejoin acceptance.
+Run log SHA-256: `0ba7718071ad955203efc976f807d5caa400cff598b5634191c626c7022421f1`.
+Switch trace SHA-256: `287d95c37fc050aa4b91f1f71af59790bfc9d06a57cfad97ef600d932cd412d1`.
+
+The [startup model](../../proofs/host-device/ClusteredGateUblkStartup.v)
+was checked with Coq 8.18 before implementation. Its nine theorems have
+no added axiom. It assumes the runner's observations of the Linux link,
+GID, port, and module status. The actual traffic and readback are separate
+runtime evidence.
 
 Use `--warm-minority-read --blocks 8` with `--rxe-root` to read the same
 blocks twice over one managed ublk attachment. The cold pass must exchange

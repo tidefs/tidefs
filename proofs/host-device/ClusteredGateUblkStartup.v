@@ -52,3 +52,25 @@ Qed.
 Theorem virtual_link_does_not_change_admission : forall links,
   may_configure_network (KernelVirtual :: links) = may_configure_network links.
 Proof. reflexivity. Qed.
+
+(* The fixture observes module insertion, link creation, the configured
+   GID, and the active userspace port. It does not infer a live data path
+   or grant from any of those startup observations. *)
+Definition may_start_rxe (driver : DriverChoice)
+    (modules_loaded link_added gid_present provider_active : bool) : bool :=
+  match driver with
+  | BuiltIn => link_added && gid_present && provider_active
+  | MatchingModule => modules_loaded && link_added && gid_present && provider_active
+  end.
+
+Theorem rxe_start_requires_live_link_gid_and_provider : forall choice m l g p,
+  may_start_rxe choice m l g p = true -> l = true /\ g = true /\ p = true.
+Proof. intros [] [] [] [] []; simpl; intuition discriminate. Qed.
+
+Theorem rxe_module_failure_refuses : forall l g p,
+  may_start_rxe MatchingModule false l g p = false.
+Proof. reflexivity. Qed.
+
+Theorem built_in_rxe_starts_without_external_modules :
+  may_start_rxe BuiltIn false true true true = true.
+Proof. reflexivity. Qed.

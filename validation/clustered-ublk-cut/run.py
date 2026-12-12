@@ -164,8 +164,10 @@ def stage(opts, report, tmp):
             stage_runtime(lib)
         (base / 'fuse-pattern').write_bytes(bytes(range(256)) * 256)
     if opts.rxe_root:
-        for name in ('bin/rdma', 'bin/ibv_devinfo', 'etc/libibverbs.d', 'lib', 'lib64',
-                     'usr', 'ib_core.ko', 'udp_tunnel.ko', 'ip6_udp_tunnel.ko', 'ib_uverbs.ko', 'rdma_rxe.ko'):
+        files = ['bin/rdma', 'bin/ibv_devinfo', 'etc/libibverbs.d', 'lib', 'lib64', 'usr']
+        if opts.rxe_driver == 'module':
+            files.extend(('ib_core.ko', 'udp_tunnel.ko', 'ip6_udp_tunnel.ko', 'ib_uverbs.ko', 'rdma_rxe.ko'))
+        for name in files:
             src, dst = opts.rxe_root / name, base / name
             if src.is_dir():
                 shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -264,6 +266,7 @@ def stage(opts, report, tmp):
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
+                                      f'rxe_driver={opts.rxe_driver}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
@@ -2498,7 +2501,9 @@ def main():
                         help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
                         help='kill the installed seed CLI before its payload sync on a disposable disk')
-    parser.add_argument('--rxe-root', type=Path, help='guest tree with matching RXE modules, provider and userspace tools')
+    parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
+    parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
+                        help='load matching RXE modules (default), or use RXE built into the supplied kernel')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--withdraw', action='store_true', help='also time out a queued writer after the RXE cut')
     parser.add_argument('--leader-cut', action='store_true', help='kill the elected voter between two reads on one RXE device')
@@ -2610,6 +2615,8 @@ def main():
     opts = parser.parse_args()
     if opts.ublk != 'builtin' and not opts.ublk.is_file():
         parser.error('ublk must be a matching module file or builtin')
+    if opts.rxe_driver == 'builtin' and not opts.rxe_root:
+        parser.error('--rxe-driver builtin requires --rxe-root')
     require(not opts.peer_ram_replace_limit or (opts.same_dataset_peer_ram and not (
             opts.peer_ram_timing or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
             '--peer-ram-replace-limit requires --same-dataset-peer-ram without other variants')
@@ -2856,6 +2863,8 @@ def main():
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
         stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
+            if opts.rxe_root:
+                print(f'rxe: {opts.rxe_driver}', file=out)
             for p in (opts.cli, opts.kernel, opts.ublk, seed):
                 if p == 'builtin':
                     print('ublk: builtin (included in the kernel hash)', file=out)

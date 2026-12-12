@@ -98,9 +98,14 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     if [ "$mode" = source ] && [ -n "$source_test_ip" ]; then
         ip address add "$source_test_ip/32" dev "$iface" || fail 'add frame-only address'
     fi
-    for module in ib_core udp_tunnel ip6_udp_tunnel ib_uverbs rdma_rxe; do
-        insmod "/$module.ko" || fail "load $module"
-    done
+    case "$rxe_driver" in
+        module)
+            for module in ib_core udp_tunnel ip6_udp_tunnel ib_uverbs rdma_rxe; do
+                insmod "/$module.ko" || fail "load $module"
+            done;;
+        builtin) ;;
+        *) fail 'invalid RXE driver choice';;
+    esac
     rdma link add rxe0 type rxe netdev "$iface" || fail 'enable private RXE'
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
@@ -109,8 +114,13 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done
-    printf 'CUT-RXE-GID %s %s\n' "$slot" "$(cat /sys/class/infiniband/rxe0/ports/1/gids/0)"
-    ibv_devinfo -d rxe0 | grep PORT_ACTIVE || fail 'RXE provider inactive'
+    gid=$(cat /sys/class/infiniband/rxe0/ports/1/gids/0) || fail 'read RXE link GID'
+    case "$gid" in
+        ''|0000:0000:0000:0000:0000:0000:0000:0000) fail 'RXE link has no GID';;
+    esac
+    info=$(ibv_devinfo -d rxe0) || fail 'open RXE provider'
+    printf '%s\n' "$info" | grep PORT_ACTIVE || fail 'RXE provider inactive'
+    printf 'CUT-RXE-GID %s %s\n' "$slot" "$gid"
 fi
 case "$mode" in
 geometry-local)
