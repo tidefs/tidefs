@@ -13735,6 +13735,11 @@ Writes, syncs and tracked write-phase body storage stayed the same. Exact
 reopen and both receipt rollback cases passed. No mounted recovery,
 service-bound or release change.
 
+**Taken — snajpagent, check the mounted synchronous-write floor.**
+Compare a healthy two-member FUSE mirror and a live offlined member on
+an existing file. Check `O_DSYNC` without explicit sync or close before
+owner loss. This is not missing-member rebuild or volume reclamation.
+
 **An EC decode miss is not proof of an absent rollback slot.**
 Two [Linux loop trials](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#restore-the-previous-slot-not-the-decoders-view)
 faulted receipt verification after rewriting a raw `2+1` stripe. Rollback
