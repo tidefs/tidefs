@@ -438,6 +438,12 @@ waits for the follower to occupy the slot, then issues a third dirty
 FLUSH. Add `--require-overlap` for the candidate. Both builds must publish
 two generations per member and reopen all four volumes exactly.
 
+Add `--serial-credit` to queue a second serial FLUSH while the first is
+at the packing hold. With `--require-overlap`, only the first serial FLUSH
+may reach packing before the member sync is released. The baseline lets
+both reach packing. Both runs must publish three generations per member
+and reopen all five volumes exactly.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
