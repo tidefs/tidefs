@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C HOME=/root
+[ "$$" = 1 ]
+bb=/bin/busybox
+$bb --install -s /bin
+mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; if [ -f /owner.log ]; then cat /owner.log; fi; echo "M2:exit=$rc"; poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mode= profile=
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        tidefs_m2=*) [ -z "$mode" ]; mode=${arg#*=};;
+        bench_profile=*) [ -z "$profile" ]; profile=${arg#*=};;
+    esac
+done
+case "$profile" in sustained|smoke) ;; *) exit 2;; esac
+[ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]
+[ "$(cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+for name in vda vdb; do
+    [ -b "/dev/${name}1" ]
+    [ "$(cat "/sys/block/$name/${name}1/start")" = 2048 ]
+    [ "$(cat "/sys/block/$name/${name}1/size")" = 524288 ]
+done
+action=${mode#*-}
+case "$action" in seed|write|reopen) ;; *) exit 2;; esac
+pool=tidebench
+case "$mode" in
+    ublk-*)
+        insmod /ublk.ko
+        [ -c /dev/ublk-control ]
+        export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
+        if [ "$action" = seed ]; then
+            tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda1 /dev/vdb1
+            tidefsctl volume create "$pool/data" --size 67108864 --devices /dev/vda1 /dev/vdb1
+        fi
+        tidefsctl block attach "$pool/data" --devices /dev/vda1 /dev/vdb1 --queue-depth 8 >/owner.log 2>&1 &
+        owner=$!
+        n=0
+        until [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /owner.log; do
+            kill -0 "$owner"; n=$((n + 1)); [ "$n" -lt 600 ]; sleep .05
+        done
+        disk=/dev/ublkb0 ;;
+    zvol-*)
+        insmod /spl.ko
+        insmod /zfs.ko
+        [ -c /dev/zfs ]
+        if [ "$action" = seed ]; then
+            zfs version
+            zpool create -m none -o cachefile=none -o ashift=12 "$pool" mirror /dev/vda1 /dev/vdb1
+            zfs create -s -V 64M -b 4K -o compression=off -o dedup=off -o checksum=on -o sync=standard "$pool/data"
+        else
+            zpool import -d /dev/vda1 -d /dev/vdb1 -N "$pool"
+        fi
+        zpool status -P "$pool"
+        for setting in volsize:67108864 volblocksize:4096 sync:standard compression:off dedup:off checksum:on; do
+            [ "$(zfs get -Hp -o value "${setting%:*}" "$pool/data")" = "${setting#*:}" ]
+        done
+        n=0
+        until [ -b /dev/zd0 ]; do n=$((n + 1)); [ "$n" -lt 400 ]; sleep .05; done
+        set -- /sys/block/zd*
+        [ "$#" = 1 ] && [ "$1" = /sys/block/zd0 ]
+        disk=/dev/zd0 ;;
+    *) exit 2;;
+esac
+case "$action" in
+    seed) consumer seed "$disk" "$profile"; consumer seed-check "$disk" "$profile";;
+    write) consumer write "$disk" "$profile";;
+    reopen) consumer check "$disk" "$profile";;
+esac
+case "$mode" in
+    ublk-*)
+        kill -TERM "$owner"; wait "$owner"
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        tidefsctl pool scan --devices /dev/vda1 /dev/vdb1 > /scan
+        grep -q 'pool_state=EXPORTED' /scan ;;
+    zvol-*) zpool export "$pool";;
+esac

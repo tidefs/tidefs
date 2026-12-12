@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Compare sustained durable writes through local Linux ublk and OpenZFS."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import statistics
+import subprocess as sp
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PAGES = 16384
+MEMBER_BYTES = 256 << 20
+PARTITION_OFFSET = 1 << 20
+IMAGE_BYTES = MEMBER_BYTES + 2 * PARTITION_OFFSET
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def stage(opts, power, dst):
+    # Use one initrd, VM shape and QEMU cache policy for both real carriers.
+    with tempfile.TemporaryDirectory(prefix='initrd-', dir=dst) as name:
+        root = Path(name)
+        for directory in ('bin', 'dev', 'proc', 'sys', 'etc', 'run', 'root'):
+            (root / directory).mkdir()
+        (root / 'bin/sh').symlink_to('busybox')
+        (root / 'etc/mtab').symlink_to('/proc/self/mounts')
+        files = {HERE / 'init': 'init', opts.cli: 'bin/tidefsctl', opts.busybox: 'bin/busybox',
+                 opts.ublk: 'ublk.ko', opts.spl: 'spl.ko', opts.zfs: 'zfs.ko',
+                 opts.zpool_tool: 'bin/zpool', opts.zfs_tool: 'bin/zfs'}
+        for binary in (opts.cli, opts.zpool_tool, opts.zfs_tool, opts.busybox):
+            for path in power['elf_runtime_paths'](binary):
+                files[path] = path.relative_to('/')
+        for source, target in files.items():
+            path = root / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, path)
+            path.chmod(0o755)
+            print('input', digest(path), str(source), str(target), flush=True)
+        (root / 'test-key').write_text(os.urandom(32).hex())
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                HERE / 'consumer.c', '-o', root / 'bin/consumer'], check=True, timeout=30)
+        print('consumer', digest(root / 'bin/consumer'), flush=True)
+        names = ['./' + str(path.relative_to(root)) for path in sorted(root.rglob('*'))]
+        with (dst / 'boot.cpio').open('xb') as archive:
+            sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=root,
+                   input=('\0'.join(names) + '\0').encode(), stdout=archive, check=True, timeout=45)
+        sp.run(['gzip', '-1', dst / 'boot.cpio'], check=True, timeout=45)
+
+
+def measure(opts, power, dst, arm, run):
+    out = dst / f'{run}-{arm}'
+    out.mkdir()
+    media = [out / f'member-{n}.raw' for n in ('a', 'b')]
+    for path in media:
+        with path.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, IMAGE_BYTES)
+        # Both stacks get identical, pre-existing GPT partitions. This also
+        # avoids OpenZFS whole-disk labeling in a guest without udev.
+        spec = f'label: gpt\nunit: sectors\n\nstart=2048, size={MEMBER_BYTES // 512}\n'
+        sp.run(['sfdisk', '--quiet', path], text=True, input=spec, check=True, timeout=30)
+
+    def boot(action, seconds, **requirements):
+        mode = f'{arm}-{action}'
+        argv = power['guest_command'](opts.kernel, dst / 'boot.cpio.gz', mode, media[0], media[1:],
+                                      kvm=True, extra_cmdline=f'bench_profile={opts.profile}')
+        return power['run_guest'](argv, out, mode, seconds, **requirements)
+
+    marker = 'M2:mirror-durable-writes '
+    boot('seed', 240, expect=(f'M2:mirror-seed-check-exact pages={PAGES}',))
+    rows = boot('write', 1500 if opts.profile == 'sustained' else 150, cut_when=(marker,))
+    if arm == 'ublk' and opts.profile == 'sustained':
+        epochs = [power['verify_inventory_selectors'](path, offset=PARTITION_OFFSET)[0] for path in media]
+        if epochs[0] != epochs[1]:
+            raise RuntimeError(f'mirror selected inventory generations disagree: {epochs}')
+        print('TideFS inventory generation after cut:', epochs[0], flush=True)
+    boot('reopen', 240, expect=(f'M2:mirror-check-exact pages={PAGES}',))
+    (row,) = [row for row in rows if row.startswith(marker)]
+    count, elapsed, p95 = (int(value) for value in row[len(marker):].split())
+    if count != (12288 if opts.profile == 'sustained' else 64) or not 0 < p95 <= elapsed:
+        raise RuntimeError(f'invalid completed timing: {row}')
+    result = dict(arm=arm, trial=run, exact_pages=PAGES, writes=count,
+                  writes_per_s=count * 1e9 / elapsed, p95_ms=p95 / 1e6)
+    print(json.dumps(result), flush=True)
+    for path in media:
+        path.unlink()
+    return result
+
+
+def summarize(samples):
+    medians, deviations = {}, {}
+    metrics = ('writes_per_s', 'p95_ms')
+    for arm, runs in samples.items():
+        medians[arm] = {key: statistics.median(row[key] for row in runs) for key in metrics}
+        deviations[arm] = {key: max(abs(row[key] / medians[arm][key] - 1) for row in runs) for key in metrics}
+        print(json.dumps(dict(arm=arm, median=medians[arm], max_relative_deviation=deviations[arm])))
+    ratios = {key: medians['ublk'][key] / medians['zvol'][key] for key in metrics}
+    noise = {key: max(per_arm[key] for per_arm in deviations.values()) for key in metrics}
+    stable = all(value <= .05 for value in noise.values())
+    meets = stable and ratios['writes_per_s'] >= 1 - noise['writes_per_s'] and ratios['p95_ms'] <= 1 + noise['p95_ms']
+    print(json.dumps(dict(tidefs_over_zvol=ratios, stable=stable, matched_durable_write_target=meets)))
+    return 0 if meets else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('revision')
+    parser.add_argument('cli_sha256')
+    for name in ('cli', 'kernel', 'busybox', 'ublk', 'zfs', 'spl', 'zfs_tool', 'zpool_tool', 'artifacts'):
+        parser.add_argument(name, type=lambda s: Path(s).resolve())
+    parser.add_argument('--profile', choices=('sustained', 'smoke'), default='sustained')
+    opts = parser.parse_args()
+    if not re.fullmatch('[0-9a-f]{40}', opts.revision) or digest(opts.cli) != opts.cli_sha256:
+        parser.error('pass the exact revision and SHA-256 of the installed CLI')
+    if ',' in str(opts.artifacts) or not os.access('/dev/kvm', os.R_OK | os.W_OK):
+        parser.error('need access to KVM and an artifact path without commas')
+    if shutil.disk_usage(opts.artifacts.parent).free < 3 * IMAGE_BYTES:
+        parser.error('need at least 774 MiB free in the private scratch directory')
+    opts.artifacts.mkdir(mode=0o700)
+    print('revision', opts.revision, 'CLI', opts.cli_sha256, 'kernel', digest(opts.kernel),
+          'profile', opts.profile, flush=True)
+    power = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))
+    stage(opts, power, opts.artifacts)
+    orders = [('zvol', 'ublk'), ('ublk', 'zvol'), ('zvol', 'ublk')]
+    samples = {'ublk': [], 'zvol': []}
+    for run, arms in enumerate(orders if opts.profile == 'sustained' else orders[:1], 1):
+        for arm in arms:
+            samples[arm].append(measure(opts, power, opts.artifacts, arm, run))
+    if opts.profile == 'smoke':
+        print('MIRRORED-CUT-SMOKE-EXACT (not timed acceptance)')
+        return 0
+    return summarize(samples)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -175,34 +175,44 @@ def stage(opts, dst):
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
     kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    argv = guest_command(opts.kernel, dst / 'boot.cpio.gz', mode, disk, members,
+                         kvm=kvm, extra_cmdline=extra_cmdline, external_rehearsal=opts.external_boot == 'rehearse')
+    pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
+                opts.mixed_resize_pressure or opts.mixed_hold_pressure)
+    seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
+    if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
+        seconds = 220
+    if mode.startswith('mixed-release-'):
+        seconds = 220 if opts.mixed_release_oversized else 90
+    if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
+        seconds = 1200
+    return run_guest(argv, dst, mode, seconds, cut_when, expect, forbid, console, exit_status)
+
+
+def guest_command(kernel, initrd, mode, disk, members, *, kvm, extra_cmdline='', external_rehearsal=False):
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
             '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
-            '-kernel', opts.kernel, '-initrd', dst / 'boot.cpio.gz',
+            '-kernel', kernel, '-initrd', initrd,
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode} {extra_cmdline}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
-    if opts.external_boot == 'rehearse':
+    if external_rehearsal:
         # External boot must not depend on the normal QEMU serial sentinel.
         argv[-1] = 'nvme,drive=a,serial=tidefs-m2-external'
     for name, path in zip('bcd', members):
         serial = 'tidefs-mirror-b' if name == 'b' else f'tidefs-ec-{name}'
         argv.extend(['-drive', f'if=none,id={name},format=raw,file={path},cache=none',
                      '-device', f'virtio-blk-pci,drive={name},serial={serial}'])
+    return argv
+
+
+def run_guest(argv, dst, mode, seconds, cut_when=(), expect=(), forbid=(), console=None, exit_status=0):
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{console or mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
-        pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
-                    opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
-        if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
-            seconds = 220
-        if mode.startswith('mixed-release-'):
-            seconds = 220 if opts.mixed_release_oversized else 90
-        if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
-            seconds = 1200
         deadline = time.monotonic() + seconds
         pending = b''
         try:
@@ -606,14 +616,14 @@ def ordinary_receipt_damage(opts):
         raise RuntimeError(f'torn receipt recovery contract not met: {results}')
 
 
-def verify_inventory_selectors(disk):
+def verify_inventory_selectors(disk, *, offset=0):
     with disk.open('rb') as image:
         selected = []
-        for offset in (274432, 278528):
-            image.seek(offset)
+        for selector in (274432, 278528):
+            image.seek(offset + selector)
             magic, epoch, tip = struct.unpack('<8sQQ', image.read(24))
             if magic != b'TFRAWSEL' or epoch <= 2 or not tip:
-                raise RuntimeError(f'missing online inventory selector at {offset}')
+                raise RuntimeError(f'missing online inventory selector at {offset + selector}')
             selected.append((epoch, tip))
     if selected[0] != selected[1]:
         raise RuntimeError(f'online inventory copies disagree: {selected}')
