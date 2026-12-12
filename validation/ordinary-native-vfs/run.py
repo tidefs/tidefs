@@ -46,6 +46,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
+              'resumezero': 'M3:ordinary-native-resume-ack',
+              'resumeone': 'M3:ordinary-native-resume-ack',
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
@@ -194,6 +196,24 @@ def fault_arms(disk):
             f'{hashlib.sha256(after).hexdigest()} after\n')
         if phase == 'partial':
             boot(arm, 'inline', 'subset', 'fault-partial-native-subset')
+        if phase != 'prefix':
+            resumed = work / f'resume-{phase}.raw'
+            sp.run(['cp', '--sparse=always', arm, resumed], check=True)
+            head, label, offset, value = ((1, 'one', 11, b'UV') if phase == 'partial'
+                                           else (0, 'zero', 9, b'other'))
+            boot(resumed, 'inline', f'resume{label}')
+            with resumed.open('rb') as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                assert media[:end] == after[:end], 'writable reopen modified the prior raw prefix'
+                advanced = staged(media, end, head, offset, value)
+                assert media[advanced:advanced + 8] == b'VLOSREC1'
+                assert u64(media, advanced + 24) == 8
+                assert u64(media, advanced + 96) == head + 1
+                stop = advanced + 96 + 8 + 16 + 112
+                assert media[stop:stop + 96] == bytes(96) and media[stop + 96:] == after[stop + 96:]
+            (evidence / f'resume-{phase}-head.txt').write_text(
+                f'previous-head={head} appended-data={end} head-record={advanced} new-head={head + 1}\n')
+            boot(resumed, 'inline', f'check{label}')
+            resumed.unlink()
         boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
 
 

@@ -40,6 +40,34 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "checkzero") || !strcmp(argv[1], "checkone")) {
+        content(buffered, !strcmp(argv[1], "checkzero") ?
+            "ordinary other filesystem\n" : "ordinary frUVh filesystem\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "resumezero") || !strcmp(argv[1], "resumeone") ||
+            !strcmp(argv[1], "full")) {
+        int zero = !strcmp(argv[1], "resumezero");
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        if (!strcmp(argv[1], "full")) {
+            content(buffered, new);
+            REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == ENOSPC);
+        } else if (zero) {
+            content(buffered, old);
+            REQUIRE(pwrite(fd, "other", 5, 9) == 5);
+            content(buffered, "ordinary other filesystem\n");
+        } else {
+            content(buffered, first);
+            REQUIRE(pwrite(fd, "UV", 2, 11) == 2);
+            content(buffered, "ordinary frUVh filesystem\n");
+        }
+        REQUIRE(fdatasync(fd) == 0);
+        REQUIRE(fsync(fd) == -1 && errno == EOPNOTSUPP);
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "fault") || !strcmp(argv[1], "partial")) {
         char byte;
         content(buffered, old);

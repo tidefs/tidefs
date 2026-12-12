@@ -35,6 +35,7 @@ impl Writer {
         id: [u8; 16],
         root: &wire::Commit,
         max_data_version: u64,
+        ranges: Ranges,
     ) -> Result<Self> {
         let generation = target_generation(root, max_data_version)?;
         Ok(Self {
@@ -42,13 +43,13 @@ impl Writer {
             id,
             root: anchor(root),
             generation,
-            ranges: Ranges::default(),
+            ranges,
             fenced: false,
         })
     }
 
-    pub(super) fn needs_recovery(&self) -> bool {
-        self.fenced || !self.ranges.0.is_empty()
+    pub(super) fn is_fenced(&self) -> bool {
+        self.fenced
     }
 
     fn check(&self) -> Result<()> {
@@ -60,7 +61,7 @@ impl Writer {
 
     pub(super) fn sync(&self, datasync: bool) -> Result<()> {
         self.check()?;
-        if !datasync && self.needs_recovery() {
+        if !datasync && !self.ranges.0.is_empty() {
             // These range intents do not carry file timestamp metadata.
             return Err(unsupported());
         }

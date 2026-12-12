@@ -82,35 +82,26 @@ fn verify_root(
     }
     let objects = held.objects();
     let head = write::read_head(&objects, reference.id)?;
-    if head != 0 && (writable || !owned) {
+    if head != 0 && !owned {
         return Err(ordinary::unsupported());
     }
     let namespace = envelope::verify(&objects, reference.id, &root, auth)?;
     let ranges = write::Ranges::read_selected(&objects, reference.id, &root, &namespace, head)?;
-    let writer = if writable {
-        for entry in 0..write::MAX_RANGES as u64 {
-            for name in [
-                &wire::intent_entry_name(entry)[..],
-                &wire::intent_data_name(entry)[..],
-            ] {
-                if held
-                    .index
-                    .contains(envelope::metadata_key(reference.id, name))
-                {
-                    return Err(ordinary::unsupported());
-                }
-            }
-        }
-        Some(write::Writer::new(
+    if writable {
+        // Only the checked head selects entries. A complete raw record
+        // for its next slot can survive an interrupted append; the writer
+        // replaces both raw keys at that slot before advancing the head.
+        let writer = write::Writer::new(
             ordinary::append::RawAppend::from_held(&held)?,
             reference.id,
             &root,
             namespace.max_data_version(),
-        )?)
+            ranges,
+        )?;
+        Ok((namespace, write::Ranges::default(), Some(writer)))
     } else {
-        None
-    };
-    Ok((namespace, ranges, writer))
+        Ok((namespace, ranges, None))
+    }
 }
 
 unsafe extern "C" {
@@ -146,7 +137,7 @@ impl Drop for Mount {
                 .writer
                 .get_mut()
                 .as_ref()
-                .is_some_and(write::Writer::needs_recovery)
+                .is_some_and(write::Writer::is_fenced)
             {
                 // SAFETY: this mount still owns the reservation. Record the
                 // fence before its destructor releases the final borrow.

@@ -57,21 +57,23 @@ requires export to fail while a mount is live. It compares all member
 bytes after successful export. Unsupported options fail without starting
 a userspace owner.
 
-The write case uses `--range-writes` instead of `--read-only` on
-both native import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
-4 KiB and within an existing extent. It does not cover durable
-metadata or full `fsync` after the write. To fold a pending intent, export
-and import with the FUSE owner. A fresh native read-only mount checks the selected range intents and
-reads the pending data without changing the member. A writable mount
-refuses pending intents until FUSE folds them. The test exercises clean handoff
-and kills QEMU at the acknowledgment marker before cold recovery.
+The write case uses `--range-writes` instead of `--read-only` on native
+import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
+4 KiB and within an existing extent. It does not cover durable metadata
+or full `fsync`. A fresh native mount checks the selected range intents
+and reads their data without changing the member. A writable mount can
+continue at the first unpublished slot but cannot reclaim the log. To
+fold the pending intents, export and import with the FUSE owner.
 
-The fault cases use QEMU `blkdebug` to reject either the first lower
-write or the head write after the first flush. They check `EIO` at the
-mount, compare the raw member before recovery, and require a fresh FUSE
-owner to read the old bytes after the VM is killed. They do not model
-physical power loss.
+The fixture checks clean handoff, remount at capacity, and VM kill after
+acknowledgment. QEMU `blkdebug` rejects the first lower write, the first
+head write, or the second head write. A fault fences the mounted writer
+and prevents remount under the same kernel import. After a VM kill,
+separate copies check FUSE recovery and writable native recovery. In the
+native copy, a replacement write takes the abandoned slot without
+modifying the preceding raw log. Both native and FUSE read the expected
+bytes after a second VM kill.
 
 The fixture covers uncompressed content, inline transaction manifests,
-and both directory layouts. It does not qualify native writes,
+and both directory layouts. It does not qualify full native POSIX,
 performance, or physical power loss.
