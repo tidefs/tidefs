@@ -3020,11 +3020,18 @@ def held_source_read(left):
     with left.attached('source-hold', follow=True, source_gate=gate,
                        crash=retained_error) as (disk, log):
         seq = left.diskseq
+        previous = pack_at(left, 0x21)
+        assert_pack_reads(previous, disk, 0x21)
+        gate.with_suffix('.armed').touch()
+        # Publish a new data frame first. Do not send a separate FLUSH until
+        # the worker's next source pread is held.
+        with mmap.mmap(-1, BLOCK) as page:
+            page[:] = b'\x55' * BLOCK
+            assert os.pwritev(disk, [page], 0) == BLOCK
         until(ready(1).is_file, log.read_text)
-        assert not left.packs() and quota(21) == BLOCK
+        assert left.packs() == {previous} and quota(21) == 4 * BLOCK
         submitted = threading.Event()
         offset = 2 * BLOCK if retained_error else 0
-        old = 0 if retained_error else 0x21
         def foreground():
             with mmap.mmap(-1, BLOCK) as page:
                 submitted.set()
@@ -3036,7 +3043,7 @@ def held_source_read(left):
                     return 'EIO'
                 if size == 0:
                     return 'empty read'
-                assert size == BLOCK and page[:] == b'\x21' * BLOCK, size
+                assert size == BLOCK and page[:] == b'\x55' * BLOCK, size
             write(disk, 0x87, offset)
             exact(disk, 0x87, offset)
             return 'exact'
@@ -3053,24 +3060,25 @@ def held_source_read(left):
                     print(f'control foreground during hold: {observed}', flush=True)
                 else:
                     assert result.result(timeout=5) == 'exact'
-                    assert left.diskseq == seq and not left.packs() and quota(21) == BLOCK
+                    assert left.diskseq == seq and left.packs() == {previous} and quota(21) == 4 * BLOCK
                 release(1)
                 if control:
-                    result.result(timeout=10)
+                    assert result.result(timeout=10) == 'exact'
                 elif retained_error:
                     def fenced():
                         try:
-                            os.pread(disk, BLOCK, 0)
+                            with mmap.mmap(-1, BLOCK) as page:
+                                os.preadv(disk, [page], 0)
                         except OSError as error:
                             return error.errno == errno.EIO
                         return False
                     until(fenced, log.read_text)
-                    assert not left.packs() and quota(21) == BLOCK
+                    assert left.packs() == {previous} and quota(21) == 4 * BLOCK
                 else:
                     assert result.result(timeout=10) == 'exact'
                     until(ready(2).is_file, log.read_text)
                     # No obsolete name, even for the successful old pread.
-                    assert not left.packs() and quota(21) == BLOCK
+                    assert left.packs() == {previous} and quota(21) == 4 * BLOCK
                     exact(disk, 0x87)
             finally:
                 release(1)
@@ -3078,11 +3086,14 @@ def held_source_read(left):
         if not control and not retained_error:
             current = pack_at(left, 0x87)
             assert_pack_reads(current, disk, 0x87)
-            assert left.diskseq == seq and quota(21) == 4 * BLOCK
-    assert quota(21) == BLOCK and not left.packs()
+            until(lambda: left.packs() == {current} and quota(21) == 4 * BLOCK, log.read_text)
+            assert left.diskseq == seq
+    if not retained_error:
+        assert quota(21) == BLOCK and not left.packs()
     with left.attached('source-cold', readonly=True) as (disk, _):
-        exact(disk, 0x21)
-        exact(disk, 0x87 if not control else old, offset)
+        exact(disk, 0x55 if retained_error else 0x87)
+        if retained_error:
+            exact(disk, 0x87, offset)
         exact(disk, 0, BLOCK)
     print(f'PASS {trial}: foreground exact={not control}; stale discard/current fence and cold member', flush=True)
 

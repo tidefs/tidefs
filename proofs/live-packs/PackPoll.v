@@ -26,7 +26,7 @@ Proof. reflexivity. Qed.
    successor map retains that exact placement. *)
 Inductive source_result := Verified | ReadError.
 Inductive source_action := Discard | Seal | Fence.
-Definition settle stopped exact needed result :=
+Definition settle (stopped exact needed : bool) (result : source_result) :=
   if stopped then Discard else
   match result with
   | Verified => if exact then Seal else Discard

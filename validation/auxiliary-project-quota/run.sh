@@ -74,7 +74,7 @@ if [ "${3-}" = shared-project ] || [ "${3-}" = shared-inodes ] || [ "${3-}" = an
     if [ "${3-}" = shared-inodes ]; then "$root/quota" --inodes "$dev" 21 3; fi
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in mirror-readback) left_kib=1024;; quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) left_kib=20;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; anonymous-*-eio*|reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
+    case ${3-} in mirror-readback) left_kib=1024;; source-hold-*) left_kib=40;; quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) left_kib=20;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; anonymous-*-eio*|reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi

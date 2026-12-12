@@ -527,6 +527,10 @@ impl VolumePackPlan {
                 Ok(batch)
             }
             Err(failed) => {
+                v.owner.member.require_writer()?;
+                if self.cut.owner != v.owner.member.incarnation() {
+                    return Err(Error::StalePackCopy);
+                }
                 let current = mount_selection::volume(&v.owner.catalog, v.id)?;
                 if current.chunks.get(&failed.ordinal) == Some(&failed.placement) {
                     v.owner.member.fence();
@@ -567,10 +571,12 @@ impl VolumePackPlan {
         })
     }
 
-    fn stage_frames(
-        &self, target: PackTarget, limit: usize,
-        mut read: impl FnMut(&u64, &FramePlacement) -> Result<[u8; FRAME_BYTES], Error>,
-    ) -> Result<Option<PackBatch>, Error> {
+    fn stage_frames<E>(
+        &self,
+        target: PackTarget,
+        limit: usize,
+        mut read: impl FnMut(&u64, &FramePlacement) -> Result<[u8; FRAME_BYTES], E>,
+    ) -> Result<Option<PackBatch>, E> {
         let start = self.done.len();
         let count = (self.rows.len() - start).min(target.frames()).min(limit);
         if count == 0 {

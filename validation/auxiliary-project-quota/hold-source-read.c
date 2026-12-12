@@ -30,7 +30,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
         errno = saved;
         return result;
     }
-    char ready[4096], resume[4096];
+    char armed[4096], ready[4096], resume[4096];
+    if (snprintf(armed, sizeof armed, "%s.armed", gate) >= (int)sizeof armed)
+        _exit(81);
+    if (access(armed, F_OK) != 0) {
+        errno = saved;
+        return result;
+    }
     unsigned phases = !strcmp(trial, "source-hold-control") ? 1 : 2;
     for (unsigned phase = 1; phase <= phases; ++phase) {
         if (snprintf(ready, sizeof ready, "%s.%u.ready", gate, phase) >= (int)sizeof ready ||
