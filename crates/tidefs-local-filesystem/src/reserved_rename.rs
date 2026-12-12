@@ -188,12 +188,23 @@ pub(super) mod tests {
                 let result = fs.replay_reserved_root_rename(birth);
                 panic!("replay returned before process death: {result:?}");
             }
-            "uncertain" => {
+            "uncertain" | "selector-prefix-eio" | "selector-full-eio" => {
                 let selected = fs.store.generation();
-                fs.store.fail_next_root_sync_for_test(std::io::Error::other("reserved rename sync fault"));
-                assert!(matches!(fs.replay_reserved_root_rename(birth),
-                    Err(FileSystemError::PublishOutcomeUncertain { source, .. })
-                    if source.to_string().contains("reserved rename sync fault")));
+                let arm = root.join("selector.armed");
+                if mode == "uncertain" {
+                    fs.store.fail_next_root_sync_for_test(std::io::Error::other("reserved rename sync fault"));
+                } else {
+                    assert_eq!(std::env::var_os("TIDEFS_QA_INTENT_ARM").as_deref(), Some(arm.as_os_str()));
+                    std::fs::File::create_new(&arm).unwrap();
+                }
+                let result = fs.replay_reserved_root_rename(birth);
+                assert!(matches!(&result,
+                    Err(FileSystemError::PublishOutcomeUncertain {
+                        source: tidefs_local_object_store::StoreError::Io { operation, source, .. }, ..
+                    }) if if mode == "uncertain" { source.to_string().contains("reserved rename sync fault") }
+                        else { *operation == "publish raw receipt selector" && source.raw_os_error() == Some(5) }),
+                    "wrong publication result: {result:?}");
+                assert!(!arm.exists());
                 assert_eq!(fs.store.generation(), selected);
                 assert!(fs.mutation_requires_reopen());
                 let image = std::fs::read(&member).unwrap();

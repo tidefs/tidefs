@@ -5,6 +5,7 @@
 import argparse
 import hashlib
 import os
+import re
 import resource
 import signal
 import secrets
@@ -25,7 +26,7 @@ args = parser.parse_args()
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
 assert args.old != args.current and args.scratch.is_dir()
-assert args.bindings or not args.fail_transfer
+assert args.bindings or args.rename_replay or not args.fail_transfer
 env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
 env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
 name = 'qaintent' + secrets.token_hex(4)
@@ -166,15 +167,16 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             baseline = root / 'before-rename.img'
             shutil.copyfile(image, baseline)
 
-            def rename_replay(mode, selected_at_death=None):
+            def rename_replay(mode, selected_at_death=None, **options):
                 fixture = sp.run([args.rename_replay, 'reserved_rename::tests::replay_rename_fixture',
                                   '--exact', '--ignored', '--nocapture'], capture_output=True, text=True,
                                  timeout=30, env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root),
-                                                      TIDEFS_QA_INTENT_POOL=name, TIDEFS_QA_INTENT_REPLAY=mode))
+                                                      TIDEFS_QA_INTENT_POOL=name, TIDEFS_QA_INTENT_REPLAY=mode,
+                                                      **options))
                 if selected_at_death is None:
                     assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
                     print(fixture.stdout, flush=True)
-                    return
+                    return fixture.stderr
                 marker = f'reserved rename process death: after-selection={str(selected_at_death).lower()}'
                 assert fixture.returncode == -signal.SIGABRT and marker in fixture.stderr, fixture
                 print(marker, flush=True)
@@ -190,13 +192,39 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             staged = root / 'selected-intent.img'
             shutil.copyfile(image, staged)
             renamed = point / 'replayed'
-            for cut in ('die-before-selection', 'die-after-selection', 'uncertain'):
+            cuts = ['die-before-selection', 'die-after-selection', 'uncertain']
+            if args.fail_transfer:
+                cuts.extend(['selector-prefix-eio', 'selector-full-eio'])
+
+            def selector_rows(media):
+                with media.open('rb') as f:
+                    rows = []
+                    for offset in (282624, 286720, 290816):
+                        f.seek(offset)
+                        rows.append(f.read(80))
+                    return rows
+
+            for cut in cuts:
                 shutil.copyfile(staged, image)
-                if cut == 'uncertain':
+                if cut.startswith('selector-'):
+                    stderr = rename_replay(cut, LD_PRELOAD=str(args.fail_transfer), TIDEFS_QA_INTENT_FAULT=cut,
+                                           TIDEFS_QA_INTENT_MEMBER=str(image),
+                                           TIDEFS_QA_INTENT_ARM=str(root / 'selector.armed'))
+                    (offset, written), = re.findall(r'INTENT SELECTOR EIO offset=(\d+) bytes=(\d+)', stderr)
+                    slot = (282624, 286720).index(int(offset))
+                    amount = 24 if cut == 'selector-prefix-eio' else 80
+                    assert int(written) == amount
+                    prior, observed = selector_rows(staged), selector_rows(image)
+                    assert prior[0] == prior[1] == prior[2]
+                    assert observed[slot ^ 1] == prior[slot ^ 1]
+                    assert observed[2] != prior[2]
+                    assert observed[slot] == observed[2][:amount] + prior[slot][amount:]
+                    print(f'{cut}: first selector changed by exactly {amount} bytes of its new encoding; mate unchanged', flush=True)
+                elif cut == 'uncertain':
                     rename_replay(cut)
                 else:
                     rename_replay(cut, selected_at_death=(cut == 'die-after-selection'))
-                if cut == 'die-before-selection':
+                if cut in ('die-before-selection', 'selector-prefix-eio'):
                     mount(args.current, readonly=True)
                     assert not renamed.exists() and entry.read_bytes() == successor
                     assert entry.stat().st_ino == inode

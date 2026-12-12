@@ -49,6 +49,20 @@ static void reject_member_barrier(int fd)
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    /* The pinned ordinary selector is an 80-byte choice. Do not match the
+     * preceding witness or any staging write on this member. */
+    if (count == 80 && (offset == 282624 || offset == 286720)) {
+        int prefix = armed_member(fd, "selector-prefix-eio");
+        if (prefix || armed_member(fd, "selector-full-eio")) {
+            size_t requested = prefix ? 24 : count;
+            if (real(fd, buf, requested, offset) != (ssize_t)requested)
+                _exit(125);
+            fprintf(stderr, "INTENT SELECTOR EIO offset=%lld bytes=%zu\n",
+                    (long long)offset, requested);
+            errno = EIO;
+            return -1;
+        }
+    }
     if (count == 4096 && armed_member(fd, "short")) {
         fputs("INTENT SHORT PWRITE\n", stderr);
         return real(fd, buf, 1024, offset);
