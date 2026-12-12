@@ -30,7 +30,10 @@ fn qa_hold_prepared_flush(file: bool) {
     # Hold after both captures, before either reaches the existing publisher.
     file = '        let prepared = image.encode();\n'
     assert text.count(file) == 1
-    text = text.replace(file, file + '        qa_hold_prepared_flush(true);\n')
+    text = text.replace(file, file + '''        if matches!(&prepared, Ok(Some(_))) {
+            qa_hold_prepared_flush(true);
+        }
+''')
     at = text.index('            let mut owner = self.lock_selected();\n            let inventory_retirement_active',
                     text.index('pub fn flush_mounted_volume('))
     text = text[:at] + '            qa_hold_prepared_flush(false);\n' + text[at:]

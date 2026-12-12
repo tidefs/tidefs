@@ -55,6 +55,27 @@ the absent leaf still returns zeros. The runner restores the damaged
 byte, checks readback again, and verifies both carriers after export
 and reopen. The hold measures progress, not uncontended performance.
 
+### Pool-wide flush preparation credits
+
+Run `instrument.py SOURCE mixed-credit` in disposable source copies.
+Build `tidefsctl` with `--features block-volume` and use `run.py` in a
+private mount namespace on Linux with ordinary FUSE and ublk. Run
+`mixed-credit-split` on the separate-budget control and
+`mixed-credit-shared` with the Pool-owned budget.
+
+The fixture first holds an ordinary file `fsync` and one named ublk
+flush after preparation and before either publishes. It submits a
+second ublk flush. The control reaches its preparation hold. The shared
+budget queues it before preparation, then admits it after the first
+file releases its credit. In both cases an unrelated small FUSE `fsync`
+on a separate attached mount must return while the other flushes are
+pending. Reopen checks the exact file and block bytes, including the
+independent file and the volumes' old prefixes and surrounding holes.
+
+This checks credit sharing and progress through the Pool owner. It does
+not check same-mount dispatcher progress, early durability, or a
+performance improvement.
+
 ### FUSE connection abort
 
 Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in
