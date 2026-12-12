@@ -510,6 +510,12 @@ S3 or cluster qualification follows from this fix.
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
 
+**Taken — session 926a, show fenced pack jobs on the original ublk attachment.**
+When a pack publication error fences the Pool writer, keep its existing job
+endpoint observable, but refuse all job and snapshot changes and expose no
+reuse grant. Test the original Linux attachment after a publication error
+and exact cold recovery. No change to write barriers or pack placement.
+
 **Local ublk full-tail recovery with one missing root copy.** An exact-digest
 writable attach now repairs one missing descriptor, checks that the same
 two roots both have complete pairs, and only then spends a dead prefix slot
