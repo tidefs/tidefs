@@ -56,6 +56,70 @@ uncheckpointed intents and their dependencies until the selected root
 covers them. Intent durability does not by itself release dirty credit
 or satisfy a final-placement barrier.
 
+### Share a content seal across ready FUSE closes
+
+Start with consecutive, already-ready `FLUSH` requests on one local
+mount and one Pool owner. Take only a bounded prefix for distinct files
+with complete, eligible dirty images. Stop at an intervening operation,
+a repeated inode, or an unsupported handle or image. Do not start a timer
+or delay a singleton. Keep the existing transport access checks and
+request order; gathering requests gives the transport no storage authority.
+
+Use the existing small-file preparation and immutable Pool seal, but
+separate sealing from installing per-file state. The filesystem-wide
+drain can finalize a whole admitted group. The close path must instead
+retain each dirty overlay and claim until its own exact completion. Under
+the owner, match the dataset incarnation, inode, data version, dirty image,
+and receipted placement before finalizing that close. Consume the seal
+evidence once; do not make a successful close re-append or re-seal those
+objects. Keep the ordinary close's error mapping, view invalidation, and
+lock release. The shared seal does not select a root. If close-time
+commit becomes due, finish the ordered commit before advancing to the
+next close. Admission alone cannot rule that out: the time-based trigger
+can become due while the members sync. A commit can itself drain a later
+file or fence the owner. Revalidate each remaining close against that
+result instead of treating its earlier seal evidence as a reply.
+
+The Pool, not the caller inspecting `errno`, decides the batch outcome:
+
+| Outcome | What each close may do |
+| --- | --- |
+| Refused before any persistent write or unsettled authority change | Dispatch the original requests individually, in order. A conflict or capacity limit for the group is not an error on an unrelated close. |
+| Failed after a possible member write, without verified completion | Return the mapped error to the affected closes and fence that owner until reopen. Preserve the affected overlays and claims; do not retry inline or reuse apparently current receipts. |
+| All members sealed and strict readback verified | Give each close only its own exact evidence. Retire only that file's matched overlay and claim after owner-side completion. A failed reply transmission does not undo a completion. |
+
+Mark the first possible persistent write before reserving receipt
+generations, not when the file payload is appended. Extending the
+generation reservation can write to members. The existing batch API
+returns an error but does not generally tell the close dispatcher whether
+that attempt was clean. Expose a typed outcome at the existing Pool seal;
+do not infer clean refusal from an `ENOSPC`, an immutable-key conflict,
+or the absence of a reopen fence. Initially decline groups that would
+extend the reservation or cross a root, span, or topology transition.
+Unknown outcomes after admission use the conservative failure path.
+
+Sharing an already-required member barrier reduces I/O even on shared
+backing; it does not depend on parallel sync calls, extra threads, or
+an accelerator. The upside is fewer barriers at equal checks for
+concurrent closes, not faster serial extraction. Bound the group by
+requests and charged bytes, reuse the existing leases and owner, and
+leave later requests and other datasets a turn. High fan-in may make
+that owner the bottleneck; distribute independent work by existing Pool
+authority rather than adding a second publisher. No OpenZFS or Ceph
+advantage is established until matched tests include the same close
+errors, explicit sync, recovery, and deferred work.
+
+[ReadyFileClose.v](../../proofs/local-root/ReadyFileClose.v) checks the
+routes out of the seal and which overlays and claims may retire. It
+assumes the Pool classifies failures correctly and supplies exact seal
+evidence; it does not prove transport or forced-commit ordering.
+Before enabling the path, test ready distinct closes and a serial control,
+a clean refusal that leaves another close able to succeed, and a member
+write, barrier, or strict-readback failure that refuses retry. Use a synced
+guard and reopen after owner loss; also check exact files after successful
+file and directory sync. Measure saved barriers and tail latency without
+adding a gather delay or moving `fsync` obligations into close.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,

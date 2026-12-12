@@ -9114,9 +9114,10 @@ per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
 **Taken — snajpagent, establish per-close error ownership for ready FUSE closes.**
-Scope: one ordinary local filesystem, existing immutable content seal,
-no root selection, no delay to form a group. Separate clean refusal,
-unresolved persistence, and successful per-file completion.
+The [close design](design/transaction-writeback.md#share-a-content-seal-across-ready-fuse-closes)
+and checked model separate clean refusal, unresolved persistence, and
+per-file completion. Next, expose the typed outcome at the existing Pool
+seal and test the original close ordering before enabling batching.
 
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a
