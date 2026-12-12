@@ -11302,6 +11302,10 @@ interrupt](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER
 changed the deadline reply to `EINTR` without freeing the worker's slot.
 The peer read completed before the interrupted transfer resumed.
 
+**Taken — shared execution redesign:** hold an exact hosted append and
+check whether two first-unit reads on that same mount complete through
+both host workers before the append resumes.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
