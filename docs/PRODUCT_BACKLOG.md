@@ -19308,6 +19308,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, preserve interleaved demand at the Pool limit.**
+Remember a bounded set of refused mounted reads so alternating files can
+qualify for existing sibling exchange. Verify exact identity, expiry,
+first refusals and retained charges against the single-refusal owner.
+
 **Pool status shows payload bytes by eviction chance.** The
 [replacement check](../validation/mounted-ram-admission/README.md)
 tracked the 4 KiB file from zero to two chances, then back to zero
