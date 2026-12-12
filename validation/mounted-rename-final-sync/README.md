@@ -27,3 +27,13 @@ success for both timestamp calls without persisting the changes.
 The clean arm checks both timestamp calls and explicitly syncs the file. The
 new timestamps and an acknowledged rename must survive owner loss. This
 checks sync-error handling and owner loss, not physical power loss.
+
+Add `--replacement` to each invocation to replace an occupied name.
+The fixture keeps the displaced inode open, with and without another
+hard link. After an acknowledged rename, the descriptor still reads the
+old inode and the destination reads the moved file. In the fault arms,
+the final barrier returns `EIO` after the root was selected, and the same
+owner refuses another rename and directory sync. Each arm kills the owner
+before closing the displaced descriptor, then checks the exact namespace,
+inode numbers, link counts and bytes on a fresh read-only mount. The
+success marker is `MOUNTED-RENAME-REPLACEMENT-PASS`.

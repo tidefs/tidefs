@@ -21,8 +21,12 @@ parser.add_argument('--timestamp-reference', action='store_true',
 parser.add_argument('--sparse-fixtures', action='store_true',
                     help='do not preallocate loop images on private tmpfs')
 parser.add_argument('--unfenced-reference', action='store_true', help='require the old behavior instead')
+parser.add_argument('--replacement', action='store_true',
+                    help='verify replacement with a last open link or a surviving hard link')
 args = parser.parse_args()
 assert not (args.timestamp_reference and args.unfenced_reference)
+if args.replacement and (args.timestamp_reference or args.unfenced_reference):
+    parser.error('--replacement requires current fencing behavior')
 ctl = args.binary.resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 
@@ -190,13 +194,18 @@ path_times = (1_600_000_000_123_456_789, 1_600_100_000_987_654_321)
 fd_times = (1_700_000_000_123_456_789, 1_700_100_000_987_654_321)
 
 
-def run(case, fault):
+def start(case, fault):
     case.create()
     marker = case.path / 'injected'
     marker.touch(exist_ok=False)
     preload = {'LD_PRELOAD': str(so), 'TIDEFS_TEST_MEMBER': case.members[0][1],
                'TIDEFS_TEST_MARKER': str(marker), 'TIDEFS_TEST_SYMBOLS': ','.join(ranges)} if fault else None
     case.mount('original', preload)
+    return marker
+
+
+def run(case, fault):
+    marker = start(case, fault)
     m = case.mountpoint
     left, right = b'first durable payload\n', b'second durable payload\n'
     for name, body in [('left', left), ('right', right)]:
@@ -268,20 +277,84 @@ def run(case, fault):
           'rename and exact cold readback: PASS', flush=True)
 
 
+def run_replacement(case, fault, surviving_link):
+    marker = start(case, fault)
+    m = case.mountpoint
+    moved, displaced, guard = b'moved file\n', b'displaced file\n', b'unrelated file\n'
+    for name, body in [('source', moved), ('destination', displaced), ('guard', guard)]:
+        with (m / name).open('xb') as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+    if surviving_link:
+        os.link(m / 'destination', m / 'alias')
+    moved_stat = (m / 'source').stat()
+    guard_stat = (m / 'guard').stat()
+    fd = os.open(m / 'destination', os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        displaced_stat = os.fstat(fd)
+        assert len({moved_stat.st_ino, displaced_stat.st_ino, guard_stat.st_ino}) == 3
+        assert displaced_stat.st_nlink == 1 + surviving_link
+        dirfd = os.open(m, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dirfd)
+            if fault:
+                require_eio(os.replace, m / 'source', m / 'destination')
+                assert marker.read_text() == 'INJECTED-RENAME-FINAL-MEMBER-EIO\n'
+                require_eio(os.fsync, dirfd)
+                require_eio(os.rename, m / 'guard', m / 'changed')
+            else:
+                os.replace(m / 'source', m / 'destination')
+                pinned = os.fstat(fd)
+                assert pinned.st_ino == displaced_stat.st_ino
+                assert pinned.st_nlink == int(surviving_link)
+                assert os.pread(fd, len(displaced) + 1, 0) == displaced
+                assert (m / 'destination').stat().st_ino == moved_stat.st_ino
+                assert (m / 'destination').read_bytes() == moved
+            case.cut()  # No later writer, flush or export may settle the rename.
+        finally:
+            os.close(dirfd)
+    finally:
+        try:
+            os.close(fd)
+        except OSError as err:
+            if case.owner is not None or err.errno not in (errno.ENOTCONN, errno.EIO):
+                raise
+    case.unmount()
+    case.mount('reopened', readonly=True)
+    expected = {'destination': (moved_stat.st_ino, moved), 'guard': (guard_stat.st_ino, guard)}
+    if surviving_link:
+        expected['alias'] = (displaced_stat.st_ino, displaced)
+    assert {path.name for path in m.iterdir()} == set(expected)
+    for name, (inode, body) in expected.items():
+        path = m / name
+        st = path.stat()
+        assert (st.st_ino, st.st_nlink) == (inode, 1)
+        assert path.read_bytes() == body
+    case.close()
+    print(args.coherency, 'surviving link' if surviving_link else 'last open link',
+          'final barrier EIO' if fault else 'acknowledged', 'exact cold replacement: PASS', flush=True)
+
+
 try:
     for label, fault in [('fault', True), ('success', False)]:
-        case = Mirror(work / label)
-        try:
-            run(case, fault)
-        except BaseException:
-            for log in sorted(case.path.glob('*.log')):
-                print(log.name, log.read_text()[-4096:], flush=True)
-            raise
-        finally:
-            case.cleanup()
+        cases = [('open', False), ('linked', True)] if args.replacement else [('', False)]
+        for suffix, linked in cases:
+            case = Mirror(work / (label + suffix))
+            try:
+                if args.replacement:
+                    run_replacement(case, fault, linked)
+                else:
+                    run(case, fault)
+            except BaseException:
+                for log in sorted(case.path.glob('*.log')):
+                    print(log.name, log.read_text()[-4096:], flush=True)
+                raise
+            finally:
+                case.cleanup()
 except BaseException:
     print('fixture retained for inspection:', work, flush=True)
     raise
 else:
     shutil.rmtree(work)
-print('MOUNTED-RENAME-FINAL-SYNC-PASS')
+print('MOUNTED-RENAME-REPLACEMENT-PASS' if args.replacement else 'MOUNTED-RENAME-FINAL-SYNC-PASS')

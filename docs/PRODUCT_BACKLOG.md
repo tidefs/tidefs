@@ -15004,6 +15004,18 @@ cut or how to fence a live owner after an uncertain head write. Keep the
 current mounted barrier until the real Pool and FUSE tests cover those
 cases. The model changes no mounted behavior.
 
+The [mounted replacement control](../validation/mounted-rename-final-sync/README.md)
+passed all eight replacement cases on the offline-verified `1fbc5aed`
+CLI, Linux `7.0.0-44-generic` and two 1 GiB loop members. Both Strict and
+Writeback recovered exact names, inodes, link counts and bytes after
+owner loss. Each mode checked a displaced file with a last open link
+and one with a surviving hard link. The final-barrier `EIO` arms
+refused another rename and directory sync; cold import recovered the
+already-selected replacement. The unchanged vacant rename and timestamp
+controls passed in both modes. This qualifies the existing root-folding
+path as a control, not intent-log replay or a speedup.
+Run log SHA-256: `fa44573e97fa1e01cbb0be22233a4cf70dc8ef9b853fdc28af91a61fdf828fa5`.
+
 **Taken — session four, local mounted rename verification:** recheck the
 copy-chain row on the installed integrated master build and verify the
 reclaim fix once it lands. Session three owns reclaim ordering and root
