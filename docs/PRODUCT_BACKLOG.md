@@ -33903,6 +33903,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — ready populated singleton FLUSH packing (snajpagent):** pack
+private dirty leaves off-owner for bounded ready pairs; retain guarded map
+reads and joint selection. Verify a third export syncs during packing, plus
+selector refusal and exact reopen. Mirrors are unchanged.
+
 **Ready first standalone singleton FLUSHes can encode outside the Pool
 lock.** In the Linux hold, a third export completed FLUSH before either
 of the paired requests replied; on the baseline it waited. The pair still
