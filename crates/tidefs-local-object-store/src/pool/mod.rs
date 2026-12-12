@@ -21217,9 +21217,10 @@ mod tests {
     #[test]
     fn missing_member_rebuild_retires_only_the_verified_source_history() {
         #[derive(Clone, Copy)]
-        enum History { Rebuilt, Pinned, PeerPinned, ExtraCopy }
+        enum History { Rebuilt, Pinned, PeerPinned, ExtraCopy, RetiredNamedAndFile, RetiredFileOnly }
         for (missing, history) in [(0, History::Rebuilt), (1, History::Rebuilt),
-            (1, History::Pinned), (0, History::PeerPinned), (0, History::ExtraCopy)] {
+            (1, History::Pinned), (0, History::PeerPinned), (0, History::ExtraCopy),
+            (0, History::RetiredNamedAndFile), (1, History::RetiredFileOnly)] {
             let dir = tempfile::tempdir().unwrap();
             let config = two_regular_file_pool_config(dir.path());
             let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::replicated(2), ..Default::default() };
@@ -21267,6 +21268,13 @@ mod tests {
                 // Even an extra, byte-identical physical receipt is not part of
                 // this two-receipt proof. Do not silently drop it on replay.
                 History::ExtraCopy => { pool.devices[survivor].put_pool_internal(copy, &selected.encode().unwrap()).unwrap(); }
+                History::RetiredNamedAndFile | History::RetiredFileOnly => {
+                    for d in &mut pool.devices { for k in [obsolete, copy] {
+                        assert_eq!(d.retire_deleted_raw_current(k).unwrap(), Some(true));
+                    } }
+                    assert!(!pool.devices[survivor].store().raw_slot_retired_or_missing(copy));
+                    assert!(pool.devices[missing].store().raw_slot_retired_or_missing(copy));
+                }
                 History::Rebuilt => {}
             }
             // Make the survivor due even when only the other member holds the name.
@@ -21281,14 +21289,42 @@ mod tests {
                 Ok(())
             }).unwrap().unwrap();
             assert!(saw_old);
-            selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true).unwrap();
+            if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
+                let named = if matches!(history, History::RetiredNamedAndFile) { BTreeSet::from([obsolete]) } else { BTreeSet::new() };
+                let (progress, ack) = selection.select(&named, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload")).unwrap();
+                if !named.is_empty() { assert_eq!(progress, 0); }
+                assert!(ack.is_empty());
+            } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true).unwrap(); }
             drop(pool);
-            let pool = Pool::open(config, properties, &options).unwrap();
+            let mut pool = Pool::open(config, properties, &options).unwrap();
+            if matches!(history, History::RetiredFileOnly) {
+                let store = pool.devices[survivor].store();
+                assert!(store.version_locations(obsolete).is_empty());
+                assert_eq!(store.version_locations(copy).len(), 1);
+                let before = store.version_locations(copy)[0];
+                let wire = store.get_at_location(before).unwrap();
+                let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
+                let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload")).unwrap();
+                assert!(ack.is_empty());
+                // Inventory compaction may move the frame. The birth and
+                // receipt bytes, not its old physical offset, must survive.
+                let store = pool.devices[survivor].store();
+                let [after] = store.version_locations(copy) else { panic!("lost retained receipt"); };
+                assert_eq!((after.key, after.sequence), (before.key, before.sequence));
+                assert_eq!(store.get_at_location(*after).unwrap(), wire);
+            }
             let store = pool.devices[survivor].store();
             if matches!(history, History::Rebuilt) {
                 assert!(store.version_locations(obsolete).is_empty(), "the survivor retained a verified, unreachable rebuild pair");
                 assert!(store.version_locations(copy).is_empty());
                 assert!(store.raw_mirror_omissions().contains_key(&obsolete));
+            } else if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
+                assert!(store.location_of(obsolete).is_none() && store.location_of(copy).is_none());
+                assert!(!store.raw_slot_retired_or_missing(copy), "the unretired predecessor must survive");
+                assert!(!store.raw_mirror_omissions().contains_key(&obsolete));
+                if matches!(history, History::RetiredNamedAndFile) {
+                    assert!(store.version_locations(placement_receipt_object_key(root)).len() > 1);
+                }
             } else {
                 assert_eq!(store.version_locations(obsolete).len(), 1);
                 assert_eq!(store.version_locations(copy).len(), if matches!(history, History::ExtraCopy) { 3 } else { 2 });
