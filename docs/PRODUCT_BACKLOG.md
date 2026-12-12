@@ -17928,6 +17928,14 @@ pin on either member keeps the pair, as does an unexpected third receipt.
 This fixes which obsolete objects a checkpoint can retire; it does not make
 an interrupted new write complete or guarantee space to spend a reservation.
 
+If the current payload and receipt have already been retired, the file cleanup
+queue cannot count the older receipt as a second acknowledgement. A checkpoint
+leaves that queue entry pending. If a named root still needs the unverified
+history, the checkpoint also keeps the root's ancestry. The cold-reopen test
+checks that the surviving receipt keeps its sequence and exact bytes even if
+compaction moves it. Spending both file reservations after replacing a mirror
+member remains unverified: the mounted write can still return `ENOSPC` or `EIO`.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
