@@ -74,9 +74,19 @@ page, including after a voter restart. Add
 on a retained descriptor to retry the exact pending request. It must not
 append or republish the already committed rename. For rename, this sync
 uses the retained directory descriptor and must fail if only one voter
-remains. `--reply-cut abandon`
-unmounts without resolving it, restarts all three voters, and checks that
-the replacement is still refused. The error names the old holder,
+remains.
+
+Use `--mounted --reply-cut syncfs` to recover the same lost reply through
+the mount-wide barrier. Run as root on a kernel that offers `FUSE_HAS_SYNCFS`
+(tested on Linux `7.4.0-070400rc6-generic`). The first read on the retained
+descriptor must return the expected bytes before any file or directory
+`fsync`. With only one voter, `syncfs` must return `EIO`. Without forwarding,
+Linux can return zero while the edit is still pending. This test then fails
+at the read. Use explicit file or directory `fsync` on such mounts.
+
+`--reply-cut abandon` unmounts without resolving the reply, restarts all
+three voters, and checks that the replacement is still refused. The error
+names the old holder,
 incarnation, grant, access mode, recall flag and the applied index. The test
 checks that the only new entry was the refused attempt and that no member
 changed. The report is available only for the caller's own recorded `Busy`

@@ -37337,11 +37337,16 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
-**Taken — session 6952, clustered FUSE mount-wide sync.** Request the
-existing `syncfs` barrier when Linux offers it. Check exact recovery of
-a lost edit reply and minority refusal through the mount, distinguishing
-kernel fallback from a forwarded request. Scope: `canonical_cluster_mount`,
-`FilesystemMount.v` and the mounted `voter.py` fixture, not local FUSE.
+**Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
+when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
+zero without sending opcode 50 and a lost rename reply still blocked reads.
+With the fix, kernel traces of [the mounted retry test](../validation/clustered-filesystem/)
+showed opcode 50 and a successful reply after a lost rename, resize or
+overwrite reply. Each edit committed once. On the same mount with only
+one voter, the request returned `EIO`. Cold restart and handback passed;
+unmount without recovery still fenced a replacement. These were three
+voter processes on one kernel. On `6.8.0-147-generic`, `syncfs` still left
+the edit pending. Use explicit `fsync` without verified forwarding.
 
 **Clustered FUSE after a lost growth refusal.** With three Linux voter
 processes, `voter.py --mounted --exhaust-overwrite --exhaust-reply-cut`

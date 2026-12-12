@@ -3,6 +3,7 @@
 """Exercise installed three-voter admission and cold restart on real members."""
 import argparse
 from contextlib import ExitStack
+import ctypes
 import errno
 import json
 import os
@@ -29,6 +30,12 @@ def wait_for(test, reason, seconds=12):
         time.sleep(.05)
 
 
+def syncfs(fd):
+    if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -44,8 +51,8 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
-    p.add_argument('--reply-cut', choices=('retry', 'abandon'),
-                   help='drop encrypted mutation replies; retry exactly or refuse unmount return')
+    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon'),
+                   help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
     edit = p.add_mutually_exclusive_group()
@@ -785,10 +792,16 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-                os.fsync(captured if captured is not None else opened.fileno())
-                if captured is not None:
-                    require(os.pread(opened.fileno(), len(expected), 0) == expected,
-                            'directory fsync left the rename request pending')
+                if args.reply_cut == 'syncfs':
+                    via = 'syncfs'
+                    syncfs(opened.fileno())
+                else:
+                    via = 'directory fsync' if captured is not None else 'file fsync'
+                    os.fsync(captured if captured is not None else opened.fileno())
+                # Linux can return zero without forwarding syncfs. Check the
+                # pending holder before any other operation can resolve it.
+                require(os.pread(opened.fileno(), len(expected), 0) == expected,
+                        f'{via} did not restore the pending descriptor')
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
@@ -801,7 +814,6 @@ def main():
                               'append used the stale kernel EOF after resize recovery')
                     require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
                             'refused post-recovery append changed file bytes')
-                via = 'directory fsync' if captured is not None else 'file fsync'
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             else:
                 mutate()
@@ -827,6 +839,8 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
+            if args.reply_cut == 'syncfs':
+                fail_with(errno.EIO, lambda: syncfs(opened.fileno()), 'minority acknowledged syncfs')
             if writable:
                 fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted a write')
             if args.resize:
