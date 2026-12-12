@@ -11926,6 +11926,10 @@ added 93 µs median at one outstanding job. Do not put that round trip
 on the serial completion path. Test overlap and verifier identity before
 considering a mounted change.
 
+**Taken — shared execution redesign:** try a bounded asynchronous
+verifier after read transfer retirement. Pin a separate service instance,
+keep final reply checks with the Pool, and test actual mounted overlap.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
