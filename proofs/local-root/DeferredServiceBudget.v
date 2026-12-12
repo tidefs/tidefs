@@ -126,3 +126,23 @@ Print Assumptions unselected_work_cannot_reduce_durable_debt.
 Print Assumptions debt_release_requires_exact_verified_debit.
 Print Assumptions no_new_debt_during_shortfall.
 Print Assumptions fresh_debt_keeps_the_drain_funded.
+
+(* The current serial signed replacement uses two staging seals, including
+   exact restage, and a separately funded canonical publication. These are
+   call-count floors, not forecasts of bytes, placement or service time. *)
+Definition serial_seal_has_floor staging_barriers commit_writes commit_barriers :=
+  (2 <=? staging_barriers) && (4 <=? commit_writes) && (2 <=? commit_barriers).
+
+Theorem serial_seal_requires_each_call_floor staging writes barriers :
+  serial_seal_has_floor staging writes barriers = true ->
+  2 <= staging /\ 4 <= writes /\ 2 <= barriers.
+Proof.
+  unfold serial_seal_has_floor. rewrite !andb_true_iff, !Nat.leb_le. tauto.
+Qed.
+
+Theorem another_balance_cannot_fund_a_missing_staging_barrier writes barriers :
+  serial_seal_has_floor 1 writes barriers = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions serial_seal_requires_each_call_floor.
+Print Assumptions another_balance_cannot_fund_a_missing_staging_barrier.

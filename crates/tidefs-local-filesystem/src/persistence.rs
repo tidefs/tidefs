@@ -2217,8 +2217,20 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn signed_serial_rebake_successor_cannot_replenish_staging_credit() {
-        signed_serial_rebake_cold_open(RebakeCase::SuccessorStageShort);
+    fn signed_serial_rebake_refuses_a_short_staging_barrier_grant_before_seal() {
+        signed_serial_rebake_cold_open(RebakeCase::StagingBarrierShort);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_short_commit_write_grant_before_seal() {
+        signed_serial_rebake_cold_open(RebakeCase::CommitWriteShort);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_short_commit_barrier_grant_before_seal() {
+        signed_serial_rebake_cold_open(RebakeCase::CommitBarrierShort);
     }
 
     #[cfg(target_os = "linux")]
@@ -2244,7 +2256,9 @@ mod prior_manifest_tests {
         DependencyBarrier,
         CanonicalDamage,
         ValidationReadShort,
-        SuccessorStageShort,
+        StagingBarrierShort,
+        CommitWriteShort,
+        CommitBarrierShort,
         DemandAtCollection,
         StagedLayoutReborn,
     }
@@ -2468,13 +2482,16 @@ mod prior_manifest_tests {
             read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
             writes: 4, write_bytes: 128 << 10, data_barriers: 2,
         };
-        let staging = if case == RebakeCase::SuccessorStageShort {
-            ReplacementCommitCredit { data_barriers: 1, ..staging_grant }
-        } else {
-            staging_grant
+        let mut staging = staging_grant;
+        let mut commit = funded_commit;
+        let call_short = match case {
+            RebakeCase::StagingBarrierShort => { staging.data_barriers = 1; true }
+            RebakeCase::CommitWriteShort => { commit.writes = 3; true }
+            RebakeCase::CommitBarrierShort => { commit.data_barriers = 1; true }
+            _ => false,
         };
         let read_source = ExactChunkSource::capture(runtime, &before, MoveCredit {
-            reads: move_credit, staging, commit: funded_commit,
+            reads: move_credit, staging, commit,
         }).unwrap();
         let budget = runtime.pool().worker_budget().clone();
         let hold_final_read = case == RebakeCase::Select
@@ -2645,6 +2662,37 @@ mod prior_manifest_tests {
             assert_eq!(fs.read_file("/data").unwrap(), expected);
             return;
         }
+        if call_short {
+            let frontier = runtime.pool().raw_member_next_records();
+            let stats = runtime.pool().stats();
+            let version = old_inode.data_version + 1;
+            let proposed = [keyspace.content_chunk(inode, version, source.chunk_index),
+                            keyspace.content(inode, version)];
+            eprintln!("signed-rebake-source: call floor refusal begin");
+            let result = prepared.seal(runtime);
+            eprintln!("signed-rebake-source: call floor refusal end");
+            assert!(matches!(result, Err(FileSystemError::CorruptState {
+                reason: "rebake cannot fund its remaining seals and selection",
+            })), "the first seal must refuse before staging");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            let after = runtime.pool().stats();
+            assert_eq!(stats.total_write_ops, after.total_write_ops);
+            assert_eq!(stats.total_read_ops, after.total_read_ops);
+            assert!(!runtime.publication_requires_reopen());
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            slot.close();
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            for key in proposed {
+                assert!(fs.pool_runtime().pool().raw_primary_store().location_of(key).is_none());
+            }
+            return;
+        }
         eprintln!("signed-rebake-source: stage begin");
         let started = std::time::Instant::now();
         let moved_chunk = prepared.seal(runtime).unwrap();
@@ -2803,14 +2851,11 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
         let refusal = match case {
-            RebakeCase::SuccessorStageShort => Some("rebake successor could not be staged"),
             RebakeCase::StagedLayoutReborn => Some("rebake records changed before successor seal"),
             _ => None,
         };
         let before_stage = runtime.pool().stats();
-        if case == RebakeCase::SuccessorStageShort {
-            eprintln!("signed-rebake-move: short successor begin");
-        } else if case == RebakeCase::StagedLayoutReborn {
+        if case == RebakeCase::StagedLayoutReborn {
             eprintln!("signed-rebake-signer: birth refusal begin");
         }
         if refusal.is_none() {
@@ -2823,13 +2868,9 @@ mod prior_manifest_tests {
             eprintln!("signed-rebake-seal: successor ns={seal_ns}");
         }
         if let Some(reason) = refusal {
-            if case == RebakeCase::SuccessorStageShort {
-                eprintln!("signed-rebake-move: short successor end");
-            } else {
-                eprintln!("signed-rebake-signer: birth refusal end");
-                assert_eq!(runtime.pool().stats().total_read_ops, before_stage.total_read_ops);
-                assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
-            }
+            eprintln!("signed-rebake-signer: birth refusal end");
+            assert_eq!(runtime.pool().stats().total_read_ops, before_stage.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
             assert!(matches!(stage, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
