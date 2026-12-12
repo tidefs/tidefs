@@ -21111,6 +21111,140 @@ mod tests {
     }
 
     #[test]
+    fn missing_member_rebuild_retires_only_the_verified_source_history() {
+        #[derive(Clone, Copy)]
+        enum History { Rebuilt, Pinned, PeerPinned, ExtraCopy }
+        for (missing, history) in [(0, History::Rebuilt), (1, History::Rebuilt),
+            (1, History::Pinned), (0, History::PeerPinned), (0, History::ExtraCopy)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::replicated(2), ..Default::default() };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let obsolete = ObjectKey::from_name(b"one immutable retired by the selected old root");
+            let live = ObjectKey::from_name(b"live across both inventories");
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, obsolete, b"obsolete").unwrap();
+            pool.put(IoClass::Data, live, b"keep me").unwrap();
+            pool.put(IoClass::Data, root, b"old root").unwrap();
+            let old = pool.device_guids[missing];
+            drop(pool);
+            let mut config = config;
+            std::fs::remove_file(config.devices.remove(missing).path).unwrap();
+            let mut recovery = Pool::open_missing_member_rebuild_existing(config, properties.clone(), &options).unwrap();
+            recovery.begin_missing_member_rebuild_mutation().unwrap();
+            let candidate = regular_file_device_config(dir.path().join("replacement.img"));
+            recovery.rebuild_missing_member(old, candidate, &options).unwrap();
+            recovery.finish_missing_member_rebuild(old).unwrap();
+            recovery.end_missing_member_rebuild_mutation();
+            let config = recovery.config().clone();
+            drop(recovery);
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"current root").unwrap();
+            let survivor = 1 - missing;
+            let copy = placement_receipt_object_key(obsolete);
+            let store = pool.devices[survivor].store();
+            assert_eq!(store.version_locations(obsolete).len(), 1);
+            assert_eq!(store.version_locations(copy).len(), 2);
+            let selected = pool.read_raw_named_mirror_pair(survivor, obsolete).unwrap().unwrap();
+            let marker = pool.completed_missing_rebuild_source(survivor, selected.epoch).unwrap().clone();
+            assert!(pool.completed_missing_rebuild_source(missing, selected.epoch).is_none());
+            let mut foreign = marker.clone();
+            foreign.old_device_guid = [0;16];
+            assert!(pool.retained_source_receipt(survivor, &foreign, &selected).unwrap().is_none());
+            let mut other_bytes = selected.clone();
+            other_bytes.payload_digest[0] ^= 1;
+            assert!(pool.retained_source_receipt(survivor, &marker, &other_bytes).unwrap().is_none());
+            match history {
+                History::PeerPinned => pool.devices[missing].store_mut().pin_snapshot_extent(
+                    "held on replacement", ReclaimObjectKey(*obsolete.as_bytes())),
+                History::Pinned => pool.devices[survivor].store_mut().pin_snapshot_extent(
+                    "held receipt", ReclaimObjectKey(*copy.as_bytes())),
+                // Even an extra, byte-identical physical receipt is not part of
+                // this two-receipt proof. Do not silently drop it on replay.
+                History::ExtraCopy => { pool.devices[survivor].put_pool_internal(copy, &selected.encode().unwrap()).unwrap(); }
+                History::Rebuilt => {}
+            }
+            // Make the survivor due even when only the other member holds the name.
+            let scratch = ObjectKey::from_name(b"released filler");
+            let (_, left) = pool.devices[survivor].store().pool_member_append_capacity().unwrap();
+            pool.devices[survivor].put(scratch, &vec![0x67; (left - (256 << 10)) as usize]).unwrap();
+            pool.devices[survivor].retire_deleted_raw_current(scratch).unwrap().unwrap();
+            pool.sync_all().unwrap();
+            let mut saw_old = false;
+            let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, bytes| {
+                saw_old |= bytes == b"old root";
+                Ok(())
+            }).unwrap().unwrap();
+            assert!(saw_old);
+            selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true).unwrap();
+            drop(pool);
+            let pool = Pool::open(config, properties, &options).unwrap();
+            let store = pool.devices[survivor].store();
+            if matches!(history, History::Rebuilt) {
+                assert!(store.version_locations(obsolete).is_empty(), "the survivor retained a verified, unreachable rebuild pair");
+                assert!(store.version_locations(copy).is_empty());
+                assert!(store.raw_mirror_omissions().contains_key(&obsolete));
+            } else {
+                assert_eq!(store.version_locations(obsolete).len(), 1);
+                assert_eq!(store.version_locations(copy).len(), if matches!(history, History::ExtraCopy) { 3 } else { 2 });
+                assert!(!store.raw_mirror_omissions().contains_key(&obsolete));
+                // Omission failed: the old canonical roots naming the item
+                // must still exist on the refusing member as well.
+                assert!(store.version_locations(placement_receipt_object_key(root)).len() > 1);
+            }
+            assert_eq!(pool.get(IoClass::Data, live).unwrap().as_deref(), Some(&b"keep me"[..]));
+            assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current root"[..]));
+        }
+    }
+
+    #[test]
+    fn missing_member_rebuild_nominates_only_the_survivors_exact_old_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put_with_receipt(IoClass::Data, root, b"predecessor").unwrap();
+        let old = pool.device_guids[0];
+        drop(pool);
+        let mut survivor = config;
+        std::fs::remove_file(survivor.devices.remove(0).path).unwrap();
+        let mut recovery = Pool::open_missing_member_rebuild_existing(survivor, properties.clone(), &options).unwrap();
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
+        let candidate = regular_file_device_config(dir.path().join("replacement.img"));
+        recovery.rebuild_missing_member(old, candidate, &options).unwrap();
+        recovery.finish_missing_member_rebuild(old).unwrap();
+        recovery.end_missing_member_rebuild_mutation();
+        let final_config = recovery.config().clone();
+        drop(recovery);
+
+        let mut pool = Pool::open(final_config, properties, &options).unwrap();
+        pool.put_with_receipt(IoClass::Data, root, b"successor").unwrap();
+        let current = pool.check_raw_mirror_named_projection(digest32(b"successor")).unwrap().unwrap();
+        for (idx, is_survivor) in [(0, false), (1, true)] {
+            let mut saw_old = false;
+            assert!(pool.visit_raw_named_history::<StoreError>(idx, &current, 16, |ancestor, bytes| {
+                if ancestor.epoch < current.epoch {
+                    assert_eq!(bytes, b"predecessor");
+                    saw_old = true;
+                }
+                Ok(())
+            }).unwrap());
+            assert_eq!(saw_old, is_survivor);
+        }
+        // A terminal status for some other predecessor cannot authorize this chain.
+        pool.replacement_evidence.as_mut().unwrap().old_device_guid = [0; 16];
+        assert!(!pool.visit_raw_named_history::<StoreError>(1, &current, 16, |_, _| {
+            panic!("unbound historical predecessor nominated a root")
+        }).unwrap());
+    }
+
+    #[test]
     fn missing_member_rebuild_resumes_label_evidence_before_candidate_publication() {
         let root = temp_dir("missing-member-rebuild-pre-candidate-resume");
         let _ = std::fs::remove_dir_all(&root);
