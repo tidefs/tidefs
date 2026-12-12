@@ -228,6 +228,15 @@ mod tests {
         PoolRuntime::open(open(config.clone(), PoolProperties::default(), &StoreOptions::default())?)
     }
 
+    fn span_selectors(path: &Path) -> [[u8; 88]; 2] {
+        let image = std::fs::File::open(path.join("device.img")).unwrap();
+        [274432, 278528].map(|offset| {
+            let mut slot = [0; 88];
+            image.read_exact_at(&mut slot, offset).unwrap();
+            slot
+        })
+    }
+
     #[test]
     fn root_bound_allocation_reuses_committed_space_after_selected_release() {
         let dir = tempfile::tempdir().unwrap();
@@ -235,6 +244,7 @@ mod tests {
         crate::tests::create_volume(&mut owner, "guard", 17);
         write(&mut owner, 10, b"retained original");
         let old = selected(&owner).live[&10];
+        let span = span_selectors(dir.path());
         let config = owner.pool.config().clone();
         owner.edit_allocation_trial(AllocationTrialEdit::Retain).unwrap();
         owner.edit_allocation_trial(AllocationTrialEdit::Trim { block: 10 }).unwrap();
@@ -263,6 +273,63 @@ mod tests {
         assert_eq!(owner.read_allocation_trial(20, false).unwrap().as_deref(), Some(b"later body".as_slice()));
         assert_eq!(owner.read_allocation_trial(10, true).unwrap(), None);
         assert!(owner.open_volume("guard").is_ok());
+        assert_eq!(span_selectors(dir.path()), span);
+    }
+
+    #[test]
+    fn root_bound_allocation_release_child() {
+        let Some(dir) = std::env::var_os("TIDEFS_ALLOCATION_CUT_CHILD") else { return; };
+        let dir = PathBuf::from(dir);
+        let mut owner = crate::tests::runtime(&dir);
+        std::fs::write(dir.join("arm"), b"release retained view").unwrap();
+        owner.edit_allocation_trial(AllocationTrialEdit::Release).unwrap();
+        panic!("expected a process cut at the canonical selector");
+    }
+
+    #[test]
+    #[ignore = "requires the Linux validation/selector-activation/fault.c interposer"]
+    fn root_bound_allocation_cuts_release_at_actual_selector() {
+        let shim = PathBuf::from(std::env::var_os("TIDEFS_ALLOCATION_CUT_SHIM").unwrap());
+        assert!(shim.is_file() && shim.is_absolute());
+        for (mode, code, lost) in [("cut-first", 192, false), ("cut-second", 193, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = crate::tests::runtime(dir.path());
+            crate::tests::create_volume(&mut owner, "guard", 17);
+            write(&mut owner, 1, b"retained predecessor body");
+            let predecessor = selected(&owner).live[&1];
+            owner.edit_allocation_trial(AllocationTrialEdit::Retain).unwrap();
+            owner.edit_allocation_trial(AllocationTrialEdit::Trim { block: 1 }).unwrap();
+            write(&mut owner, 2, b"surviving logical block");
+            let span = span_selectors(dir.path());
+            let config = owner.pool.config().clone();
+            let generation = owner.generation();
+            drop(owner);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "root_allocation::tests::root_bound_allocation_release_child", "--nocapture"])
+                .env("LD_PRELOAD", &shim)
+                .env("TIDEFS_ALLOCATION_CUT_CHILD", dir.path())
+                .env("TIDEFS_SELECTOR_QA_MEMBER", dir.path().join("device.img"))
+                .env("TIDEFS_SELECTOR_QA_ARM", dir.path().join("arm"))
+                .env("TIDEFS_SELECTOR_QA_MODE", mode)
+                .output().unwrap();
+            assert_eq!(output.status.code(), Some(code), "{mode}: {:?}", output);
+            let offline = cold(&config, true).unwrap();
+            assert_eq!(offline.generation(), generation + u64::from(lost));
+            assert_eq!(offline.read_allocation_trial(1, false).unwrap(), None);
+            assert_eq!(offline.read_allocation_trial(1, true).unwrap().as_deref(),
+                (!lost).then_some(b"retained predecessor body".as_slice()));
+            assert_eq!(offline.read_allocation_trial(2, false).unwrap().as_deref(),
+                Some(b"surviving logical block".as_slice()));
+            assert_eq!(span_selectors(dir.path()), span);
+            drop(offline);
+            let mut writable = cold(&config, false).unwrap();
+            write(&mut writable, 3, b"issued after cold recovery");
+            let new = selected(&writable).live[&3];
+            assert_eq!(new.slot == predecessor.slot, lost);
+            assert!(new.birth > predecessor.birth);
+            assert_eq!(span_selectors(dir.path()), span);
+            eprintln!("{mode}: exact generation {}, old slot {} -> {}", generation + u64::from(lost), predecessor.slot, new.slot);
+        }
     }
 
     #[test]
