@@ -197,6 +197,8 @@ def run(args):
                 if hosted:
                     if args.owner_loop:
                         config['TIDEFS_QA_OWNER_LOOP'] = '1'
+                    if args.unit_touch:
+                        config['TIDEFS_QA_UNIT_TOUCH'] = '1'
                     config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = str(args.read_slots)
                     if args.request_views:
@@ -363,7 +365,10 @@ if __name__ == '__main__':
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
     parser.add_argument('--owner-loop', action='store_true', help='record bounded diagnostic owner-loop spans')
+    parser.add_argument('--unit-touch', action='store_true', help='touch mapped unit pages before hashing in diagnostics')
     args = parser.parse_args()
+    if args.unit_touch and not args.owner_loop:
+        parser.error('unit-touch requires owner-loop diagnostics')
     if args.owner_loop and not (args.phases and args.mapped and args.mode == 'hosted-unit'):
         parser.error('owner-loop diagnostics require mapped hosted-unit phase collection')
     if args.mapped and not args.published_views:
