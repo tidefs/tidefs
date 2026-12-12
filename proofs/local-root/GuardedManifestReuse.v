@@ -117,7 +117,7 @@ Section Write.
     seal_predecessor image version birth checked loaded fresh = fresh.
   Proof. destruct image, version, birth, checked; cbn; intuition discriminate. Qed.
 
-  (* Only a whole-chunk punch may use the checked layout. The guarded
+  (* A punch needing no old chunk bytes may use the checked layout. The guarded
      writer still determines the effective range from the current file. *)
   Definition punch_layout aligned image version birth checked loaded fresh :=
     seal_predecessor image version birth (aligned && checked)%bool loaded fresh.
@@ -149,6 +149,13 @@ Section Write.
     (captured_eof =? live_eof) = true ->
     effective_punch_length captured_eof offset length = effective_punch_length live_eof offset length.
   Proof. now rewrite Nat.eqb_eq; intros ->. Qed.
+
+  Theorem punch_through_eof_leaves_no_right_bytes eof chunk_stop offset length byte :
+    offset + effective_punch_length eof offset length = eof ->
+    eof <= chunk_stop ->
+    byte < Nat.min chunk_stop eof ->
+    byte < offset + effective_punch_length eof offset length.
+  Proof. intros End Bound H. rewrite End. now rewrite Nat.min_r in H by exact Bound. Qed.
 
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
