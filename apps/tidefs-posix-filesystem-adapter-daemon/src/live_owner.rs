@@ -4441,7 +4441,9 @@ mod tests {
                 b"filesystem-root",
             )
             .unwrap();
-        let runtime = Arc::new(Mutex::new(runtime));
+        let runtime = Arc::new(
+            tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
+        );
 
         let mut property = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetGet, "tank");
         property.output = LivePoolAdminOutput::MachineJson;
@@ -4566,7 +4568,9 @@ mod tests {
             )
             .unwrap();
         runtime.create_volume_snapshot("vol@seed").unwrap();
-        let runtime = Arc::new(Mutex::new(runtime));
+        let runtime = Arc::new(
+            tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
+        );
         let shutdown = Arc::new(AtomicBool::new(false));
         let runtime_dir = dir.path().join("runtime");
         let owner = start_block_owner(
