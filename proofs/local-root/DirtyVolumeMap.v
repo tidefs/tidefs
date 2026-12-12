@@ -479,3 +479,17 @@ Theorem split_branch_pair_requires_both_branches root branch_a branch_b left rig
   branch_a = Some false \/ branch_b = Some false ->
   fresh_edit_pair (flush_branches_current root branch_a branch_b) left right verified guarded = guarded.
 Proof. destruct root, branch_a as [[]|], branch_b as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Two paths at three levels share the root and can contribute at most
+   two interior nodes at each lower map level and two span leaves. *)
+Definition three_level_edit_current root upper_a upper_b lower_a lower_b :=
+  flush_branches_current (flush_branches_current root upper_a upper_b) lower_a lower_b.
+
+Theorem three_level_edit_refuses_stale_interior root a b c d left right verified guarded :
+  a = Some false \/ b = Some false \/ c = Some false \/ d = Some false ->
+  fresh_edit_pair (three_level_edit_current root a b c d) left right verified guarded = guarded.
+Proof. destruct root, a as [[]|], b as [[]|], c as [[]|], d as [[]|]; cbn; intuition discriminate. Qed.
+
+Theorem three_level_edit_node_budget upper lower leaves :
+  upper <= 2 -> lower <= 2 -> leaves <= 2 -> 1 + upper + lower + leaves <= 7.
+Proof. lia. Qed.
