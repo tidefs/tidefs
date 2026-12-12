@@ -183,20 +183,15 @@ checks the committed bytes. Use `--table-charge control` on a build that
 charges only payload.
 
 Add `--pool-payload` to verify the 32 MiB whole-file ceiling with three
-simultaneous datasets. The root and one child leave too little room for
-the third dataset's 64 KiB fill. The third returns exact bytes without
-retention or a change to either other charge. After the test closes and
-unmounts the full child, the other child retains the read on its original
-file descriptor. The host slot stays held until export, and a fresh
-read-only import verifies a file from each dataset. This test does not
-measure process RSS or latency.
+mounted datasets. The root and one child leave too little room for the
+other child's 64 KiB fill. Its first read leaves every charge unchanged.
+The second takes one cold 96 KiB entry from a larger sibling. Drop clean
+Linux pages before rereading to check two daemon hits on the same handle,
+one before and one after a sibling unmount. Reopen all three read-only.
 
-Use `--refused-refill` to test an occupied working set at the same Pool
-ceiling. The third dataset holds 256 small files. A read of a larger file
-would replace one small entry but grow the total charge, so the read
-returns exact bytes without dropping the small entry. After unmounting
-the full sibling, the same descriptor reads again and replaces one
-4 KiB entry with the 64 KiB file. A read-only reopen verifies the data.
+Use `--refused-refill` to repeat with 256 small files resident in the
+third dataset. The first refusal must not drop a local victim. On repeat
+the child also replaces one 4 KiB entry to stay within the entry bound.
 
 Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
 pair of mounts. The runner reads 93 distinct 48 KiB extended attributes

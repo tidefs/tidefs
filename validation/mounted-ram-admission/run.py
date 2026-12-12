@@ -781,21 +781,39 @@ def pool_payload_budget(cli, scratch, refill=False):
             assert PAYLOAD_LIMIT - sum(before.values()) < request - (small if refill else 0), before
             pending = other_reads.enter_context((waiting / 'keep').open('rb', buffering=0))
             assert pending.read(request) == waiting_data
-            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-            assert os.pread(pending.fileno(), request, 0) == waiting_data
+            # No displacement on first touch, not even a local victim.
             assert retained(charges) == before
-            pool.activity(hits=0, refused_fills=2)
-            print('Pool allowance cannot fit the refill: two exact reads from third dataset without changing any charge', flush=True)
+            pool.activity(hits=0, refused_fills=1, sibling_evictions=0)
+
+            def reread():
+                os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
+                assert os.pread(pending.fileno(), request, 0) == waiting_data
+
+            reread()
+            # The donor retains its tables; the receiver may also replace
+            # one 4 KiB entry at the entry-count limit.
+            after = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+            donors = [key for key in (ROOT, full_id) if before[key] - after[key] == size]
+            assert len(donors) == 1, (before, after)
+            donor = donors[0]
+            assert all(before[key] == after[key] for key in (ROOT, full_id) if key != donor)
+            retained_waiting = request + (resident - small if refill else 0)
+            assert retained_waiting <= after[waiting_id] <= retained_waiting + (32 << 10)
+            filled = pool.activity(hits=0, refused_fills=1, sibling_evictions=1,
+                                   evictions=1 + int(refill),
+                                   evicted_bytes=size + (small if refill else 0))
+            reread()
+            pool.activity(hits=1, hit_bytes=request, fills=filled['fills'],
+                          misses=filled['misses'], sibling_evictions=1)
+            assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
             full_reads.close()
             pool.ctl('fs', 'umount', full_target)
             assert not mounted(full) and mounted(pool.mnt) and mounted(waiting)
             assert_locked(policy / 'slot-0', True)
-            assert retained({ROOT: charges[ROOT], **({waiting_id: resident} if refill else {})}) == {
-                k: v for k, v in before.items() if k != full_id}
-
-            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-            assert os.pread(pending.fileno(), request, 0) == waiting_data
-            assert retained({ROOT: charges[ROOT], waiting_id: request + (resident - small if refill else 0)})[ROOT] == before[ROOT]
+            assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == {
+                k: v for k, v in after.items() if k != full_id}
+            reread()
+            pool.activity(hits=2, hit_bytes=2 * request, sibling_evictions=1)
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
@@ -810,12 +828,8 @@ def pool_payload_budget(cli, scratch, refill=False):
             assert path.read_bytes() == data, path
         pool.export()
         assert_locked(policy / 'slot-0', False)
-    if refill:
-        print('PASS: denied refill kept the full working set; after unmount the same descriptor '
-              'replaced one 4 KiB entry with 64 KiB; all three reopened exact', flush=True)
-    else:
-        print('PASS: two datasets blocked a third dataset\'s 64 KiB fill; it retained the read '
-              'on the original descriptor after unmount; all three reopened exact', flush=True)
+    print('PASS: first miss preserved every charge; repeat took one cold sibling entry; '
+          'two exact hits across unmount, all three datasets reopened', flush=True)
 
 
 def sibling_inode_budget(cli, scratch):
