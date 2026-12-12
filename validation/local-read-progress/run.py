@@ -49,8 +49,9 @@ BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
+SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed")
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
-          **dict.fromkeys(SHRINK_TAIL, 2 * CHUNK + 4096)}
+          **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -196,6 +197,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
+    if overwrite_admission in SHRINK_COLD_BATCH:
+        # Seven materialized rows, with a nonzero cut and one removed row.
+        offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
@@ -281,10 +285,14 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert os.path.ismount(write_dir)
         window = (PAYLOAD[:EOF_TAILS[short_read]] if short_read in EOF_TAILS
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
-        prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
+        prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
-        if overwrite_admission in SHRINK_TAIL:
+        if overwrite_admission in SHRINK_COLD_BATCH:
+            readable = readable[:7 * CHUNK]
+        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
             tail_start = offset + 2 * CHUNK
+            if overwrite_admission == "shrink-cold-removed":
+                tail_start += CHUNK
             readable = readable[:tail_start] + SHRINK_TAIL_WITNESS + readable[tail_start + len(SHRINK_TAIL_WITNESS):]
         if overwrite_admission == "overwrite-eof":
             readable = readable[:offset + 4096]
@@ -329,7 +337,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if overwrite_admission in SHRINK_TAIL:
+        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
