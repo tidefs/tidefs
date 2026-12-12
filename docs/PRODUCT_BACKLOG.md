@@ -445,11 +445,23 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session six, retry a different named standalone volume after refused startup.**
-After an abrupt reboot leaves ACTIVE labels, a refused attach for a missing
-volume must not prevent a valid name from reopening. Preserve exact-name
-recovery for an actual standalone carrier claim, and refuse a published or
-unreadable disk record without one.
+**Fixed — a refused standalone volume name no longer blocks a valid attach.**
+After a KVM guest cut with synced data, `tidefs/tidefs@e91642914` rejected a
+missing name without changing the member, but the unclaimed pending record
+then blocked the valid name. `tidefs/tidefs@082eed3ce` lets fresh attach replace
+a valid same-Pool, same-boot pending record regardless of its saved name.
+Exact-name recovery still applies when a standalone carrier claim exists.
+Malformed records and published disks still block fresh ACTIVE import.
+
+The Nix install from `tidefs/tidefs@22cbcbd6e` on Linux `7.0.0-44-generic`
+refused the missing name with no disk, surviving claim, or media change.
+The correct name then reopened the entire 8 MiB volume byte-for-byte and
+exported with `EXPORTED` labels. `--ordinary-ublk-startup recover` checked
+unchanged claims and disk records after wrong-name requests before ADD and
+after START, then recovered the correct name. `--mixed-loss-to-ublk` passed.
+The focused CLI test and Rocq custody model passed. This is guest interruption,
+not physical power loss. Installed CLI SHA-256:
+`a5081d94ec17581706ad1a85358fd58a0112922d1ee268820556159a605082dd`.
 
 **Fixed — same-boot FUSE owner loss to standalone named ublk.** The installed
 `tidefs/tidefs@3b1f85932` refused `block attach --devices` on a cached FUSE
