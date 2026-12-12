@@ -10499,6 +10499,12 @@ fixture invokes replay before mounting; ordinary mount and synchronous
 request completion are unchanged. Qualify interrupted publication and
 recovery admission before enabling this path.
 
+**Taken — foreground storage redesign agent:** exercise process death on
+each side of reserved rename root selection, returned sync uncertainty,
+and restoration of a valid head below selected coverage. Scope: the
+private reserved-log trial on disposable media, not mounted rename
+acknowledgment, normal import, or the shared publisher implementation.
+
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
 synchronous namespace operation, then qualify operation families. Do
