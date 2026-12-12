@@ -7293,10 +7293,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — detach one flat-map leaf read for mounted ublk edits (snajpagent):**
-use the existing node lease for the committed map and one fresh span leaf.
-Check live root and both observed births before reservation. Keep other shapes
-guarded. Hold the leaf read on Linux and verify exact edit and reopen.
+**Mounted ublk edits can verify one fresh leaf of a flat map outside the
+Pool lock.** An unrelated FUSE writer synced while the span leaf read was
+held. The baseline and the deeper-map control waited. Reopen verified the
+overwrite and surrounding holes. Replacing the observed leaf forced a
+guarded read that refused before staging or reserving space. Other shapes
+keep the guarded capture path.
 
 **Detached span decoding for bounded mounted ublk edits:** keep lookup and
 authentication under the Pool lock, then decode the owned span bytes outside

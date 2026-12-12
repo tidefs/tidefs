@@ -672,6 +672,12 @@ for the first edit to one committed leaf. `plan-cross-clean` still waits
 on the single-leaf-only candidate. `plan-committed-plain` checks
 the retained prefix, exact update, and holes on reopen.
 
+`plan-committed-leaf-serial` and `plan-committed-leaf-overlap` hold the
+committed span leaf's physical read, with no source instrumentation.
+`plan-committed-leaf-deep-serial` runs the same edit against a two-level map
+and still waits. All three check the exact write and surrounding holes after
+reopen.
+
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf
 boundary with pending writes on both sides. `plan-cross-plain` checks the
