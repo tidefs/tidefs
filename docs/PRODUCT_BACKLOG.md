@@ -12552,6 +12552,9 @@ dedup targets, or a release path. Canonical commit I/O follows the validation
 grant. Trace summary SHA-256:
 `c010c23669ab92a49dddb9fd3fc4a17d48bd9730e4dc9785198eec3617a25e55`.
 
+**Taken — snajpagent, refuse short read grants after the authenticated rebake envelope.**
+Use the existing one-chunk signed loop fixture. No mounted or cold-import change.
+
 **Complete rebake validation waves:** the design reuses the signed loader's
 checks with a bounded receipt reader and candidate bytes, without falling
 back to ordinary recovery reads. The root, manifest, metadata, and content
