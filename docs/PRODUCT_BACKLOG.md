@@ -4780,6 +4780,13 @@ Live-only damaged guest SHA-256:
 Mixed export gate log SHA-256:
 `083cadeb4fc54f744c726e7712a6dc930200cc0a08d37592abb845d100ad9db9`.
 
+**Taken — session six, reopen after interrupted standalone ublk shutdown.**
+Cut after the standalone owner closes its Linux disk and releases the Pool
+claim, but before it removes the published record. Then sync through FUSE,
+lose that owner, and reopen the volume without rebooting. Distinguish a
+kernel-confirmed retired slot from an occupied or unreadable slot. Keep
+claimed-carrier recovery exact and do not touch an unrelated disk.
+
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
 allocating a slot. The exact installed `8bb65e59ba4fb5b7f15a81ce1d6f9a1755d21347`
