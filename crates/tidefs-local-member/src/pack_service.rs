@@ -43,6 +43,7 @@ pub struct PackProgress {
     pub quota_bypasses: u64,
     pub space_bypasses: u64,
     pub readonly_bypasses: u64,
+    pub anonymous_io_failures: u64,
     pub link_sync_failures: u64,
     pub link_readback_failures: u64,
     pub detach_retirement_error: Option<String>,
@@ -364,15 +365,21 @@ impl CopyService {
         if let Some(b) = batch {
             let count = b.len() as u64;
             let receipt = match b.seal() {
-                Err(error @ Error::ReadOnlyPackCreate(_)) if self.follow => {
+                Err(error @ (Error::ReadOnlyPackCreate(_) | Error::AnonymousPackIo(_)))
+                    if self.follow =>
+                {
                     let refused = plan.stamp();
                     self.stage_retry = Some(StageRetry::after_refusal(
                         self.stage_retry.as_ref(), refused, Instant::now(),
                     ));
-                    // No new inode exists. Keep the verified prefix for this
-                    // cut, without publishing it or trying to unlink it.
+                    // No new name or receipt exists. Keep the verified prefix
+                    // and installed copy. The next attempt checks the cut.
                     let mut p = self.progress.lock().map_err(|_| Error::WriterFenced)?;
-                    p.readonly_bypasses = p.readonly_bypasses.saturating_add(1);
+                    if matches!(error, Error::AnonymousPackIo(_)) {
+                        p.anonymous_io_failures = p.anonymous_io_failures.saturating_add(1);
+                    } else {
+                        p.readonly_bypasses = p.readonly_bypasses.saturating_add(1);
+                    }
                     p.error = Some(error.to_string());
                     r.items_consumed = count;
                     r.bytes_consumed = (3 * count + 2) * BLOCK;

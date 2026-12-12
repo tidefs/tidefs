@@ -664,6 +664,9 @@ fn attach_canonical(
             if report.link_readback_failures != 0 {
                 eprintln!("auxiliary pack link readback failures: {}", report.link_readback_failures);
             }
+            if report.anonymous_io_failures != 0 {
+                eprintln!("auxiliary pack unnamed write or sync failures: {}", report.anonymous_io_failures);
+            }
             if report.readonly_bypasses != 0 {
                 eprintln!("auxiliary pack read-only create refusals: {}", report.readonly_bypasses);
             }

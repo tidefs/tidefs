@@ -95,6 +95,7 @@ pub enum Error {
     InvalidPack,
     StalePackCopy,
     AnonymousPackCapacity(io::Error),
+    AnonymousPackIo(io::Error),
     ReadOnlyPackCreate(io::Error),
     UnconfirmedPackRetirement,
     PackRetirementSync(io::Error),
@@ -260,6 +261,7 @@ impl Error {
         match self {
             Self::Io(error)
             | Self::AnonymousPackCapacity(error)
+            | Self::AnonymousPackIo(error)
             | Self::ReadOnlyPackCreate(error)
             | Self::PackRetirementSync(error)
             | Self::PackRetirementHeader(error)
@@ -281,6 +283,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) | Self::AnonymousPackCapacity(e) => write!(f, "member I/O: {e}"),
+            Self::AnonymousPackIo(e) => write!(f, "write or sync unnamed auxiliary pack: {e}"),
             Self::ReadOnlyPackCreate(e) => write!(f, "create anonymous auxiliary pack: {e}"),
             Self::PackRetirementSync(e) => write!(f, "sync auxiliary pack retirement: {e}"),
             Self::PackRetirementHeader(e) => write!(f, "read retiring auxiliary pack header: {e}"),
@@ -335,7 +338,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) | Self::AnonymousPackCapacity(e) | Self::ReadOnlyPackCreate(e)
+            Self::Io(e) | Self::AnonymousPackCapacity(e) | Self::AnonymousPackIo(e) | Self::ReadOnlyPackCreate(e)
             | Self::PackRetirementSync(e) | Self::PackRetirementHeader(e)
             | Self::ReadOnlyPackUnlink(e) | Self::LinkedPackSync(e)
             | Self::LinkedPackReadback(e) => Some(e),

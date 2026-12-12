@@ -171,6 +171,13 @@ pub(super) fn prepare_error(error: io::Error) -> Error {
     }
     error.into()
 }
+fn stage_io_error(error: io::Error) -> Error {
+    // These transfers precede link. Only Linux stages on an unnamed inode.
+    if cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EIO) {
+        return Error::AnonymousPackIo(error);
+    }
+    prepare_error(error)
+}
 fn linked_readback_error(error: Error) -> Error {
     match error {
         Error::Io(error) => Error::LinkedPackReadback(error),
@@ -503,11 +510,11 @@ impl PackDirectory {
                 Part::Body => {
                     for (i, (_, b)) in frames.iter().enumerate() {
                         f.write_all_at(b, (i as u64 + 1) * BLOCK)
-                            .map_err(prepare_error)?;
+                            .map_err(stage_io_error)?;
                     }
                 }
-                Part::Header => f.write_all_at(&h, 0).map_err(prepare_error)?,
-                Part::Sync => f.sync_all().map_err(prepare_error)?,
+                Part::Header => f.write_all_at(&h, 0).map_err(stage_io_error)?,
+                Part::Sync => f.sync_all().map_err(stage_io_error)?,
                 Part::Link => {
                     #[cfg(target_os = "linux")]
                     {
