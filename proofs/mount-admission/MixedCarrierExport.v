@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat.
+From Stdlib Require Import Bool List PeanoNat.
 
 (* The delegated attachment may be reserved (not yet started), serving,
    or draining: it owns its reservation until cleanup returns custody.
@@ -246,3 +246,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions root_replacement_preserves_imported_profile.
 Print Assumptions child_replacement_keeps_its_own_profile.
+
+(* An owner can observe aliases in its own mount table. Check every managed
+   carrier before removing any. This snapshot does not constrain a later
+   external mount or what a different namespace can see. *)
+Definition export_alias_preflight (visible_aliases : list bool) :=
+  forallb negb visible_aliases.
+
+Theorem no_detach_when_any_visible_alias aliases :
+  In true aliases -> export_alias_preflight aliases = false.
+Proof.
+  intros H. destruct (export_alias_preflight aliases) eqn:E; [ | reflexivity ].
+  apply forallb_forall with (x := true) in E; [ discriminate | exact H ].
+Qed.
+
+Print Assumptions no_detach_when_any_visible_alias.
