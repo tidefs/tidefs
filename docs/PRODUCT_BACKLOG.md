@@ -17252,16 +17252,11 @@ before issue. An outstanding step carries its charge into the next
 window. The mounted service bound and performance comparison remain open;
 no worker, carrier or Store behavior changed.
 
-**The signed rebake fixture refuses a known short grant before staging.**
+**The signed rebake fixture refuses a known short grant before source copy.**
 On Linux loop devices, a shortage of one staging barrier, one selection
-write, or one selection barrier issued no member I/O at the first seal.
-The funded control selected the successor. The exact per-step debits and
-the mounted rebake gate are unchanged.
-
-**Taken — snajpagent, refuse known-unfunded rebake before source copy.**
-Move the signed acceptance path's immutable call-count check to capture,
-before taking a member source or a preparation slot. Verify the refusal
-and funded control on Linux; keep the mounted gate and exact debits unchanged.
+write, or one selection barrier issued no member calls at capture and did
+not start a copy worker. The funded control selected and reopened the
+successor. The exact per-step debits and the mounted gate are unchanged.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)

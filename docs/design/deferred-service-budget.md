@@ -163,22 +163,24 @@ dispatch window alone is not an equal-guarantee performance result.
 
 ### Refuse a signed move that cannot finish on its grant
 
-At the first seal, the signed acceptance path now refuses an attempt if its
-staging grant cannot pay for two barriers or its separate selection grant
-cannot pay for four writes and two barriers. Even an exact restage takes a
-barrier. The check does not reserve space or predict service time. Both
-staging seals and selection still check and debit their exact costs.
+Before opening a detached member source or taking a copy slot, the signed
+acceptance path refuses an attempt if its staging grant cannot pay for two
+barriers or its separate selection grant cannot pay for four writes and
+two barriers. Even an exact restage takes a barrier. Source preparation
+does not spend either balance, so checking the floor again at the first
+seal adds nothing. Both seals and selection still check and debit their
+exact costs. The floor neither reserves space nor predicts service time.
 
-In the Linux loop-device trial (`tidefs/tidefs@522ac2ef7`), a grant one
-staging barrier, one selection write, or one selection barrier short
-issued no member reads, writes, or sync calls at the first-seal boundary.
-Read-only reopen found the predecessor and retained snapshot intact, with
-no newly staged chunk or layout. The funded control selected and reopened
-the successor. Source preparation still ran; this trial does not qualify
-mounted admission, queue isolation, or a non-preemptible delay bound.
+In the Linux loop-device trial (`tidefs/tidefs@09fcd231a`), a grant one
+staging barrier, one selection write, or one selection barrier short issued
+no member calls at capture and did not start a copy worker. Read-only
+reopen found the predecessor and retained snapshot intact, with no newly
+staged chunk or layout. The funded control selected and reopened the
+successor. This does not qualify mounted admission, queue isolation, or
+a non-preemptible delay bound.
 
 Loop trial log SHA-256:
-`6ba1c7e8b4c9e36e68526568f8469c31b9a7b7557a08d081b575c0a129e6925d`.
+`0d350e857662bbfdc9a35acb83f6358a8550fb39051c7340f6f334b63bb51bcd`.
 
 ## When a floor does not fit
 
