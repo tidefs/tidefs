@@ -18375,6 +18375,24 @@ record and its original receipt, the unchanged location of a pinned record
 and the absence of both retired objects. This case does not establish that
 the entire 96 MiB replacement workload fits.
 
+**Both 96 MiB arms still fail on the same offline-installed package.**
+On December 12, 2026, the disconnected install of `tidefs/tidefs@6af5a2d98`
+used Linux 7.3.8 and included the wider survivor window and cold-read checks.
+Both arms recovered every acknowledged byte, the 63 MiB volume prefix and
+both 4 MiB balances after the first cut. The replacement arm verified the
+read-only survivor and reopened the rebuilt pair writable. Then both failed
+while spending the grants: the healthy pair returned `EIO` on file 0 at
+byte 4,194,304 after background reclaim reported `ENOSPC`; the rebuilt pair
+returned `EIO` on file 1 at byte 4,206,592 after a strict read reported a
+missing target receipt copy. Neither arm reached the second cut. The
+healthy failure does not require rebuild. This comparison does not isolate a
+single intervening code change or a kernel effect.
+
+| Exact resume console | SHA-256 |
+| --- | --- |
+| Healthy | `fb6f535c7c32dab5d034450c7677a1f4d4b7b45ee859b1f8b0febdc303670598` |
+| Rebuilt | `d5f3200d336461270d12af94597c5f55d7c55e2661ecee68b01669f4b1f26eb3` |
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
