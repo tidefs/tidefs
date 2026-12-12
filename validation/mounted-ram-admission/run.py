@@ -643,24 +643,24 @@ def table_charge(cli, scratch, control):
             assert (start == size and peak == len(paths) * size) if control else (
                 0 < start - size < peak - len(paths) * size), (start, peak)
             rest.close()
-            wait_for_expected = size + peak - len(paths) * size
-            deadline = time.monotonic() + 10
-            while charged() != wait_for_expected:
-                assert time.monotonic() < deadline, charged()
-                time.sleep(.025)
+            # This ordinary root carrier may keep clean copies after close.
+            # Withdraw the cached generations through real mounted writes.
+            for i, path in enumerate(paths[1:], 1):
+                assert path.write_bytes(bytes((i + 33,)) * size) == size
+            after_trim = charged()
+            assert after_trim == size + peak - len(paths) * size, after_trim
             first.close()
-        deadline = time.monotonic() + 10
-        while charged():
-            assert time.monotonic() < deadline, charged()
-            time.sleep(.025)
+        assert paths[0].write_bytes(b'z' * size) == size
+        assert charged() == 0
         with ExitStack() as refill:
-            opened(0, refill)
+            reopened = refill.enter_context(paths[0].open('rb', buffering=0))
+            assert reopened.read(size) == b'z' * size
             assert charged() == start
-        print(json.dumps(dict(first=start, full=peak, after_trim=wait_for_expected,
+        print(json.dumps(dict(first=start, full=peak, after_trim=after_trim,
                               table_bytes=peak - len(paths) * size, drained=0)), flush=True)
         pool.export()
         pool.mount('reopen', '--read-only')
-        assert paths[-1].read_bytes() == bytes((len(paths),)) * size
+        assert paths[-1].read_bytes() == bytes((len(paths) + 32,)) * size
         pool.export()
 
 
