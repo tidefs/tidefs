@@ -34945,6 +34945,11 @@ without selection; restoring it let the original edit flush on retry.
 Both volumes reopened byte-for-byte. Existing bounds and mirror paths
 are unchanged.
 
+**Taken — ready mirror FLUSH pair packing (snajpagent):** pack both
+bounded edits without the Pool lock on a complete raw mirror. Keep map
+reads and joint selection guarded. Hold packing, check a third export's
+clean FLUSH, one successor on each member, and selector-failure recovery.
+
 **Ready populated singleton FLUSHes pack dirty leaves outside the Pool
 lock.** On Linux a third export synced during the held payload hash; the
 baseline and mirror control waited. Held pairs did not select a root or
