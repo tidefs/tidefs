@@ -53,6 +53,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     marker = {'cut': 'M3:ordinary-native-write-ack',
+              'blockwrite': 'M3:ordinary-block-write-ack',
               'publishfault': 'M3:ordinary-block-publication-fenced',
               'foldcut': 'M3:ordinary-fold-before-head-retire',
               'foldretire': 'M3:ordinary-foldretire-cut',
@@ -251,6 +252,22 @@ def selected_payload_damage(disk):
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
 
 
+def native_block_publication(disk):
+    arm = work / 'block-published.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    slots = (282624, 286720, 290816)
+    with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        generation, birth = struct.unpack_from('<QQ', media, slots[0])
+    boot(arm, 'inline', 'blockwrite')
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        observed = media[slots[0]:slots[0] + 80]
+        final_generation, final_birth = struct.unpack_from('<QQ', observed)
+        assert all(media[o:o + 80] == observed for o in slots)
+        assert final_generation == generation + 2 and final_birth > birth
+    boot(arm, 'inline', 'blockchecked')
+    arm.unlink()
+
+
 def prepared_pool_root(disk):
     arm = work / 'prepared-pool-root.raw'
     sp.run(['cp', '--sparse=always', disk, arm], check=True)
@@ -410,6 +427,7 @@ for shape in ('inline', 'indexed', 'sparse'):
     if shape == 'inline':
         boot(disk, shape, 'owned')
         if block is not None:
+            native_block_publication(disk)
             prepared_pool_root(disk)
     with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
         original = hashlib.sha256(image).digest()

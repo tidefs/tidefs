@@ -9,12 +9,8 @@ use super::{
     volume_map_wire::{self as map, Leaf, Node, Reference, Span},
     volume_root_wire::{map_level, Volume, BLOCK, LEAF_BLOCKS},
 };
+use crate::ordinary::publish::{NewObject, ObjectRef};
 use kernel::{error::code, prelude::*};
-
-pub(super) struct NewObject {
-    pub(super) reference: Reference,
-    pub(super) bytes: KVVec<u8>,
-}
 
 pub(super) struct Edit {
     pub(super) objects: KVVec<NewObject>,
@@ -32,7 +28,16 @@ fn remember(
         key: key(&digest),
         digest,
     };
-    objects.push(NewObject { reference, bytes }, GFP_KERNEL)?;
+    objects.push(
+        NewObject {
+            reference: ObjectRef {
+                key: reference.key,
+                digest,
+            },
+            bytes,
+        },
+        GFP_KERNEL,
+    )?;
     Ok(reference)
 }
 

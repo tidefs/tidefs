@@ -153,7 +153,7 @@ struct State {
 }
 
 struct Writer {
-    base: super::ordinary_volume_admission::WriteBase,
+    base: crate::ordinary::publish::WriteBase,
     pages: RBTree<u64, Object>,
     fenced: bool,
 }
@@ -161,12 +161,7 @@ struct Writer {
 struct Admission<'a> {
     member: &'a Member,
     write: bool,
-    result: Option<
-        Result<(
-            Verified,
-            Option<super::ordinary_volume_admission::WriteBase>,
-        )>,
-    >,
+    result: Option<Result<(Verified, Option<crate::ordinary::publish::WriteBase>)>>,
 }
 
 unsafe extern "C" fn admit(raw: *mut c_void) {

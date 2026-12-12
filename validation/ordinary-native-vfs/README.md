@@ -8,9 +8,12 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
   "$vfs" "$busybox" "$scratch" "$evidence"
 ```
 
-Pass the matching `tidefs_block_kmod.ko` as a final argument to also test
-an interrupted native block publication on the same filesystem and volume
-member. The test stops the VM after an injected lower write failure. It
+Pass the matching `tidefs_block_kmod.ko` as a final argument to test native
+block publication on the same filesystem and volume member. The fixture
+stops the VM after two acknowledged direct writes and flushes, then checks
+both blocks, the adjacent zero block, and unchanged native filesystem bytes
+on a cold boot. In a separate run it stops the VM after an injected lower
+write failure. It
 checks that the new root and witness reached disk but neither normal
 selector advanced. Native VFS and block must then read the exact selected
 predecessor without changing the member; native write admission must

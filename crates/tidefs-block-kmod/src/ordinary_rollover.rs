@@ -3,11 +3,8 @@
 use super::{
     dirty, ordinary_checkpoint,
     ordinary_object::{sort, Index, MAX_RECORDS},
-    ordinary_publish::verify_copy,
     ordinary_receipt::{read_selected_receipt, verify_record},
-    ordinary_retirement,
-    ordinary_volume_admission::WriteBase,
-    pool_keys_wire,
+    ordinary_retirement, pool_keys_wire,
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},
     raw_span_wire::{self, Selector, DESCRIPTOR_LEN, SELECTOR_LEN},
@@ -17,6 +14,7 @@ use super::{
     },
     Member,
 };
+use crate::ordinary::publish::{verify_copy, zero_tail, WriteBase};
 use core::ops::Range;
 use kernel::{error::code, prelude::*};
 
@@ -277,7 +275,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     if selected_row.is_none() || at != base.stop || birth != base.next || count != base.records {
         return Err(dirty());
     }
-    super::ordinary_publish::zero_tail(member, base.stop)?;
+    zero_tail(member, base.stop)?;
     sort(rows.as_mut_slice(), |a, b| {
         (&a.key, a.sequence) < (&b.key, b.sequence)
     });
@@ -463,7 +461,7 @@ pub(super) fn rotate(member: &mut Member, base: &mut WriteBase, started: &mut bo
     if observed.as_slice() != payload.as_slice() || readback != desc {
         return Err(dirty());
     }
-    super::ordinary_publish::zero_tail(member, window.start)?;
+    zero_tail(member, window.start)?;
     verify_span(member, SPAN_SELECTOR, &prev)?;
     verify_span(member, SPAN_SELECTOR + ALIGN, &prev)?;
     for slot in 0..raw_receipt_wire::OFFSETS.len() {

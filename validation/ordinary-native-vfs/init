@@ -146,6 +146,34 @@ owned)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-owned-verified;;
+blockwrite|blockchecked)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb yes Z | $bb head -c 4096 >/first
+    $bb yes W | $bb head -c 4096 >/second
+    exec 9<"$f"
+    if [ "$phase" = blockwrite ]; then
+        $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume" ordinary_write=1
+        exec 9<&-
+        $bb dd if=/first of=/dev/tidefs bs=4096 count=1 oflag=direct conv=notrunc,fsync
+        $bb dd if=/second of=/dev/tidefs bs=4096 count=1 seek=1 oflag=direct conv=notrunc,fsync
+        echo M3:ordinary-block-write-ack
+        while :; do $bb sleep 1; done
+    fi
+    $bb sha256sum "$f" >/before
+    $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume"
+    exec 9<&-
+    $bb dd if=/dev/tidefs of=/observed bs=4096 count=3 iflag=direct
+    $bb cat /first /second >/expected
+    $bb dd if=/dev/zero bs=4096 count=1 >>/expected
+    $bb cmp /observed /expected
+    $bb rmmod tidefs_block_kmod
+    $bb insmod /vfs.ko
+    /bin/check-root "$f"
+    check_entries /native
+    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    $bb umount /native
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-blockchecked-verified;;
 publishfault)
     $bb yes Z | $bb head -c 4096 >/data
     exec 9<"$f"

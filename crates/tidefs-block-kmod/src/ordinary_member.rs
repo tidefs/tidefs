@@ -5,7 +5,7 @@ use crate::ordinary::{
     catalog_wire, checkpoint as ordinary_checkpoint, dirty, object as ordinary_object,
     placement as ordinary_root, placement_receipt_wire, pool_keys_wire, pool_root_wire,
     raw_inventory_wire, raw_receipt_wire, raw_span_wire, receipt as ordinary_receipt, record_wire,
-    replay_seal_wire, unsupported, Member,
+    unsupported, Member,
 };
 use core::ffi::c_void;
 use kernel::{error::code, prelude::*};
@@ -58,7 +58,7 @@ fn open(
     write: bool,
 ) -> Result<(
     ordinary_volume::Verified,
-    Option<ordinary_volume_admission::WriteBase>,
+    Option<crate::ordinary::publish::WriteBase>,
 )> {
     let target = core::str::from_utf8(target().to_bytes()).map_err(|_| code::EINVAL)?;
     let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;

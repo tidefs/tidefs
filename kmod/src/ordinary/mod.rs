@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded ordinary Pool admission shared by kernel carriers. This does not
-//! publish mounts or disks and does not contain a dataset writer.
+//! publish mounts or disks or implement dataset graph edits.
 #![allow(dead_code)] // Not all wire operations are used by both carriers.
 
 use crate::blake3;
@@ -26,6 +26,7 @@ pub(crate) mod placement_receipt_wire;
 pub(crate) mod pool_keys_wire;
 #[path = "../../../crates/tidefs-pool-runtime/src/pool_root_wire.rs"]
 pub(crate) mod pool_root_wire;
+pub(crate) mod publish;
 #[path = "../../../crates/tidefs-local-object-store/src/store/raw_inventory_wire.rs"]
 pub(crate) mod raw_inventory_wire;
 #[path = "../../../crates/tidefs-local-object-store/src/store/raw_member_wire.rs"]
