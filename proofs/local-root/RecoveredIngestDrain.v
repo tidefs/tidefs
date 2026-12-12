@@ -149,3 +149,67 @@ Print Assumptions head_needs_a_repeatable_torn_write_path.
 Print Assumptions ceiling_alone_cannot_resume.
 Print Assumptions covered_completion_only_retires.
 Print Assumptions reentry_requires_exact_assignment_and_recoverable_predecessor.
+
+(* An observation is bound to the exact open owner and recovered root. The
+   owner stands for the admitted member handles, not a path or Pool name. *)
+Record open_authority := OpenAuthority { owner : nat; root_birth : nat }.
+Definition same_authority a b :=
+  (owner a =? owner b) && (root_birth a =? root_birth b).
+
+Inductive startup := Unfunded | Funded (remaining : nat).
+Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
+
+Definition restore_startup expected observed verified free debt :=
+  if same_authority expected observed && verified && (debt <=? free)
+  then Funded (free - debt) else Unfunded.
+
+(* Charge a complete framed operation before issuing any of it. One queue
+   cannot spend a separate copy of the residual budget. *)
+Definition charge_startup s (_ : startup_work) cost : option startup :=
+  match s with
+  | Unfunded => None
+  | Funded remaining =>
+      if cost <=? remaining then Some (Funded (remaining - cost)) else None
+  end.
+
+Theorem no_startup_write_with_an_unverified_hold a b verified free debt work cost next :
+  charge_startup (restore_startup a b verified free debt) work cost = Some next ->
+  owner a = owner b /\ root_birth a = root_birth b /\ verified = true.
+Proof.
+  unfold restore_startup.
+  destruct (same_authority a b && verified && (debt <=? free)) eqn:H;
+    [|discriminate]. intros _. unfold same_authority in H.
+  repeat rewrite andb_true_iff in H. destruct H as [[[A B] V] _].
+  now apply Nat.eqb_eq in A, B.
+Qed.
+
+Theorem startup_charges_share_one_budget a b verified free debt deletion reclaim write final :
+  forall s1 s2,
+    charge_startup (restore_startup a b verified free debt) PoolDeletion deletion = Some s1 ->
+    charge_startup s1 VolumeReclaim reclaim = Some s2 ->
+    charge_startup s2 NewWriter write = Some (Funded final) ->
+    debt + deletion + reclaim + write + final = free.
+Proof.
+  unfold restore_startup.
+  destruct (same_authority a b && verified && (debt <=? free)) eqn:H;
+    [|discriminate]. apply andb_true_iff in H as [_ H]. apply Nat.leb_le in H.
+  intros s1 s2. cbn. destruct (deletion <=? free - debt) eqn:D; [|discriminate].
+  intros [= <-]. cbn. destruct (reclaim <=? free - debt - deletion) eqn:R;
+    [|discriminate]. intros [= <-]. cbn.
+  destruct (write <=? free - debt - deletion - reclaim) eqn:W; [|discriminate].
+  intros [= <-]. apply Nat.leb_le in D, R, W. lia.
+Qed.
+
+Theorem funded_exact_fit_defers_both_cleanup_queues a b verified free :
+  forall cost, 0 < cost ->
+    charge_startup (restore_startup a b verified free free) PoolDeletion cost = None /\
+    charge_startup (restore_startup a b verified free free) VolumeReclaim cost = None.
+Proof.
+  intros cost Positive. unfold restore_startup.
+  destruct (same_authority a b && verified && (free <=? free)); [|now split].
+  rewrite Nat.sub_diag. destruct cost; [lia|now split].
+Qed.
+
+Print Assumptions no_startup_write_with_an_unverified_hold.
+Print Assumptions startup_charges_share_one_budget.
+Print Assumptions funded_exact_fit_defers_both_cleanup_queues.

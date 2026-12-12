@@ -125,6 +125,25 @@ for a bounded maintenance turn. Continue to hide committed deletions
 while cleanup waits. This split is proposed, not implemented. Audit
 other pre-Runtime mutations and multi-member repair separately.
 
+A private Linux probe opened a plain 64 MiB singleton on one admitted
+writable member handle, replayed it once, and kept both the Pool namespace
+and raw mutation gate closed. In separate fixtures, the Pool recovered a
+committed deletion without cleaning it up, and the Runtime verified the
+selected root with a pending volume reclaim. Neither fixture advanced the
+raw record frontier during the probe; the unrelated guard remained exact.
+The Runtime refused an ordinary write. The ordinary writable-open controls
+still completed their cleanup. The probe did not restore a persisted hold
+or convert the closed owner to a writer, and did not exercise torn labels
+or a mounted carrier. Keep it private. Linux log SHA-256:
+`04a94ee985d0f296a5c220698c4e76695d1b3af43728b9edd1e5e75c777210a3`.
+
+[RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)
+checks that starting work requires a verified hold from the exact owner
+and root. It also checks that the two cleanup queues and a new writer
+charge one residual budget, and that neither queue can spend when the
+hold uses all available credit. These properties assume a conservative
+charge for each complete operation; they do not supply those charges.
+
 **Is this good enough?** Do not run a read-only preflight and scan the
 same member again to restore the hold. A second full replay increases
 restart I/O on inexpensive media and makes recovery on wide Pools wait

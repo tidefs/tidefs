@@ -12923,10 +12923,12 @@ doing cleanup. The [ingest design](design/recovered-ingest-drain.md#recover-the-
 now requires the same Pool owner to restore the hold before either open
 path spends finishing space. No runtime change.
 
-**Taken — snajpagent, single-pass singleton ingest recovery boundary.**
-Model and privately exercise recovering authority with the same member
-handle while append-spending cleanup stays closed. No format, selector,
-mounted admission, or acknowledgment changes.
+**Private probe — single-pass singleton ingest recovery boundary.**
+On Linux, two disposable singleton fixtures recovered exact authority
+with the member already open for writing, but without running either
+append-spending cleanup path. The [model and result](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+do not establish hold restoration or writable activation. No runtime or
+format change landed.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
