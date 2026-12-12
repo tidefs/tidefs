@@ -32515,6 +32515,13 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — session six, detach standalone ublk edit reads.** Reuse the
+bounded published leaf pin from the mounted path for fresh standalone
+edits. Keep retirement and capacity retry under the Pool owner; check the
+predecessor and observed births again before reserving. On Linux, hold the
+exact leaf, sync a sibling, and verify both exports after reopen. Do not
+change mounted or clustered eligibility in this slice.
+
 **Installed — standalone dirty ublk FLUSH lets a sibling sync during a map read.**
 The [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#hold-the-predecessor-map-during-a-dirty-flush)
 held the exact predecessor map read. The `bc1e6f5b7` control blocked the
