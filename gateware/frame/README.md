@@ -682,6 +682,54 @@ input. The clocked SystemVerilog controller is checked by differential simulatio
 not by this theorem. The multi-slot controller and board integration remain
 separate obligations.
 
+## Single-slot FPGA synthesis
+
+The synthesis top is `tidefs_join_slot`, not just the hash unit. The wide
+registration, ring and trace ports are internal signals. Do not assign each
+bit to a package pin. These runs exclude a board shell, host DMA, clock
+crossings and physical reset isolation.
+
+The `11` lifecycle word is a fault input even though software cannot request
+it. With default FSM extraction Yosys 0.33 changed the controller to one-hot
+and tied the sticky fault low. A multi-hot upset could expose a completion.
+The slot now disables recoding for that register alone. The
+[quarantine proof](../../proofs/frame-join/SlotQuarantine.ys) checks the
+slot after coarse ECP5 synthesis, before LUT mapping. It checks immediate
+refusal, capture, retention with arbitrary subsequent lifecycle bits, and
+reset. Repeat those checks if the synthesis flow changes.
+
+From the repository root, with an absolute scratch directory outside the
+checkout and the file member on an admitted filesystem:
+
+```sh
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
+(
+  cd gateware/frame/rtl
+  yosys -s ../../../proofs/frame-join/SlotQuarantine.ys
+  yosys -p "read_verilog -sv tidefs_*.sv; synth_ecp5 -top tidefs_join_slot -json $work/slot.json; check -assert; write_verilog -noattr -noexpr $work/ecp5.v"
+  yosys -p "read_verilog -sv tidefs_*.sv; synth_xilinx -top tidefs_join_slot -family xcup -flatten -noiopad -noclkbuf; check -assert; write_verilog -noattr -noexpr $work/xilinx.v"
+)
+for family in ecp5 xilinx; do
+  cells=${YOSYS_DATDIR:-/usr/share/yosys}/$family
+  iverilog -g2012 -s verify_io_test -I"$cells" -o "$work/$family.vvp" \
+    gateware/frame/rtl/verify_io_tb.sv "$work/$family.v" "$cells/cells_sim.v"
+  cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join \
+    -- "$work/$family.vvp" --handoff-only
+done
+# Keep the original constraint. A timing miss must fail this command.
+nextpnr-ecp5 --85k --package CABGA381 --speed 8 --out-of-context \
+  --freq 200 --seed 1 --threads 2 --json "$work/slot.json" --report "$work/timing.json"
+```
+
+`--handoff-only` keeps the file-backed eight-placement sequence, including
+malformed and damaged commands, abort, early and late receipts, session
+handoffs, and an upset before rearm. It omits the separate Pool, guest and
+lost-completion runs. Use `rtl/check-join.sh` for the full RTL replay.
+The netlist simulation uses zero-delay cell models, not routed timing.
+
 ## Recheck
 
 Use Python 3, Icarus Verilog (`iverilog` and `vvp`), the repository's Rust toolchain, Coq 8.20.1 (`coqc` and `coqchk`), OCaml (`ocamlopt`), and

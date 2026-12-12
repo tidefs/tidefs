@@ -39850,11 +39850,26 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: synthesize the complete Join slot
 
-**Taken — FPGA gateware maintainer.** Map `tidefs_join_slot` in
-`gateware/frame/rtl` to FPGA logic and check the resulting netlist against
-the clocked Join protocol, including refusal and clean handoff. Fix any
-simulation versus synthesis discrepancy in this path. Keep resource and
-timing results separate from PCIe, DMA and on-board validation.
+**Taken — FPGA gateware maintainer: mapped file replay and hash timing.**
+Complete the file handoff on the mapped `tidefs_join_slot` and address the
+long BLAKE3 path in `gateware/frame/rtl` without changing verified bytes,
+receipt ordering or the software fallback. Compare both clock period and
+cycles per frame.
+
+**Landed:** `3f23bc01e` preserves the two-bit lifecycle decoder and
+`c1ed3bbc0` exercises rearm after a fault. Before the fix Yosys tied the
+quarantine latch low and SAT found a valid completion in a multi-hot state.
+All five checks now pass after coarse ECP5 synthesis. A held-result fault
+in the mapped ECP5 simulation failed before the fix and passed afterward.
+
+[Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
+with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow
+estimated 9,152 logic cells; it did not place or route an Alveo U250.
+The independent ECP5-85F speed-8 trial used 21,731 combinational sites.
+With seed 1, nextpnr-ecp5 0.6 routed the block out of context but **failed
+200 MHz**: estimated 28.17 MHz. The critical path from `mix_state` through
+the compression round to `cv` took 9.7 ns logic and 25.8 ns routing.
+These are not board measurements or throughput results.
 
 ### M6: reject older Join sessions across clean slot handoffs
 
