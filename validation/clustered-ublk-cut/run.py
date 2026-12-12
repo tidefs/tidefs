@@ -276,6 +276,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'mixed_block={"head" if opts.mixed_zero_head else "tail"}\n')
             if opts.pair_refill:
                 role_env.write('pair_refill=1\n')
+            if opts.peer_scan:
+                role_env.write('peer_scan=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -1737,6 +1739,23 @@ def run(opts, tmp):
                     require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes),
                             f'{marker}: no fresh voter response')
                     print(f'{marker}: {opened} peer opens and fresh voter traffic', flush=True)
+            if opts.peer_scan:
+                lab.wait('two-frame scan armed', lambda: lab.has(6, 'CUT-SCAN-ARM'), 30)
+                expected = ((0, 2, 0, 2, 0, 2, 2, 0) if opts.peer_scan == 'protect'
+                            else (0, 2, 2, 2, 0, 2, 0, 0))
+                for step, want in enumerate(expected, 1):
+                    before, controls, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+                    command = lab.vm[6].stdin
+                    command.write(b'READ-SCAN\n')
+                    command.flush()
+                    marker = f'CUT-SCAN-EXACT {step}'
+                    lab.wait(marker, lambda: lab.has(6, marker), 30, holders=(6,))
+                    opened = lab.frame_connects - connects
+                    require(opened == want and (lab.roce != before) == bool(want),
+                            f'{marker}: expected {want} peer opens, got {opened}')
+                    require(any(lab.traffic[s, 6] > controls[s, 6] for s in votes),
+                            f'{marker}: no fresh voter response')
+                    print(f'{marker}: {opened} peer opens and fresh voter traffic', flush=True)
             lab.wait('exact warm guard on the direct reader', lambda: lab.has(6, 'CUT-SOURCE-RETURN-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'the warm guard did not use cross-kernel RXE')
@@ -1897,7 +1916,7 @@ def run(opts, tmp):
                 for command, marker, hit in (
                     (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', opts.reader_cache_frames == 2 and not bypass),
                     (b'READ-FIRST\n', 'CUT-CACHE-FIRST', False),
-                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', False),
+                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', opts.peer_scan == 'protect' and not bypass),
                 ):
                     rx, control = lab.roce.copy(), lab.traffic.copy()
                     commands.write(command)
@@ -2397,6 +2416,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--peer-scan', choices=['protect', 'fifo-control'],
+                        help='check a hot pair across a one-off cold read and then a change of working set')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
@@ -2599,7 +2620,11 @@ def main():
     require(not opts.pair_refill or (opts.source_return and opts.mixed_zero_tail == 'local' and
             opts.reader_cache_frames == 2),
             '--pair-refill requires --source-return --mixed-zero-tail local --reader-cache-frames 2')
-    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or
+    require(not opts.peer_scan or (opts.reader_cache_frames == 2 and
+            (opts.source_return or opts.warm_minority_read) and
+            not (opts.zero_blocks or opts.mixed_zero_head or opts.mixed_zero_tail or opts.pair_refill)),
+            '--peer-scan requires --source-return or --warm-minority-read with two frames and no mixed reads')
+    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or opts.peer_scan or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or

@@ -1171,7 +1171,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
             busybox dmesg -n 3 || fail 'set console log level'
             result=0
-            if [ "${pair_refill:-0}" = 1 ]; then
+            if [ "${peer_scan:-0}" = 1 ]; then
+                consumer source-returned-scan /dev/ublkb0 </dev/ttyS0 || result=$?
+            elif [ "${pair_refill:-0}" = 1 ]; then
                 consumer source-returned-pair /dev/ublkb0 </dev/ttyS0 || result=$?
             elif [ -n "${mixed_block:-}" ]; then
                 consumer source-returned /dev/ublkb0 "$zero_blocks" "$mixed_block" </dev/ttyS0 || result=$?

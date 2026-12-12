@@ -97,6 +97,11 @@ fn neither_foreign_pool_nor_same_ordinal_under_another_root_hits() {
     assert!(read(&a, first, same_ref, &block).is_empty());
     assert_eq!(read(&b, foreign, same_ref, &block), same_ref);
     assert_eq!(read(&c, next, same_ordinal, &changed), same_ordinal);
+    // Neither foreign witness is reused; both bypass the warm original pair.
+    assert!(read(&a, first, same_ref, &block).is_empty());
+    assert_eq!(read(&b, foreign, same_ref, &block), same_ref);
+    assert_eq!(read(&b, foreign, same_ref, &block), same_ref);
+    assert!(read(&b, foreign, same_ref, &block).is_empty());
     assert_eq!(read(&a, first, same_ref, &block), same_ref);
 }
 

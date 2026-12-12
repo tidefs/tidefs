@@ -290,13 +290,25 @@ static int source_returned(const char *disk, const char *zero, const char *mixed
         direct_block(fd, FIRST + 2, 0, expected);
         puts("CUT-MIXED-BLOCK-EXACT");
     }
-    if (pair_refill) {
+    if (pair_refill == 1) {
         for (unsigned i = 1; i <= 2; ++i) {
             if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
                 strcmp(command, "READ-PAIR\n")) return 2;
             pattern(FIRST);
             direct_block(fd, FIRST, 0, expected);
             printf("CUT-PAIR-EXACT %u\n", i);
+        }
+    }
+    if (pair_refill == 2) {
+        const unsigned steps[] = {0, 1, 0, 1, 1, 0, 0, 0};
+        puts("CUT-SCAN-ARM");
+        for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i) {
+            if (fflush(stdout) || !fgets(command, sizeof(command), stdin) ||
+                strcmp(command, "READ-SCAN\n")) return 2;
+            const uint64_t block = FIRST + steps[i];
+            pattern(block);
+            direct_block(fd, block, 0, expected);
+            printf("CUT-SCAN-EXACT %u\n", i + 1);
         }
     }
     puts("CUT-SOURCE-RETURN-ARM");
@@ -312,7 +324,7 @@ static int source_returned(const char *disk, const char *zero, const char *mixed
         if (!strcmp(zero, "local")) direct_block(fd, CAPACITY - 32, 0, hole);
         else refuse_direct_read(fd, CAPACITY - 32);
     }
-    if (pair_refill) {
+    if (pair_refill == 1) {
         refuse_direct_read(fd, FIRST + 2);
     } else if (mixed) {
         mixed_pattern(!strcmp(mixed, "head"));
@@ -520,6 +532,8 @@ int main(int argc, char **argv) {
         return minority_reader(argv[2], 2, 1);
     if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "source-returned"))
         return source_returned(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5 ? argv[4] : NULL, 0);
+    if (argc == 3 && !strcmp(argv[1], "source-returned-scan"))
+        return source_returned(argv[2], NULL, NULL, 2);
     if (argc == 3 && !strcmp(argv[1], "source-returned-pair"))
         return source_returned(argv[2], "local", "tail", 1);
     if (argc == 4 && (!strcmp(argv[1], "time-direct-first") || !strcmp(argv[1], "time-direct-repeat"))) {
