@@ -6829,7 +6829,14 @@ its bytes and sees zero links; a cold mount sees only the removal. The
 Linux 7.3.8 module passed 20 focused QEMU cases covering inline and indexed
 directories, selector faults, damaged prepared media and cold FUSE readback:
 `8ab7ed1050378c2b972302132c65b8d744642f7d982c97cacd9abd0a3fae161f`.
-The fresh package and unchanged xfstests `generic/001` are still running.
+The fresh Linux 7.3.8 package also passed all 20 focused cases:
+`aa09ea3196f5fc4eec59573c815a40e635f4fabe0b78340048cc5f686fe0109b`.
+Unchanged xfstests `generic/001` progressed past the former unlink failure,
+but timed out after 540.67 s (`check` exit 124). The interruption summary
+is not a pass. Evidence:
+`cd1c09469e0fba72f5742255cb50f4adeeaae28314181a409082da859bbff812`.
+The next step is to attribute syscall and kernel time on this exact workload;
+do not extend the timeout as a substitute for fixing the hot path.
 Open writers, pending range writes, packed inode removal, extra hard links
 and rmdir are outside this slice. Raw records are not reclaimed by unlink.
 This does not qualify POSIX or performance acceptance.
