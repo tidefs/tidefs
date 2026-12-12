@@ -525,11 +525,12 @@ cut locations and limits fixed between competing implementations.
 
 ### Compare file and volume sync on the same mirror
 
-**Proposed extension, not a result.** A shared publisher can improve block
-throughput by making a file sync wait. The [mixed reuse test](../../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery)
-at `33b6a77fa` checks the data but issues its file and volume writes in one
-loop. The [zvol comparison](../../validation/sustained-mirror-zvol/README.md)
-times a standalone volume. Neither measures competing writers on one Pool.
+The TideFS [guest cut](../../validation/power-cut/README.md#cut-before-readback-with-two-writers-on-one-mirror)
+and [clean export](../../validation/power-cut/README.md#time-two-writers-through-clean-export)
+now exercise competing writers. The **matched comparison remains open**.
+A shared publisher can improve block throughput by making a file sync
+wait. The sequential reuse control and the [standalone zvol comparison](../../validation/sustained-mirror-zvol/README.md)
+cannot detect that tradeoff.
 
 Keep both controls. Reuse the zvol fixture's matched guests, fresh mirror
 geometry and alternating trials. On TideFS mount FUSE and attach the named

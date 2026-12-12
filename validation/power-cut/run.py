@@ -773,6 +773,36 @@ def mixed_release_reuse(opts):
          expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
 
 
+def report_mixed_sync(writes, cold):
+    def fields(lines, name):
+        prefix = f'M2:mixed-{name} '
+        row, = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+        return tuple(map(int, row.split()))
+
+    start, overlap = fields(writes, 'start')
+    exported, = fields(writes, 'exported')
+    imported, = fields(cold, 'import-start')
+    verified, = fields(cold, 'first-read')
+    if not (1 <= overlap <= 1536 and 0 < start < exported and 0 < imported < verified):
+        raise RuntimeError('invalid clean mirror timing or overlap')
+    streams = {name: fields(writes, f'{name}-sync') for name in ('volume', 'file')}
+    for name, expected in (('volume', 12289), ('file', 1536)):
+        count, first, last, p95, gap = streams[name]
+        if not (count == expected and start <= first < last < exported
+                and 0 < p95 <= gap <= last - start and p95 <= last - first):
+            raise RuntimeError(f'invalid {name} sync timing: {streams[name]}')
+    if max(s[1] for s in streams.values()) >= min(s[2] for s in streams.values()):
+        raise RuntimeError('no overlapping file and volume sync intervals')
+    for name, (count, first, last, p95, gap) in streams.items():
+        print(f'{name}: {count * 1e9 / (last - start):.3f} writes/s, '
+              f'p95 {p95 / 1e6:.3f} ms, longest gap {gap / 1e6:.3f} ms')
+    finish = max(s[2] for s in streams.values())
+    total = sum(s[0] for s in streams.values())
+    print(f'joint {(finish - start) / 1e9:.6f} s, drain {(exported - finish) / 1e6:.3f} ms, '
+          f'{total * 1e9 / (exported - start):.3f} writes/s through export, '
+          f'import through verified file read {(verified - imported) / 1e6:.3f} ms')
+
+
 def mixed_sustained(opts):
     names = ('mirror-a.raw', 'mirror-b.raw') if opts.mixed_sustained_mirror else ('singleton.raw',)
     disk, *peers = (opts.artifacts / name for name in names)
@@ -782,12 +812,12 @@ def mixed_sustained(opts):
     profile = opts.mixed_sustained
     marker = {'long': 'M2:mixed-sustained-ack 65536 8192',
               'short': 'M2:mixed-sustained-ack 12288 1536',
-              'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap='}[profile]
+              'concurrent': 'M2:mixed-concurrent-ack 12289 1536 synced overlap='}.get(profile)
     pinned = ('M2:mixed-release-scrub-paused ', 'M2:sustained-pinned-allocated ') if opts.mixed_sustained_pinned else ()
     scrub = ('M2:mixed-release-scrub-exact',)
     hold_to_cut = opts.mixed_sustained_pinned == 'cut'
     seen = boot(opts, f'mixed-sustained-write:{profile}', disk, members=peers,
-                cut_when=(marker,),
+                cut_when=(marker,) if marker else (),
                 expect=pinned + (scrub if opts.mixed_sustained_pinned == 'resume' else ()),
                 forbid=scrub if hold_to_cut else (),
                 extra_cmdline='tidefs_pinned_to_cut=1' if hold_to_cut else '')
@@ -798,8 +828,10 @@ def mixed_sustained(opts):
     for member in (disk, *peers):
         epoch, _ = verify_inventory_selectors(member)
         print(f'M2:mixed-sustained-selector {epoch}', flush=True)
-    boot(opts, f'mixed-sustained-cold:{profile}', disk, members=peers,
-         expect=('M2:mixed-sustained-cold-exact',))
+    cold = boot(opts, f'mixed-sustained-cold:{profile}', disk, members=peers,
+                expect=('M2:mixed-sustained-cold-exact',))
+    if profile == 'clean':
+        report_mixed_sync(seen, cold)
 
 
 def ordinary_ublk_prefix(opts):
@@ -1319,7 +1351,7 @@ def main():
                        help='drain a deferred volume release with FUSE and ublk held open')
     modes.add_argument('--mixed-release-reuse', action='store_true',
                        help='prove physical reuse after deferred release against a retained victim')
-    modes.add_argument('--mixed-sustained', choices=('short', 'long', 'concurrent'),
+    modes.add_argument('--mixed-sustained', choices=('short', 'long', 'concurrent', 'clean'),
                        help='churn a shared member through FUSE and ublk and cold-check both pins')
     modes.add_argument('--mixed-retire', action='store_true',
                        help='bound mounted disk slot use across repeated owner losses')
@@ -1441,8 +1473,8 @@ def main():
         p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
     if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
         p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
-    if opts.mixed_sustained == 'concurrent' and not opts.mixed_sustained_mirror:
-        p.error('--mixed-sustained concurrent requires --mixed-sustained-mirror')
+    if opts.mixed_sustained in ('concurrent', 'clean') and not opts.mixed_sustained_mirror:
+        p.error(f'--mixed-sustained {opts.mixed_sustained} requires --mixed-sustained-mirror')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':
         p.error('--mixed-sustained-pinned requires --mixed-sustained short')
     # Both modes share the same guest and snapshot corruption regression.

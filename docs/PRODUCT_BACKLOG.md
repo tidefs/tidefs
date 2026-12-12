@@ -795,11 +795,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
   - The [installed concurrent mirror cut](../validation/power-cut/README.md#installed-concurrent-cut-on-1fcd0f3c5)
     passed on `1fcd0f3c5`. After 12,289 volume and 1,536 file syncs, a
     fresh guest verified live and saved data and rollback. This checks
-    guest loss before final readback. Matched OpenZFS runs and the timed
-    clean ending remain open.
-  - **Taken — session six:** time the same two writers, clean export and
-    cold access in `validation/power-cut` on the installed TideFS build.
-    This does not claim the OpenZFS arm or a runtime change.
+    guest loss before final readback.
+  - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
+    passed on the same CLI. Investigate long gaps on **both** streams:
+    649 ms on ublk and 626 ms on FUSE in one run. Repeat with matched
+    OpenZFS guests and identical geometry. Compare each writer alone and
+    together before attributing the gaps to shared publication or reuse.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

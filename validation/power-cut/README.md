@@ -226,6 +226,43 @@ verified the original bytes and hole. It exited with status zero.
 | Uncompressed `ublk_drv.ko` | `072fde4599c6b856abd2af6c32b073a9d1ab6faada04a0cca7b79b5da2a3b258` |
 | Runner output | `5b0c3dc246e0b8fa48734ad90831f3052cf36134f4144548988506774e98f6a0` |
 
+### Time two writers through clean export
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --mixed-sustained clean --mixed-sustained-mirror
+```
+
+Use fresh images. This repeats the concurrent trace without killing the
+guest. Each rate starts just before thread creation and ends at that
+writer's last sync. Each latency runs from `pwrite` entry through `fsync`
+return. The longest gap includes the wait for the first completion and
+the intervals between replies. It can expose stalls that p95 misses.
+
+The guest keeps samples in memory. Drain starts at the last sync and
+includes joining the file writer, closing all three descriptors, sorting
+the samples, waiting for both attachments to disappear, exporting and
+waiting for the owner to exit. The guest checks that FUSE is gone before
+printing the times. The next boot requires `EXPORTED` on both members.
+It times import through the first verified file read, including the two
+block attachments but excluding boot and the label scan. Both intervals
+include the shell's polling and clock helper overhead.
+
+**One diagnostic run.** With the same installed `1fcd0f3c5` CLI, kernel and
+geometry as the cut above, both boots passed. The file counter advanced
+during 1,208 volume overwrites. Both members reported epoch 42. The fresh
+guest verified live data, saved views and rollback.
+
+| Writer | Syncs | Writes/s | p95 (ms) | Longest gap (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Named ublk volume | 12,289 | 43.611 | 106.500 | 649.247 |
+| FUSE file | 1,536 | 8.924 | 203.574 | 625.895 |
+
+The last reply arrived after 281.786396 s. Drain took 537.784 ms, giving
+48.969 writes/s through export. Import through verified file access took
+425.932 ms. This single run on 16 MiB members has no matched reference.
+It cannot establish the cause of the stalls or qualify performance.
+
 ## Missing mirror member: cut during rebuild
 
 Run this test inside a disposable Linux host with KVM, a static BusyBox,

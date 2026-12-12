@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/fs.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -278,19 +279,55 @@ static void sustained_put(int fd, int page, unsigned key) {
     barrier(fd);
 }
 
+static uint64_t now_ns(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) fail("clock_gettime");
+    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+struct stream {
+    uint64_t *samples;
+    uint64_t first, last, max_gap;
+    unsigned count;
+};
+
+static void churn_put(int fd, unsigned char *data, int page, unsigned key, struct stream *s) {
+    fill_page(data, key);
+    uint64_t start = s->samples ? now_ns() : 0;
+    if (pwrite(fd, data, PAGE, (off_t)page * PAGE) != PAGE) fail("churn pwrite");
+    barrier(fd);
+    if (!s->samples) return;
+    uint64_t end = now_ns();
+    if (!s->count) s->first = start;
+    if (end - s->last > s->max_gap) s->max_gap = end - s->last;
+    s->last = end;
+    s->samples[s->count++] = end - start;
+}
+
+static int compare_ns(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void report_stream(const char *name, struct stream *s) {
+    qsort(s->samples, s->count, sizeof(*s->samples), compare_ns);
+    uint64_t p95 = s->samples[(s->count * 95 + 99) / 100 - 1];
+    printf("M2:mixed-%s %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+           name, s->count, s->first, s->last, p95, s->max_gap);
+}
+
 struct file_churn {
     int fd;
     unsigned count;
     atomic_uint synced;
+    struct stream timing;
 };
 
 static void *churn_file(void *arg) {
     struct file_churn *file = arg;
     unsigned char data[PAGE] __attribute__((aligned(PAGE)));
     for (unsigned i = 0; i < file->count; ++i) {
-        fill_page(data, 0x20000 + i);
-        if (pwrite(file->fd, data, PAGE, 0) != PAGE) fail("concurrent file pwrite");
-        barrier(file->fd);
+        churn_put(file->fd, data, 0, 0x20000 + i, &file->timing);
         atomic_store(&file->synced, i + 1);
     }
     return NULL;
@@ -298,6 +335,10 @@ static void *churn_file(void *arg) {
 
 static int sustained(int argc, char **argv) {
     const char *verb = argv[1] + strlen("sustained-");
+    if (argc == 2 && !strcmp(verb, "clock")) {
+        printf("%" PRIu64 "\n", now_ns());
+        return fflush(stdout) != 0;
+    }
     if (argc == 3 && !strcmp(verb, "saved-file")) {
         sustained_check(sustained_open(argv[2], O_RDONLY), 0, 7);
         return 0;
@@ -322,9 +363,11 @@ static int sustained(int argc, char **argv) {
         return close(v) != 0;
     }
     if (argc != 5) return 2;
-    const int concurrent = !strcmp(argv[4], "concurrent");
+    const int clean = !strcmp(argv[4], "clean");
+    const int concurrent = clean || !strcmp(argv[4], "concurrent");
     if (!concurrent && strcmp(argv[4], "long") && strcmp(argv[4], "short")) return 2;
-    const unsigned count = !strcmp(argv[4], "long") ? 65536 : 12288;
+    enum { SHORT_WRITES = 12288 };
+    const unsigned count = !strcmp(argv[4], "long") ? 65536 : SHORT_WRITES;
     int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
     if (!strcmp(verb, "churn")) {
         int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
@@ -333,21 +376,29 @@ static int sustained(int argc, char **argv) {
         const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
         struct file_churn file = { .fd = f, .count = count / 8, .synced = 0 };
+        struct stream volume = {0};
+        uint64_t start = 0;
         pthread_t writer;
         unsigned overlap = 0;
         if (concurrent) {
             if (pinned || pinned_to_cut) return 2;
+            if (clean) {
+                static uint64_t vs[SHORT_WRITES + 1], fs[SHORT_WRITES / 8];
+                volume.samples = vs;
+                file.timing.samples = fs;
+                start = volume.last = file.timing.last = now_ns();
+            }
             int rc = pthread_create(&writer, NULL, churn_file, &file);
             if (rc) { errno = rc; fail("start file writer"); }
         }
         for (unsigned i = 0; i < count; ++i) {
             unsigned before = concurrent ? atomic_load(&file.synced) : 0;
-            sustained_put(v, i % 32, 0x10000 + i);
+            churn_put(v, expected, i % 32, 0x10000 + i, &volume);
             if (concurrent) {
                 if (atomic_load(&file.synced) > before) ++overlap;
             } else if (i % 8 == 7) sustained_put(f, 0, 0x20000 + i / 8);
             if (i + 1 == 8192) {
-                sustained_put(v, 48, 0x3ffff);
+                churn_put(v, expected, 48, 0x3ffff, &volume);
                 sustained_check(v, 48, 0x3ffff);
                 sustained_check(clone, 48, 0);
                 if (pinned) {
@@ -368,6 +419,15 @@ static int sustained(int argc, char **argv) {
                 fputs("no file sync observed during a volume overwrite\n", stderr);
                 return 1;
             }
+            if (clean) {
+                if (close(f) || close(v) || close(clone)) fail("close churn descriptors");
+                if (volume.count != count + 1 || file.timing.count != file.count) return 1;
+                // The caller captures this in RAM, not on the serial console.
+                printf("M2:mixed-start %" PRIu64 " %u\n", start, overlap);
+                report_stream("volume-sync", &volume);
+                report_stream("file-sync", &file.timing);
+                return fflush(stdout) != 0;
+            }
             // Count the extra allocation. No final readback, close or drain before the cut.
             printf("M2:mixed-concurrent-ack %u %u synced overlap=%u\n",
                    count + 1, atomic_load(&file.synced), overlap);
@@ -386,6 +446,8 @@ static int sustained(int argc, char **argv) {
     if (!strcmp(verb, "live")) {
         int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
         int f = sustained_open("/mnt/data", O_RDONLY);
+        sustained_check(f, 0, 0x20000 + count / 8 - 1);
+        if (clean) printf("M2:mixed-first-read %" PRIu64 "\n", now_ns());
         if (concurrent) {
             struct stat st;
             if (fstat(f, &st)) fail("stat recovered file");
@@ -402,7 +464,6 @@ static int sustained(int argc, char **argv) {
         }
         for (int p = 0; p < 32; ++p) sustained_check(v, p, 0x10000 + count - 32 + p);
         sustained_check(v, 48, 0x3ffff);
-        sustained_check(f, 0, 0x20000 + count / 8 - 1);
         sustained_check_saved_disk(clone);
         return 0;
     }
