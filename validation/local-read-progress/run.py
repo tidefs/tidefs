@@ -55,10 +55,14 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH), 2 * CHUNK + 4096)}
 GROW_TAIL = ("grow-tail", "grow-tail-cold")
+GROW_WITHIN_TAIL = ("grow-within-tail", "grow-within-tail-large", "grow-within-tail-warm")
 GROW_COLD_BATCH = ("grow-cold-batch", "grow-cold-prefix")
 GROW_ALIGNED_ROWS = ("grow-aligned-cold", "grow-aligned-large")
 GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GROW_TAIL), len(PAYLOAD) + CHUNK + 8192),
-        **dict.fromkeys((*GROW_COLD_BATCH, "grow-aligned-cold"), 5 * CHUNK + 8192)}
+        **dict.fromkeys((*GROW_COLD_BATCH, "grow-aligned-cold"), 5 * CHUNK + 8192),
+        "grow-within-tail": 3 * CHUNK + 8192,
+        "grow-within-tail-large": len(PAYLOAD) + 8192,
+        "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
@@ -227,7 +231,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
         offset += CHUNK // 2
-    if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold"):
+    if overwrite_admission in (*SHRINK_COLD_BATCH, *GROW_COLD_BATCH, "grow-aligned-cold", "grow-within-tail"):
         # Seven materialized rows before resize.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
@@ -337,7 +341,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:offset - 4096]
         if overwrite_admission in ("append-unaligned", "append-unaligned-small", "append-enospc", "grow-clean"):
             readable += PREFIX[:4096]
-        if overwrite_admission in GROW_TAIL:
+        if overwrite_admission == "grow-within-tail":
+            readable = readable[:6 * CHUNK]
+        if overwrite_admission in (*GROW_TAIL, *GROW_WITHIN_TAIL):
             readable += SHRINK_TAIL_WITNESS + PREFIX[len(SHRINK_TAIL_WITNESS):4096]
         if overwrite_admission in GROW_COLD_BATCH:
             tail_start = 6 * CHUNK
@@ -387,7 +393,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH, *GROW_ALIGNED_ROWS):
+        if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
+                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -475,7 +482,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
-        if overwrite_admission in ("shrink-tail", "grow-tail"):
+        if overwrite_admission in ("shrink-tail", "grow-tail", "grow-within-tail-warm"):
             # Populate the exact allocation cache through a real write and
             # sync, without replacing the selected tail chunk.
             with second_path.open("r+b", buffering=0) as f:
