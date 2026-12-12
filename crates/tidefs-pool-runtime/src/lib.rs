@@ -4373,8 +4373,13 @@ impl PreparedLocalVolumeRead<'_> {
     }
 
     pub fn read(self) -> Result<Option<Vec<u8>>> {
+        self.read_with_release(|| {})
+    }
+
+    /// Signal the pin release before assembling the verified range.
+    pub fn read_with_release(self, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
-        let Some(mut payload) = self.read.read()? else { return Ok(None); };
+        let Some(mut payload) = self.read.read_with_release(released)? else { return Ok(None); };
         match self.edit {
             None => Ok(Some(payload)),
             Some(StagedReadEdit::Prefix(block)) => {
@@ -4420,7 +4425,13 @@ impl PreparedCommittedVolumeRead {
 
 impl VolumeReadPlan {
     fn read(self) -> Result<Option<Vec<u8>>> {
-        let Some(rows) = self.plan.read(None) else {
+        self.read_with_release(|| {})
+    }
+
+    fn read_with_release(self, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
+        let rows = self.plan.read(None);
+        released();
+        let Some(rows) = rows else {
             return Ok(None);
         };
         let mut rows = rows.into_iter();

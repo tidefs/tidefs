@@ -939,8 +939,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                                     LocalExportBlockRead::Complete(payload) => break 'local payload,
                                     LocalExportBlockRead::Detached(plan) => {
                                         drop(guard);
-                                        let read = plan.read();
-                                        admission.read_stage_finished();
+                                        let read = plan.read_with_release(|| admission.read_stage_finished());
                                         if let Ok(Some(payload)) = read {
                                             break 'local payload;
                                         }
@@ -958,8 +957,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                             LocalExportBlockRead::Complete(payload) => payload,
                             LocalExportBlockRead::Detached(plan) => {
                                 drop(guard);
-                                let read = plan.read();
-                                admission.read_stage_finished();
+                                let read = plan.read_with_release(|| admission.read_stage_finished());
                                 if let Ok(Some(payload)) = read {
                                     payload
                                 } else {
@@ -980,8 +978,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
                 if let Ok(Some(plan)) = plan {
                     let deferred = plan.defers_range_receipt();
                     drop(guard);
-                    let read = plan.read();
-                    admission.read_stage_finished();
+                    let read = plan.read_with_release(|| admission.read_stage_finished());
                     if let Ok(Some(payload)) = read {
                         payload
                     } else {
