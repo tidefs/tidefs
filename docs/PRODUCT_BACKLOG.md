@@ -13567,8 +13567,11 @@ showed one prefix write for fresh and mixed stages, and no write but one
 refused without writes or barriers. A scoped-read candidate must bind to
 all-new funded issue, leaving reuse serial. No runtime change.
 
-**Taken — snajpagent, exercise read-view refusal after an uncertain signed selector write.**
-Use an exact normal selector write on the disposable signed loop fixture.
+**A fenced Pool owner cannot publish fresh detached file views.**
+The open-read path checks the Pool Runtime fence, not just Store read
+eligibility. In the [signed loop fixture](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#refuse-fresh-views-after-uncertain-publication),
+both selector-write and Runtime-only failures refused new views. Removing
+the check reproduced stale view publication in the Runtime-only case.
 No Store publisher change or mounted rebake enablement.
 
 **The signed rebake fixture withdraws detached views Pool-wide before selection.**

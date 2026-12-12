@@ -119,6 +119,13 @@ An owner fenced by a rebake cannot open new detached views in the same
 incarnation. Resolve the old provider's custody and verify the selected
 root in a new owner before admitting new views.
 
+The open-read publisher now checks `PoolRuntime::publication_requires_reopen`
+under the existing Pool owner borrow, before adding a binding or building
+a new view. The Store can still supply a detached source after a
+Runtime-only failure; that source does not make the installed inode
+current. The check does not revoke a pin that was already acquired or
+replace withdrawal before selection.
+
 In [two Linux loop holds](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#close-new-detached-admission-at-the-final-staged-root-read),
 neither the moved file nor a sibling dataset could take a new detached
 pin during the final staged-root reread. A sibling read with an existing

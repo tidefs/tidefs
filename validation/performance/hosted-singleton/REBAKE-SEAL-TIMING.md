@@ -217,6 +217,39 @@ remains disabled.
 | Linux test log | `03b322ee460e28c39cbec47bc398b8e64123abddf27ada8df65992fc9f6d5a7f` |
 | Member traces | `24e64d30e675cc24a8fff1eca88d95066279afdac1f2d7c68b0ecadd8e261411` |
 
+## Refuse fresh views after uncertain publication
+
+On fresh 64 MiB Linux loop members, the signed fixture exercised two
+different failure points after withdrawing the shared view table:
+
+| Fault | Member trace | Live owner |
+| --- | --- | --- |
+| Return `EIO` after the first normal selector write | The exact 80-byte write completed; the other normal copy was not written. | Publication was uncertain. Neither dataset could publish a fresh detached view. |
+| Inject a Runtime-only finalization error | Both normal selector writes completed. | The Runtime required reopen even though the Store could still provide a detached source. Neither dataset could publish a fresh view. |
+
+Two runs per fault and a no-fault control passed. The old
+owner was dropped without clean close in the fault arms. Read-only
+reopen selected the successor and verified its file, sibling guard,
+and retained snapshot identity. Removing only the new open-read check
+made the Runtime-only test fail: the old owner published a view again.
+The ten focused signed-rebake tests passed; the separate injected
+dependency-barrier case was not run. The same focused tests and five
+loop cases passed again after rebasing over intervening intent changes.
+
+These are observed reopen outcomes, not promises that a failed selector
+write committed or survived power loss. This test exercises the shared
+filesystem owner's read-view path, not FUSE reply behavior or foreground
+latency. Mounted rebake remains disabled.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Loop test source | `tidefs/tidefs@46404485b` |
+| Optimized test binary | `7b1cd761bd966585112f4d9ff907d35b40d8672b082a422ef9b3af26776b63f1` |
+| Linux test log | `bf0096adc3617e3c18de1a755bbf559237ae955e242fc67fd7eb151b49f6a323` |
+| Member traces | `55e6420811f911e0ab5ab63b0e3b4911893c8d3c69f48da2e915c14944cfb1d8` |
+| Regression reproduced without the check | `b3a6c73557e3eefb9ba3e18d659ecd7f1ba2aa716a5e2ab0a81909f46d6c1188` |
+| Rebased repeat at `tidefs/tidefs@675cd898e` | `7c3491d452de4394269470147872f16457a52abe84ba24f3f98609d7e235d740` |
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
