@@ -106,6 +106,18 @@ fn validate_fuse_write_flags(write_flags: u32) -> Result<(), Errno> {
     }
 }
 
+// FUSE_WRITE_CACHE identifies kernel page writeback even when Linux supplies
+// a direct-open handle. Invalidating that page before the WRITE reply can deadlock.
+fn write_request_uses_posix_direct_io(
+    page_cache_write: bool,
+    resolved_open_flags: u32,
+    request_open_flags: u32,
+) -> bool {
+    !page_cache_write
+        && ((resolved_open_flags & libc::O_DIRECT as u32) != 0
+            || (request_open_flags & libc::O_DIRECT as u32) != 0)
+}
+
 // Matches the committed LocalFileSystem root dataset id.
 const ROOT_DATASET_ID: tidefs_dataset_catalog::DatasetId =
     tidefs_dataset_catalog::DatasetId::from_bytes([0u8; 16]);
@@ -6229,8 +6241,11 @@ impl FuseVfsAdapter {
         // POSIX O_DIRECT is stricter about sector alignment, but it is not
         // O_SYNC/O_DSYNC: durability still belongs to explicit sync/flush
         // boundaries.
-        let posix_direct_io = (resolved_open_flags & libc::O_DIRECT as u32) != 0
-            || (request_open_flags & libc::O_DIRECT as u32) != 0;
+        let posix_direct_io = write_request_uses_posix_direct_io(
+            (write_flags & FUSE_WRITE_CACHE) != 0,
+            resolved_open_flags,
+            request_open_flags,
+        );
 
         if posix_direct_io {
             // POSIX requires sector-aligned I/O for O_DIRECT.
@@ -6408,18 +6423,12 @@ impl FuseVfsAdapter {
                     }
                     return Err(Errno::EIO);
                 };
-                // Direct I/O conflict guard: clear stale cached dirty ranges
-                // covered by this authoritative direct write, so later
-                // writeback cannot replay old page-cache bytes over it.
-                if clean_write_through_recorded {
-                    // The write-through helper already refreshed clean cache
-                    // mirrors and left dirty trackers empty.
-                } else if posix_direct_io {
-                    if let Err(errno) = self.reconcile_dirty_mirrors_for_authoritative_range(
+                if !clean_write_through_recorded {
+                    if let Err(errno) = self.reconcile_write_through_dirty_range_without_block_volume(
                         ino,
                         effective_offset as u64,
-                        u64::from(written),
-                        AuthoritativeRangePayload::Bytes(written_data),
+                        written,
+                        written_data,
                     ) {
                         if let Some(fallback) = fallback_to_release.take() {
                             let e = self.engine.lock().unwrap();
@@ -6427,19 +6436,6 @@ impl FuseVfsAdapter {
                         }
                         return Err(errno);
                     }
-                } else if let Err(errno) = self
-                    .reconcile_write_through_dirty_range_without_block_volume(
-                        ino,
-                        effective_offset as u64,
-                        written,
-                        written_data,
-                    )
-                {
-                    if let Some(fallback) = fallback_to_release.take() {
-                        let e = self.engine.lock().unwrap();
-                        let _ = e.release(&fallback);
-                    }
-                    return Err(errno);
                 }
             }
             // A direct write bypasses the page cache, not a requested sync.
