@@ -14388,6 +14388,12 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+Session four is also testing whether the bounded plain mirror copy can
+reuse its private checked source buffer to encode the destination identity.
+Keep destination-owned chunks, exact receipt checks, and all barriers.
+Keep the existing path for redirects, transformed data, and failed checks.
+Require a matched mounted cost and recovery result before changing `master`.
+
 A separate stock-kernel trace on the installed `tidefs/tidefs@83f6647c`
 completed the pinned copy-and-rename row and its independent copy witness.
 Among 33,396 events with no loss, 1,807 copy requests took 10.028 s,
