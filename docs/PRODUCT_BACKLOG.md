@@ -35724,10 +35724,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
-**Taken — bound standalone ready pairs in flight (snajpagent).**
-Keep one ready pair through detached packing and publication. Later arrivals
-use the bounded serial path rather than opening another pair. Hold the first
-pair in packing, and check independent Linux ublk completion and exact reopen.
+**One standalone ready pair stays in flight through selection.** On Linux,
+two later mirror FLUSHes completed while the first pair's packing stayed
+paused. The baseline opened a second pair and published once for those
+requests; the candidate used two serial publications to bound detached
+pair work. All five volumes reopened byte-for-byte in both runs.
 
 **Immediate owner admission does not bypass the serial packing permit.**
 On Linux, a late mirrored FLUSH kept the owner during packing after the

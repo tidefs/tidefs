@@ -454,6 +454,13 @@ has published and released the owner. The first serial request still
 holds the packing permit. The clean FLUSH must wait during the late
 request's packing on the candidate and pass it on the baseline.
 
+With `flush-pack-follower` instrumentation, run `--flush-pair success
+--pair-mirror --pair-in-flight serial`. The fixture pauses the first
+pair's follower packing, then holds a new member sync while two later
+FLUSHes arrive. Both must finish before the first pair resumes. Use
+`--pair-in-flight paired` on the baseline, which publishes the two later
+requests together. Both runs must reopen all five volumes exactly.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
