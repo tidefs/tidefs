@@ -169,6 +169,30 @@ or visibility after the observation.
 | Installed child listing and remount | `283c666c1848edd04e9cc7d95474226049608cef7d0a2dc2025a6d8c092f1fc2` |
 | Installed root listing and remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
 
+### Repeat a read-only Pool import
+
+Run `pool-read-only-reimport` with the installed CLI in a private mount
+namespace. An explicit `pool import --read-only` must refuse a writable
+owner both by name and with the member and current mountpoint specified.
+An unqualified repeat still reports the same owner. After a synced write
+and clean export, a fresh read-only import returns the exact bytes and
+Linux rejects a new file with `EROFS`. Repeating import against that owner
+works with or without the explicit read-only restriction.
+
+The `tidefs/tidefs@f0ca67e3c` control returned success against a writable
+owner. The default `tidefs/tidefs@e0fe3089d` package passed on Linux
+`7.0.0-44-generic`. Root and named-child remount checks also passed.
+`OperatorLifecycle.v` checks the access decision, not the kernel's write
+refusal. This gate exercises local FUSE, not clustered owners or timing.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `5f12537b27a5e827a83bcf86cb7675b5b1a9502796c95bf9768d088e17578129` |
+| Installed CLI | `becab6141c75a5b078f64041b6f118555177b30b4e1a2b886057218cd0e2d180` |
+| Installed package NAR | `sha256-8+1TXPBoZ61gLlPrAoNSUoGU6XlGG/GwOEqahjr1YkU=` |
+| Control false success | `8d98b2d56566b6b44cb550fd8efe7fc6b295f09fa837790b35b3f26132e742cf` |
+| Installed refusal and reopen | `87323fbceaa7a70e98dcb1eecb42935247515f57c474356f9d25674716e233e0` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount

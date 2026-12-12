@@ -3637,10 +3637,12 @@ mountpoint is unavailable when the carrier cannot be observed. The default
 package from `tidefs/tidefs@f0ca67e3c` passed the [root and child listing
 checks](../validation/mounted-volume-preparation/README.md#live-dataset-mountpoints).
 
-**Taken — session six, refuse read-only import of a live writable Pool.**
-An explicit access restriction must not report success against a writable
-owner. Preserve the existing owner and keep discovery without a requested
-restriction idempotent. Scope: repeated local `pool import` via the live owner.
+**Shipped — read-only import refuses a live writable Pool.** The refusal
+leaves the owner and mount unchanged. An unqualified repeat can still
+report the running owner, and an explicit read-only repeat succeeds when
+the owner is already read-only. The default package from
+`tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
+reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
 ### Installed named filesystem lifecycle
 
