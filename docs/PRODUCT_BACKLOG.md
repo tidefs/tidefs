@@ -5413,11 +5413,24 @@ media, not physical power loss or a performance result.
 
 Carrier log SHA-256: `8d5dd4031311da8633a2dbbe7bc2350e953b01c572ae2e843d82832fd8736038`.
 
-**Taken — session six, ordinary ublk synchronous-write refusal.** On a
-real named ublk device, fail the backing sync used by `O_DIRECT | O_DSYNC`
-and check that the syscall does not acknowledge the write. Use an abrupt
-guest cut and verify the prior state and guard on fresh attach. This does
-not change FUA advertisement or the Pool publication format.
+**Installed — ordinary ublk synchronous-write refusal.** The default Nix
+install from `tidefs/tidefs@1becb0de8` passed the
+[synchronous-write guest cuts](../validation/power-cut/README.md#standalone-ublk-dsync)
+on Linux `7.0.0-44-generic`. With write-back caching and native FUA disabled,
+an aligned `O_DIRECT | O_DSYNC` overwrite stayed pending at a held member
+sync. The injected `EIO` reached `pwrite` itself. The control reported a full
+write. Both guests were killed before the consumer could close or call
+`fsync`. Fresh attaches verified all 8 MiB: the old page after this early
+failure, the new page after success, and the same guard and zeros elsewhere.
+The receipt-witness suite passed on the same installed build. This adds a
+regression gate; it changes no runtime or durability policy. It does not
+qualify physical power loss or rollback after a late, uncertain barrier.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `30cc89b66894fcbee61f159d036210bf5bcd6e0310adf6c85c235b1478ae0828` |
+| Synchronous-write cut log | `f11ba74e118ac10b4a873eeeddc830a07224fe2dfcc8291b7f879b29bfc15139` |
+| Receipt-witness log | `d0c2d4ca16ff5b300f8a8979fe6abd5145c50b2cfb562a80d12454a3b0337ce7` |
 
 The installed package from `tidefs/tidefs@e82ba8d3` passed the named ublk
 synchronous-write barrier
