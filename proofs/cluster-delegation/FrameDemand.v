@@ -51,3 +51,22 @@ Proof. unfold submit_selected. destruct selected as [x|]; [|intuition congruence
  destruct (ready && publishable h g root view) eqn:E.
  - apply andb_true_iff in E. split; [intros [= ->];tauto|intros [[= ->] _];reflexivity].
  - split; [discriminate|]. intros [_ [R P]]. rewrite R,P in E. discriminate. Qed.
+
+(* The route result says whether a post has already happened, or its
+   occurrence is uncertain. Only a settled pre-post absence can switch. *)
+Inductive route_result := BeforePostAbsent | Interrupted | Posted.
+Definition standby_post first checked_pair same_witness live :=
+  match first with
+  | BeforePostAbsent => checked_pair && same_witness && live
+  | _ => false
+  end.
+
+Theorem standby_post_requires_own_authority first checked_pair same_witness live :
+  standby_post first checked_pair same_witness live = true ->
+  first = BeforePostAbsent /\ checked_pair = true /\ same_witness = true /\ live = true.
+Proof.
+  destruct first; simpl; try discriminate.
+  repeat rewrite andb_true_iff. intuition.
+Qed.
+
+Print Assumptions standby_post_requires_own_authority.
