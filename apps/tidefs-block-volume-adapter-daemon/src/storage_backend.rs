@@ -1314,8 +1314,8 @@ fn flush_ready_volume(
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
             let admission = guard.standalone_checkpoint_admission();
-            let left = volume.pin_flat_flush_map(&guard);
-            let right = other.pin_flat_flush_map(&guard);
+            let left = volume.pin_pair_flush_map(&guard);
+            let right = other.pin_pair_flush_map(&guard);
             let pinned = left.is_some() || right.is_some();
             drop(guard);
             let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);

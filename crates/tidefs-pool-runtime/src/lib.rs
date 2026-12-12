@@ -5670,9 +5670,9 @@ impl PoolVolume {
         true
     }
 
-    /// Start with flat maps for ready pairs, one published node per export.
-    pub fn pin_flat_flush_map(&self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMap> {
-        if self.root.geometry.map_level() != 0 {
+    /// One member pin per export, for a flat map or one interior level.
+    pub fn pin_pair_flush_map(&self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMap> {
+        if self.root.geometry.map_level() > 1 {
             return None;
         }
         // A failed observation is not a request outcome. The existing
@@ -11055,24 +11055,36 @@ mod tests {
     }
 
     #[test]
-    fn prepared_flat_pair_declines_when_either_map_birth_changes() {
+    fn prepared_pair_declines_when_a_root_or_child_birth_changes() {
+        for level in [0, 1] {
+            check_pair_flush_after_map_replacement(level);
+        }
+    }
+
+    fn check_pair_flush_after_map_replacement(level: u8) {
         use volume_ranges::BLOCK;
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
-        let ids = [create_volume(&mut owner, "left", 5), create_volume(&mut owner, "right", 6)];
+        let capacity = if level == 0 { VOLUME_CHUNK_SIZE as u64 }
+            else { 256 * VOLUME_CHUNK_SIZE as u64 + BLOCK as u64 };
+        let ids = [DatasetId::from_bytes([5; 16]), DatasetId::from_bytes([6; 16])];
+        for (name, id) in ["left", "right"].into_iter().zip(ids) {
+            owner.create_volume(name, id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        }
         let mut left = owner.open_volume_export("left").unwrap();
         let mut right = owner.open_volume_export("right").unwrap();
         for volume in [&mut left, &mut right] {
+            assert_eq!(volume.root.geometry.map_level(), level);
             volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
             volume.flush(&mut owner).unwrap();
             volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
         }
         assert!(owner.can_protect_ordinary_root());
-        let left_read = left.pin_flat_flush_map(&owner).unwrap();
-        let right_read = right.pin_flat_flush_map(&owner).unwrap();
+        let left_read = left.pin_pair_flush_map(&owner).unwrap();
+        let right_read = right.pin_pair_flush_map(&owner).unwrap();
         let left_read = left_read.read().unwrap();
         let right_read = right_read.read().unwrap();
-        let key = right_read.predecessor.key;
+        let key = if level == 0 { right_read.predecessor.key } else { right_read.children[0].0.object_key };
         let first = left_read.prepare(&mut left).unwrap();
         let second = right_read.prepare(&mut right).unwrap();
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, key, b"other bytes").unwrap();
