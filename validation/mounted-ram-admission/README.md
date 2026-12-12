@@ -1,10 +1,14 @@
 # Host RAM reservation for mounted read caches
 
 An ordinary Linux FUSE Pool owner, a rebuild-only mount, or a read-only
-snapshot export can reserve one 40 MiB envelope from the host policy: 32 MiB for whole-file payload
-copies and 8 MiB for inode ARC
-records and daemon attribute and name replies. The respective per-dataset
-limits are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes
+snapshot export can reserve one 40 MiB envelope from the host policy:
+32 MiB for whole-file payload copies and their retained index and eviction
+queue, and 8 MiB for inode ARC records and daemon attribute and name
+replies. The respective per-dataset limits are 16 MiB and 4 MiB. The
+`mounted_read_cache` retained byte totals include both payload and allocated
+tables. A table stays charged while it holds any entry, even when most of
+its slots are empty. The cache frees the tables when the last entry leaves.
+A retained attribute reply counts as 256 bytes
 of inode weight. Positive and negative name replies count their inline
 records and retained name bytes, including both copies of a positive name.
 Denied inode admission skips daemon retention without changing the reply
@@ -170,15 +174,21 @@ bytes and charges them to the same dataset. The Pool keeps its one host
 slot until export. This checks retained daemon payload, not latency or
 the kernel page cache.
 
-Add `--pool-payload` to verify the 32 MiB payload ceiling with three
-simultaneous datasets. The root and one child each retain 16 MiB. The
-other child returns exact 64 KiB reads without retaining payload or
-changing either charge. After the test closes and unmounts the full
-child, the other child retains 64 KiB on its original file descriptor.
-The host slot stays held until export, and a fresh read-only import
-verifies a file from each dataset. This passed on Linux
-`7.0.0-44-generic` with the optimized Cargo build `tidefs/tidefs@0842ae0af`.
-The test checks retained daemon payload, not process RSS or latency.
+Add `--table-charge funded` to read 32 files and observe both payload and
+table charges. Overwriting 31 files releases their payload charges but
+keeps the tables charged. Overwriting the last file releases both. A
+fresh read charges the new payload and tables, and read-only reopen
+checks the committed bytes. Use `--table-charge control` on a build that
+charges only payload.
+
+Add `--pool-payload` to verify the 32 MiB whole-file ceiling with three
+simultaneous datasets. The root and one child leave too little room for
+the third dataset's 64 KiB fill. The third returns exact bytes without
+retention or a change to either other charge. After the test closes and
+unmounts the full child, the other child retains the read on its original
+file descriptor. The host slot stays held until export, and a fresh
+read-only import verifies a file from each dataset. This test does not
+measure process RSS or latency.
 
 Use `--refused-refill` to test an occupied working set at the same Pool
 ceiling. The third dataset holds 256 small files. A read of a larger file

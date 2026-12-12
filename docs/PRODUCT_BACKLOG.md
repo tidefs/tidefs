@@ -6333,10 +6333,23 @@ lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
 
-**Taken — Pool cache delivery:** charge the ordinary FUSE whole-file cache's
-retained index and eviction queue to its existing per-dataset and Pool RAM
-limits. Keep the read authority and eviction policy unchanged; verify
-refusal, exact replies and credit reuse on mounted FUSE.
+**Shipped — ordinary FUSE charges whole-file cache tables.** The 16 MiB
+per-dataset and 32 MiB Pool limits now include the allocated file index and
+eviction queue as well as payload bytes. On Linux `7.0.0-44-generic`,
+32 cached 4 KiB files charged 131,072 bytes on the control and 133,968
+bytes with the fix. Invalidating 31 entries freed their payload charges;
+the last invalidation freed both tables. Refill and read-only reopen
+returned exact bytes. A three-dataset test refused an over-budget refill
+without displacing existing entries, then admitted it on the same
+file descriptor after a sibling unmounted. Both orders of the shared
+FUSE/managed ublk host-slot test passed. See the
+[carrier test](../validation/mounted-ram-admission/README.md).
+This does not measure RSS, latency, or a cluster-wide limit.
+
+| Mounted table charge log | SHA-256 |
+| --- | --- |
+| Payload-only control | `04684e4ce267a779101eda9a1648691839aab49764903d960a7b50eb2a67bad7` |
+| Payload and tables | `d9eac92c00e21935442d760bc46d668c6e188be445151707b4d46109c3c7113f` |
 
 **Release drained whole-file cache tables.** On [Linux FUSE](../validation/mounted-ram-admission/#verify-release-of-drained-whole-file-cache-tables),
 closing 64 cached files released the payload charge in both builds. The
