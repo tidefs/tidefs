@@ -63,7 +63,8 @@ IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
-UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner']
+LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
+UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
 STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
 LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
@@ -923,7 +924,8 @@ def live_quota_owner(left, right):
     limit = '20:32'
     slots = set(Path('/sys/class/ublk-char').iterdir())
     denied = 'auxiliary pack quota owner mismatch'
-    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib=limit)
+    strict = dict(quota_identity='21:24601', quota_max_kib=limit)
+    policy = dict(follow=True, **({} if LEGACY_QUOTA_OWNER else strict))
     if not unmarked:
         os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
     before_stage = BLOCK if unmarked else 2 * BLOCK
@@ -953,9 +955,11 @@ def live_quota_owner(left, right):
         assert denied in log.read_text(), log.read_text()
     assert not left.packs() and os.getxattr(left.directory, marker) == foreign
     if unmarked:
+        quota_args = [] if LEGACY_QUOTA_OWNER else ['--pack-quota-identity', '21:24601',
+                                                    '--pack-quota-max-kib', limit]
         refused = sp.run([CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
                           '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
-                          '--pack-quota-identity', '21:24601', '--pack-quota-max-kib', limit],
+                          *quota_args],
                          stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
         assert refused.returncode != 0 and denied in refused.stdout, refused.stdout
         assert set(Path('/sys/class/ublk-char').iterdir()) == slots
@@ -1000,7 +1004,7 @@ def live_quota_owner(left, right):
         assert not new_attempts, new_attempts
     assert not left.packs() and project_charge(21) == (20, 2 * BLOCK if unmarked else BLOCK)
     os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE if unmarked else os.XATTR_CREATE)
-    with left.attached('owner-restored', require_quota_owner=True, **policy) as (a, _):
+    with left.attached('owner-restored', follow=True, require_quota_owner=True, **strict) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (20, 5 * BLOCK)
     for vol, value in ((left, 0x43), (right, 0x32)):
