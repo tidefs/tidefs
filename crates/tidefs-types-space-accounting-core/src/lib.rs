@@ -816,7 +816,14 @@ pub fn admission_check(
     let current_consumed = counters.total_consumed_bytes();
     let projected = current_consumed.saturating_add(needed_bytes);
 
-    // Quota check.
+    // A larger quota cannot help if the pool itself cannot fit the request.
+    if projected > phys_capacity_bytes {
+        return AdmissionResult::PhysicalCapacityExceeded {
+            phys_avail_bytes: phys_capacity_bytes.saturating_sub(current_consumed),
+            needed_bytes,
+        };
+    }
+
     if counters.quota_bytes > 0 {
         let ceiling = counters.quota_bytes.saturating_sub(counters.slop_bytes);
         if projected > ceiling {
@@ -826,14 +833,6 @@ pub fn admission_check(
                 needed_bytes,
             };
         }
-    }
-
-    // Physical capacity check.
-    if projected > phys_capacity_bytes {
-        return AdmissionResult::PhysicalCapacityExceeded {
-            phys_avail_bytes: phys_capacity_bytes.saturating_sub(current_consumed),
-            needed_bytes,
-        };
     }
 
     AdmissionResult::Allowed
