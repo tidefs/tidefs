@@ -228,7 +228,9 @@ def run(args):
                     if args.trace:
                         assert not args.trace.exists()
                         provider_cmd = ['strace', '-f', '-qq', '-xx', '-e', 'recvmsg,splice,fcntl', '-o', args.trace, *provider_cmd]
-                    provider = sp.Popen(provider_cmd, env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
+                    with (root / 'worker.log').open('wb') as worker_log:
+                        provider = sp.Popen(provider_cmd, env=env, stdout=worker_log, stderr=sp.STDOUT,
+                                            start_new_session=True)
                     ready((runtime / 'manifest-read').is_socket, provider)
                     owner = mount(hosted=args.mode in ('hosted', 'hosted-unit'))
                 assert os.path.ismount(point)
@@ -237,13 +239,6 @@ def run(args):
                 start = log.tell()
                 result['first_read'] = timed(rows, args.clients, trace=args.trace is not None or args.phases is not None,
                                              preopen=args.preopen)
-                if args.phases:
-                    log.flush()
-                    with (root / 'mount.log').open('rb') as markers:
-                        markers.seek(start)
-                        phases = [line for line in markers.readlines() if line.startswith(b'QA_DIRECT ')]
-                    with args.phases.open('xb') as out:
-                        out.writelines(phases)
                 if before is not None:
                     result['zfs_dio'] = {field: value - before[field] for field, value in direct_counters(name).items()}
                     assert result['zfs_dio'] == {'direct_read_count': ROWS, 'direct_read_bytes': ROWS * CHUNK}, result
@@ -254,6 +249,16 @@ def run(args):
                     imported = True
                 else:
                     export_tide()
+                    # Wait for the owner to finish emitting diagnostics before snapshotting.
+                    if args.phases:
+                        log.flush()
+                        with (root / 'mount.log').open('rb') as markers:
+                            markers.seek(start)
+                            phases = [line for line in markers.readlines() if line.startswith(b'QA_DIRECT ')]
+                        with (root / 'worker.log').open('rb') as markers:
+                            phases.extend(line for line in markers if line.startswith(b'QA_DIRECT '))
+                        with args.phases.open('xb') as out:
+                            out.writelines(phases)
                     owner = mount(readonly=True)
                 assert 'ro' in command('findmnt', '-rn', '-M', point, '-o', 'OPTIONS').split(',')
                 for path, data in rows:
@@ -291,15 +296,16 @@ def run(args):
             expected = 'unit' if use_units else 'strict' if args.mode == 'hosted' else None
             assert all(n == 0 for key, n in result['worker_requests'].items() if key != expected), result
             assert result['worker_frames'] == sum(result['worker_requests'].values()), result
-            if expected == 'unit' and args.preopen:
-                # Preopening all files deliberately exceeds the private
-                # ordinary root's two distinct clean inode views.
-                assert result['worker_frames'] == (ROWS if args.request_views else 2), result
-                assert result['first_read']['exact_reads'] == ROWS, result
-            elif expected and args.clients == 1:
-                assert result['worker_frames'] == ROWS, result
-            elif expected:
-                assert 0 < result['worker_frames'] <= ROWS, result
+            # Diagnostic cases preserve partial counts for refusal attribution.
+            if expected and not args.phases:
+                if expected == 'unit' and args.preopen:
+                    # Preopening all files exceeds two idle-open inode views.
+                    assert result['worker_frames'] == (ROWS if args.request_views else 2), result
+                    assert result['first_read']['exact_reads'] == ROWS, result
+                elif args.clients == 1:
+                    assert result['worker_frames'] == ROWS, result
+                else:
+                    assert 0 < result['worker_frames'] <= ROWS, result
         print(json.dumps(result), flush=True)
 
 
@@ -318,8 +324,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.request_views and (args.mode != 'hosted-unit' or args.read_slots != 2):
         parser.error('request views require hosted-unit and two completion slots')
-    if args.trace and args.phases:
-        parser.error('collect syscall traces and internal phase data in separate runs')
+    if args.phases and args.mode == 'zfs':
+        parser.error('internal phase markers require a diagnostic TideFS build')
     if args.preopen and args.mode not in ('native', 'hosted-unit', 'zfs'):
         parser.error('the preopen bracket uses native, hosted-unit, and OpenZFS')
     if args.trace and args.mode == 'zfs':
