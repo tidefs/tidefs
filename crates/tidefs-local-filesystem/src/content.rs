@@ -4780,10 +4780,14 @@ pub(crate) fn punch_boundary_indices(offset: u64, length: u64, grain: u64) -> Op
     if first == last && length < grain {
         return Some([Some(first), None]);
     }
-    // Aligned ranges have their own route. Only detach a crossing punch
-    // here if both edges are partial; interior chunks need no payload.
-    (first != last && offset % grain != 0 && end % grain != 0)
-        .then_some([Some(first), Some(last)])
+    // Keep only partial boundaries in request order. Full chunks are
+    // dropped without reading their payload, including aligned edges.
+    match (offset % grain != 0, end % grain != 0) {
+        (true, true) => Some([Some(first), Some(last)]),
+        (true, false) => Some([Some(first), None]),
+        (false, true) => Some([Some(last), None]),
+        (false, false) => None,
+    }
 }
 
 pub(crate) fn punch_hole_content<S: ContentWriteStore>(
