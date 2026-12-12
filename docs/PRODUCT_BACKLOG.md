@@ -11371,6 +11371,11 @@ open, versus sixteen out of sixteen with open/read/close. This is a
 read-view eligibility limit, separate from the two completion slots.
 The ordinary latency gap spans both `pread` and open/close.
 
+**Taken — shared execution redesign:** test private read views tied to
+admitted requests instead of idle open files. Require exact hosted
+reads across sixteen held-open files at depth two, with the original
+slot and custody bounds. This does not claim inode ARC or publication work.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
