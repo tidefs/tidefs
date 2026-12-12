@@ -2972,8 +2972,9 @@ impl SharedPoolDatasetOwner {
                 base.size >= u64::from(content_chunk_size())
             } else {
                 offset.checked_add(bytes.len() as u64).is_some_and(|end| {
-                    end <= base.size || (!small && !pending && *offset < base.size
-                        && base.size >= u64::from(content_chunk_size()))
+                    let grain = u64::from(content_chunk_size());
+                    end <= base.size || (!small && !pending && base.size >= grain
+                        && (*offset < base.size || write_fits_eof_chunk_gap(base.size, *offset, end, grain)))
                 })
             };
             if !eligible {
@@ -4145,6 +4146,12 @@ fn accounted_extent_bytes(
         }
     }
     (data_bytes, reserved_bytes)
+}
+
+// Reuse a chunked layout for a positioned extension only if it stays
+// inside the existing short EOF chunk. New chunks use the guarded route.
+fn write_fits_eof_chunk_gap(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
+    eof % grain != 0 && eof < offset && offset < end && (end - 1) / grain == eof / grain
 }
 
 fn data_write_space_delta(
@@ -12904,7 +12911,8 @@ impl PoolDatasetOwner {
             // The admission loop can commit already accepted work. Never
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
-                if self.inode_has_pending_sync_work(inode_id)
+                let pending = self.inode_has_pending_sync_work(inode_id);
+                if pending
                     && (self.buffered_patch_base(&record).is_none()
                         || (offset != record.size && end > committed_record.size))
                 {
@@ -12912,10 +12920,14 @@ impl PoolDatasetOwner {
                 }
                 let layout = self.mounted_content_reader()
                     .current_patch_layout(inode_id, &committed_record, manifest)?;
-                // Growth touching the existing file can reuse a chunked
-                // layout. Reservation prices the live tail at its own grain.
-                (new_size == record.size || (offset <= record.size
-                    && matches!(layout, ContentLayout::Chunked(_))))
+                // Growth touching the existing file or staying in its EOF
+                // chunk can reuse a layout. Reservation uses its stored grain.
+                if new_size == record.size {
+                    return Some(layout);
+                }
+                let ContentLayout::Chunked(chunked) = layout else { return None; };
+                (offset <= record.size || (!pending && !self.has_buffered_file_state(inode_id)
+                    && write_fits_eof_chunk_gap(record.size, offset, end, u64::from(chunked.chunk_size))))
                     .then_some(layout)
             });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
