@@ -169,6 +169,13 @@ impl PendingReadFrames {
         self.status.poll()
     }
 
+    pub(crate) fn poll_mapped(&mut self) -> io::Result<Option<tidefs_linux_fsverity::SealedReadMap>> {
+        if self.status.poll()?.is_none() {
+            return Ok(None);
+        }
+        tidefs_linux_fsverity::SealedReadMap::new(&self.output, self.len).map(Some)
+    }
+
     /// Receive both exact frames, with no retry on media when custody was lent.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
         if self.status.poll()?.is_none() {

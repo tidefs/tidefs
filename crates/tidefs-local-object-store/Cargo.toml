@@ -51,6 +51,7 @@ tracing = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process"] }
 tidefs-pool-scan = { workspace = true }
+tidefs-linux-fsverity = { path = "../tidefs-linux-fsverity" }
 
 [features]
 default = []

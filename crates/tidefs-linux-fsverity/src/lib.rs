@@ -73,3 +73,52 @@ pub fn project_identity(file: &File) -> io::Result<(u32, bool)> {
 
 pub mod pack_move;
 pub mod quota;
+
+/// Private read-only mapping of an exactly sized, permanently sealed file.
+pub struct SealedReadMap {
+    base: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping is process-wide and immutable. Moving its sole owner
+// does not invalidate it or permit unmapping while a slice is borrowed.
+unsafe impl Send for SealedReadMap {}
+
+impl SealedReadMap {
+    pub fn new(file: &File, len: usize) -> io::Result<Self> {
+        use rustix::fs::{fcntl_get_seals, SealFlags};
+        let immutable = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+        if len == 0 || len > isize::MAX as usize
+            || !fcntl_get_seals(file)?.contains(immutable) || file.metadata()?.len() != len as u64
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "mapping needs an exact sealed file"));
+        }
+        use std::os::fd::AsRawFd;
+        // SAFETY: no address is requested. The kernel permanently seals the
+        // backing bytes and length before mmap. A private read-only mapping
+        // remains valid until Drop, including after the fd closes.
+        let base = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+        };
+        if base == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
+        let Some(base) = std::ptr::NonNull::new(base.cast()) else {
+            // SAFETY: this is the just-created mapping at address zero.
+            unsafe { libc::munmap(base, len) };
+            return Err(io::Error::other("kernel returned a null mapping"));
+        };
+        Ok(Self { base, len })
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: new validated length and immutability before mapping. The
+        // slice borrows the owner and cannot outlive or resize the mapping.
+        unsafe { std::slice::from_raw_parts(self.base.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for SealedReadMap {
+    fn drop(&mut self) {
+        // SAFETY: this owner holds the sole unmap right, and no slice borrows it.
+        unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+    }
+}

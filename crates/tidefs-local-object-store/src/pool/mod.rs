@@ -2471,14 +2471,30 @@ pub struct PreparedMemberReads {
 /// is visible to the caller; removing a prefix does not move bytes.
 #[cfg(target_os = "linux")]
 pub struct HostedReadBytes {
-    buffer: Vec<u8>,
+    buffer: HostedReadBuffer,
     window: std::ops::Range<usize>,
+}
+
+#[cfg(target_os = "linux")]
+enum HostedReadBuffer {
+    Copied(Vec<u8>),
+    Mapped(tidefs_linux_fsverity::SealedReadMap),
+}
+
+#[cfg(target_os = "linux")]
+impl HostedReadBuffer {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Copied(bytes) => bytes,
+            Self::Mapped(bytes) => bytes.as_slice(),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl HostedReadBytes {
     pub fn as_slice(&self) -> &[u8] {
-        &self.buffer[self.window.clone()]
+        &self.buffer.as_slice()[self.window.clone()]
     }
 
     pub fn strip_prefix(mut self, prefix: &[u8]) -> Option<Self> {
@@ -2487,20 +2503,23 @@ impl HostedReadBytes {
         Some(self)
     }
 
-    pub fn into_vec(mut self) -> Vec<u8> {
+    pub fn into_vec(self) -> Vec<u8> {
+        let HostedReadBuffer::Copied(mut buffer) = self.buffer else {
+            return self.buffer.as_slice()[self.window].to_vec();
+        };
         let len = self.window.len();
         if self.window.start != 0 {
-            self.buffer.copy_within(self.window, 0);
+            buffer.copy_within(self.window, 0);
         }
-        self.buffer.truncate(len);
-        self.buffer
+        buffer.truncate(len);
+        buffer
     }
 }
 
 #[cfg(target_os = "linux")]
 impl From<Vec<u8>> for HostedReadBytes {
     fn from(buffer: Vec<u8>) -> Self {
-        Self { window: 0..buffer.len(), buffer }
+        Self { window: 0..buffer.len(), buffer: HostedReadBuffer::Copied(buffer) }
     }
 }
 
@@ -2531,13 +2550,22 @@ impl PendingMemberFileRead {
     /// The worker transfers bytes only. Verify the raw frames and the same
     /// receipt observed during selection before returning the encoded leaf.
     pub fn poll(&mut self) -> Result<Option<HostedReadBytes>> {
-        let Some(frames) = self.frames.poll().map_err(|error| {
+        static MAP_UNITS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let map_units = self.unit.is_some() && *MAP_UNITS.get_or_init(|| {
+            std::env::var_os("TIDEFS_EXPERIMENT_HOST_MAP_UNITS").is_some_and(|value| value == "1")
+        });
+        let frames = if map_units {
+            self.frames.poll_mapped().map(|value| value.map(HostedReadBuffer::Mapped))
+        } else {
+            self.frames.poll().map(|value| value.map(HostedReadBuffer::Copied))
+        };
+        let Some(frames) = frames.map_err(|error| {
             crate::store::io_error("collect hosted file read", "host read lane", error)
         })? else { return Ok(None); };
         let plan = &self.plan.plans[0];
         let PreparedReadReceipt::Observed(expected) = &plan.receipt else { unreachable!("strict selection") };
         let len = self.plan.lease.host_frame_len(&plan.copy);
-        let (raw, bytes) = frames.split_at_checked(len).ok_or(StoreError::InvalidOptions {
+        let (raw, bytes) = frames.as_slice().split_at_checked(len).ok_or(StoreError::InvalidOptions {
             reason: "host file output omits its exact receipt frame",
         })?;
         let raw = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.copy, raw))?;

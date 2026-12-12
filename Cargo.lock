@@ -3248,6 +3248,7 @@ dependencies = [
  "tidefs-frame",
  "tidefs-gc-pin-set",
  "tidefs-incremental-job-core",
+ "tidefs-linux-fsverity",
  "tidefs-membership-epoch",
  "tidefs-placement-planner",
  "tidefs-pool-allocator",
