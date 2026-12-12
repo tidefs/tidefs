@@ -12749,6 +12749,11 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
+**Taken — snajpagent, check a scoped read during suspended rebake staging.**
+On the private supervised FUSE fixture, compare withdrawal of all open
+read views with withdrawal of only the moved inode's view. Hold the same
+first dependency barrier. No release read route, allocator or seal change.
+
 **The first supervised rebake seal held an unrelated mounted read.**
 In the [private FUSE trial](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#hold-the-first-dependency-barrier-on-a-mounted-owner),
 a 4 KiB direct read of an already-open guard waited in FUSE in all four
