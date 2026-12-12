@@ -35034,6 +35034,10 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
+**Taken — serial FLUSH packing after a declined map read (snajpagent):**
+keep bounded packing off-lock after a one-shot short read. The live owner
+still authenticates the predecessor. Check sibling sync and exact reopen.
+
 **Standalone serial singleton FLUSHes can pack without the Pool lock even
 when the map cannot be pinned.** On Linux a sibling write synced during
 held packing for a five-level split; the baseline waited. The sibling
