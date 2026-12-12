@@ -15110,6 +15110,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, locate the canonical span CPU placement gain.**
+Compare same-vCPU and split-vCPU client/carrier placement on the saved
+span build. Keep workload and backend fixed, and trace the queue tag
+in a separate bracketing batch. No runtime or affinity default change.
+
 **The kernel-slot write was a small part of the remaining ublk handoff.**
 The [tag-matched carrier trace](../validation/auxiliary-pack-zvol/README.md#split-the-carrier-time-around-the-backend)
 put the slot write at 15 µs of 126 µs outside the backend on the saved
