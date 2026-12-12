@@ -171,6 +171,41 @@ single-client window reported 14.3% steal; all other timed windows
 reported zero at the kernel counter's resolution. These short
 file-backed runs do not establish device throughput or write performance.
 
+### Where the single-client read spends time
+
+Five instrumented runs per TideFS mode used the same single-client
+workload. In the hosted arm all 80 reads finished through the worker.
+Both modes verified every byte on read-only reopen. These measurements
+locate work inside TideFS. The uninstrumented comparison above remains
+the throughput result.
+
+| Stage | Median per read |
+| --- | ---: |
+| Native FUSE read entry through reply | 620 µs |
+| Hosted FUSE read entry through reply | 927 µs |
+| Hosted entry through post | 111 µs |
+| Hosted post through owner's collection call | 175 µs |
+| Hosted owner collection through chunk decode | 596 µs |
+| Worker transfer and output seal | 109 µs |
+| Owner output allocation and copy from memfd | 27 µs |
+| Owner raw payload frame verification | 285 µs |
+| Owner comparison against the placement digest | 88 µs |
+| Owner move of the verified payload to the start of the buffer | 6 µs |
+| Owner chunk verification, decode, and range extraction | 123 µs |
+| Owner hosted FUSE reply send | 34 µs |
+
+The worker stage lies in the wait for collection. The copy and
+verification rows are subdivisions of the owner stage, and medians do
+not add. Marker logging can inflate the surrounding intervals. The
+owner's frame verification costs more than the isolated memory copies.
+Adding workers cannot make those checks faster for a lone reader, and
+this trace does not show pool saturation. The earlier [worker-verifier
+trial](HOSTED-WORKER-READ.md) moved the cost without closing the
+performance gap. Keep the prototype private. A new read design must
+reduce work on the verified byte path without weakening the record,
+receipt, chunk, or live-view checks. Give bounded Pool writeback and
+reserved dataset intent logs priority over another worker-width trial.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Runtime source | `280c239ffb9c1174517a79fabf1652b9e9586057` |
@@ -210,3 +245,7 @@ file-backed runs do not establish device throughput or write performance.
 | Aligned direct-read fixture | `189c4e2cf03da16f59b8797352f0b3393be40f12` |
 | Clean Linux read worker | `39c3edf86d40cb0e9623b3b32e709aca63c91bc05ebf5043a8df75b9837fb4f0` |
 | Matched direct-read log | `e4359885b466d7eff31c1bb63f489f9459fce6174cf2009da61450dd6632ddc4` |
+| Direct-read phase fixture | `5e0b3aa4cff6bf9ea456915093e8913e8f118396` |
+| Instrumented Linux CLI | `bb00d2433a47254d8cdaf0fb8d50d9f986a9a4433cac203063a6d99c00f0e2ec` |
+| Instrumented Linux read worker | `ceee31c6f043636d3f48cf7e5cee18b7214c174d8f6a59b36b6d2f2bfd272a1a` |
+| Direct-read phase log | `901e86e1e9659014b5993177e1625a9b12ca8d4cae57a4e0204aeaabd06b26e8` |

@@ -9989,8 +9989,9 @@ reads through a separate host read service. Two Pools shared its worker
 limit, and a read completed on the mount whose write worker was held.
 The matched direct-read trial fell behind native TideFS and OpenZFS at
 both client counts. At two clients it still routed some reads natively.
-General routing, production backpressure, power-loss recovery and
-competitive throughput remain open.
+The single-client trace puts the largest hosted cost in owner verification
+and decode, not in worker transfer. General routing, production
+backpressure, power-loss recovery and competitive throughput remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay
