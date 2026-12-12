@@ -103,7 +103,10 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
     if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
-    if [ -n "${standby_source:-}" ] && [ "$mode" = read-source-return ]; then remote="$remote $standby_slot"; fi
+    case "$mode" in
+        read-source-return|read-reply-cut)
+            if [ -n "${standby_source:-}" ]; then remote="$remote $standby_slot"; fi;;
+    esac
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done

@@ -225,7 +225,7 @@ def stage(opts, report, tmp):
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
                               'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
-                    if opts.standby_source == 'enabled' and src == SOURCE_SLOT:
+                    if opts.standby_source in ('enabled', 'ready-cut') and src == SOURCE_SLOT:
                         reader['standby'] = {'source': READERS[2], 'source_address': f'192.0.2.{SECOND_SOURCE}:19203',
                                              'source_name': 'r3', 'source_gid': gid(SECOND_SOURCE)}
                     if opts.reader_cache_frames is not None:
@@ -651,7 +651,9 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if ((self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes or
+                         self.opts.standby_source) and slot == 6 and segment and
+                            segment[1] == 19203 and segment[2] & 2):
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -2196,6 +2198,7 @@ def run(opts, tmp):
             lab.wait('exact direct warm guard before cutting peer control', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
             require(before[source, 6] and before[6, source], 'no verified warm guard over RXE')
+            connects = lab.frame_connects
             lab.frame_fault = 'ready' if opts.sink_ready_cut else 'reply'
             with lab.vm[6].stdin as commands:
                 commands.write(b'READ-COLD\n')
@@ -2206,6 +2209,9 @@ def run(opts, tmp):
                     lab.dropped_frame_control and lab.roce == before,
                     f'expected one established demand and no further RXE: sessions={lab.frame_sessions}, '
                     f'route calls={lab.frame_routes}, dropped packets={lab.dropped_frame_control}')
+            if opts.standby_source == 'ready-cut':
+                require(lab.frame_connects - connects == 1,
+                        'a posted primary receive opened another source connection')
             if opts.sink_ready_cut:
                 require(lab.frame_ready == lab.frame_sessions and lab.has(6, 'receive discarded: Flushed'),
                         'no sent READY and matching flushed receive')
@@ -2220,7 +2226,9 @@ def run(opts, tmp):
             require(not lab.has(source, 'grant returned at committed index'), 'source returned before recall')
             lab.frame_fault = None
             lab.spawn(7, 'handoff')
-            lab.wait('source return after writer recall', lambda: lab.has(source, 'grant returned at committed index'),
+            sources = (source, SECOND_SOURCE) if opts.standby_source == 'ready-cut' else (source,)
+            lab.wait('source return after writer recall',
+                     lambda: all(lab.has(s, 'grant returned at committed index') for s in sources),
                      90, holders=(7,))
             lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
             require(lab.has(7, 'queued writer ticket'), 'no queued writer ticket')
@@ -2357,7 +2365,8 @@ def run(opts, tmp):
                 lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
                 require(lab.has(source, 'cluster frame source: grant returned at committed index') and
                         lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
-        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read + 2 * bool(opts.standby_source),
+        extra_boots = 2 if opts.standby_source and opts.source_return else int(bool(opts.standby_source))
+        require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read + extra_boots,
                 f'missing independent Linux boots: {lab.boot_ids}')
         if opts.reader_acquire_cut:
             require(set(lab.dropped_reader_acquire) == set(votes) and
@@ -2391,6 +2400,8 @@ def run(opts, tmp):
             print('PASS: previously issued grant returned after reply loss; distinct writer verified exact I/O', flush=True)
         elif opts.handoff:
             print('PASS: writer recalled both RXE readers and wrote after separate committed returns', flush=True)
+        elif opts.standby_source == 'ready-cut':
+            print('PASS: receive discarded before return, no standby demand, both source returns and writer handoff', flush=True)
         elif opts.standby_source:
             print(f'PASS: standby {opts.standby_source}, exact same Linux reader, both source returns and writer handoff', flush=True)
         elif opts.source_return:
@@ -2494,8 +2505,8 @@ def main():
                         help='interrupt voter confirmation on a selected direct successor writer read')
     parser.add_argument('--read-probe-streams', type=int, choices=[1, 2], default=1,
                         help='number of response streams to withhold from each follower in a read probe cut')
-    parser.add_argument('--standby-source', choices=('enabled', 'control'),
-                        help='try one separately enrolled peer after the primary has returned')
+    parser.add_argument('--standby-source', choices=('enabled', 'control', 'ready-cut'),
+                        help='test a standby after primary return or during a posted receive cut')
     parser.add_argument('--source-return', action='store_true',
                         help='return the source grant before a cold miss, then hand off the still-attached sink')
     parser.add_argument('--zero-blocks', choices=('local', 'peer'),
@@ -2589,7 +2600,9 @@ def main():
             opts.failed_drain or opts.issue_cut or opts.fragment_control_cut or opts.write_cut or opts.return_cut or
             opts.source_return or opts.source_connect_cut or opts.writer_leader_cut or opts.minority_write)),
             'peer control cuts require RXE and --blocks 2 without another fault or handoff')
-    if opts.standby_source:
+    if opts.standby_source == 'ready-cut':
+        require(opts.sink_ready_cut, '--standby-source ready-cut requires --sink-ready-cut')
+    elif opts.standby_source:
         require(opts.source_return and opts.blocks == 3 and not (opts.zero_blocks or opts.mixed_zero_head or
                 opts.mixed_zero_tail or opts.pair_refill or opts.reader_cache_frames is not None),
                 '--standby-source requires --source-return --blocks 3 without other cache probes')
