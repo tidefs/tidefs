@@ -432,6 +432,12 @@ FLUSHes while a clean member sync is held. Use `--expect-generations 3`
 on the baseline. Add `--pair-mirror` to check both members. All four
 volumes must reopen with the exact edits, neighboring data, and holes.
 
+To check a full ready slot, build with `flush-pack-overflow` and run
+`--flush-pair success --pair-mirror --overflow-during-sync`. The fixture
+waits for the follower to occupy the slot, then issues a third dirty
+FLUSH. Add `--require-overlap` for the candidate. Both builds must publish
+two generations per member and reopen all four volumes exactly.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
