@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only verification of the selected receipt and clean append suffix.
-//! No repair, selector rewrite or append-history fallback.
+//! No repair or selector rewrite. A newer unselected canonical record
+//! cannot shadow the exact root paired with the selected receipt.
 
 use super::{
     blake3, checkpoint, dirty,
     object::{Index, Objects, MAX_RECORDS},
     placement, pool_keys_wire,
+    raw_inventory_wire::Row,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
     raw_span_wire,
     record_wire::{
@@ -98,7 +100,19 @@ pub(crate) fn verify_record(
     Ok(())
 }
 
-pub(crate) fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write: bool) -> Result<Choice> {
+pub(crate) fn read_receipt_choice(
+    member: &Member,
+    id: BlockStoreIdentity,
+    write: bool,
+) -> Result<Choice> {
+    Ok(receipt_choices(member, id, write)?.0)
+}
+
+fn receipt_choices(
+    member: &Member,
+    id: BlockStoreIdentity,
+    write: bool,
+) -> Result<(Choice, Option<ReceiptBirth>)> {
     let mut copies = [None; 3];
     let mut raw = [0; raw_receipt_wire::LEN];
     for (offset, copy) in raw_receipt_wire::OFFSETS.into_iter().zip(&mut copies) {
@@ -110,7 +124,13 @@ pub(crate) fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write
     if write && copies != [Some(choice); 3] {
         return Err(unsupported());
     }
-    Ok(choice)
+    let prepared = copies[raw_receipt_wire::WITNESS]
+        .filter(|w| {
+            copies[..2] == [Some(choice); 2]
+                && choice.generation.checked_add(1) == Some(w.generation)
+        })
+        .and_then(|w| w.receipt);
+    Ok((choice, prepared))
 }
 
 // Authority and inventory come from the same held member and selected
@@ -182,6 +202,31 @@ pub(crate) fn read_selected_receipt(
     Ok((payload, range.payload_offset))
 }
 
+#[inline(never)]
+fn read_inventory_put(
+    member: &Member,
+    receipt_key: [u8; 32],
+    row: Row,
+) -> Result<(Header, CheckedRecordRange)> {
+    let mut header = [0; RECORD_HEADER_LEN];
+    member.read_exact(row.start, &mut header)?;
+    let record = record_wire::decode_header(&header, || Some(receipt_key))
+        .ok()
+        .filter(|r| {
+            r.format_version == RECORD_FORMAT_VERSION
+                && r.kind == RecordKind::Put
+                && r.key == row.key
+                && r.sequence == row.sequence
+                && r.payload_len == row.len
+                && r.payload_checksum == row.checksum
+        })
+        .ok_or_else(|| corrupt(row.start, "indexed record identity changed"))?;
+    let range = record_wire::checked_record_range(record.format_version, row.len, row.start)
+        .filter(|range| range.end_offset == row.end)
+        .ok_or(dirty())?;
+    Ok((record, range))
+}
+
 // Read both inventory-backed and post-checkpoint references from the held
 // member. Only the exact selected append range may extend the inventory.
 #[inline(never)]
@@ -191,7 +236,7 @@ pub(crate) fn admit_pool_root<'a>(
     write: bool,
 ) -> Result<VerifiedPoolRoot<'a>> {
     let (id, epoch, limit) = member.clean_identity(pool)?;
-    let choice = read_receipt_choice(member, id, write)?;
+    let (choice, prepared) = receipt_choices(member, id, write)?;
     let birth = choice
         .receipt
         .ok_or_else(|| corrupt(raw_receipt_wire::OFFSETS[0], "no selected receipt birth"))?;
@@ -219,21 +264,11 @@ pub(crate) fn admit_pool_root<'a>(
     let mut footer = [0; RECORD_FOOTER_LEN];
     let scan_limit = scan.end.min(at.saturating_add(2 * raw_span_wire::TARGET));
     if let Some(row) = scan.receipt {
-        member.read_exact(row.start, &mut header)?;
-        let record = record_wire::decode_header(&header, || Some(key))
-            .ok()
-            .filter(|r| {
-                r.format_version == RECORD_FORMAT_VERSION
-                    && r.sequence == row.sequence
-                    && r.payload_len == row.len
-                    && r.payload_checksum == row.checksum
-            })
-            .ok_or_else(|| corrupt(row.start, "indexed receipt identity changed"))?;
-        let range = record_wire::checked_record_range(record.format_version, row.len, row.start)
-            .filter(|range| range.end_offset == row.end)
-            .ok_or(dirty())?;
+        let (record, range) = read_inventory_put(member, key, row)?;
         found = Some(read_selected_receipt(member, birth, key, record, range)?);
     }
+    let mut paired_append = None;
+    let mut prepared_append = None;
     loop {
         if at
             .checked_add(RECORD_HEADER_LEN_U64)
@@ -268,6 +303,14 @@ pub(crate) fn admit_pool_root<'a>(
         member.read_exact(range.footer_offset, &mut footer)?;
         record_wire::decode_footer(&footer, record)
             .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
+        if sequence.checked_add(1) == Some(birth.sequence) && record.key == root_key {
+            if record.kind == RecordKind::Put {
+                paired_append = Some((record, range));
+            }
+        }
+        if prepared.is_some_and(|candidate| candidate.sequence == sequence) {
+            prepared_append = Some((record, range));
+        }
         if sequence == birth.sequence {
             found = Some(read_selected_receipt(member, birth, key, record, range)?);
         } else if record.kind != RecordKind::Put {
@@ -320,6 +363,37 @@ pub(crate) fn admit_pool_root<'a>(
     let (record, range) = index
         .current(member, limit, key, root_key)?
         .ok_or_else(|| corrupt(at, "missing current Pool root record"))?;
+    let (record, range) = if record.sequence < birth.sequence {
+        (record, range)
+    } else if record.sequence > birth.sequence {
+        if write {
+            // Writable admission never resumes across an unselected Pool
+            // publication, even if the witness write itself did not land.
+            return Err(unsupported());
+        }
+        let (candidate, (prepared_header, prepared_range)) = prepared
+            .zip(prepared_append)
+            .filter(|(_, (header, prepared_range))| {
+                record.sequence.checked_add(1) == Some(header.sequence)
+                    && range.end_offset == prepared_range.payload_offset - RECORD_HEADER_LEN_U64
+                    && header.raw_receipt_parent == Some(birth.sequence)
+                    && header.raw_receipt_prepared
+            })
+            .ok_or_else(|| corrupt(range.payload_offset, "unwitnessed newer Pool root"))?;
+        read_selected_receipt(member, candidate, key, prepared_header, prepared_range)?;
+        let paired = match (paired_append, scan.paired_root) {
+            (Some(pair), None) => Some(pair),
+            (None, Some(row)) => Some(read_inventory_put(member, key, row)?),
+            _ => None,
+        };
+        paired
+            .filter(|(_, range)| {
+                range.end_offset.checked_add(RECORD_HEADER_LEN_U64) == Some(receipt_at)
+            })
+            .ok_or_else(|| corrupt(receipt_at, "selected Pool root pair is missing"))?
+    } else {
+        return Err(corrupt(receipt_at, "Pool root and receipt share a birth"));
+    };
     if record.payload_len != authority.len {
         return Err(corrupt(
             range.payload_offset,

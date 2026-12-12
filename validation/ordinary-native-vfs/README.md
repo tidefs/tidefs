@@ -8,6 +8,17 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
   "$vfs" "$busybox" "$scratch" "$evidence"
 ```
 
+Pass the matching `tidefs_block_kmod.ko` as a final argument to also test
+an interrupted native block publication on the same filesystem and volume
+member. The test stops the VM after an injected lower write failure. It
+checks that the new root and witness reached disk but neither normal
+selector advanced. Native VFS and block must then read the exact selected
+predecessor without changing the member; native write admission must
+refuse. Damage to the staged root must not affect those reads. Damage to
+the selected root must make both native carriers refuse. Both must also
+refuse if all selectors name the old root and the newer append lacks its
+prepared witness.
+
 Use new, empty scratch and evidence directories on a QA host with KVM,
 `cc` with static linking, `cpio`, and `gzip`. The fixture creates a separate 96 MiB disposable member for each case and boots guests without a network device.
 The guest disallows writes to held block devices so the test can check

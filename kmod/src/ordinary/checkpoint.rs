@@ -23,6 +23,7 @@ pub(crate) struct Scan {
     pub(crate) next: u64,
     pub(crate) rows: usize,
     pub(crate) receipt: Option<Row>,
+    pub(crate) paired_root: Option<Row>,
     pub(crate) settled: bool,
     pub(crate) selection: Selector,
     pub(crate) metadata_end: u64,
@@ -57,6 +58,7 @@ pub(crate) fn select(
             next: 1,
             rows: 0,
             receipt: None,
+            paired_root: None,
             settled,
             selection: span,
             metadata_end: 0,
@@ -94,6 +96,8 @@ pub(crate) fn select(
         return Err(unsupported());
     }
     let mut receipt = None;
+    let mut paired_root = None;
+    let root_key = super::pool_keys_wire::canonical_root_key();
     let mut seen = KVVec::new();
     for row in inventory.rows(
         limit,
@@ -108,6 +112,12 @@ pub(crate) fn select(
             if let Some(index) = &mut index {
                 index.push_current(&row)?;
             }
+        }
+        if row.sequence.checked_add(1) == Some(selected_birth)
+            && row.key == root_key
+            && row.kind != Kind::Retired
+        {
+            paired_root = Some(row);
         }
         if row.sequence == selected_birth {
             if row.key != receipt_key || row.kind == Kind::Retired {
@@ -135,6 +145,7 @@ pub(crate) fn select(
         next: inventory.next,
         rows: inventory.len(),
         receipt,
+        paired_root,
         settled,
         selection: span,
         metadata_end,

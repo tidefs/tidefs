@@ -292,6 +292,32 @@ def prepared_pool_root(disk):
         f'old-generation={generation} old-birth={birth} old-root={p} '
         f'witness-generation={new_generation} new-birth={new_birth} staged-root={q}\n')
     boot(arm, 'inline', 'prepareold')
+    # A bad staged payload does not replace the exact old selected pair.
+    # Conversely a bad selected root must refuse, not use staged bytes.
+    with arm.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        for at, phase, name in ((q, 'prepareold', 'prepare-unselected-damaged'),
+                                (p, 'preparebad', 'prepare-selected-damaged')):
+            index = at + 96 + 9
+            prior = image[index]
+            try:
+                image[index] ^= 0x80
+                image.flush()
+                os.fsync(fh.fileno())
+                out = boot(arm, 'inline', phase, name)
+                if phase == 'preparebad':
+                    assert f'payload checksum mismatch at {at + 96}' in out
+            finally:
+                image[index] = prior
+                image.flush()
+                os.fsync(fh.fileno())
+    # Merely copying the predecessor into all selectors is not a recorded
+    # interrupted prepare. The same append without its witness must refuse.
+    with arm.open('r+b', buffering=0) as f:
+        f.seek(offsets[2])
+        assert f.write(old) == len(old)
+        os.fdatasync(f.fileno())
+    out = boot(arm, 'inline', 'preparebad', 'prepare-no-successor-witness')
+    assert f'unwitnessed newer Pool root at {q + 96}' in out
     arm.unlink()
 
 

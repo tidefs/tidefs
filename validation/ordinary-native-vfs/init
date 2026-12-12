@@ -173,6 +173,18 @@ prepareold)
     $bb rmmod tidefs_block_kmod
     $bb sha256sum -c /before
     echo M3:ordinary-named-prepareold-verified;;
+preparebad)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"; then exit 15; fi
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    $bb rmmod tidefs_posix_vfs
+    exec 9<"$f"
+    if $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$p/volume"; then exit 16; fi
+    exec 9<&-
+    [ ! -e /sys/class/block/tidefs ]
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-preparebad-verified;;
 write|cut|fault|partial)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
