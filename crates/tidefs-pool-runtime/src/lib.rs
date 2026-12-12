@@ -4184,19 +4184,21 @@ pub struct PreparedLocalVolumeFlush<'a> {
     map_predecessor: Option<PinnedFlushPredecessor>,
 }
 
-/// One committed node pinned for fresh reads, not for publication.
+/// A committed map root and at most one child, pinned for reads only.
 #[must_use]
 pub struct PinnedLocalFlushMap {
     owner: Arc<PendingPayload>,
     root: DatasetRootRef,
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
+    branch: Option<u8>,
 }
 
 #[must_use]
 pub struct ReadLocalFlushMap {
     predecessor: PinnedFlushPredecessor,
     node: VolumeMapNode,
+    child: Option<(ImmutableObjectRef, VolumeMapNode)>,
 }
 
 struct PinnedFlushPredecessor {
@@ -4204,6 +4206,7 @@ struct PinnedFlushPredecessor {
     root: DatasetRootRef,
     key: ObjectKey,
     node: ObservedMemberNode,
+    child: Option<ObservedMemberNode>,
 }
 
 impl PinnedFlushPredecessor {
@@ -4212,18 +4215,32 @@ impl PinnedFlushPredecessor {
             && self.root == volume.committed_reference
             && volume.root.map_root.is_some_and(|map| map.object_key == self.key)
             && self.node.is_current(runtime.pool())
+            && self.child.as_ref().is_none_or(|child| child.is_current(runtime.pool()))
     }
 }
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
-        let (observation, bytes) = self.read.read_root()?;
-        let node = decode_volume_map_at_level(&bytes, 0).ok()?;
+        let mut node = None;
+        let mut child_ref = None;
+        let (observation, child) = self.read.read(|bytes| {
+            let root = decode_volume_map_at_level(bytes, u8::from(self.branch.is_some())).ok()?;
+            child_ref = self.branch.and_then(|branch| root.children.get(&branch).copied());
+            node = Some(root);
+            Some(child_ref.map(|reference| (reference.object_key, reference.digest)))
+        })?;
+        let (child, child_observation) = match (child_ref, child) {
+            (Some(reference), Some((observed, bytes))) => (
+                Some((reference, decode_volume_map_at_level(&bytes, 0).ok()?)), Some(observed),
+            ),
+            (None, None) => (None, None),
+            _ => return None,
+        };
         Some(ReadLocalFlushMap {
             predecessor: PinnedFlushPredecessor {
-                owner: self.owner, root: self.root, key: self.key, node: observation,
+                owner: self.owner, root: self.root, key: self.key, node: observation, child: child_observation,
             },
-            node,
+            node: node?, child,
         })
     }
 }
@@ -4232,7 +4249,7 @@ impl ReadLocalFlushMap {
     /// Pack privately; the flush must recheck the import, predecessor and
     /// raw birth under the owner before it can publish this result.
     pub fn prepare(self, volume: &mut PoolVolume) -> Result<PreparedLocalVolumeFlush<'_>> {
-        CapturedLocalMapFlush { volume, node: self.node, children: Vec::new(),
+        CapturedLocalMapFlush { volume, node: self.node, children: self.child.into_iter().collect(),
             map_predecessor: Some(self.predecessor) }.prepare()
     }
 }
@@ -5206,21 +5223,31 @@ impl PoolVolume {
         true
     }
 
-    /// Select a bounded, published flat map without reading member bytes.
+    /// Select a bounded published map without reading member bytes.
     /// A refusal stays on the guarded capture path.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map()
-            || self.root.geometry.map_level() != 0
-        {
+        if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
             return Ok(None);
         }
+        let branch = match self.root.geometry.map_level() {
+            0 => None,
+            1 => {
+                let first = *self.dirty_ranges.first_key_value().expect("dirty range").0;
+                let last = *self.dirty_ranges.last_key_value().expect("dirty range").0;
+                if first >> 8 != last >> 8 {
+                    return Ok(None);
+                }
+                Some(volume_map_digit(first, 1))
+            }
+            _ => return Ok(None),
+        };
         self.check_flush_predecessor(runtime, false)?;
         let map = self.root.map_root.expect("committed volume map");
         let Some(read) = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)
             .ok().flatten() else { return Ok(None); };
         Ok(Some(PinnedLocalFlushMap {
             owner: Arc::clone(&runtime.pending_payload), root: self.committed_reference,
-            key: map.object_key, read,
+            key: map.object_key, read, branch,
         }))
     }
 
@@ -10304,6 +10331,38 @@ mod tests {
         // changing the selected volume root. Its original digest still binds.
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, key, b"other bytes").unwrap();
         assert_ne!(owner.pool().raw_receipt_identity(DeviceIoClass::Data, key), Some(original));
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 1);
+    }
+
+    #[test]
+    fn prepared_committed_branch_map_rereads_a_changed_child_before_publication() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let other_branch = 256 * u64::from(BLOCKS);
+        owner.create_volume(
+            "vol", id, (other_branch + 2) * BLOCK as u64, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        for block in [0, other_branch] {
+            volume.write_blocks(&owner, block, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let child = read.child.as_ref().unwrap().0.object_key;
+        let parent = read.predecessor.key;
+        let parent_birth = owner.pool().raw_receipt_identity(DeviceIoClass::Data, parent).unwrap();
+        let prepared = read.prepare(&mut volume).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, child, b"other bytes").unwrap();
+        assert_eq!(owner.pool().raw_receipt_identity(DeviceIoClass::Data, parent), Some(parent_birth));
         let root = *owner.dataset_root(id).unwrap();
         let frontier = owner.pool().raw_member_next_records();
         assert!(matches!(prepared.flush(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
