@@ -10846,6 +10846,11 @@ member bytes than a strict read of the same allocation. The 128 KiB
 control and whole-allocation reads saved no payload bytes. No mounted
 throughput claim.
 
+**Taken — shared execution redesign:** measure existing mounted strict
+reads at 128 KiB and 1 MiB allocation grains in a disposable Linux
+namespace. No ordinary filesystem manifest, read-cache, or FUSE dispatch
+change. Use the same executable for both grains.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
