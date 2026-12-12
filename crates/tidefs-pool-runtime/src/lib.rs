@@ -1685,10 +1685,7 @@ impl PoolRuntime {
             && self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none();
         if publication.standalone
-            && self
-                .pool
-                .singleton_checkpoint_needs_receipt_refill(dependencies.len())
-            && self.pool.has_single_raw_checkpoint_inventory()
+            && self.pool.checkpoint_needs_receipt_refill(dependencies.len())
             && self.external_mutation_deadline.is_none()
             && self.root.replicated_volume.is_none()
         {
@@ -1696,7 +1693,7 @@ impl PoolRuntime {
             let protected = protected_data
                 .checked_add(self.file_append_floor(self.root.file_reservations.total)?)
                 .ok_or(PoolRuntimeError::Bounds)?;
-            match self.pool.refill_receipts_for_single_raw_checkpoint(
+            match self.pool.refill_receipts_for_raw_checkpoint(
                 dependencies,
                 len,
                 protected,
