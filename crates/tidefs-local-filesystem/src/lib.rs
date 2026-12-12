@@ -2826,6 +2826,8 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
+        owner.filesystem.authenticated_content_allocation_cache
+            .set_retained_budget(read_cache_budget.clone(), dataset.into());
         let catalog = owner.store.committed_dataset_catalog().snapshot()
             .expect("new Pool catalog");
         let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
@@ -4602,7 +4604,7 @@ impl PoolDatasetOwner {
             key,
             recovery_policy,
         )?;
-        let (engine, _, _) = Self::assemble_filesystem_engine(
+        let (mut engine, _, _) = Self::assemble_filesystem_engine(
             &mut self.store,
             &pool_path,
             path,
@@ -4617,6 +4619,8 @@ impl PoolDatasetOwner {
         )?;
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
+        engine.authenticated_content_allocation_cache
+            .set_retained_budget(read_cache_budget.clone(), id.into());
         self.parked_filesystems.insert(id, Box::new(engine));
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(id);
@@ -19282,9 +19286,8 @@ impl PoolDatasetOwner {
             .filesystem
             .authenticated_content_allocation_cache
             .retained_entries(&retained_roots)
-            .cloned()
         {
-            Some(entries) => entries,
+            Some(entries) => entries.iter().copied().collect(),
             None => {
                 let entries = protected_committed_content_entries_pool(
                     self.store.pool_mut(),
@@ -19293,7 +19296,7 @@ impl PoolDatasetOwner {
                 )?;
                 self.filesystem
                     .authenticated_content_allocation_cache
-                    .record_retained_entries(retained_roots, entries.clone());
+                    .record_retained_entries(retained_roots, &entries);
                 entries
             }
         };

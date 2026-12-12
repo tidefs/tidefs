@@ -51,6 +51,29 @@ struct AuthenticatedInodeAllocation {
     entries: BTreeMap<ObjectKey, u64>,
 }
 
+#[derive(Debug)]
+struct RetainedAllocation {
+    roots: Box<[CommittedRootSummary]>,
+    entries: Box<[(ObjectKey, u64)]>,
+    // Release only after the two allocations above have been dropped.
+    _charge: Option<RetainedAllocationCharge>,
+}
+
+#[derive(Debug)]
+struct RetainedAllocationCharge {
+    governor: tidefs_cache_core::Governor,
+    dataset: tidefs_cache_core::BudgetPartitionKey,
+    bytes: u64,
+}
+
+impl Drop for RetainedAllocationCharge {
+    fn drop(&mut self) {
+        self.governor.release_for_partition(
+            self.dataset, tidefs_cache_core::BudgetCategory::InodeState, self.bytes,
+        );
+    }
+}
+
 /// Mount-local allocation maps already authenticated through current Pool
 /// receipt authority.
 ///
@@ -65,8 +88,8 @@ struct AuthenticatedInodeAllocation {
 #[derive(Debug, Default)]
 pub(crate) struct AuthenticatedContentAllocationCache {
     live_inodes: BTreeMap<InodeId, AuthenticatedInodeAllocation>,
-    retained_roots: Option<Vec<CommittedRootSummary>>,
-    retained_entries: BTreeMap<ObjectKey, u64>,
+    retained: Option<RetainedAllocation>,
+    budget: Option<(tidefs_cache_core::Governor, tidefs_cache_core::BudgetPartitionKey)>,
 }
 
 impl AuthenticatedContentAllocationCache {
@@ -98,24 +121,51 @@ impl AuthenticatedContentAllocationCache {
             .retain(|inode_id, _| live_inodes.contains(inode_id));
     }
 
+    pub(crate) fn set_retained_budget(
+        &mut self, governor: tidefs_cache_core::Governor, dataset: tidefs_cache_core::BudgetPartitionKey,
+    ) {
+        self.retained = None;
+        self.budget = Some((governor, dataset));
+    }
+
     pub(crate) fn retained_entries(
-        &self,
+        &mut self,
         retained_roots: &[CommittedRootSummary],
-    ) -> Option<&BTreeMap<ObjectKey, u64>> {
-        (self.retained_roots.as_deref() == Some(retained_roots)).then_some(&self.retained_entries)
+    ) -> Option<&[(ObjectKey, u64)]> {
+        if self.retained.as_ref().is_some_and(|entry| entry.roots.as_ref() != retained_roots) {
+            self.retained = None;
+        }
+        self.retained.as_ref().map(|entry| entry.entries.as_ref())
     }
 
     pub(crate) fn record_retained_entries(
         &mut self,
-        retained_roots: Vec<CommittedRootSummary>,
-        entries: BTreeMap<ObjectKey, u64>,
+        roots: Vec<CommittedRootSummary>,
+        entries: &BTreeMap<ObjectKey, u64>,
     ) {
-        self.retained_roots = Some(retained_roots);
-        self.retained_entries = entries;
+        self.retained = None;
+        // Both boxed slices have exact lengths; neither carries tree nodes
+        // or spare vector capacity into the cache. An empty answer costs no bytes.
+        let bytes = (roots.len() * std::mem::size_of::<CommittedRootSummary>()
+            + entries.len() * std::mem::size_of::<(ObjectKey, u64)>()) as u64;
+        let charge = if let Some((governor, dataset)) = &self.budget {
+            if governor.admit_for_partition(*dataset, tidefs_cache_core::BudgetCategory::InodeState, bytes).is_err() {
+                return;
+            }
+            Some(RetainedAllocationCharge { governor: governor.clone(), dataset: *dataset, bytes })
+        } else {
+            None
+        };
+        self.retained = Some(RetainedAllocation {
+            roots: roots.into_boxed_slice(),
+            entries: entries.iter().map(|(&key, &bytes)| (key, bytes)).collect(),
+            _charge: charge,
+        });
     }
 
     pub(crate) fn invalidate(&mut self) {
-        *self = Self::default();
+        self.live_inodes.clear();
+        self.retained = None;
     }
 }
 
@@ -1306,8 +1356,8 @@ mod tests {
         let mut cache = AuthenticatedContentAllocationCache::default();
 
         assert!(cache.retained_entries(&[]).is_none());
-        cache.record_retained_entries(Vec::new(), BTreeMap::new());
-        assert_eq!(cache.retained_entries(&[]), Some(&BTreeMap::new()));
+        cache.record_retained_entries(Vec::new(), &BTreeMap::new());
+        assert_eq!(cache.retained_entries(&[]), Some([].as_slice()));
 
         cache.record_live_entries(&record, entries.clone());
         assert_eq!(cache.live_entries(&record), Some(&entries));
