@@ -11030,6 +11030,11 @@ barrier, an injected readback `EIO` left the combined batch on the member
 without selecting the new file. The mounted retry failed until reopen.
 See the [readback failure fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#failed-readback-after-the-member-barrier).
 
+**Taken — shared execution redesign:** connect the private authenticated
+one-seal mapping to the existing host read lane. Keep one bounded first-unit
+case, the existing owner reply check, and strict whole-file reads. The
+private worker protocol and fixture are separate from active publisher work.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
