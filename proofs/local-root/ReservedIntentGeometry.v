@@ -117,3 +117,20 @@ Proof.
 Qed.
 
 Print Assumptions no_partial_intent_snapshot.
+
+(* Coverage is part of the selected root, not a second authority. A
+   prepared rename can change neither namespace nor coverage on its own. *)
+Definition rename_selection (old_root new_root old_cut : nat) (selected : bool) :=
+  if selected then (new_root, S old_cut) else (old_root, old_cut).
+
+Theorem unselected_rename_keeps_prior_root_and_cut old_root new_root old_cut :
+  rename_selection old_root new_root old_cut false = (old_root, old_cut).
+Proof. reflexivity. Qed.
+
+Theorem selected_rename_is_not_replayed_twice old_root new_root old_cut :
+  let (_, persisted_cut) := rename_selection old_root new_root old_cut true in
+  ~ persisted_cut < S old_cut.
+Proof. simpl. lia. Qed.
+
+Print Assumptions unselected_rename_keeps_prior_root_and_cut.
+Print Assumptions selected_rename_is_not_replayed_twice.
