@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -736,7 +736,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert published == [[previous + 1] for previous in before], 'both FLUSHes must share one Pool root'
             return
 
-        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly:
+        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map:
             allocation, receipt = allocation_positions(image, payload('primary-right' if pair_boundary else 'primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -744,7 +744,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
-        if hold_map or hold_leaf:
+        if hold_map or hold_leaf or short_flush_map:
             map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=hold_leaf and bool(pair_boundary),
                                             bottom=flush_primary and edit_map_level != 0)
             node = leaf_at if hold_leaf else map_at
@@ -755,8 +755,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
         if hold_edit_copy or unseeded_primary or hold_serial_pack:
-            # Use only the private-preparation gate, not the member interposer.
-            probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
+            if short_flush_map:
+                probed_env.update(TIDEFS_QA_VOLUME_PREPARE=str(row),
+                                  TIDEFS_TEST_STALL_ARM=str(row / 'short-map-arm'),
+                                  TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'))
+            else:
+                probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
             held_read = ('admitted edit copy' if hold_edit_copy else 'dirty leaf packing' if hold_serial_pack
                          else 'first volume-root encoding')
         if hold_payload_assembly:
@@ -801,6 +805,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
                 os.fsync(backing.fileno())
         arm.touch(exist_ok=False)
+        if short_flush_map:
+            (row / 'short-map-arm').touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
         assert select([first.stdout], [], [], 5)[0]
@@ -809,6 +815,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         while time.monotonic() < deadline and not held.exists() and first.poll() is None:
             time.sleep(.01)
         assert held.exists() and first.poll() is None, "no held standalone member read"
+        if short_flush_map:
+            assert (row / 'short-map').exists(), 'packing started before the injected short map read'
         if exhaust_while_pinned:
             before = raw_selector(image)
             assert before is not None, 'fixture needs matching inventory selectors at the hold'
@@ -1015,6 +1023,8 @@ if __name__ == "__main__":
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument('--hold-serial-pack', action='store_true',
                           help='hold packing during a serial dirty FLUSH on an instrumented build')
+        parser.add_argument('--short-flush-map', action='store_true',
+                            help='shorten the first exact predecessor map read before the packing hold')
         hold.add_argument("--hold-volume-map", action="store_true",
                           help="hold the first read of the primary volume map")
         hold.add_argument("--hold-volume-leaf", action="store_true",
@@ -1153,7 +1163,9 @@ if __name__ == "__main__":
             parser.error('--mapped-hole requires a map or leaf hold')
         if args.fault_flush_map and (not args.flush_primary or args.write_sibling):
             parser.error('--fault-flush-map requires --flush-primary and a sibling read')
-        if args.hold_serial_pack and (not args.flush_primary or not args.flush_pair_boundary
+        if args.short_flush_map and (not args.hold_serial_pack or args.pair_mirror or args.flush_pair_boundary):
+            parser.error('--short-flush-map requires a single-path singleton --hold-serial-pack probe')
+        if args.hold_serial_pack and (not args.flush_primary or not (args.flush_pair_boundary or args.short_flush_map)
                                       or args.fault_flush_map or args.unseeded_primary):
             parser.error('--hold-serial-pack needs a populated split --flush-primary without map fault injection')
         if args.flush_primary and (not (args.hold_volume_map or args.unseeded_primary or args.hold_serial_pack) or args.absent_leaf
@@ -1173,4 +1185,4 @@ if __name__ == "__main__":
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
-            args.hold_serial_pack)
+            args.hold_serial_pack, args.short_flush_map)

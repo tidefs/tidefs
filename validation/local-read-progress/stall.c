@@ -185,8 +185,15 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
                 static atomic_uint reads = 0;
                 if ((unsigned long long)offset + start == wanted
-                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt
-                    && stall_member_path(fd, 0, member)) _exit(196);
+                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt) {
+                    const char *short_marker = map ? getenv("TIDEFS_TEST_SHORT_MAP_MARKER") : NULL;
+                    if (short_marker) {
+                        int marker = open(short_marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                        if (marker < 0 || close(marker)) _exit(197);
+                        return result - 1;
+                    }
+                    if (stall_member_path(fd, 0, member)) _exit(196);
+                }
             }
             return result;
         }
