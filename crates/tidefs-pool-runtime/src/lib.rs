@@ -3880,7 +3880,7 @@ pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
 
 struct VerifiedVolumeEditPath<'data> {
     root: ObservedMemberNode,
-    branches: [Option<ObservedMemberNode>; 2],
+    branches: [Option<ObservedMemberNode>; 4],
     leaves: [Option<VerifiedVolumeLeaf<'data>>; 2],
 }
 
@@ -3906,13 +3906,7 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
                 }
                 Some(references)
             };
-            let (root, branches, children) = if write.volume.root.geometry.map_level() == 1 {
-                read.read_grandchildren(|bytes| select(bytes, 1, [true; 2]),
-                    |bytes, slots| select(bytes, 0, slots))?
-            } else {
-                let (root, children) = read.read_children(|bytes| select(bytes, 0, [true; 2]))?;
-                (root, [None, None], children)
-            };
+            let (root, branches, children) = read.read_two_paths(write.volume.root.geometry.map_level(), select)?;
             let mut leaves = [None, None];
             for ((range, child), slot) in ranges.into_iter().zip(children).zip(&mut leaves) {
                 let Some(range) = range else { continue; };
@@ -4058,7 +4052,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
-            if level > u8::from(mounted) {
+            if level > if mounted { 2 } else { 0 } {
                 return Ok(None);
             }
             let mut fresh = self.fresh_leaf_ranges();
@@ -8094,12 +8088,18 @@ mod tests {
     }
 
     #[test]
-    fn planned_mounted_split_branch_edit_rejects_replaced_second_branch() {
+    fn planned_mounted_two_paths_reject_replaced_second_branch() {
+        for level in [1, 2] {
+            check_replaced_second_branch(level);
+        }
+    }
+
+    fn check_replaced_second_branch(level: u8) {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         let id = DatasetId::from_bytes([7; 16]);
-        let boundary = 256 * u64::from(BLOCKS);
+        let boundary = (1_u64 << (level * 8)) * u64::from(BLOCKS);
         pool.create_volume("vol", id, (boundary + u64::from(BLOCKS)) * BLOCK as u64,
             Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = pool.open_volume_export("vol").unwrap();
@@ -8109,14 +8109,14 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.root.map_root.unwrap();
         let root_bytes = load_immutable_ref(pool.pool(), map).unwrap();
-        let second = select_volume_map_child(&root_bytes, 1, 1).unwrap().unwrap().object_key;
+        let second = select_volume_map_child(&root_bytes, level, 1).unwrap().unwrap().object_key;
         let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
             .plan_local_write(start, write).pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected two pinned branches"); };
         let read = pinned.read();
         let path = read.verified.as_ref().unwrap();
-        assert!(path.branches.iter().all(Option::is_some));
+        assert_eq!(path.branches.iter().flatten().count(), 2 * usize::from(level));
         assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, second, b"other bytes").unwrap();
         let root = *pool.dataset_root(id).unwrap();
