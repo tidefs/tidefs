@@ -4576,30 +4576,31 @@ impl LocalVolumePublication {
 }
 
 impl PreparedLocalVolumeFlush<'_> {
-    /// Attempt joint publication for two private packed edits. Populated
-    /// maps are read under the owner; a clean decline retains both edits.
+    /// Attempt joint publication for two prepared edits. Recheck each map
+    /// observation; missing or stale evidence uses guarded preparation.
     pub fn try_flush_standalone_pair(
         self,
         other: Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
-        if !self.is_private_preparation()
-            || !other.is_private_preparation()
-            || !runtime.can_protect_ordinary_root()
-        {
+        if !runtime.can_protect_ordinary_root() {
             return Ok(false);
         }
+        let left_current = self.is_current_for_pair(runtime);
+        let right_current = other.is_current_for_pair(runtime);
         self.volume.try_flush_standalone_pair_with(
             other.volume,
             runtime,
-            Some((self.prepared, other.prepared)),
+            (left_current.then_some(self.prepared), right_current.then_some(other.prepared)),
         )
     }
 
-    fn is_private_preparation(&self) -> bool {
-        self.map_predecessor.is_none()
-            && (matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_))
-                || self.volume.root.map_root.is_none())
+    fn is_current_for_pair(&self, runtime: &PoolRuntime) -> bool {
+        match &self.map_predecessor {
+            Some(prior) => prior.is_current(self.volume, runtime),
+            None => matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_))
+                || self.volume.root.map_root.is_none(),
+        }
     }
 
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
@@ -5501,14 +5502,14 @@ impl PoolVolume {
         other: &mut Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
-        self.try_flush_standalone_pair_with(other, runtime, None)
+        self.try_flush_standalone_pair_with(other, runtime, (None, None))
     }
 
     fn try_flush_standalone_pair_with(
         &mut self,
         other: &mut Self,
         runtime: &mut PoolRuntime,
-        prepared: Option<(PreparedVolumeObjects, PreparedVolumeObjects)>,
+        prepared: (Option<PreparedVolumeObjects>, Option<PreparedVolumeObjects>),
     ) -> Result<bool> {
         if !self.can_prepare_local_flush_pair(other)
             || runtime.root.replicated_volume.is_some()
@@ -5524,7 +5525,7 @@ impl PoolVolume {
                 volume.check_flush_predecessor(runtime, false)?;
                 volume.check_dirty_flush_capacity(runtime, false)?;
             }
-            let (left, right) = prepared.map_or((None, None), |(left, right)| (Some(left), Some(right)));
+            let (left, right) = prepared;
             let (left, left_objects) = self.prepare_dirty_successor(runtime, left)?;
             let (right, right_objects) = other.prepare_dirty_successor(runtime, right)?;
             let mut next = runtime.next_dataset_root(left.reference)?;
@@ -5667,6 +5668,16 @@ impl PoolVolume {
             }
         }
         true
+    }
+
+    /// Start with flat maps for ready pairs, one published node per export.
+    pub fn pin_flat_flush_map(&self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMap> {
+        if self.root.geometry.map_level() != 0 {
+            return None;
+        }
+        // A failed observation is not a request outcome. The existing
+        // joint selection still authenticates the guarded predecessor.
+        self.pin_local_flush_map(runtime).ok().flatten()
     }
 
     /// Select a bounded published map without reading member bytes.
@@ -11041,6 +11052,38 @@ mod tests {
         for (start, byte) in [(0, 0), (stride, 2), (2 * stride, 4)] {
             assert_eq!(live.read_blocks(&owner, start, 2).unwrap(), [[byte; BLOCK], [0; BLOCK]].concat());
         }
+    }
+
+    #[test]
+    fn prepared_flat_pair_declines_when_either_map_birth_changes() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let ids = [create_volume(&mut owner, "left", 5), create_volume(&mut owner, "right", 6)];
+        let mut left = owner.open_volume_export("left").unwrap();
+        let mut right = owner.open_volume_export("right").unwrap();
+        for volume in [&mut left, &mut right] {
+            volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
+            volume.flush(&mut owner).unwrap();
+            volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
+        }
+        assert!(owner.can_protect_ordinary_root());
+        let left_read = left.pin_flat_flush_map(&owner).unwrap();
+        let right_read = right.pin_flat_flush_map(&owner).unwrap();
+        let left_read = left_read.read().unwrap();
+        let right_read = right_read.read().unwrap();
+        let key = right_read.predecessor.key;
+        let first = left_read.prepare(&mut left).unwrap();
+        let second = right_read.prepare(&mut right).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, key, b"other bytes").unwrap();
+        let roots = ids.map(|id| *owner.dataset_root(id).unwrap());
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(!first.try_flush_standalone_pair(second, &mut owner).unwrap());
+        assert_eq!(ids.map(|id| *owner.dataset_root(id).unwrap()), roots);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!((left.dirty_ranges.len(), right.dirty_ranges.len()), (1, 1));
+        left.flush_standalone(&mut owner).unwrap();
+        assert_eq!(left.read_blocks(&owner, 0, 1).unwrap(), [2; BLOCK]);
     }
 
     #[test]

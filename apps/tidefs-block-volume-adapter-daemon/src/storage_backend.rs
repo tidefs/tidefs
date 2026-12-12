@@ -1313,9 +1313,18 @@ fn flush_ready_volume(
         {
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
+            let admission = guard.standalone_checkpoint_admission();
+            let left = volume.pin_flat_flush_map(&guard);
+            let right = other.pin_flat_flush_map(&guard);
+            let pinned = left.is_some() || right.is_some();
             drop(guard);
-            let left = volume.prepare_local_flush();
-            let right = other.prepare_local_flush();
+            let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
+            let right = right.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
+            if pinned {
+                admission.read_stage_finished();
+            }
+            let left = prepare_standalone_pair_side(volume, left);
+            let right = prepare_standalone_pair_side(other, right);
             guard = lock_pool_runtime(runtime)?;
             match (left, right) {
                 (Some(left), Some(right)) => left.try_flush_standalone_pair(right, &mut guard),
@@ -1341,6 +1350,16 @@ fn flush_ready_volume(
         }
     }
     flush_standalone_volume(runtime, volume, owner?)
+}
+
+fn prepare_standalone_pair_side(
+    volume: &mut PoolVolume,
+    map: Option<tidefs_pool_runtime::ReadLocalFlushMap>,
+) -> Option<tidefs_pool_runtime::PreparedLocalVolumeFlush<'_>> {
+    match map {
+        Some(map) => map.prepare(volume).ok(),
+        None => volume.prepare_local_flush(),
+    }
 }
 
 fn flush_standalone_volume<'a>(
