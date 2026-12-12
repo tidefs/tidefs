@@ -11845,6 +11845,10 @@ found that the owner spent most of the additional four-client wait
 finishing earlier reads. Time in `poll` did not grow. Test a shorter
 serial completion path before changing the socket transport.
 
+**Taken — shared execution redesign:** time the sealed read completion
+checks separately. Identify the owner work worth moving to the shared
+read path without treating worker-supplied data as verified.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
