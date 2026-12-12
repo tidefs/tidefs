@@ -331,6 +331,17 @@ retries must still get `EIO`, but recovery can finish a complete selection
 from the other member. The two volumes must reopen as an exact pair,
 never a mix of the predecessor and successor. The guard must stay exact.
 
+### Hold packing for two populated FLUSHes
+
+Build both revisions with the `flush-pack` instrumentation in disposable
+source copies. Run `--flush-pair success --hold-pair-encoding`, adding
+`--require-overlap` for the candidate. A third export's clean FLUSH must
+finish while the singleton pair is held at the payload hash. With
+`--pair-mirror` and no `--require-overlap`, the third FLUSH must still wait.
+The pair must publish one generation and all three volumes must reopen
+exactly. Use the uninstrumented `--flush-pair fault` to check refusal and
+reopen of both committed predecessors.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable

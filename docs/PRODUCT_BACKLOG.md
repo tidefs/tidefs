@@ -34066,17 +34066,19 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — ready populated singleton FLUSH packing (snajpagent):** pack
-private dirty leaves off-owner for bounded ready pairs; retain guarded map
-reads and joint selection. Verify a third export syncs during packing, plus
-selector refusal and exact reopen. Mirrors are unchanged.
+**Ready populated singleton FLUSHes pack dirty leaves outside the Pool
+lock.** On Linux a third export synced during the held payload hash; the
+baseline and mirror control waited. Held pairs did not select a root or
+reply early. The successful pairs published one generation and reopened
+exact bytes. An injected selector failure fenced both requests and reopened
+both predecessors. Committed-map reads and joint selection remain guarded.
 
 **Ready first standalone singleton FLUSHes can encode outside the Pool
 lock.** In the Linux hold, a third export completed FLUSH before either
 of the paired requests replied; on the baseline it waited. The pair still
 published one generation, and all three volumes reopened byte-for-byte.
 An injected selector failure returned `EIO` to both requests, fenced retries,
-and reopened both empty predecessors. Populated maps and mirrors stay guarded.
+and reopened both empty predecessors. Mirror preparation stays guarded.
 
 **Standalone singleton ublk prepares a bounded first FLUSH outside the
 Pool owner.** A sibling wrote and synced during the held encoder on Linux;
