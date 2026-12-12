@@ -13060,6 +13060,10 @@ including after volume reclaim. Only a selected successor released it.
 This verifies Runtime capacity reporting, not enforcement of an ingest
 hold during open. No runtime change.
 
+**Taken — snajpagent, price singleton volume reclaim against selected file grants.**
+Reuse the bounded retirement publisher in writable Runtime recovery. Do
+not change the separate Pool deletion reconciliation or mirrored recovery.
+
 **Ingest compatibility must fence old writers before Pool cleanup.**
 The [singleton Linux regression and model](design/recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
 show why first debt must wait for both label copies: either marked copy
