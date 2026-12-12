@@ -143,6 +143,13 @@ Section Write.
       right; left; rewrite H; destruct left; reflexivity.
   Qed.
 
+  Definition effective_punch_length eof offset length := Nat.min (eof - offset) length.
+
+  Theorem clipped_punch_reuses_only_current_range captured_eof live_eof offset length :
+    (captured_eof =? live_eof) = true ->
+    effective_punch_length captured_eof offset length = effective_punch_length live_eof offset length.
+  Proof. now rewrite Nat.eqb_eq; intros ->. Qed.
+
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
