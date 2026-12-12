@@ -6783,8 +6783,14 @@ passed 20 focused QEMU cases covering inline and indexed directories,
 selector fault recovery, refusal of damaged staged media, and cold native
 and FUSE readback. Coq checked the exact binding change in the model.
 Focused evidence: `5469be884c49ea9e1262a498e8d0a324d036a9ca6e5c3f5ef88f28620ec39388`.
-The full package regression and unchanged xfstests row were still running
-at integration; this is not POSIX or performance acceptance.
+The full installed-package regression produced 199 verified QEMU logs;
+its final count and kernel-marker checks were rerun separately after the
+wrapper exited without sealing the manifest. Regression evidence:
+`ca2b5cac03e8c72b90315a2048b1e5a5310bbc1e47b59e28374668eeea83ed55`.
+Unchanged xfstests `generic/001` passed the former `small.5` to `small.last`
+rename failure. Its first failure is now unlinking `small.0` (`EPERM`). The
+row failed in 324.77 s; neither POSIX nor performance is qualified.
+Xfstests evidence: `7c55eb70ae3433839a1545aa27fb107419b046aaab091af40d779bc1ddd72fb6`.
 
 **M3 native create splits full indexed directory leaves.**
 Create and mkdir split by serialized row boundaries, rebalance the existing
