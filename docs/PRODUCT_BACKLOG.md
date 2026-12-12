@@ -33421,6 +33421,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — standalone ublk fully staged reads (snajpagent):** let a bounded
+read supplied entirely by the export's admitted edits bypass the Pool
+owner. Hold an actual sibling member sync; check complete coverage,
+one uncovered block, and exact reopen. Cluster authority is unchanged.
+
 **Standalone ublk edits can verify two fresh leaves outside the Pool owner
 within the nine-object budget.** In a six-level map, a sibling wrote and
 synced during the held second-leaf read. The baseline and ten-object control
