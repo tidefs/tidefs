@@ -2772,6 +2772,13 @@ failed. About 95% of the diagnostic's extra TideFS time was inside
 barrier order or the acknowledgment floor. Session six owns publisher
 changes. Reuse the sustained fixture to qualify a fix.
 
+**Taken — session four, member I/O during mirrored `fdatasync`.**
+Correlate the existing guest's application sync intervals with backing
+member I/O on both sides of the matched comparison. Keep the default
+benchmark untouched; reject incomplete trace windows and report overlap
+rather than assigning all sync time to media. This is diagnostic work.
+Session six retains mirrored publisher changes.
+
 <a id="combined-offline-local-recovery-on-b9c0b688"></a>
 ### Combined offline local recovery on `b9c0b688`
 
