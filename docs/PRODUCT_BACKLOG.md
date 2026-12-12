@@ -12234,6 +12234,11 @@ with 1 MiB read-ahead but remained well below OpenZFS. Keep the default.
 Use the wider window as a diagnostic control for authenticated batches,
 and require the ordinary window to benefit as well.
 
+**Taken — shared execution redesign:** test one host submission for
+four adjacent 128 KiB units in the existing authenticated plain group.
+Keep the ordinary buffered request at one verified unit. Check exact
+range and reply binding before extending the layout to longer files.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
