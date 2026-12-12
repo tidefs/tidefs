@@ -96,10 +96,15 @@ impl PoolRuntime {
     }
 
     /// Admit a mounted filesystem only when the exact active log is covered.
-    /// A geometry reservation alone neither authorizes replay nor needs a scan.
+    /// An inactive reservation needs only the bounded genesis and first-record check.
     pub fn require_reserved_intent_covered_for_mount(&mut self, id: DatasetId) -> Result<()> {
         let Some(extent) = self.root.intent_extents.get(&id).copied() else { return Ok(()); };
-        let Some(covered) = extent.covered else { return Ok(()); };
+        let Some(covered) = extent.covered else {
+            // A selector restored from before activation can still point to
+            // this reservation. Do not ignore evidence of later log writes.
+            self.check_unactivated_intent_slots(extent)?;
+            return Ok(());
+        };
         let log = self.open_reserved_intent_log(id, extent.creation_txg)?;
         if log.selected.seq != covered.sequence {
             return Err(PoolRuntimeError::InvalidFilesystem("reserved intent log requires explicit replay before mount"));
@@ -118,33 +123,42 @@ impl PoolRuntime {
         }
         let mut next = self.root.clone();
         next.generation = crate::next_generation(next.generation)?;
+        self.check_unactivated_intent_slots(extent)?;
         let binding = binding(self.pool.pool_guid(), extent);
-        let offsets = [0, SECTOR as u64];
-        let heads = offsets.map(|offset| encode_head(&binding, offset, Head::default()));
         let mut observed = [0; SECTOR];
-        // Preflight both slots before touching either. A failed transfer can
-        // leave the exact prefix of its genesis sector over an all-zero suffix.
-        for (offset, genesis) in offsets.into_iter().zip(&heads) {
-            self.read_reserved_intent(id, birth, offset, &mut observed)?;
-            let end = observed.iter().rposition(|&byte| byte != 0).map_or(0, |i| i + 1);
-            if observed[..end] != genesis[..end] {
-                return Err(corrupt("inactive reserved extent has non-genesis head bytes"));
-            }
-        }
-        self.read_reserved_intent(id, birth, HEAD_BYTES, &mut observed)?;
-        if observed != [0; SECTOR] {
-            return Err(corrupt("inactive reserved extent has a nonempty first record slot"));
-        }
         // Even a complete prior write could have returned before a barrier.
-        for (offset, genesis) in offsets.into_iter().zip(&heads) {
-            self.write_sync_reserved_intent(id, birth, offset, genesis)?;
+        for offset in [0, SECTOR as u64] {
+            let genesis = encode_head(&binding, offset, Head::default());
+            self.write_sync_reserved_intent(id, birth, offset, &genesis)?;
             self.read_reserved_intent(id, birth, offset, &mut observed)?;
-            if &observed != genesis { return Err(corrupt("activation genesis readback changed")); }
+            if observed != genesis { return Err(corrupt("activation genesis readback changed")); }
         }
         Arc::make_mut(&mut next.intent_extents).insert(id, ReservedIntentExtent {
             covered: Some(CoveredPrefix { sequence: 0, chain: [0; 32] }), ..extent
         });
         self.publish_administrative_root(next)
+    }
+
+    fn check_unactivated_intent_slots(&self, extent: ReservedIntentExtent) -> Result<()> {
+        let id = extent.dataset_id;
+        let birth = extent.creation_txg;
+        let binding = binding(self.pool.pool_guid(), extent);
+        let mut observed = [0; SECTOR];
+        // An interrupted genesis write can leave a prefix over a zero suffix.
+        for offset in [0, SECTOR as u64] {
+            self.read_reserved_intent(id, birth, offset, &mut observed)?;
+            let genesis = encode_head(&binding, offset, Head::default());
+            let end = observed.iter().rposition(|&byte| byte != 0).map_or(0, |i| i + 1);
+            if observed[..end] != genesis[..end] {
+                return Err(corrupt("inactive reserved extent contains log activity or invalid head bytes"));
+            }
+        }
+        // Appends start here and never erase or reuse a record slot.
+        self.read_reserved_intent(id, birth, HEAD_BYTES, &mut observed)?;
+        if observed != [0; SECTOR] {
+            return Err(corrupt("inactive reserved extent contains log activity or a nonempty first record slot"));
+        }
+        Ok(())
     }
 
     /// Select the replayed semantic root and coverage in the same publication.
