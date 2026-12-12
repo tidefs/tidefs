@@ -62,3 +62,32 @@ Print Assumptions refused_or_unselected_zeroout_keeps_old.
 Print Assumptions selected_zeroout_preserves_mapping_everywhere.
 Print Assumptions selected_zeroout_leaves_neighbours_exact.
 Print Assumptions explicit_discard_unmaps.
+
+(* The adapter chooses the same mode for both owners, but a lease failure
+   declines before Pool admission. A false NOUNMAP flag permits deallocation. *)
+Definition queue_zero (lease_current funded nounmap : bool)
+    (in_range : nat -> bool) (old : Image) : Image :=
+  stage (lease_current && funded) old
+    (edit_range (if nounmap then zero_mapped else discard) in_range old).
+
+Theorem lease_refusal_keeps_mapping_and_bytes funded nounmap in_range old block :
+  queue_zero false funded nounmap in_range old block = old block.
+Proof. reflexivity. Qed.
+
+Theorem leased_nounmap_matches_local funded in_range old block :
+  queue_zero true funded true in_range old block =
+  stage funded old (edit_range zero_mapped in_range old) block.
+Proof. reflexivity. Qed.
+
+Theorem admitted_linux_zero_modes_differ in_range old block n :
+  in_range block = true -> old block = Some n ->
+  queue_zero true true true in_range old block = Some 0 /\
+  queue_zero true true false in_range old block = None.
+Proof.
+  intros Hrange Hblock. cbn [queue_zero stage andb].
+  unfold edit_range. rewrite Hrange, Hblock. split; reflexivity.
+Qed.
+
+Print Assumptions lease_refusal_keeps_mapping_and_bytes.
+Print Assumptions leased_nounmap_matches_local.
+Print Assumptions admitted_linux_zero_modes_differ.
