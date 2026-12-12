@@ -15728,10 +15728,12 @@ when a scrub worker held the exclusive pin. Fresh admission waited in both
 arms. All six scrubs passed and both files reopened exactly. This isolates
 a software wait, not storage-queue interference. No runtime change.
 
-**Taken — snajpagent, share the live scrub pin on a read-only singleton.**
-Let an already-open eligible FUSE read complete during a held scrub worker
-without changing verification, fresh-open admission, or the writable and
-rebuild paths. Check the existing two-pin bound and exact mounted reopen.
+**Read-only singleton scrub shares its member pin.**
+In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
+an already-open exact read completed during the held worker with the
+shared pin and waited with the exclusive pin. Fresh opens still waited,
+the writable control kept the old behavior, and corruption reporting
+remained read-only and ordered. This does not qualify device-queue isolation.
 
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct

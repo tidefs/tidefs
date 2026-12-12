@@ -41,17 +41,39 @@ run reported all 68 blocks clean without repair, and a fresh read-only
 import returned both files byte-for-byte after file and directory `fsync`
 in setup.
 
-The owner stays borrowed in both arms. The worker wave also takes an
-exclusive member pin, which refuses a new detached read pin even though
-the held worker has not submitted its payload read. A separate worker
-alone does not remove either wait. Try sharing pins only for verified
-read-only work that cannot cross raw reuse or checkpoint admission. Keep
-fresh-open progress and real device-queue interference as separate tests.
-This was a userspace hold, not a device stall or throughput comparison.
+The owner stayed borrowed in both arms. In this baseline, the worker wave
+took an exclusive member pin. That pin refused a new detached read pin
+even before the worker submitted its payload read. A separate worker
+alone did not remove either wait. This was a userspace hold, not a device
+stall or throughput comparison.
 
 Linux `7.0.0-44-generic`, release build `tidefs/tidefs@846628646`.
 Trial log SHA-256:
 `b4a99f3b032763a0456cb4e863243501450c818b72de0066a01de8bff5aeae4a`.
+
+## Share the pin in a read-only import
+
+An ordinary read-only singleton import now uses one of the two existing
+shared pins for a scrub worker wave. The Pool owner still selects and
+verifies the exact receipts and joins the wave in report order. A writable
+import keeps the exclusive pin, as does any eligible path outside the
+ordinary read-only scope. No worker or read-admission slot was added.
+
+In three matched Linux FUSE pairs, the already-open 256 KiB direct read
+returned exact bytes in 1.75–1.84 ms while the scrub worker was held before
+its payload read. All three exclusive-pin controls waited for release.
+Fresh opens still waited, and the writable control still blocked both
+requests. All seven scans reported 68 clean blocks; fresh import verified
+both files byte-for-byte. The separate damage check reported both corrupt
+chunks in order, left the member unchanged, and passed after the fixture
+restored the bytes.
+
+This removes a software exclusion for one eligible read. The Pool owner
+still blocks fresh admission, the two shared pins can both be occupied,
+and the probe does not show isolation on a stalled or busy device.
+
+Candidate release build: `tidefs/tidefs@6900448a4`. Trial log SHA-256:
+`d9c3f042fcebe8438cf6f204a682da25a52a7c40bf10b8dd4c9076bab4b636d1`.
 
 ## Verify compressed reads and scrub
 
