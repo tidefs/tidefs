@@ -13688,6 +13688,10 @@ loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
 
+**Taken — snajpagent, trace raw 2+1 repair through receipt publication.**
+Price the existing one-body-loss full rewrite and the two-loss refusal
+on disposable members. No mounted recovery or runtime change.
+
 **Designed — bound EC restoration service through verified selection.**
 The [service design](design/ec-restoration-service.md) charges all shared
 resources for the exact loss history and includes serial phases and elapsed
