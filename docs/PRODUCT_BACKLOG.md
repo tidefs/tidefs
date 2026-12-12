@@ -5944,15 +5944,23 @@ Evidence: authorized Proxmox guest `tidefs-dev-b851`,
 verified manifest SHA-256
 `d5176124c74dce65fccdc9992499a523e54bf888ddf862ac9c47f761a7e53fe4`.
 
-**Taken — session b851, M3 cut between native filesystem normal selectors.**
-After the first normal selector reaches the prepared filesystem checkpoint,
-a fresh writable filesystem owner must verify the same predecessor, witness,
-and acknowledged graph before sealing the remaining normal selector. Refuse
-an unexpected normal slot and any unrelated or damaged candidate. Test the
-ordered one-copy state and repeat the cold reopen without rewriting the
-prepared graph. Scope: `kmod/src/ordinary/receipt.rs`, the native VFS VM
-fixture, and the prepared-checkpoint proof. Other carriers retain their
-current selection and write admission.
+**Installed recovery between the native filesystem normal selectors.**
+The offline package at `tidefs/tidefs@2439eed23d7d1350ac15bb789d75106024d419ed`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. The fixture started with a genuine witnessed checkpoint left by an
+injected lower write error and persisted its encoded witness in the first
+normal slot. A cold writable mount checked the exact predecessor and staged
+graph, then wrote only the missing normal selector. The whole image matched
+an independently prepared expected image; a second cold writable mount made
+no changes. Placing the successor in the other slot made writable import
+refuse without changing any bytes. The ordinary prepared block, damaged
+checkpoint, and no-witness refusal controls also passed.
+
+This covers the exact ordered, intact one-copy state, not torn selector
+records or physical power loss. Evidence: authorized Proxmox guest
+`tidefs-dev-b851`, `m3-native-prepared-mate-master.1Ivqsh`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`575e78434088130d6fd82e4a1f0c6305b7c573716c438cbaa1b7dbb7fa788e9f`.
 
 **Taken — session b851, M3 native checkpoint at partial overwrite capacity.**
 After the verified 32-entry partial overwrite log fills on one existing,
