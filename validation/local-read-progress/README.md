@@ -177,6 +177,12 @@ and holds the read of that chunk, not the manifest. Use `--expect-wait`
 on the baseline and `--require-overlap` on the candidate. Reopen checks
 the punched zeros, untouched bytes on both sides, and unchanged file size.
 
+`punch-pair-left` and `punch-pair-right` hold either partial chunk read of
+the same cross-chunk punch. The range also covers one whole chunk. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`punch-one-aligned-edge --expect-wait` checks the guarded path for a
+crossing punch with just one aligned boundary.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
