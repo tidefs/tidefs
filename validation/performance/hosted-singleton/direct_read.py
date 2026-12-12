@@ -61,23 +61,26 @@ def direct_counters(pool):
 
 
 def timed(rows, clients, trace=False, preopen=False, owner_gate=None):
-    gate = Barrier(clients + 1)
-    closed = None
+    def start_reads():
+        nonlocal started
+        if owner_gate:
+            (owner_gate / 'request').touch(exist_ok=False)
+            deadline = time.monotonic() + 4
+            while not (owner_gate / 'held').exists():
+                assert time.monotonic() < deadline, 'owner hold not reached'
+                time.sleep(.005)
+        started = time.monotonic_ns()
 
-    def start_hold():
-        (owner_gate / "request").touch(exist_ok=False)
-        deadline = time.monotonic() + 4
-        while not (owner_gate / "held").exists():
-            assert time.monotonic() < deadline, "owner hold not reached"
-            time.sleep(.005)
+    def finish_reads():
+        nonlocal finished
+        finished = time.monotonic_ns()
+        if owner_gate:
+            assert not (owner_gate / 'expired').exists(), 'hold expired before read completion'
+            (owner_gate / 'release').touch(exist_ok=False)
 
-    def release_hold():
-        assert not (owner_gate / "expired").exists(), "hold expired before read completion"
-        (owner_gate / "release").touch(exist_ok=False)
-
-    if owner_gate:
-        gate = Barrier(clients + 1, action=start_hold)
-        closed = Barrier(clients, action=release_hold)
+    started = finished = None
+    gate = Barrier(clients + 1, action=start_reads)
+    closed = Barrier(clients, action=finish_reads) if preopen else None
 
     def read_batch(batch):
         samples = []
@@ -118,10 +121,9 @@ def timed(rows, clients, trace=False, preopen=False, owner_gate=None):
     with ThreadPoolExecutor(clients) as pool:
         jobs = [pool.submit(read_batch, rows[i::clients]) for i in range(clients)]
         before = cpu_ticks()
-        started = time.monotonic_ns()
         gate.wait(timeout=10)
         samples = [sample for job in jobs for sample in job.result(timeout=30)]
-        elapsed = (time.monotonic_ns() - started) / 1e9
+        elapsed = ((finished if preopen else time.monotonic_ns()) - started) / 1e9
         ticks = [a - b for a, b in zip(cpu_ticks(), before)]
     exact = [sample for sample in samples if sample is not None]
     result = {'exact_reads': len(exact), 'eagain_reads': len(samples) - len(exact)}
@@ -131,8 +133,8 @@ def timed(rows, clients, trace=False, preopen=False, owner_gate=None):
                               for i, key in enumerate(phases)} if exact else None,
                       sum_ms={key: sum(point[i] for point in exact) / 1e6 for i, key in enumerate(phases)},
                       steal_pct=100 * ticks[7] / max(1, sum(ticks)), operations=len(samples))
-        if not preopen:
-            result['MiB_s'] = CHUNK * len(exact) / (1 << 20) / elapsed
+        # A partial batch is a failure, not a smaller throughput sample.
+        result['MiB_s'] = CHUNK * len(exact) / (1 << 20) / elapsed if len(exact) == len(rows) else None
     return result
 
 
@@ -196,6 +198,8 @@ def run(args):
                     config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = str(args.read_slots)
                     if args.request_views:
                         config['TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS'] = 'published' if args.published_views else '1'
+                        if args.published_views:
+                            config['TIDEFS_EXPERIMENT_HOST_RENEW_ON_TRUNCATE'] = '1'
                     if owner_gate:
                         config['TIDEFS_QA_REQUEST_OWNER_GATE'] = str(owner_gate)
                     if use_units:
@@ -321,7 +325,11 @@ def run(args):
             assert all(n == 0 for key, n in result['worker_requests'].items() if key != expected), result
             assert result['worker_frames'] == sum(result['worker_requests'].values()), result
             # Diagnostic cases preserve partial counts for refusal attribution.
-            if expected and not args.phases:
+            if args.published_views:
+                # Record shortfalls rather than stopping the paired bracket.
+                result['published_route_exact'] = (result['worker_frames'] == ROWS
+                                                   and result['first_read']['exact_reads'] == ROWS)
+            elif expected and not args.phases:
                 if expected == 'unit' and args.preopen:
                     # Preopening all files exceeds two idle-open inode views.
                     assert result['worker_frames'] == (ROWS if args.request_views else 2), result
