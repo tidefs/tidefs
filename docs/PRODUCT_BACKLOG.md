@@ -5176,6 +5176,16 @@ This scope uses an explicit kernel owner selector for mount and export,
 and normal Linux `umount` by path. Native writes and replay, redundant
 Pool import, native block integration and performance remain open.
 
+**Taken — session b851, M3 ordinary native VFS durable overwrite.**
+Make one bounded in-place data overwrite by native Linux VFS recoverable
+on the same ordinary singleton via the current FUSE recovery path. Follow
+one existing Store publication lane, using existing filesystem records,
+not a private import, conversion, or userspace write proxy. First model
+exact predecessor and durable publication; test explicit refusal of
+unsupported input and cold readback after an acknowledged write. Scope:
+ordinary POSIX kmod and the shared wire and append boundary it needs.
+Native block work and concurrent writers stay separate.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
