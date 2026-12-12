@@ -79,11 +79,20 @@ pub(super) fn validate(pool: &Pool, root: &CanonicalPoolRoot) -> Result<()> {
     if root.intent_extents.len() > MAX_INTENT_EXTENTS {
         return Err(PoolRuntimeError::CorruptRoot("too many reserved intent extents"));
     }
+    let mut live_births = BTreeMap::new();
+    for (_, id, kind, creation_txg, _, state) in root.catalog.list_all() {
+        if !root.intent_extents.contains_key(&id) { continue; }
+        if kind != DatasetType::Filesystem || state != LifecycleState::Active
+            || live_births.insert(id, creation_txg).is_some()
+        {
+            return Err(PoolRuntimeError::CorruptRoot("intent extent does not have one active filesystem"));
+        }
+    }
     let mut ranges: Vec<_> = root.intent_extents.values().collect();
     ranges.sort_unstable_by_key(|extent| extent.offset);
     let mut previous_end = 0;
     for extent in ranges {
-        if extent.member_id != member || !is_exact_filesystem(&root.catalog, extent.dataset_id, extent.creation_txg) {
+        if extent.member_id != member || live_births.get(&extent.dataset_id) != Some(&extent.creation_txg) {
             return Err(PoolRuntimeError::CorruptRoot("intent extent does not match the selected member and filesystem incarnation"));
         }
         let end = extent.offset.checked_add(extent.length);
@@ -126,4 +135,108 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Extents> {
         });
     }
     Ok(extents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extent_table_refuses_duplicate_and_unsorted_identities() {
+        for ids in [[2, 1], [1, 1]] {
+            let mut rows = [0; 2 * INTENT_ROW_BYTES];
+            rows[0] = ids[0];
+            rows[INTENT_ROW_BYTES] = ids[1];
+            assert!(matches!(decode(&rows), Err(PoolRuntimeError::CorruptRoot(_))));
+        }
+    }
+
+    #[test]
+    #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
+    #[cfg(target_os = "linux")]
+    fn selected_extent_fixture() {
+        use crate::{PoolRedundancyPolicy, StoreOptions, pool_root_wire, encode_pool_root};
+        use std::{fs, path::PathBuf};
+        let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
+        let member = root.join("member.img");
+        assert_eq!(member.canonicalize().unwrap(), member);
+        assert!(member.metadata().unwrap().is_file());
+        assert_ne!(fs::read_link("/proc/self/ns/mnt").unwrap(), fs::read_link("/proc/1/ns/mnt").unwrap());
+        let name = std::env::var("TIDEFS_QA_INTENT_POOL").unwrap();
+        assert!(name.starts_with("qaintent"));
+        let metadata = root.join("extent-metadata");
+        fs::create_dir(&metadata).unwrap();
+        let opts = StoreOptions::default();
+        let policy = PoolRedundancyPolicy::replicated(1);
+        let devices = std::slice::from_ref(&member);
+        let mut owner = PoolRuntime::open_block_devices(&metadata, devices, &name, policy, &opts).unwrap();
+        let (_, capacity) = owner.pool.reserved_intent_member().unwrap();
+        let identity = |owner: &PoolRuntime, path: &str| {
+            let id = owner.root.catalog.lookup(path).unwrap();
+            let (_, _, kind, birth, _, _) = owner.root.catalog.get_by_id(&id).unwrap();
+            assert_eq!(kind, DatasetType::Filesystem);
+            (id, birth)
+        };
+        let paths = ["alpha", "beta", "extra"].map(|leaf| format!("{name}/{leaf}"));
+        // Mounted named datasets may be keyed by the leaf, not the Pool name.
+        let paths = paths.map(|path| if owner.root.catalog.contains(&path) {
+            path
+        } else {
+            path.split_once('/').unwrap().1.to_string()
+        });
+        let [(a, birth_a), (b, birth_b), (c, birth_c)] = paths.each_ref().map(|path| identity(&owner, path));
+        let half = capacity / 2;
+        let one = owner.bind_reserved_intent_extent(a, birth_a, 0, half).unwrap();
+        {
+            let image = fs::read(&member).unwrap();
+            let generation = owner.generation();
+            for (id, birth, at, length) in [
+                (b, birth_b, half - ALIGN, half),
+                (b, birth_b + 1, half, half),
+                (b, birth_b, u64::MAX - ALIGN + 1, half),
+                (a, birth_a, half, half),
+                (b, birth_b, half + 1, ALIGN * 3),
+            ] {
+                assert!(owner.bind_reserved_intent_extent(id, birth, at, length).is_err());
+            }
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(fs::read(&member).unwrap(), image);
+        }
+        let two = owner.bind_reserved_intent_extent(b, birth_b, half, half).unwrap();
+        let v4 = encode_pool_root(&owner.root);
+        assert_eq!(pool_root_wire::Root::decode(&v4).err(), Some("unsupported Pool-root version"));
+        let image = fs::read(&member).unwrap();
+        let generation = owner.generation();
+        assert!(owner.bind_reserved_intent_extent(c, birth_c, capacity, MIN_EXTENT).is_err());
+        assert!(owner.destroy_filesystem(&paths[0]).is_err());
+        owner.dataset_catalog_mut().unwrap().destroy(&paths[1]).unwrap();
+        assert!(owner.publish_metadata().is_err());
+        owner.discard_metadata_candidate();
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(fs::read(&member).unwrap(), image);
+        drop(image);
+
+        let renamed = paths[0].strip_suffix("alpha").unwrap().to_string() + "renamed";
+        assert_eq!(owner.rename_dataset(&paths[0], &renamed).unwrap(), a);
+        let (_, _, kind, _, flags, _) = owner.root.catalog.get_by_id(&a).unwrap();
+        let replacement = owner.next_named_dataset_id().unwrap();
+        let semantic_root = owner.load_dataset_root(a, crate::DatasetRootKind::Filesystem).unwrap();
+        owner.dataset_catalog_mut().unwrap().create(
+            &paths[0], replacement, kind, generation + 10, Vec::new(), flags,
+            tidefs_dataset_catalog::SyncGuarantee::Local,
+        ).unwrap();
+        // A catalog entry for the old name is not part of the selected root.
+        assert!(owner.reserved_intent_extent(replacement, generation + 10).is_none());
+        owner.discard_metadata_candidate();
+        // The real carrier will create the replacement under its own root authentication key.
+        assert!(!semantic_root.is_empty());
+        drop(owner);
+        let owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+        assert_eq!(identity(&owner, &renamed), (a, birth_a));
+        assert_eq!(owner.reserved_intent_extent(a, birth_a), Some(one));
+        assert_eq!(owner.reserved_intent_extent(b, birth_b), Some(two));
+        assert!(owner.reserved_intent_extent(a, birth_a + 1).is_none());
+        assert!(owner.reserved_intent_extent(c, birth_c).is_none());
+        println!("selected two exact dataset bindings; rejected stale, overlap, full and destroy before writes");
+    }
 }

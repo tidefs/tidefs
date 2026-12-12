@@ -16,6 +16,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 for name in ('old', 'current', 'stamper', 'scratch'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
+parser.add_argument('--bindings', type=lambda s: Path(s).resolve(strict=True))
 args = parser.parse_args()
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
@@ -136,6 +137,11 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
             assert sha() == stable and candidate.stat().st_blocks == 0
         print('mounted topology changes refused before member or candidate writes', flush=True)
         write(entry, successor, 'wb')
+        if args.bindings:
+            for leaf in ('alpha', 'beta', 'extra'):
+                created = sp.run([args.current, 'filesystem', 'create', f'{name}/{leaf}', '--no-mount'],
+                                 env=env, text=True, capture_output=True, timeout=15)
+                assert created.returncode == 0, created
         unmount(args.current)
         updated = sha()
         assert updated != marked
@@ -150,6 +156,17 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
                         env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root)))
         assert export.returncode == 0, (export.stdout, export.stderr)
         print('generic Pool export preserved both physical-capacity labels', flush=True)
+        if args.bindings:
+            bound = sp.run([args.bindings, 'reserved_intent::tests::selected_extent_fixture',
+                            '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=30,
+                           env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root), TIDEFS_QA_INTENT_POOL=name))
+            assert bound.returncode == 0, (bound.stdout, bound.stderr)
+            print(bound.stdout, flush=True)
+            mount(args.current)
+            recreated = sp.run([args.current, 'filesystem', 'create', f'{name}/alpha', '--no-mount'],
+                               env=env, text=True, capture_output=True, timeout=15)
+            assert recreated.returncode == 0, recreated
+            unmount(args.current)
         exported = sha()
         mount(args.current, readonly=True)
         assert entry.read_bytes() == successor
