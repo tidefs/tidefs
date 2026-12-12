@@ -734,3 +734,25 @@ Theorem early_first_pair_leader_has_same_selection
   finish_packed_pair finish_left finish_right credit prepared_leader (pack right) =
   finish_packed_pair finish_left finish_right credit (pack left) (pack right).
 Proof. reflexivity. Qed.
+
+(* A joined pair keeps its slot until publication or decline. Taking
+   custody of the follower closes offers, but does not reopen the slot. *)
+Inductive ready_pair_phase := PairIdle | PairOpen | PairJoined | PairPublishing.
+
+Definition pair_offer phase :=
+  match phase with
+  | PairIdle => (PairOpen, true)
+  | PairOpen => (PairJoined, true)
+  | _ => (phase, false)
+  end.
+
+Definition pair_take phase :=
+  match phase with
+  | PairJoined | PairOpen => PairPublishing
+  | _ => phase
+  end.
+
+Theorem taking_pair_does_not_readmit :
+  pair_offer (pair_take PairJoined) = (PairPublishing, false) /\
+  pair_offer (pair_take PairOpen) = (PairPublishing, false).
+Proof. now split. Qed.

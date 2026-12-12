@@ -464,28 +464,28 @@ impl StandalonePoolRuntime {
 
 // Only the leader waiting for the Pool owner opens a slot. One follower
 // may move its exclusively held export into it, then wait for its result.
-// A third arrival stays on the ordinary path. Neither slot lock is held
+// Later arrivals stay on the ordinary path until selection ends. No slot lock is held
 // across a Pool lock, member I/O or a reply wait.
 enum ReadyVolumeFlush {
     Idle,
     Open,
     Paired(WaitingVolumeFlush),
+    Publishing,
 }
 
 // Clear the slot on leader unwind, including during private preparation.
-struct ReadyFlushLeader<'a>(Option<&'a Mutex<ReadyVolumeFlush>>);
+struct ReadyFlushLeader<'a>(&'a Mutex<ReadyVolumeFlush>);
 
 impl ReadyFlushLeader<'_> {
-    fn take(&mut self) -> ReadyVolumeFlush {
-        self.0.take().map_or(ReadyVolumeFlush::Idle, |slot| {
-            std::mem::replace(&mut *slot.lock().unwrap(), ReadyVolumeFlush::Idle)
-        })
+    fn take(&self) -> ReadyVolumeFlush {
+        std::mem::replace(&mut *self.0.lock().unwrap(), ReadyVolumeFlush::Publishing)
     }
 }
 
 impl Drop for ReadyFlushLeader<'_> {
     fn drop(&mut self) {
-        drop(self.take());
+        let parked = std::mem::replace(&mut *self.0.lock().unwrap(), ReadyVolumeFlush::Idle);
+        drop(parked);
     }
 }
 
@@ -1305,7 +1305,7 @@ fn flush_ready_volume(
     }
     let mut ready = runtime.ready.lock().unwrap();
     match &*ready {
-        ReadyVolumeFlush::Paired(..) => {
+        ReadyVolumeFlush::Paired(..) | ReadyVolumeFlush::Publishing => {
             drop(ready);
             return flush_unpaired_volume(runtime, volume);
         }
@@ -1325,7 +1325,7 @@ fn flush_ready_volume(
         ReadyVolumeFlush::Idle => *ready = ReadyVolumeFlush::Open,
     }
     drop(ready);
-    let mut leader = ReadyFlushLeader(Some(&runtime.ready));
+    let leader = ReadyFlushLeader(&runtime.ready);
     let leader_dataset = volume.dataset_id();
     let early = if runtime.pack_before_wait && (volume.has_empty_flush_map() || runtime.pack_populated_before_wait) {
         volume.prepare_local_flush()
@@ -1386,6 +1386,7 @@ fn flush_ready_volume(
         };
         match result {
             Ok(false) => {
+                drop(leader);
                 peer.complete(None);
                 return flush_standalone_volume(runtime, volume, guard);
             }
@@ -1407,6 +1408,7 @@ fn flush_ready_volume(
         }
         drop(prepared);
     }
+    drop(leader);
     flush_standalone_volume(runtime, volume, guard)
 }
 
