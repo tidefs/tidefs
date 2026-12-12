@@ -2638,7 +2638,10 @@ mod prior_manifest_tests {
             return;
         }
         eprintln!("signed-rebake-source: stage begin");
+        let started = std::time::Instant::now();
         let moved_chunk = prepared.seal(runtime).unwrap();
+        let seal_ns = started.elapsed().as_nanos();
+        eprintln!("signed-rebake-seal: dependencies ns={seal_ns}");
         let new_inode = moved_chunk.inode().clone();
         let (old_key, old_receipt) = (moved_chunk.old_key, moved_chunk.old_receipt.clone());
         let (new_key, new_receipt) = (moved_chunk.new_key, moved_chunk.new_receipt.clone());
@@ -2802,7 +2805,15 @@ mod prior_manifest_tests {
         } else if case == RebakeCase::StagedLayoutReborn {
             eprintln!("signed-rebake-signer: birth refusal begin");
         }
+        if refusal.is_none() {
+            eprintln!("signed-rebake-seal: successor begin");
+        }
+        let started = std::time::Instant::now();
         let stage = signed.stage(runtime);
+        let seal_ns = started.elapsed().as_nanos();
+        if refusal.is_none() {
+            eprintln!("signed-rebake-seal: successor ns={seal_ns}");
+        }
         if let Some(reason) = refusal {
             if case == RebakeCase::SuccessorStageShort {
                 eprintln!("signed-rebake-move: short successor end");
